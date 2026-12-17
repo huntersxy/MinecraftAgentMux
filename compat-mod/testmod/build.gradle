@@ -1,0 +1,39 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.150'
+}
+
+group = 'dev.mcagent'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    version = '21.1.248'
+    mods {
+        mcagent_testmod {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+neoFormRuntime {
+    useEclipseCompiler = true
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+jar {
+    archiveBaseName = 'mcagent-testmod'
+}

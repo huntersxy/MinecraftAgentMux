@@ -1,0 +1,136 @@
+{
+  "name": "e2e-stdio-smoke",
+  "startedAt": "2026-12-17T05:52:29.975Z",
+  "checks": [
+    {
+      "name": "stdio initialize succeeded (server name/version reported)",
+      "ok": true,
+      "detail": {
+        "name": "mc-agent",
+        "version": "0.1.0",
+        "description": "Unified Minecraft Agent: one entry for Mineflayer protocol bots (vanilla/Paper/Youer), server-adapted protocol bots, and HeadlessMC real headless clients, with automatic per-server mode routing."
+      }
+    },
+    {
+      "name": "stdio tools/list exposes the unified tool set (>= 20)",
+      "ok": true,
+      "detail": {
+        "count": 21
+      }
+    },
+    {
+      "name": "stdio mc_status idle",
+      "ok": true,
+      "detail": false
+    },
+    {
+      "name": "stdio mc_probe auto -> mineflayer",
+      "ok": true,
+      "detail": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1269ms) → direct protocol bot, no game client"
+    },
+    {
+      "name": "stdio mc_connect auto -> mineflayer, launchesGameClient=false",
+      "ok": true,
+      "detail": "mineflayer"
+    },
+    {
+      "name": "vanilla server log shows StdioBot joined the game",
+      "ok": true
+    },
+    {
+      "name": "stdio mc_state inWorld as StdioBot",
+      "ok": true,
+      "detail": {
+        "pos": {
+          "x": 70.5,
+          "y": 77,
+          "z": -43.5
+        },
+        "username": "StdioBot"
+      }
+    },
+    {
+      "name": "stdio mc_observe returns state + blocks + entities + inventory + chat",
+      "ok": true,
+      "detail": {
+        "nonAir": 31
+      }
+    },
+    {
+      "name": "stdio mc_chat works and reaches server log",
+      "ok": true
+    },
+    {
+      "name": "stdio mc_disconnect ok",
+      "ok": true
+    },
+    {
+      "name": "vanilla server log shows StdioBot left the game",
+      "ok": true
+    }
+  ],
+  "steps": [
+    {
+      "name": "tools/list (stdio)",
+      "at": "2026-12-17T05:52:31.793Z",
+      "data": {
+        "count": 21,
+        "names": [
+          "mc_status",
+          "mc_probe",
+          "mc_connect",
+          "mc_disconnect",
+          "mc_adapters",
+          "mc_cache",
+          "mc_state",
+          "mc_observe",
+          "mc_screen",
+          "mc_screenshot",
+          "mc_chat",
+          "mc_move",
+          "mc_look",
+          "mc_interact",
+          "mc_click",
+          "mc_set_text",
+          "mc_press_key",
+          "mc_game_command",
+          "mc_wait",
+          "mc_logs",
+          "mc_backend_raw"
+        ]
+      }
+    },
+    {
+      "name": "stdio mc_connect",
+      "at": "2026-12-17T05:52:34.304Z",
+      "data": {
+        "mode": "mineflayer",
+        "backend": "mineflayer",
+        "adapter": null,
+        "fromCache": true,
+        "processModel": {
+          "launchesGameClient": false,
+          "description": "Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
+          "childGameProcesses": []
+        },
+        "decision": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1269ms) → direct protocol bot, no game client"
+      }
+    }
+  ],
+  "notes": [],
+  "finishedAt": "2026-12-17T05:52:34.698Z",
+  "summary": {
+    "total": 11,
+    "passed": 11,
+    "failed": 0,
+    "failedNames": []
+  },
+  "stderrTail": [
+    "[2026-12-17T05:52:31.715Z] [mc-agent] INFO mc-agent MCP stdio server ready",
+    "[2026-12-17T05:52:33.264Z] [mc-agent] INFO probe 127.0.0.1:25570 -> family=vanilla login=joined decision=mineflayer {\"ms\":1457}",
+    "[2026-12-17T05:52:33.275Z] [mc-agent] INFO using cached decision for 127.0.0.1:25570: mode=mineflayer (checked 2026-12-17T05:52:33.265Z)",
+    "[2026-12-17T05:52:34.301Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25570 as StdioBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":1023}",
+    "[2026-12-17T05:52:34.430Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect",
+    ""
+  ]
+}

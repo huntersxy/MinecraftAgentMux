@@ -1,0 +1,95 @@
+package dev.mcagent.compat;
+
+import net.neoforged.neoforge.common.ModConfigSpec;
+
+/**
+ * COMMON config (config/mcagent_compat-common.toml).
+ * Every accessor falls back to its default when the spec is not loaded yet (the mixins can
+ * run before the config thread finishes loading in unusual setups).
+ */
+public final class CompatConfig {
+    public static final ModConfigSpec SPEC;
+    private static final ModConfigSpec.BooleanValue ENABLED;
+    private static final ModConfigSpec.BooleanValue ADMIT_VANILLA;
+    private static final ModConfigSpec.BooleanValue DROP_CLIENTBOUND;
+    private static final ModConfigSpec.BooleanValue IGNORE_SERVERBOUND;
+    private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
+    private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
+    private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
+
+    static {
+        ModConfigSpec.Builder b = new ModConfigSpec.Builder();
+        b.push("compat");
+        ENABLED = b
+                .comment("Master switch for the vanilla-protocol admission layer. When false, NeoForge's stock checks apply unchanged.")
+                .define("enabled", true);
+        ADMIT_VANILLA = b
+                .comment("Admit vanilla-protocol connections even when server mods registered required (non-optional) network payload channels. Skipped required channels are recorded and exposed via /mcagent payloads.")
+                .define("admitVanillaClients", true);
+        DROP_CLIENTBOUND = b
+                .comment("For vanilla-protocol connections, drop clientbound mod payloads the client did not negotiate and record them instead of letting NeoForge throw / crash the server.")
+                .define("dropUnsupportedClientboundPayloads", true);
+        IGNORE_SERVERBOUND = b
+                .comment("For vanilla-protocol connections, ignore inbound modded payloads (instead of disconnecting) and record them.")
+                .define("ignoreUnsupportedServerboundPayloads", true);
+        ANNOUNCE_MARKER = b
+                .comment("Append the [mc-agent:adapter=<adapterId>] marker to the SLP MOTD at server start so mc-agent auto-routing detects this mod.")
+                .define("announceAdapterMarker", true);
+        ADAPTER_ID = b
+                .comment("Adapter id announced in the SLP marker and reported by /mcagent status.")
+                .define("adapterId", McAgentCompatMod.DEFAULT_ADAPTER_ID);
+        LOG_SKIPPED = b
+                .comment("Log the first time each skipped payload / required channel is observed (subsequent hits are counted silently to avoid log spam).")
+                .define("logSkippedPayloads", true);
+        b.pop();
+        SPEC = b.build();
+    }
+
+    private CompatConfig() {}
+
+    private static boolean get(ModConfigSpec.BooleanValue value, boolean def) {
+        try {
+            return Boolean.TRUE.equals(value.get());
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    public static boolean enabled() {
+        return get(ENABLED, true);
+    }
+
+    public static boolean admitVanillaClients() {
+        return get(ADMIT_VANILLA, true);
+    }
+
+    public static boolean dropUnsupportedClientboundPayloads() {
+        return get(DROP_CLIENTBOUND, true);
+    }
+
+    public static boolean ignoreUnsupportedServerboundPayloads() {
+        return get(IGNORE_SERVERBOUND, true);
+    }
+
+    public static boolean announceAdapterMarker() {
+        return get(ANNOUNCE_MARKER, true);
+    }
+
+    public static boolean logSkippedPayloads() {
+        return get(LOG_SKIPPED, true);
+    }
+
+    public static String adapterId() {
+        try {
+            String id = ADAPTER_ID.get();
+            if (id != null && id.matches("[a-z0-9][a-z0-9_.-]*")) return id;
+        } catch (Throwable ignored) {
+            // fall through to default
+        }
+        return McAgentCompatMod.DEFAULT_ADAPTER_ID;
+    }
+
+    public static String marker() {
+        return "[mc-agent:adapter=" + adapterId() + "]";
+    }
+}

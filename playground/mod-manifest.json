@@ -1,0 +1,1008 @@
+{
+  "generatedAt": "2026-12-17T06:21:50.788Z",
+  "minecraft": "1.21.1",
+  "loader": "neoforge",
+  "serverNeoForge": "21.1.248",
+  "clientNeoForge": "21.1.268",
+  "wanted": [
+    {
+      "slug": "create",
+      "title": "Create",
+      "category": "content"
+    },
+    {
+      "slug": "ae2",
+      "title": "Applied Energistics 2",
+      "category": "content"
+    },
+    {
+      "curseforge": 227639,
+      "slug": "the-twilight-forest",
+      "title": "The Twilight Forest",
+      "category": "content"
+    },
+    {
+      "slug": "mekanism",
+      "title": "Mekanism",
+      "category": "content"
+    },
+    {
+      "slug": "immersiveengineering",
+      "title": "Immersive Engineering",
+      "category": "content"
+    },
+    {
+      "slug": "farmers-delight",
+      "title": "Farmer's Delight",
+      "category": "content"
+    },
+    {
+      "slug": "ars-nouveau",
+      "title": "Ars Nouveau",
+      "category": "content"
+    },
+    {
+      "slug": "waystones",
+      "title": "Waystones",
+      "category": "content"
+    },
+    {
+      "slug": "biomes-o-plenty",
+      "title": "Biomes O' Plenty",
+      "category": "content"
+    },
+    {
+      "slug": "sophisticated-backpacks",
+      "title": "Sophisticated Backpacks",
+      "category": "content"
+    },
+    {
+      "slug": "jade",
+      "title": "Jade",
+      "category": "qol",
+      "target": "both"
+    },
+    {
+      "slug": "jei",
+      "title": "Just Enough Items (JEI)",
+      "category": "qol",
+      "target": "client"
+    },
+    {
+      "slug": "curios",
+      "title": "Curios API",
+      "category": "dependency",
+      "reason": "required by Ars Nouveau (neoforge.mods.toml mandatory=true)"
+    },
+    {
+      "slug": "geckolib",
+      "title": "GeckoLib",
+      "category": "dependency",
+      "reason": "required by Ars Nouveau (neoforge.mods.toml mandatory=true)"
+    }
+  ],
+  "mods": [
+    {
+      "source": "modrinth",
+      "project_id": "XxWD5pD3",
+      "slug": "ae2",
+      "title": "Applied Energistics 2",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "7Ac6mXbf",
+      "version_number": "19.2.20",
+      "version_name": "AE2 19.2.20 [NEOFORGE]",
+      "version_type": "release",
+      "published": "2026-11-18T02:01:31.697133Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "appliedenergistics2-19.2.20.jar",
+        "url": "https://cdn.modrinth.com/data/XxWD5pD3/versions/7Ac6mXbf/appliedenergistics2-19.2.20.jar",
+        "size": 8242323,
+        "sha1": "6ea9ea3e1c036a1f036173f3f38d4f7badaf1d28",
+        "sha512": "5caab83d4f4134d0161f22307aaf642c6ba89756490a2170986b236efca9ce2b2aa95a1ba82d483227702369bc3cac7aaa4e45fec885059f8b5da4f0d30205b9",
+        "local_path": "downloads/appliedenergistics2-19.2.20.jar",
+        "verified_sha1": "6ea9ea3e1c036a1f036173f3f38d4f7badaf1d28",
+        "bytes": 8242323
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "Ck4E7v7R",
+          "file_name": null,
+          "dependency_type": "required"
+        },
+        {
+          "version_id": null,
+          "project_id": "6AQIaxuO",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "tq47Uqpn",
+          "file_name": null,
+          "dependency_type": "incompatible"
+        },
+        {
+          "version_id": null,
+          "project_id": "fRiHVvU7",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "Eyw0UxEx",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "nfn13YXA",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "nvQzSEkH",
+          "file_name": null,
+          "dependency_type": "optional"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "TKB6INcv",
+      "slug": "ars-nouveau",
+      "title": "Ars Nouveau",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "QdnXYimH",
+      "version_number": "5.14.0",
+      "version_name": "ars_nouveau-1.21.1-5.14.0",
+      "version_type": "release",
+      "published": "2026-11-30T02:07:28.637811Z",
+      "game_versions": [
+        "1.21.1",
+        "1.21"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "ars_nouveau-1.21.1-5.14.0.jar",
+        "url": "https://cdn.modrinth.com/data/TKB6INcv/versions/QdnXYimH/ars_nouveau-1.21.1-5.14.0.jar",
+        "size": 19964709,
+        "sha1": "34172009aa3bdef9449e863c4223fdbe947a891d",
+        "sha512": "b0b378a1178cd339f0278cce2352a950300738510efb3070b9c91cd3df420948fd35f7c6a0dfec5937cb1f39680bf744b1936928054e130cb99ec670c73bf62a",
+        "local_path": "downloads/ars_nouveau-1.21.1-5.14.0.jar",
+        "verified_sha1": "34172009aa3bdef9449e863c4223fdbe947a891d",
+        "bytes": 19964709
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "HXF82T3G",
+      "slug": "biomes-o-plenty",
+      "title": "Biomes O' Plenty",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "BtZKRp69",
+      "version_number": "21.1.0.14",
+      "version_name": "21.1.0.14 for NeoForge 1.21.1",
+      "version_type": "beta",
+      "published": "2026-06-20T17:57:17.589490Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "BiomesOPlenty-neoforge-1.21.1-21.1.0.14.jar",
+        "url": "https://cdn.modrinth.com/data/HXF82T3G/versions/BtZKRp69/BiomesOPlenty-neoforge-1.21.1-21.1.0.14.jar",
+        "size": 22338156,
+        "sha1": "294ae397c011980623bf155f9dfce82bb81865a0",
+        "sha512": "1569d9ed5b619f99d61a7cf1b2d886b278df2905b3ce9324f8e7a17c5c960312ec681cc06f1ad96644bde2cdc60440d8be9952f0ee0f84f7937210f46fbb21d7",
+        "local_path": "downloads/BiomesOPlenty-neoforge-1.21.1-21.1.0.14.jar",
+        "verified_sha1": "294ae397c011980623bf155f9dfce82bb81865a0",
+        "bytes": 22338156
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "s3dmwKy5",
+          "file_name": null,
+          "dependency_type": "required"
+        },
+        {
+          "version_id": null,
+          "project_id": "kkmrDlKT",
+          "file_name": null,
+          "dependency_type": "required"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "LNytGWDc",
+      "slug": "create",
+      "title": "Create",
+      "category": "content",
+      "target": "both",
+      "client_side": "optional",
+      "server_side": "required",
+      "version_id": "UjX6dr61",
+      "version_number": "6.0.10+mc1.21.1",
+      "version_name": "Create 6.0.10 for mc1.21.1",
+      "version_type": "release",
+      "published": "2026-04-21T22:20:03.579201Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "create-1.21.1-6.0.10.jar",
+        "url": "https://cdn.modrinth.com/data/LNytGWDc/versions/UjX6dr61/create-1.21.1-6.0.10.jar",
+        "size": 19123767,
+        "sha1": "0e97e49837bed766e6f28a4c95b04885d6acc353",
+        "sha512": "11cc8fc049d2f67f6548c7abfada6b82a3adb5c7ca410a742de04bbca76e03862c518721b88d806f6e6d768a4d68531fdb903a85859b25d1484d550cc7bafd4b",
+        "local_path": "downloads/create-1.21.1-6.0.10.jar",
+        "verified_sha1": "0e97e49837bed766e6f28a4c95b04885d6acc353",
+        "bytes": 19123767
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "R2OftAxM",
+      "slug": "farmers-delight",
+      "title": "Farmer's Delight",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "XTVZDOol",
+      "version_number": "1.21.1-1.3.4",
+      "version_name": "Farmer's Delight 1.3.4 - 1.21.1",
+      "version_type": "release",
+      "published": "2026-08-29T23:21:15.190939Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "FarmersDelight-1.21.1-1.3.4.jar",
+        "url": "https://cdn.modrinth.com/data/R2OftAxM/versions/XTVZDOol/FarmersDelight-1.21.1-1.3.4.jar",
+        "size": 3160490,
+        "sha1": "27675ddfcb8cc37e6ea1ab6c15051c7949d94657",
+        "sha512": "1f6f8796469f747cff36f477b4f589a3d69613882399f9ee7f86db36c7bca9aa4828731f43db15dc6c7f5a4c1bbe3d4092a232e8cef010b09cec0581848fda90",
+        "local_path": "downloads/FarmersDelight-1.21.1-1.3.4.jar",
+        "verified_sha1": "27675ddfcb8cc37e6ea1ab6c15051c7949d94657",
+        "bytes": 3160490
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "tIm2nV03",
+      "slug": "immersiveengineering",
+      "title": "Immersive Engineering",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "uNRARSH2",
+      "version_number": "12.4.2-194",
+      "version_name": "12.4.2-194",
+      "version_type": "release",
+      "published": "2025-07-05T15:42:47.124938Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "ImmersiveEngineering-1.21.1-12.4.2-194.jar",
+        "url": "https://cdn.modrinth.com/data/tIm2nV03/versions/uNRARSH2/ImmersiveEngineering-1.21.1-12.4.2-194.jar",
+        "size": 14232121,
+        "sha1": "a4e90c2df8009040f6d022433c5d76635944dd59",
+        "sha512": "862523e84747a8b7eaa65f9b3c337fa832ef9efd0545c27f68e350e01f482c7a1242d0e4bdc2caff3d7eb033508b43a353fcd7150c9b544d0c05765ca2a551b3",
+        "local_path": "downloads/ImmersiveEngineering-1.21.1-12.4.2-194.jar",
+        "verified_sha1": "a4e90c2df8009040f6d022433c5d76635944dd59",
+        "bytes": 14232121
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "Ce6I4WUE",
+      "slug": "mekanism",
+      "title": "Mekanism",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "5KzzycBT",
+      "version_number": "10.7.19.85",
+      "version_name": "10.7.19.85",
+      "version_type": "release",
+      "published": "2026-04-10T10:30:24.782944Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "Mekanism-1.21.1-10.7.19.85.jar",
+        "url": "https://cdn.modrinth.com/data/Ce6I4WUE/versions/5KzzycBT/Mekanism-1.21.1-10.7.19.85.jar",
+        "size": 11976009,
+        "sha1": "b78945c40cfe7640408f3fd1e44da385a8c8b805",
+        "sha512": "66745825330a98f3e4a5ea3a44aff8b00870f715c144edc38dd2f61b4240589600b58ae89efac3b54dbb5aa430b1059dac1a28fd71cac5cc9002bbeb5ba3f22b",
+        "local_path": "downloads/Mekanism-1.21.1-10.7.19.85.jar",
+        "verified_sha1": "b78945c40cfe7640408f3fd1e44da385a8c8b805",
+        "bytes": 11976009
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "R2OftAxM",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "nvQzSEkH",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "NTi7d3Xc",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "qXkLFB0L",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "EiEOyeoL",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "u6dRKJwZ",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "Xg35A4rS",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "6AQIaxuO",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "fRiHVvU7",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "gu7yAYhd",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "XxWD5pD3",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "bcOsQHnC",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "Eyw0UxEx",
+          "file_name": null,
+          "dependency_type": "optional"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "TyCTlI4b",
+      "slug": "sophisticated-backpacks",
+      "title": "Sophisticated Backpacks",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "vhkbiwCN",
+      "version_number": "1.21.1-3.26.27.2292",
+      "version_name": "1.21.1-3.26.27.2292",
+      "version_type": "release",
+      "published": "2026-12-11T16:24:12.306242Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "sophisticatedbackpacks-1.21.1-3.26.27.2292.jar",
+        "url": "https://cdn.modrinth.com/data/TyCTlI4b/versions/vhkbiwCN/sophisticatedbackpacks-1.21.1-3.26.27.2292.jar",
+        "size": 1377347,
+        "sha1": "c255c4f2e6d1eb493a2d47e9d04430b94f9650fb",
+        "sha512": "cfeccf7af77b0fa6143d7f6371e22f4eb0901d5b05e774bc59e31ffc2ab2463e392d685ee7d3b857bd546916f51b7a065152b4bb1c7420d8ec1a9935e7cc0afc",
+        "local_path": "downloads/sophisticatedbackpacks-1.21.1-3.26.27.2292.jar",
+        "verified_sha1": "c255c4f2e6d1eb493a2d47e9d04430b94f9650fb",
+        "bytes": 1377347
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "u6dRKJwZ",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "nmoqTijg",
+          "file_name": null,
+          "dependency_type": "required"
+        },
+        {
+          "version_id": null,
+          "project_id": "WRaRZdTd",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "DMu0oBKf",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "BAscRYKm",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "vRYk0bv7",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "vvuO3ImH",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "b1fMg6sH",
+          "file_name": null,
+          "dependency_type": "optional"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "curseforge",
+      "project_id": 227639,
+      "slug": "the-twilight-forest",
+      "title": "The Twilight Forest",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "7797302",
+      "version_number": "4.8.3345",
+      "version_name": "Twilight Forest - MC 1.21.1 - 4.8.3345",
+      "version_type": "release",
+      "published": "2026-03-22T23:06:08.62Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "twilightforest-1.21.1-4.8.3345-universal.jar",
+        "url": "https://www.curseforge.com/api/v1/mods/227639/files/7797302/download",
+        "fallback_url": "https://edge.forgecdn.net/files/7797/302/twilightforest-1.21.1-4.8.3345-universal.jar",
+        "size": 27154121,
+        "sha1": null,
+        "sha512": null,
+        "local_path": "downloads/twilightforest-1.21.1-4.8.3345-universal.jar",
+        "verified_sha1": "9cfd4154928433e2f1f6cfc3deb48c284debb580",
+        "bytes": 27154121
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "LOpKHB2A",
+      "slug": "waystones",
+      "title": "Waystones",
+      "category": "content",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "EpHwPiaA",
+      "version_number": "21.1.48+neoforge-1.21.1",
+      "version_name": "21.1.48+neoforge-1.21.1",
+      "version_type": "release",
+      "published": "2026-12-04T10:26:52.599354Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "waystones-neoforge-1.21.1-21.1.48.jar",
+        "url": "https://cdn.modrinth.com/data/LOpKHB2A/versions/EpHwPiaA/waystones-neoforge-1.21.1-21.1.48.jar",
+        "size": 1254655,
+        "sha1": "0ae4ae9ae6622e9dfca22cf611f995b0d5468919",
+        "sha512": "470a7141d90b55fe0cb615ecec2f8d39b503cbd8a9203f6f9e906dca3ffdc1fbf98a0662440658af012829a4dcf36f0b412c102e3bddcd61366a2ed8efcd78f0",
+        "local_path": "downloads/waystones-neoforge-1.21.1-21.1.48.jar",
+        "verified_sha1": "0ae4ae9ae6622e9dfca22cf611f995b0d5468919",
+        "bytes": 1254655
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "MBAkmtvl",
+          "file_name": null,
+          "dependency_type": "required"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "nvQzSEkH",
+      "slug": "jade",
+      "title": "Jade 🔍",
+      "category": "qol",
+      "target": "both",
+      "client_side": "optional",
+      "server_side": "optional",
+      "version_id": "eYz2YBGT",
+      "version_number": "15.10.6+neoforge",
+      "version_name": "[NeoForge 1.21.1] 15.10.6",
+      "version_type": "release",
+      "published": "2026-08-06T23:11:55.577664Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "Jade-1.21.1-NeoForge-15.10.6.jar",
+        "url": "https://cdn.modrinth.com/data/nvQzSEkH/versions/eYz2YBGT/Jade-1.21.1-NeoForge-15.10.6.jar",
+        "size": 726853,
+        "sha1": "88ee316e68900080b017f60c12162e2731924cf8",
+        "sha512": "dad9755dce8d85d914fc4df2baa0211f13e5839a71c1925fdd01f69081a95e30a2934e6273f8b01f0169adebe7a9dae57a8d904de0c4cb36dc17369bb474f0f2",
+        "local_path": "downloads/Jade-1.21.1-NeoForge-15.10.6.jar",
+        "verified_sha1": "88ee316e68900080b017f60c12162e2731924cf8",
+        "bytes": 726853
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "u6dRKJwZ",
+          "file_name": null,
+          "dependency_type": "optional"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "u6dRKJwZ",
+      "slug": "jei",
+      "title": "Just Enough Items (JEI)",
+      "category": "qol",
+      "target": "client",
+      "client_side": "optional",
+      "server_side": "optional",
+      "version_id": "Eynzc0hl",
+      "version_number": "19.76.1.484",
+      "version_name": "19.76.1.484 for NeoForge 1.21.1",
+      "version_type": "release",
+      "published": "2026-11-29T02:47:05.998845Z",
+      "game_versions": [
+        "1.21",
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "jei-1.21.1-neoforge-19.76.1.484.jar",
+        "url": "https://cdn.modrinth.com/data/u6dRKJwZ/versions/Eynzc0hl/jei-1.21.1-neoforge-19.76.1.484.jar",
+        "size": 7104181,
+        "sha1": "fddcd847175d82282d6f406c9efa3ff1a95b71de",
+        "sha512": "ba1534370217b888f4cec4381139029745ff99339fe8b0a787c10d9aa1544d178fa621766a26b01a4ea6503a249e1a3ae20275de5787aa107dff4ac007d9a9e8",
+        "local_path": "downloads/jei-1.21.1-neoforge-19.76.1.484.jar",
+        "verified_sha1": "fddcd847175d82282d6f406c9efa3ff1a95b71de",
+        "bytes": 7104181
+      },
+      "dependencies": [
+        {
+          "version_id": null,
+          "project_id": "BOHUKqOz",
+          "file_name": null,
+          "dependency_type": "optional"
+        },
+        {
+          "version_id": null,
+          "project_id": "7tEfOcA7",
+          "file_name": null,
+          "dependency_type": "required"
+        }
+      ],
+      "requiredBy": [
+        "wanted list"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "MBAkmtvl",
+      "slug": "balm",
+      "title": "Balm",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "optional",
+      "server_side": "optional",
+      "version_id": "b9HO7oBA",
+      "version_number": "21.0.68+neoforge-1.21.1",
+      "version_name": "21.0.68+neoforge-1.21.1",
+      "version_type": "release",
+      "published": "2026-12-04T11:29:01.351788Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "balm-neoforge-1.21.1-21.0.68.jar",
+        "url": "https://cdn.modrinth.com/data/MBAkmtvl/versions/b9HO7oBA/balm-neoforge-1.21.1-21.0.68.jar",
+        "size": 786009,
+        "sha1": "be8a1146d9d551edb115096c3045711360775fb0",
+        "sha512": "a581c766b6a286e8534f7a5a18d12850e24f7665daa4a74c39bfb44c44cc93ba2b1e6f8ee3ef621040fde4436f17ab15a43741668eeee8f1b4774e0a99a0c760",
+        "local_path": "downloads/balm-neoforge-1.21.1-21.0.68.jar",
+        "verified_sha1": "be8a1146d9d551edb115096c3045711360775fb0",
+        "bytes": 786009
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "waystones -> required"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "vvuO3ImH",
+      "slug": "curios",
+      "title": "Curios API",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "8lywiRts",
+      "version_number": "9.6.1+1.21.1",
+      "version_name": "curios-neoforge-9.6.1+1.21.1",
+      "version_type": "release",
+      "published": "2026-11-25T07:28:01.061032Z",
+      "game_versions": [
+        "1.21.1",
+        "1.21"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "curios-neoforge-9.6.1+1.21.1.jar",
+        "url": "https://cdn.modrinth.com/data/vvuO3ImH/versions/8lywiRts/curios-neoforge-9.6.1%2B1.21.1.jar",
+        "size": 411934,
+        "sha1": "0655348ff267e114dff016332ea7ed4527b43284",
+        "sha512": "da2b98fac6c9c01cddbc37e35392f9ba4ef430b580549297bfbff2f04632d31b63da66f5db281e28bc7828f7a0f31672c0a71008ac8f2f530fe43e78ae0c4bc0",
+        "local_path": "downloads/curios-neoforge-9.6.1+1.21.1.jar",
+        "verified_sha1": "0655348ff267e114dff016332ea7ed4527b43284",
+        "bytes": 411934
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "required by Ars Nouveau (neoforge.mods.toml mandatory=true)"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "8BmcQJ2H",
+      "slug": "geckolib",
+      "title": "Geckolib",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "optional",
+      "version_id": "k7D9pAsm",
+      "version_number": "4.9.6",
+      "version_name": "NeoForge 1.21.1",
+      "version_type": "release",
+      "published": "2026-11-30T21:52:26.401558Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "geckolib-neoforge-1.21.1-4.9.6.jar",
+        "url": "https://cdn.modrinth.com/data/8BmcQJ2H/versions/k7D9pAsm/geckolib-neoforge-1.21.1-4.9.6.jar",
+        "size": 639024,
+        "sha1": "56a92ca535021e7ebcc55c51617500d708416ca0",
+        "sha512": "71c0a40068fcaeae30d22aae098de107a50d3584aac38f38e0479bd299e7bc1529c8bbdcf1176a7b92ed95fb841e636f07afeb41ab205a5e9ee857231409cf33",
+        "local_path": "downloads/geckolib-neoforge-1.21.1-4.9.6.jar",
+        "verified_sha1": "56a92ca535021e7ebcc55c51617500d708416ca0",
+        "bytes": 639024
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "required by Ars Nouveau (neoforge.mods.toml mandatory=true)"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "s3dmwKy5",
+      "slug": "glitchcore",
+      "title": "GlitchCore",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "S2TfWrZR",
+      "version_number": "2.1.0.2",
+      "version_name": "2.1.0.2 for NeoForge 1.21.1",
+      "version_type": "beta",
+      "published": "2026-05-18T17:16:27.870194Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "GlitchCore-neoforge-1.21.1-2.1.0.2.jar",
+        "url": "https://cdn.modrinth.com/data/s3dmwKy5/versions/S2TfWrZR/GlitchCore-neoforge-1.21.1-2.1.0.2.jar",
+        "size": 90717,
+        "sha1": "e3d4bb80a06f619be989ab529d0cd4e33e076943",
+        "sha512": "7a009ed163d03536fdfaee7b37cb1ec3073204dffcb06a683369aa88da8dbc3780b0ac69d466bb32a3ad9394c97b698d0fda676e1b4dd4edfc50ac5aa2283c32",
+        "local_path": "downloads/GlitchCore-neoforge-1.21.1-2.1.0.2.jar",
+        "verified_sha1": "e3d4bb80a06f619be989ab529d0cd4e33e076943",
+        "bytes": 90717
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "biomes-o-plenty -> required"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "Ck4E7v7R",
+      "slug": "guideme",
+      "title": "GuideME",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "QeYKsstN",
+      "version_number": "21.1.22",
+      "version_name": "GuideME 21.1.22",
+      "version_type": "release",
+      "published": "2026-10-29T22:18:59.324334Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "guideme-21.1.22.jar",
+        "url": "https://cdn.modrinth.com/data/Ck4E7v7R/versions/QeYKsstN/guideme-21.1.22.jar",
+        "size": 9332340,
+        "sha1": "eb2f531c91566a0f119b4b3a3acd927b48b6b27e",
+        "sha512": "2a7b29143c1bef18375f221c337c6e744d04b79bc3cc10cadac46b7d6bb217ad78c51a3c33cd802b221cc7b38ff04a3f7064bd63d292e53bf9f3e09047eeda24",
+        "local_path": "downloads/guideme-21.1.22.jar",
+        "verified_sha1": "eb2f531c91566a0f119b4b3a3acd927b48b6b27e",
+        "bytes": 9332340
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "ae2 -> required"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "7tEfOcA7",
+      "slug": "mezzconfig",
+      "title": "MezzConfig",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "optional",
+      "server_side": "optional",
+      "version_id": "EhHegHg5",
+      "version_number": "0.7.4",
+      "version_name": "MezzConfig 0.7.4 for NeoForge 1.21.1",
+      "version_type": "beta",
+      "published": "2026-12-14T14:35:06.044468Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "mezz_config-1.21.1-neoforge-0.7.4-standalone.jar",
+        "url": "https://cdn.modrinth.com/data/7tEfOcA7/versions/EhHegHg5/mezz_config-1.21.1-neoforge-0.7.4-standalone.jar",
+        "size": 347845,
+        "sha1": "9ccf250d2fa167a4b12634a0b273510b26e4f2de",
+        "sha512": "ed1f44d0e87f5a29b1f8af4b24a93346c5377ae01849d1ec3b5ff9017ea23c2325fd589a9b133b630be73c1fd255f64852f96827d938bc682b9d7ed3fc24cfc3",
+        "local_path": "downloads/mezz_config-1.21.1-neoforge-0.7.4-standalone.jar",
+        "verified_sha1": "9ccf250d2fa167a4b12634a0b273510b26e4f2de",
+        "bytes": 347845
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "jei -> required"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "nmoqTijg",
+      "slug": "sophisticated-core",
+      "title": "Sophisticated Core",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "SK3rLYCp",
+      "version_number": "1.21.1-1.5.49.2524",
+      "version_name": "1.21.1-1.5.49.2524",
+      "version_type": "release",
+      "published": "2026-12-09T08:06:13.637163Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "sophisticatedcore-1.21.1-1.5.49.2524.jar",
+        "url": "https://cdn.modrinth.com/data/nmoqTijg/versions/SK3rLYCp/sophisticatedcore-1.21.1-1.5.49.2524.jar",
+        "size": 1882482,
+        "sha1": "bfb645d12c0f498906beeba43227a92f8d4107ea",
+        "sha512": "27b2cfd8fc3e7628ecb1e65f6ca57297044914b897bb3b8ea03e99c550c6d116d9dc2e270124d5452802f545000933ebaa80cb23d894830e2a0410d05112f760",
+        "local_path": "downloads/sophisticatedcore-1.21.1-1.5.49.2524.jar",
+        "verified_sha1": "bfb645d12c0f498906beeba43227a92f8d4107ea",
+        "bytes": 1882482
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "sophisticated-backpacks -> required"
+      ]
+    },
+    {
+      "source": "modrinth",
+      "project_id": "kkmrDlKT",
+      "slug": "terrablender",
+      "title": "TerraBlender",
+      "category": "dependency",
+      "target": "both",
+      "client_side": "required",
+      "server_side": "required",
+      "version_id": "6e8GCrLb",
+      "version_number": "4.1.0.8",
+      "version_name": "4.1.0.8 for NeoForge 1.21.1",
+      "version_type": "beta",
+      "published": "2025-01-05T04:27:50.603937Z",
+      "game_versions": [
+        "1.21.1"
+      ],
+      "loaders": [
+        "neoforge"
+      ],
+      "file": {
+        "filename": "TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+        "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/6e8GCrLb/TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+        "size": 120365,
+        "sha1": "744394d979b422be560babf9df7a6800ede9ac5b",
+        "sha512": "9d4b2a1be5139c0fb2fad92ed21805b17d9e83b6ea48e637e018bb14063c1823a206390755dbfe8d025c20fd62ac11cdd84db53ddb956dabaeda01bff57bac50",
+        "local_path": "downloads/TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+        "verified_sha1": "744394d979b422be560babf9df7a6800ede9ac5b",
+        "bytes": 120365
+      },
+      "dependencies": [],
+      "requiredBy": [
+        "biomes-o-plenty -> required"
+      ]
+    }
+  ],
+  "incompatibleNotes": [
+    {
+      "mod": "ae2",
+      "incompatibleWith": "tq47Uqpn",
+      "title": "(unresolvable project id: HTTP 404 for https://api.modrinth.com/v2/project/tq47Uqpn)"
+    }
+  ]
+}

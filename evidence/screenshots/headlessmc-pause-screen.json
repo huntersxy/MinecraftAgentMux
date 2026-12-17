@@ -1,0 +1,117 @@
+{
+  "backend": "headlessmc",
+  "mode": "headlessmc",
+  "screen": "PauseScreen",
+  "class": "net.minecraft.client.gui.screens.PauseScreen",
+  "elements": [
+    {
+      "id": 0,
+      "kind": "button",
+      "text": "Advancements",
+      "enabled": true,
+      "x": 98,
+      "y": 101,
+      "w": 98,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 1,
+      "kind": "button",
+      "text": "Back to Game",
+      "enabled": true,
+      "x": 98,
+      "y": 77,
+      "w": 204,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 2,
+      "kind": "button",
+      "text": "Statistics",
+      "enabled": true,
+      "x": 204,
+      "y": 101,
+      "w": 98,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 3,
+      "kind": "button",
+      "text": "Give Feedback",
+      "enabled": true,
+      "x": 98,
+      "y": 125,
+      "w": 98,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 4,
+      "kind": "button",
+      "text": "Report Bugs",
+      "enabled": true,
+      "x": 204,
+      "y": 125,
+      "w": 98,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 5,
+      "kind": "button",
+      "text": "Options...",
+      "enabled": true,
+      "x": 98,
+      "y": 149,
+      "w": 98,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 6,
+      "kind": "button",
+      "text": "Player Reporting",
+      "enabled": true,
+      "x": 204,
+      "y": 149,
+      "w": 98,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 7,
+      "kind": "button",
+      "text": "Mods",
+      "enabled": true,
+      "x": 98,
+      "y": 173,
+      "w": 204,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 8,
+      "kind": "button",
+      "text": "Disconnect",
+      "enabled": true,
+      "x": 98,
+      "y": 197,
+      "w": 204,
+      "h": 20,
+      "type": "Button"
+    },
+    {
+      "id": 9,
+      "kind": "other",
+      "text": "Game Menu",
+      "x": 0,
+      "y": 40,
+      "w": 400,
+      "h": 9,
+      "type": "StringWidget"
+    }
+  ]
+}

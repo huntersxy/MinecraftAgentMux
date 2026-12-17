@@ -1,0 +1,27 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "mcagent_testmod"
+version = "0.1.0"
+displayName = "mc-agent Compat Test Mod"
+description = '''
+Test-only NeoForge 1.21.1 mod that registers required (non-optional) network payloads
+(clientbound + serverbound) and sends a clientbound custom payload to players on join and
+periodically. Used to verify mc-agent Compat admission, payload dropping, and observability.
+'''
+
+[[dependencies.mcagent_testmod]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.mcagent_testmod]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.22)"
+ordering = "NONE"
+side = "BOTH"

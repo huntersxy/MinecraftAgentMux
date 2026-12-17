@@ -1,0 +1,33 @@
+{
+  "name": "mc-agent",
+  "version": "0.1.0",
+  "description": "Unified Minecraft Agent: one MCP/CLI entry that merges Mineflayer protocol bots, server-adapted protocol bots and HeadlessMC real headless clients with smart per-server mode routing.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "src/index.js",
+  "bin": {
+    "mc-agent": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js serve",
+    "mcp:http": "node src/index.js serve --port 8767",
+    "mcp:stdio": "node src/index.js mcp --stdio",
+    "cli": "node src/index.js",
+    "doctor": "node src/index.js doctor",
+    "test": "node --test test/unit/probe.test.mjs test/unit/router.test.mjs test/unit/cache-compat.test.mjs",
+    "test:e2e": "node test/e2e/run-all.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "minecraft-protocol": "1.68.0",
+    "mineflayer": "4.39.1",
+    "mineflayer-pathfinder": "2.4.5",
+    "prismarine-chat": "1.13.0",
+    "prismarine-item": "1.18.0",
+    "vec3": "0.2.0",
+    "zod": "4.6.7"
+  }
+}

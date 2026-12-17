@@ -1,0 +1,2596 @@
+{
+  "connect": {
+    "ok": true,
+    "ms": 42200,
+    "result": {
+      "ok": true,
+      "connected": true,
+      "mode": "headlessmc",
+      "backend": "headlessmc",
+      "adapter": null,
+      "host": "127.0.0.1",
+      "port": 25571,
+      "username": "AgentBot",
+      "version": "1.21.1",
+      "fromCache": false,
+      "connectDurationMs": 42199,
+      "session": {
+        "mode": "headlessmc",
+        "backend": "headlessmc",
+        "adapter": null,
+        "host": "127.0.0.1",
+        "port": 25571,
+        "username": "AgentBot",
+        "version": "1.21.1",
+        "connectedAt": "2026-12-17T03:55:46.876Z",
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "adapter": null,
+          "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+          "evidence": [
+            "Server List Ping OK in 15ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (418ms)",
+            "routing rule: modded server + protocol login not accepted → headlessmc"
+          ],
+          "confidence": 0.9,
+          "alternatives": [
+            "mineflayer",
+            "adapted:<name> (if a server-side compat adapter is installed)"
+          ],
+          "override": false,
+          "warning": null,
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 15,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "rejected",
+            "loginStage": "configuration",
+            "loginFailureKind": "modded-reject",
+            "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+            "loginDurationMs": 418,
+            "adapterMarkers": []
+          }
+        },
+        "fromCache": false,
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "clientMods": null
+      },
+      "decision": {
+        "requestedMode": "auto",
+        "mode": "headlessmc",
+        "backend": "headlessmc",
+        "adapter": null,
+        "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+        "confidence": 0.9,
+        "override": false,
+        "warning": null,
+        "alternatives": [
+          "mineflayer",
+          "adapted:<name> (if a server-side compat adapter is installed)"
+        ],
+        "evidence": [
+          "Server List Ping OK in 15ms: version=\"1.21.1\" protocol=767 players=0/8",
+          "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+          "mcVersion=1.21.1 (protocol 767)",
+          "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (418ms)",
+          "routing rule: modded server + protocol login not accepted → headlessmc"
+        ],
+        "probeDigest": {
+          "pingOk": true,
+          "pingLatencyMs": 15,
+          "versionName": "1.21.1",
+          "protocol": 767,
+          "family": "neoforge",
+          "modded": true,
+          "hybrid": false,
+          "mcVersion": "1.21.1",
+          "clientVersion": "1.21.1",
+          "clientVersionSupported": true,
+          "loginOutcome": "rejected",
+          "loginStage": "configuration",
+          "loginFailureKind": "modded-reject",
+          "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+          "loginDurationMs": 418,
+          "adapterMarkers": []
+        },
+        "error": null
+      },
+      "capabilities": {
+        "connect": true,
+        "status": true,
+        "state": true,
+        "observe": true,
+        "screen": true,
+        "screenshot": false,
+        "chat": true,
+        "move": true,
+        "look": false,
+        "interact": false,
+        "click": true,
+        "setText": true,
+        "pressKey": true,
+        "wait": true,
+        "logs": true,
+        "rawGameCommand": true
+      },
+      "info": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "host": "127.0.0.1",
+        "port": 25571,
+        "connectDurationMs": 41246,
+        "launch": {
+          "at": "2026-12-17T03:55:42.364Z",
+          "durationMs": 36969,
+          "instance": "1",
+          "pid": 11508,
+          "profile": "mc-agent-neoforge",
+          "mods": [
+            "D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\\mods\\rollinggate-required.jar"
+          ],
+          "menu": {
+            "ready": true,
+            "screen": "TitleScreen",
+            "clicks": 0
+          }
+        },
+        "state": {
+          "backend": "headlessmc",
+          "mode": "headlessmc",
+          "instance": "1",
+          "pid": 11508,
+          "profile": "mc-agent-neoforge",
+          "connected": true,
+          "inWorld": true,
+          "dead": false,
+          "screen": "ReceivingLevelScreen",
+          "dimension": "minecraft:overworld",
+          "serverAddress": "127.0.0.1:25571",
+          "serverBrand": "neoforge",
+          "ping": 0,
+          "tps": null,
+          "playersCount": 1,
+          "players": [
+            {
+              "name": "Offline",
+              "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+              "ping": 0,
+              "gamemode": "survival"
+            }
+          ],
+          "playerName": "Offline",
+          "position": {
+            "x": 58.5,
+            "y": 70.766,
+            "z": -38.5,
+            "yaw": 0,
+            "pitch": 0
+          },
+          "health": 20,
+          "food": {
+            "food": 20,
+            "saturation": 5
+          },
+          "xp": 0,
+          "gameMode": "survival",
+          "deadMetric": false,
+          "worldTime": {
+            "game": 20222,
+            "day": 20222
+          },
+          "weather": "clear",
+          "difficulty": "normal",
+          "chunks": 0,
+          "entities": 1,
+          "clientVersion": "1.21.1",
+          "clientFps": 33,
+          "sessionSeconds": 0,
+          "metrics": {
+            "client.version": "1.21.1",
+            "client.fps": 33,
+            "client.mspt": {
+              "avg": 2.3838909999999998,
+              "max": 69.985
+            },
+            "server.connected": true,
+            "server.address": "127.0.0.1:25571",
+            "server.singleplayer": false,
+            "server.brand": "neoforge",
+            "server.ping": 0,
+            "server.tps": null,
+            "server.tickrate": {
+              "rate": 20,
+              "frozen": false
+            },
+            "server.integrated": null,
+            "server.packets": {
+              "in": 11.75,
+              "out": 2.953125
+            },
+            "server.lastpacket": 14,
+            "server.session": 0,
+            "players.count": 1,
+            "players.list": [
+              {
+                "name": "Offline",
+                "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+                "ping": 0,
+                "gamemode": "survival"
+              }
+            ],
+            "players.ping": {
+              "min": 0,
+              "avg": 0,
+              "max": 0
+            },
+            "world.dimension": "minecraft:overworld",
+            "world.time": {
+              "game": 20222,
+              "day": 20222
+            },
+            "world.weather": "clear",
+            "world.difficulty": "normal",
+            "world.chunks": 0,
+            "world.entities": 1,
+            "player.name": "Offline",
+            "player.position": {
+              "x": 58.5,
+              "y": 70.76636799395752,
+              "z": -38.5,
+              "yaw": 0,
+              "pitch": 0
+            },
+            "player.health": 20,
+            "player.food": {
+              "food": 20,
+              "saturation": 5
+            },
+            "player.xp": 0,
+            "player.gamemode": "survival",
+            "player.dead": false
+          },
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": false,
+            "interact": false,
+            "click": true,
+            "setText": true,
+            "pressKey": true,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": true
+          }
+        }
+      },
+      "diagnostics": {
+        "probeDigest": {
+          "pingOk": true,
+          "pingLatencyMs": 15,
+          "versionName": "1.21.1",
+          "protocol": 767,
+          "family": "neoforge",
+          "modded": true,
+          "hybrid": false,
+          "mcVersion": "1.21.1",
+          "clientVersion": "1.21.1",
+          "clientVersionSupported": true,
+          "loginOutcome": "rejected",
+          "loginStage": "configuration",
+          "loginFailureKind": "modded-reject",
+          "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+          "loginDurationMs": 418,
+          "adapterMarkers": []
+        },
+        "evidence": [
+          "Server List Ping OK in 15ms: version=\"1.21.1\" protocol=767 players=0/8",
+          "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+          "mcVersion=1.21.1 (protocol 767)",
+          "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (418ms)",
+          "routing rule: modded server + protocol login not accepted → headlessmc"
+        ],
+        "warning": null
+      }
+    }
+  },
+  "status": {
+    "ok": true,
+    "ms": 423,
+    "result": {
+      "agent": {
+        "name": "mc-agent",
+        "version": "0.1.0",
+        "root": "D:\\CODE\\mc-agent",
+        "pid": 12444,
+        "time": "2026-12-17T03:55:46.882Z"
+      },
+      "connected": true,
+      "mode": "headlessmc",
+      "backend": "headlessmc",
+      "session": {
+        "mode": "headlessmc",
+        "backend": "headlessmc",
+        "adapter": null,
+        "host": "127.0.0.1",
+        "port": 25571,
+        "username": "AgentBot",
+        "version": "1.21.1",
+        "connectedAt": "2026-12-17T03:55:46.876Z",
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "adapter": null,
+          "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+          "evidence": [
+            "Server List Ping OK in 15ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (418ms)",
+            "routing rule: modded server + protocol login not accepted → headlessmc"
+          ],
+          "confidence": 0.9,
+          "alternatives": [
+            "mineflayer",
+            "adapted:<name> (if a server-side compat adapter is installed)"
+          ],
+          "override": false,
+          "warning": null,
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 15,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "rejected",
+            "loginStage": "configuration",
+            "loginFailureKind": "modded-reject",
+            "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+            "loginDurationMs": 418,
+            "adapterMarkers": []
+          }
+        },
+        "fromCache": false,
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "clientMods": null
+      },
+      "adapters": [
+        {
+          "id": "azalea-bridge",
+          "mode": "adapted:azalea-bridge",
+          "title": "Azalea Bridge (NeoForge server-side compat coremod)",
+          "description": "NeoForge server with the azalea-bridge coremod (azalea-lab): ASM-patches NetworkComponentNegotiator, ConfigurationInitialization and NetworkRegistry so non-NeoForge protocol clients can join. Detected explicitly by a ping adapter marker.",
+          "backend": "mineflayer",
+          "priority": 85,
+          "detection": "explicit marker [mc-agent:adapter=azalea-bridge]",
+          "installsClientHooks": false,
+          "notes": null
+        },
+        {
+          "id": "neoforge-bot-compat",
+          "mode": "adapted:neoforge-bot-compat",
+          "title": "NeoForge bot compatibility (detected signature / marker)",
+          "description": "NeoForge-style server that accepts a vanilla-protocol Mineflayer login even though it is modded. Detected by the signature \"modded NeoForge ping + successful Mineflayer protocol login\" or by the explicit marker [mc-agent:adapter=neoforge-bot-compat]. A real client is not started; the protocol bot connects directly.",
+          "backend": "mineflayer",
+          "priority": 80,
+          "detection": "signature: classification.modded && protocolProbe joined/login-only, or explicit marker",
+          "installsClientHooks": false,
+          "notes": null
+        },
+        {
+          "id": "youer",
+          "mode": "adapted:youer",
+          "title": "Youer / Mohist hybrid server (Qiandengji-style)",
+          "description": "NeoForge+Paper hybrid server (Youer/Mohist/Arclight) that accepts vanilla protocol clients, as used by the Qiandengji (千灯纪) Youer 1.21.1 server. On 1.20.6 the Paper recipe-packet bypass is applied automatically.",
+          "backend": "mineflayer",
+          "priority": 70,
+          "detection": "Server List Ping version/MOTD mentions Youer/Mohist/Arclight",
+          "installsClientHooks": true,
+          "notes": "The Qiandengji server also provides server-side RPG plugins; they are not required to log in with a protocol bot. Its 1.20.6 recipe workaround is a client-side module, applied here per adapter and per connection."
+        },
+        {
+          "id": "paper-recipe-compat",
+          "mode": "adapted:paper-recipe-compat",
+          "title": "Paper 1.20.6 recipe-packet compatibility",
+          "description": "Client-side workaround for Paper/Purpur/Spigot 1.20.6 servers whose declare_recipes packet breaks Mineflayer 4.39.x (play state 0x77). Drops only that packet before ProtoDef parsing. Ported from the Qiandengji compat module.",
+          "backend": "mineflayer",
+          "priority": 60,
+          "detection": "Server List Ping family=paper/youer/hybrid and mcVersion=1.20.6",
+          "installsClientHooks": true,
+          "notes": "Server recipe synchronization is lost; local static recipes remain usable."
+        }
+      ],
+      "cache": {
+        "file": "D:\\CODE\\mc-agent\\run\\state\\server-cache.json",
+        "entries": 3,
+        "servers": [
+          {
+            "key": "127.0.0.1:25570",
+            "mode": "mineflayer",
+            "backend": "mineflayer",
+            "checkedAt": "2026-12-17T03:53:39.237Z",
+            "expiresAt": "2026-12-17T09:53:39.237Z",
+            "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 820ms) → direct protocol bot, no game client"
+          },
+          {
+            "key": "127.0.0.1:25571",
+            "mode": "headlessmc",
+            "backend": "headlessmc",
+            "checkedAt": "2026-12-17T03:55:05.191Z",
+            "expiresAt": "2026-12-17T09:55:05.191Z",
+            "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC"
+          },
+          {
+            "key": "127.0.0.1:25572",
+            "mode": "adapted:neoforge-bot-compat",
+            "backend": "mineflayer",
+            "checkedAt": "2026-12-17T03:54:33.608Z",
+            "expiresAt": "2026-12-17T09:54:33.608Z",
+            "reason": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 1932ms) → no game client started"
+          }
+        ]
+      },
+      "headlessmc": {
+        "enabled": true,
+        "runtime": "auto",
+        "binaryExists": {
+          "exe": true,
+          "jar": true,
+          "java": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.12.8-hotspot\\bin\\java.exe"
+        },
+        "mcVersion": "1.21.1",
+        "loader": "neoforge",
+        "profile": "mc-agent-neoforge",
+        "homeDir": "D:\\CODE\\mc-agent\\.hmc-home"
+      },
+      "lastConnectError": null,
+      "adapter": null,
+      "instance": "1",
+      "pid": 11508,
+      "profile": "mc-agent-neoforge",
+      "inWorld": true,
+      "host": "127.0.0.1",
+      "port": 25571,
+      "connectedAt": "2026-12-17T03:55:46.440Z",
+      "launch": {
+        "at": "2026-12-17T03:55:42.364Z",
+        "durationMs": 36969,
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "mods": [
+          "D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\\mods\\rollinggate-required.jar"
+        ],
+        "menu": {
+          "ready": true,
+          "screen": "TitleScreen",
+          "clicks": 0
+        }
+      },
+      "lastError": null,
+      "screen": "ReceivingLevelScreen",
+      "state": {
+        "inWorld": true,
+        "dead": false,
+        "screen": "ReceivingLevelScreen",
+        "dimension": "minecraft:overworld",
+        "serverAddress": "127.0.0.1:25571",
+        "serverBrand": "neoforge",
+        "ping": 0,
+        "tps": null,
+        "playersCount": 1,
+        "players": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "playerName": "Offline",
+        "position": {
+          "x": 58.5,
+          "y": 55.091,
+          "z": -38.5,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "health": 20,
+        "food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "xp": 0,
+        "gameMode": "survival",
+        "deadMetric": false,
+        "worldTime": {
+          "game": 20241,
+          "day": 20241
+        },
+        "weather": "clear",
+        "difficulty": "normal",
+        "chunks": 0,
+        "entities": 1,
+        "clientVersion": "1.21.1",
+        "clientFps": 35,
+        "sessionSeconds": 1
+      },
+      "capabilities": {
+        "connect": true,
+        "status": true,
+        "state": true,
+        "observe": true,
+        "screen": true,
+        "screenshot": false,
+        "chat": true,
+        "move": true,
+        "look": false,
+        "interact": false,
+        "click": true,
+        "setText": true,
+        "pressKey": true,
+        "wait": true,
+        "logs": true,
+        "rawGameCommand": true
+      },
+      "hmcDataDir": "D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc",
+      "decision": {
+        "requestedMode": "auto",
+        "mode": "headlessmc",
+        "backend": "headlessmc",
+        "adapter": null,
+        "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+        "confidence": 0.9,
+        "override": false,
+        "warning": null,
+        "alternatives": [
+          "mineflayer",
+          "adapted:<name> (if a server-side compat adapter is installed)"
+        ],
+        "evidence": [
+          "Server List Ping OK in 15ms: version=\"1.21.1\" protocol=767 players=0/8",
+          "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+          "mcVersion=1.21.1 (protocol 767)",
+          "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (418ms)",
+          "routing rule: modded server + protocol login not accepted → headlessmc"
+        ],
+        "probeDigest": {
+          "pingOk": true,
+          "pingLatencyMs": 15,
+          "versionName": "1.21.1",
+          "protocol": 767,
+          "family": "neoforge",
+          "modded": true,
+          "hybrid": false,
+          "mcVersion": "1.21.1",
+          "clientVersion": "1.21.1",
+          "clientVersionSupported": true,
+          "loginOutcome": "rejected",
+          "loginStage": "configuration",
+          "loginFailureKind": "modded-reject",
+          "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+          "loginDurationMs": 418,
+          "adapterMarkers": []
+        },
+        "error": null
+      },
+      "lastProbeDigest": {
+        "pingOk": true,
+        "pingLatencyMs": 15,
+        "versionName": "1.21.1",
+        "protocol": 767,
+        "family": "neoforge",
+        "modded": true,
+        "hybrid": false,
+        "mcVersion": "1.21.1",
+        "clientVersion": "1.21.1",
+        "clientVersionSupported": true,
+        "loginOutcome": "rejected",
+        "loginStage": "configuration",
+        "loginFailureKind": "modded-reject",
+        "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+        "loginDurationMs": 418,
+        "adapterMarkers": []
+      }
+    }
+  },
+  "state": {
+    "ok": true,
+    "ms": 529,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "instance": "1",
+      "pid": 11508,
+      "profile": "mc-agent-neoforge",
+      "connected": true,
+      "inWorld": true,
+      "dead": false,
+      "screen": "ReceivingLevelScreen",
+      "dimension": "minecraft:overworld",
+      "serverAddress": "127.0.0.1:25571",
+      "serverBrand": "neoforge",
+      "ping": 0,
+      "tps": null,
+      "playersCount": 1,
+      "players": [
+        {
+          "name": "Offline",
+          "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+          "ping": 0,
+          "gamemode": "survival"
+        }
+      ],
+      "playerName": "Offline",
+      "position": {
+        "x": 58.5,
+        "y": 42.485,
+        "z": -38.5,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "health": 20,
+      "food": {
+        "food": 20,
+        "saturation": 5
+      },
+      "xp": 0,
+      "gameMode": "survival",
+      "deadMetric": false,
+      "worldTime": {
+        "game": 20249,
+        "day": 20249
+      },
+      "weather": "clear",
+      "difficulty": "normal",
+      "chunks": 0,
+      "entities": 1,
+      "clientVersion": "1.21.1",
+      "clientFps": 35,
+      "sessionSeconds": 1,
+      "metrics": {
+        "client.version": "1.21.1",
+        "client.fps": 35,
+        "client.mspt": {
+          "avg": 3.6667429999999994,
+          "max": 69.985
+        },
+        "server.connected": true,
+        "server.address": "127.0.0.1:25571",
+        "server.singleplayer": false,
+        "server.brand": "neoforge",
+        "server.ping": 0,
+        "server.tps": null,
+        "server.tickrate": {
+          "rate": 20,
+          "frozen": false
+        },
+        "server.integrated": null,
+        "server.packets": {
+          "in": 14.3125,
+          "out": 7.96484375
+        },
+        "server.lastpacket": 179,
+        "server.session": 1,
+        "players.count": 1,
+        "players.list": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "players.ping": {
+          "min": 0,
+          "avg": 0,
+          "max": 0
+        },
+        "world.dimension": "minecraft:overworld",
+        "world.time": {
+          "game": 20249,
+          "day": 20249
+        },
+        "world.weather": "clear",
+        "world.difficulty": "normal",
+        "world.chunks": 0,
+        "world.entities": 1,
+        "player.name": "Offline",
+        "player.position": {
+          "x": 58.5,
+          "y": 42.48506818453011,
+          "z": -38.5,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "player.health": 20,
+        "player.food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "player.xp": 0,
+        "player.gamemode": "survival",
+        "player.dead": false
+      },
+      "capabilities": {
+        "connect": true,
+        "status": true,
+        "state": true,
+        "observe": true,
+        "screen": true,
+        "screenshot": false,
+        "chat": true,
+        "move": true,
+        "look": false,
+        "interact": false,
+        "click": true,
+        "setText": true,
+        "pressKey": true,
+        "wait": true,
+        "logs": true,
+        "rawGameCommand": true
+      },
+      "adapter": null
+    }
+  },
+  "screen": {
+    "ok": true,
+    "ms": 275,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "screen": "ReceivingLevelScreen",
+      "class": "net.minecraft.client.gui.screens.ReceivingLevelScreen",
+      "elements": [],
+      "adapter": null
+    }
+  },
+  "observe": {
+    "ok": true,
+    "ms": 729,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "observedAt": "2026-12-17T03:55:48.859Z",
+      "state": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "connected": true,
+        "inWorld": true,
+        "dead": false,
+        "screen": "ReceivingLevelScreen",
+        "dimension": "minecraft:overworld",
+        "serverAddress": "127.0.0.1:25571",
+        "serverBrand": "neoforge",
+        "ping": 0,
+        "tps": null,
+        "playersCount": 1,
+        "players": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "playerName": "Offline",
+        "position": {
+          "x": 58.5,
+          "y": 71,
+          "z": -38.5,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "health": 20,
+        "food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "xp": 0,
+        "gameMode": "survival",
+        "deadMetric": false,
+        "worldTime": {
+          "game": 20279,
+          "day": 20279
+        },
+        "weather": "clear",
+        "difficulty": "normal",
+        "chunks": 9,
+        "entities": 13,
+        "clientVersion": "1.21.1",
+        "clientFps": 35,
+        "sessionSeconds": 2,
+        "metrics": {
+          "client.version": "1.21.1",
+          "client.fps": 35,
+          "client.mspt": {
+            "avg": 3.9758950000000004,
+            "max": 69.985
+          },
+          "server.connected": true,
+          "server.address": "127.0.0.1:25571",
+          "server.singleplayer": false,
+          "server.brand": "neoforge",
+          "server.ping": 0,
+          "server.tps": null,
+          "server.tickrate": {
+            "rate": 20,
+            "frozen": false
+          },
+          "server.integrated": null,
+          "server.packets": {
+            "in": 12.984375,
+            "out": 10.9736328125
+          },
+          "server.lastpacket": 38,
+          "server.session": 2,
+          "players.count": 1,
+          "players.list": [
+            {
+              "name": "Offline",
+              "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+              "ping": 0,
+              "gamemode": "survival"
+            }
+          ],
+          "players.ping": {
+            "min": 0,
+            "avg": 0,
+            "max": 0
+          },
+          "world.dimension": "minecraft:overworld",
+          "world.time": {
+            "game": 20279,
+            "day": 20279
+          },
+          "world.weather": "clear",
+          "world.difficulty": "normal",
+          "world.chunks": 9,
+          "world.entities": 13,
+          "player.name": "Offline",
+          "player.position": {
+            "x": 58.5,
+            "y": 71,
+            "z": -38.5,
+            "yaw": 0,
+            "pitch": 0
+          },
+          "player.health": 20,
+          "player.food": {
+            "food": 20,
+            "saturation": 5
+          },
+          "player.xp": 0,
+          "player.gamemode": "survival",
+          "player.dead": false
+        },
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": false,
+          "interact": false,
+          "click": true,
+          "setText": true,
+          "pressKey": true,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": true
+        }
+      },
+      "screen": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "screen": "ReceivingLevelScreen",
+        "class": "net.minecraft.client.gui.screens.ReceivingLevelScreen",
+        "elements": []
+      },
+      "renderedText": {
+        "capturedMs": 400,
+        "lines": [
+          {
+            "x": 190,
+            "y": 100,
+            "text": "Loading terrain..."
+          },
+          {
+            "x": 18,
+            "y": 7,
+            "text": "Chat messages can't be verified"
+          },
+          {
+            "x": 18,
+            "y": 18,
+            "text": "Messages sent on this server may be modified and might not reflect the original message"
+          },
+          {
+            "x": 30,
+            "y": 7,
+            "text": "Social Interactions"
+          },
+          {
+            "x": 30,
+            "y": 18,
+            "text": "Press  to open"
+          }
+        ],
+        "texts": [
+          "Loading terrain...",
+          "Chat messages can't be verified",
+          "Messages sent on this server may be modified and might not reflect the original message",
+          "Social Interactions",
+          "Press  to open"
+        ],
+        "raw": "{x=190.0, y=100.0, text=Loading terrain...}\n{x=18.0, y=7.0, text=Chat messages can't be verified}\n{x=18.0, y=18.0, text=Messages sent on this server may be modified and might not reflect the original message}\n{x=30.0, y=7.0, text=Social Interactions}\n{x=30.0, y=18.0, text=Press  to open}"
+      },
+      "chatFromRender": [
+        "Chat messages can't be verified"
+      ],
+      "notes": [
+        "HeadlessMC runs a real NeoForge client with LWJGL rendering patched out; \"screen\" is the GUI element tree and \"renderedText\" is the text Minecraft drew on screen (HUD/chat/menus) during the capture window.",
+        "Mineflayer-only fields (nearbyBlocks, nearbyEntities, inventory snapshot) are not available in headlessmc mode; use mc_screen / mc_observe renderedText / mc_game_command instead."
+      ],
+      "adapter": null
+    }
+  },
+  "logs": {
+    "ok": true,
+    "ms": 3,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "lines": 20,
+      "instanceLog": "instance 1: mc-client-neoforge/1.21.1 [client, neoforge, 1.21.1, profile mc-agent-neoforge, running, pid 11508, controllable] D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\n152 out: \tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:447) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading}\n153 out: \tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.client.RealmsClient.clientCompatible(RealmsClient.java:232) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading}\n154 out: \tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.RealmsAvailability.lambda$check$0(RealmsAvailability.java:51) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading}\n155 out: \tat java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768) ~[?:?] {}\n156 out: \tat java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144) ~[?:?] {}\n157 out: \tat java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642) ~[?:?] {}\n158 out: \tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {}\n159 out: [11:55:42] [Render thread/INFO] [minecraft/ConnectScreen]: Connecting to 127.0.0.1, 25571\n160 out: [11:55:42] [Download-1/ERROR] [minecraft/AccountProfileKeyPairManager]: Failed to retrieve profile key pair\n161 out: com.mojang.authlib.exceptions.MinecraftClientHttpException: Status: 401\n162 out: \tat MC-BOOTSTRAP/authlib@6.0.54/com.mojang.authlib.minecraft.client.MinecraftClient.readInputStream(MinecraftClient.java:100) ~[authlib-6.0.54.jar%23112!/:?] {}\n163 out: \tat MC-BOOTSTRAP/authlib@6.0.54/com.mojang.authlib.minecraft.client.MinecraftClient.post(MinecraftClient.java:65) ~[authlib-6.0.54.jar%23112!/:?] {}\n164 out: \tat MC-BOOTSTRAP/authlib@6.0.54/com.mojang.authlib.yggdrasil.YggdrasilUserApiService.getKeyPair(YggdrasilUserApiService.java:61) ~[authlib-6.0.54.jar%23112!/:?] {}\n165 out: \tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.multiplayer.AccountProfileKeyPairManager.fetchProfileKeyPair(AccountProfileKeyPairManager.java:130) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading,pl:runtimedistcleaner:A}\n166 out: \tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.multiplayer.AccountProfileKeyPairManager.lambda$readOrFetchProfileKeyPair$0(AccountProfileKeyPairManager.java:75) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading,pl:runtimedistcleaner:A}\n167 out: \tat java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768) ~[?:?] {}\n168 out: \tat java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144) ~[?:?] {}\n169 out: \tat java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642) ~[?:?] {}\n170 out: \tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {}\n171 out: [11:55:47] [Render thread/INFO] [minecraft/AdvancementTree]: Loaded 2 advancements",
+      "mcpStderrTail": [
+        "2026-12-17 11:55:05,368 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc"
+      ],
+      "adapter": null
+    }
+  },
+  "screenshot": {
+    "ok": false,
+    "ms": 2,
+    "error": {
+      "ok": false,
+      "error": {
+        "code": "UNSUPPORTED_BY_MODE",
+        "message": "Capability \"screenshot\" is not supported by the active mode (headlessmc, backend=headlessmc).",
+        "details": {
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "capability": "screenshot",
+          "supported": false,
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": false,
+            "interact": false,
+            "click": true,
+            "setText": true,
+            "pressKey": true,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": true
+          }
+        }
+      }
+    }
+  },
+  "move": {
+    "ok": true,
+    "ms": 3096,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "method": "HMC-Specifics key commands (press/hold/release)",
+      "durationMs": 1200,
+      "keys": [
+        "w"
+      ],
+      "controls": {
+        "forward": 1,
+        "strafe": 0,
+        "jump": false,
+        "sprint": false,
+        "sneak": false
+      },
+      "start": {
+        "x": 58.5,
+        "y": 71,
+        "z": -38.5,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "end": {
+        "x": 58.5,
+        "y": 68,
+        "z": -31.543,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "movedDistance": 7.576,
+      "horizontalDistance": 6.957,
+      "movedUp": -3,
+      "note": "Position delta is measured from get_state metrics before/after the key hold. Keyboard movement depends on the game window receiving HMC keyboard input; check movedDistance.",
+      "state": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "connected": true,
+        "inWorld": true,
+        "dead": false,
+        "screen": null,
+        "dimension": "minecraft:overworld",
+        "serverAddress": "127.0.0.1:25571",
+        "serverBrand": "neoforge",
+        "ping": 0,
+        "tps": null,
+        "playersCount": 1,
+        "players": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "playerName": "Offline",
+        "position": {
+          "x": 58.5,
+          "y": 68,
+          "z": -31.543,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "health": 20,
+        "food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "xp": 0,
+        "gameMode": "survival",
+        "deadMetric": false,
+        "worldTime": {
+          "game": 20360,
+          "day": 20360
+        },
+        "weather": "clear",
+        "difficulty": "normal",
+        "chunks": 33,
+        "entities": 39,
+        "clientVersion": "1.21.1",
+        "clientFps": 58,
+        "sessionSeconds": 5,
+        "metrics": {
+          "client.version": "1.21.1",
+          "client.fps": 58,
+          "client.mspt": {
+            "avg": 6.247040999999999,
+            "max": 30.3411
+          },
+          "server.connected": true,
+          "server.address": "127.0.0.1:25571",
+          "server.singleplayer": false,
+          "server.brand": "neoforge",
+          "server.ping": 0,
+          "server.tps": null,
+          "server.tickrate": {
+            "rate": 20,
+            "frozen": false
+          },
+          "server.integrated": null,
+          "server.packets": {
+            "in": 153.38177490234375,
+            "out": 14.257282257080078
+          },
+          "server.lastpacket": 22,
+          "server.session": 5,
+          "players.count": 1,
+          "players.list": [
+            {
+              "name": "Offline",
+              "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+              "ping": 0,
+              "gamemode": "survival"
+            }
+          ],
+          "players.ping": {
+            "min": 0,
+            "avg": 0,
+            "max": 0
+          },
+          "world.dimension": "minecraft:overworld",
+          "world.time": {
+            "game": 20360,
+            "day": 20360
+          },
+          "world.weather": "clear",
+          "world.difficulty": "normal",
+          "world.chunks": 33,
+          "world.entities": 39,
+          "player.name": "Offline",
+          "player.position": {
+            "x": 58.5,
+            "y": 68,
+            "z": -31.542976788041063,
+            "yaw": 0,
+            "pitch": 0
+          },
+          "player.health": 20,
+          "player.food": {
+            "food": 20,
+            "saturation": 5
+          },
+          "player.xp": 0,
+          "player.gamemode": "survival",
+          "player.dead": false
+        },
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": false,
+          "interact": false,
+          "click": true,
+          "setText": true,
+          "pressKey": true,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": true
+        }
+      },
+      "adapter": null
+    }
+  },
+  "state2": {
+    "ok": true,
+    "ms": 50,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "instance": "1",
+      "pid": 11508,
+      "profile": "mc-agent-neoforge",
+      "connected": true,
+      "inWorld": true,
+      "dead": false,
+      "screen": null,
+      "dimension": "minecraft:overworld",
+      "serverAddress": "127.0.0.1:25571",
+      "serverBrand": "neoforge",
+      "ping": 0,
+      "tps": null,
+      "playersCount": 1,
+      "players": [
+        {
+          "name": "Offline",
+          "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+          "ping": 0,
+          "gamemode": "survival"
+        }
+      ],
+      "playerName": "Offline",
+      "position": {
+        "x": 58.5,
+        "y": 68,
+        "z": -31.543,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "health": 20,
+      "food": {
+        "food": 20,
+        "saturation": 5
+      },
+      "xp": 0,
+      "gameMode": "survival",
+      "deadMetric": false,
+      "worldTime": {
+        "game": 20361,
+        "day": 20361
+      },
+      "weather": "clear",
+      "difficulty": "normal",
+      "chunks": 33,
+      "entities": 39,
+      "clientVersion": "1.21.1",
+      "clientFps": 58,
+      "sessionSeconds": 6,
+      "metrics": {
+        "client.version": "1.21.1",
+        "client.fps": 58,
+        "client.mspt": {
+          "avg": 6.237578999999999,
+          "max": 30.3411
+        },
+        "server.connected": true,
+        "server.address": "127.0.0.1:25571",
+        "server.singleplayer": false,
+        "server.brand": "neoforge",
+        "server.ping": 0,
+        "server.tps": null,
+        "server.tickrate": {
+          "rate": 20,
+          "frozen": false
+        },
+        "server.integrated": null,
+        "server.packets": {
+          "in": 153.38177490234375,
+          "out": 14.257282257080078
+        },
+        "server.lastpacket": 14,
+        "server.session": 6,
+        "players.count": 1,
+        "players.list": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "players.ping": {
+          "min": 0,
+          "avg": 0,
+          "max": 0
+        },
+        "world.dimension": "minecraft:overworld",
+        "world.time": {
+          "game": 20361,
+          "day": 20361
+        },
+        "world.weather": "clear",
+        "world.difficulty": "normal",
+        "world.chunks": 33,
+        "world.entities": 39,
+        "player.name": "Offline",
+        "player.position": {
+          "x": 58.5,
+          "y": 68,
+          "z": -31.542976788041063,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "player.health": 20,
+        "player.food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "player.xp": 0,
+        "player.gamemode": "survival",
+        "player.dead": false
+      },
+      "capabilities": {
+        "connect": true,
+        "status": true,
+        "state": true,
+        "observe": true,
+        "screen": true,
+        "screenshot": false,
+        "chat": true,
+        "move": true,
+        "look": false,
+        "interact": false,
+        "click": true,
+        "setText": true,
+        "pressKey": true,
+        "wait": true,
+        "logs": true,
+        "rawGameCommand": true
+      },
+      "adapter": null
+    }
+  },
+  "pressKey-e": {
+    "ok": true,
+    "ms": 490,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "pressed": true,
+      "key": "e",
+      "hmcOutput": "(no output)",
+      "screen": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "screen": "InventoryScreen",
+        "class": "net.minecraft.client.gui.screens.inventory.InventoryScreen",
+        "elements": [
+          {
+            "id": 0,
+            "kind": "button",
+            "text": "",
+            "enabled": true,
+            "x": 216,
+            "y": 128,
+            "w": 20,
+            "h": 18,
+            "type": "ImageButton"
+          },
+          {
+            "id": 0,
+            "kind": "other",
+            "text": "",
+            "x": 266,
+            "y": 95,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 1,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 85,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 2,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 85,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 3,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 103,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 4,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 103,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 5,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 75,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 6,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 93,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 7,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 111,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 8,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 129,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 9,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 10,
+            "kind": "other",
+            "text": "",
+            "x": 138,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 11,
+            "kind": "other",
+            "text": "",
+            "x": 156,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 12,
+            "kind": "other",
+            "text": "",
+            "x": 174,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 13,
+            "kind": "other",
+            "text": "",
+            "x": 192,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 14,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 15,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 16,
+            "kind": "other",
+            "text": "",
+            "x": 246,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 17,
+            "kind": "other",
+            "text": "",
+            "x": 264,
+            "y": 151,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 18,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 19,
+            "kind": "other",
+            "text": "",
+            "x": 138,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 20,
+            "kind": "other",
+            "text": "",
+            "x": 156,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 21,
+            "kind": "other",
+            "text": "",
+            "x": 174,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 22,
+            "kind": "other",
+            "text": "",
+            "x": 192,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 23,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 24,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 25,
+            "kind": "other",
+            "text": "",
+            "x": 246,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 26,
+            "kind": "other",
+            "text": "",
+            "x": 264,
+            "y": 169,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 27,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 28,
+            "kind": "other",
+            "text": "",
+            "x": 138,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 29,
+            "kind": "other",
+            "text": "",
+            "x": 156,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 30,
+            "kind": "other",
+            "text": "",
+            "x": 174,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 31,
+            "kind": "other",
+            "text": "",
+            "x": 192,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 32,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 33,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 34,
+            "kind": "other",
+            "text": "",
+            "x": 246,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 35,
+            "kind": "other",
+            "text": "",
+            "x": 264,
+            "y": 187,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 36,
+            "kind": "other",
+            "text": "",
+            "x": 120,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 37,
+            "kind": "other",
+            "text": "",
+            "x": 138,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 38,
+            "kind": "other",
+            "text": "",
+            "x": 156,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 39,
+            "kind": "other",
+            "text": "",
+            "x": 174,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 40,
+            "kind": "other",
+            "text": "",
+            "x": 192,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 41,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 42,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 43,
+            "kind": "other",
+            "text": "",
+            "x": 246,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 44,
+            "kind": "other",
+            "text": "",
+            "x": 264,
+            "y": 209,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 45,
+            "kind": "other",
+            "text": "",
+            "x": 189,
+            "y": 129,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          }
+        ]
+      },
+      "adapter": null
+    }
+  },
+  "screen-inv": {
+    "ok": true,
+    "ms": 247,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "screen": "InventoryScreen",
+      "class": "net.minecraft.client.gui.screens.inventory.InventoryScreen",
+      "elements": [
+        {
+          "id": 0,
+          "kind": "button",
+          "text": "",
+          "enabled": true,
+          "x": 216,
+          "y": 128,
+          "w": 20,
+          "h": 18,
+          "type": "ImageButton"
+        },
+        {
+          "id": 0,
+          "kind": "other",
+          "text": "",
+          "x": 266,
+          "y": 95,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 1,
+          "kind": "other",
+          "text": "",
+          "x": 210,
+          "y": 85,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 2,
+          "kind": "other",
+          "text": "",
+          "x": 228,
+          "y": 85,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 3,
+          "kind": "other",
+          "text": "",
+          "x": 210,
+          "y": 103,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 4,
+          "kind": "other",
+          "text": "",
+          "x": 228,
+          "y": 103,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 5,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 75,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 6,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 93,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 7,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 111,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 8,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 129,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 9,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 10,
+          "kind": "other",
+          "text": "",
+          "x": 138,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 11,
+          "kind": "other",
+          "text": "",
+          "x": 156,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 12,
+          "kind": "other",
+          "text": "",
+          "x": 174,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 13,
+          "kind": "other",
+          "text": "",
+          "x": 192,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 14,
+          "kind": "other",
+          "text": "",
+          "x": 210,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 15,
+          "kind": "other",
+          "text": "",
+          "x": 228,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 16,
+          "kind": "other",
+          "text": "",
+          "x": 246,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 17,
+          "kind": "other",
+          "text": "",
+          "x": 264,
+          "y": 151,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 18,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 19,
+          "kind": "other",
+          "text": "",
+          "x": 138,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 20,
+          "kind": "other",
+          "text": "",
+          "x": 156,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 21,
+          "kind": "other",
+          "text": "",
+          "x": 174,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 22,
+          "kind": "other",
+          "text": "",
+          "x": 192,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 23,
+          "kind": "other",
+          "text": "",
+          "x": 210,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 24,
+          "kind": "other",
+          "text": "",
+          "x": 228,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 25,
+          "kind": "other",
+          "text": "",
+          "x": 246,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 26,
+          "kind": "other",
+          "text": "",
+          "x": 264,
+          "y": 169,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 27,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 28,
+          "kind": "other",
+          "text": "",
+          "x": 138,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 29,
+          "kind": "other",
+          "text": "",
+          "x": 156,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 30,
+          "kind": "other",
+          "text": "",
+          "x": 174,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 31,
+          "kind": "other",
+          "text": "",
+          "x": 192,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 32,
+          "kind": "other",
+          "text": "",
+          "x": 210,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 33,
+          "kind": "other",
+          "text": "",
+          "x": 228,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 34,
+          "kind": "other",
+          "text": "",
+          "x": 246,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 35,
+          "kind": "other",
+          "text": "",
+          "x": 264,
+          "y": 187,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 36,
+          "kind": "other",
+          "text": "",
+          "x": 120,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 37,
+          "kind": "other",
+          "text": "",
+          "x": 138,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 38,
+          "kind": "other",
+          "text": "",
+          "x": 156,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 39,
+          "kind": "other",
+          "text": "",
+          "x": 174,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 40,
+          "kind": "other",
+          "text": "",
+          "x": 192,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 41,
+          "kind": "other",
+          "text": "",
+          "x": 210,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 42,
+          "kind": "other",
+          "text": "",
+          "x": 228,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 43,
+          "kind": "other",
+          "text": "",
+          "x": 246,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 44,
+          "kind": "other",
+          "text": "",
+          "x": 264,
+          "y": 209,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        },
+        {
+          "id": 45,
+          "kind": "other",
+          "text": "",
+          "x": 189,
+          "y": 129,
+          "w": 18,
+          "h": 18,
+          "type": "Slot"
+        }
+      ],
+      "adapter": null
+    }
+  },
+  "pressKey-escape": {
+    "ok": true,
+    "ms": 171,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "pressed": true,
+      "key": "escape",
+      "hmcOutput": "(no output)",
+      "screen": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "screen": null,
+        "class": null,
+        "elements": [],
+        "note": "no screen open: the client is in the world (no GUI)"
+      },
+      "adapter": null
+    }
+  },
+  "chat": {
+    "ok": true,
+    "ms": 35,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "sent": true,
+      "asCommand": false,
+      "message": "hello from mc-agent headlessmc test",
+      "hmcOutput": "(no output)",
+      "state": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "instance": "1",
+        "pid": 11508,
+        "profile": "mc-agent-neoforge",
+        "connected": true,
+        "inWorld": true,
+        "dead": false,
+        "screen": null,
+        "dimension": "minecraft:overworld",
+        "serverAddress": "127.0.0.1:25571",
+        "serverBrand": "neoforge",
+        "ping": 0,
+        "tps": null,
+        "playersCount": 1,
+        "players": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "playerName": "Offline",
+        "position": {
+          "x": 58.5,
+          "y": 68,
+          "z": -31.543,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "health": 20,
+        "food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "xp": 0,
+        "gameMode": "survival",
+        "deadMetric": false,
+        "worldTime": {
+          "game": 20380,
+          "day": 20380
+        },
+        "weather": "clear",
+        "difficulty": "normal",
+        "chunks": 33,
+        "entities": 53,
+        "clientVersion": "1.21.1",
+        "clientFps": 52,
+        "sessionSeconds": 6,
+        "metrics": {
+          "client.version": "1.21.1",
+          "client.fps": 52,
+          "client.mspt": {
+            "avg": 6.83246,
+            "max": 30.3411
+          },
+          "server.connected": true,
+          "server.address": "127.0.0.1:25571",
+          "server.singleplayer": false,
+          "server.brand": "neoforge",
+          "server.ping": 0,
+          "server.tps": null,
+          "server.tickrate": {
+            "rate": 20,
+            "frozen": false
+          },
+          "server.integrated": null,
+          "server.packets": {
+            "in": 241.03631591796875,
+            "out": 10.942961692810059
+          },
+          "server.lastpacket": 23,
+          "server.session": 6,
+          "players.count": 1,
+          "players.list": [
+            {
+              "name": "Offline",
+              "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+              "ping": 0,
+              "gamemode": "survival"
+            }
+          ],
+          "players.ping": {
+            "min": 0,
+            "avg": 0,
+            "max": 0
+          },
+          "world.dimension": "minecraft:overworld",
+          "world.time": {
+            "game": 20380,
+            "day": 20380
+          },
+          "world.weather": "clear",
+          "world.difficulty": "normal",
+          "world.chunks": 33,
+          "world.entities": 53,
+          "player.name": "Offline",
+          "player.position": {
+            "x": 58.5,
+            "y": 68,
+            "z": -31.542976788041063,
+            "yaw": 0,
+            "pitch": 0
+          },
+          "player.health": 20,
+          "player.food": {
+            "food": 20,
+            "saturation": 5
+          },
+          "player.xp": 0,
+          "player.gamemode": "survival",
+          "player.dead": false
+        },
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": false,
+          "interact": false,
+          "click": true,
+          "setText": true,
+          "pressKey": true,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": true
+        }
+      },
+      "adapter": null
+    }
+  },
+  "gameCmd-render": {
+    "ok": true,
+    "ms": 516,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "command": "render 400 -t",
+      "hmcOutput": "{x=0.0, y=252.0, text=<Offline> hello from mc-agent headlessmc test}\n{x=18.0, y=7.0, text=Chat messages can't be verified}\n{x=18.0, y=18.0, text=Messages sent on this server may be modified and might not reflect the original message}\n{x=30.0, y=7.0, text=Social Interactions}\n{x=30.0, y=18.0, text=Press  to open}",
+      "json": null,
+      "adapter": null
+    }
+  },
+  "gameCmd-metrics": {
+    "ok": true,
+    "ms": 255,
+    "result": {
+      "backend": "headlessmc",
+      "mode": "headlessmc",
+      "command": "metrics tps ping players",
+      "hmcOutput": "server.tps: n/a\nserver.ping: 0\nplayers.ping: min=0, avg=0.00, max=0\nplayers.count: 1\nplayers.list:\n  name      uuid                                   ping   gamemode\n  Offline   912c6f84-446d-3039-8711-7608ef7feac4   0      survival",
+      "json": null,
+      "adapter": null
+    }
+  },
+  "look": {
+    "ok": false,
+    "ms": 0,
+    "error": {
+      "ok": false,
+      "error": {
+        "code": "UNSUPPORTED_BY_MODE",
+        "message": "Capability \"look\" is not supported by the active mode (headlessmc, backend=headlessmc).",
+        "details": {
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "capability": "look",
+          "supported": false,
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": false,
+            "interact": false,
+            "click": true,
+            "setText": true,
+            "pressKey": true,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": true
+          }
+        }
+      }
+    }
+  },
+  "interact": {
+    "ok": false,
+    "ms": 0,
+    "error": {
+      "ok": false,
+      "error": {
+        "code": "UNSUPPORTED_BY_MODE",
+        "message": "Capability \"interact\" is not supported by the active mode (headlessmc, backend=headlessmc).",
+        "details": {
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "capability": "interact",
+          "supported": false,
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": false,
+            "interact": false,
+            "click": true,
+            "setText": true,
+            "pressKey": true,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": true
+          }
+        }
+      }
+    }
+  },
+  "disconnect": {
+    "ok": true,
+    "ms": 1186,
+    "result": {
+      "ok": true,
+      "backend": "headlessmc",
+      "disconnected": true,
+      "wasConnected": true,
+      "instance": "1",
+      "pid": 11508,
+      "stopped": true,
+      "forcedKill": false,
+      "clientKeptRunning": false,
+      "instanceLogTail": "instance 1: mc-client-neoforge/1.21.1 [client, neoforge, 1.21.1, profile mc-agent-neoforge, exited (exit code 0), pid 11508, controllable] D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\n152 out: \tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:447) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading}\n153 out: \tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.client.RealmsClient.clientCompatible(RealmsClient.java:232) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading}\n154 out: \tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.RealmsAvailability.lambda$check$0(RealmsAvailability.java:51) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?] {re:classloading}\n155 out: \tat java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768) ~[?:?] {}\n156 out: \tat java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144) ~[?:?] {}\n157 out: \tat java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642) ~[?:?] {}\n158 out: \tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {}\n159 out: [11:55:42] [Render thread/INFO] [minecraft/ConnectScreen]: Connecting to 127.0.0.1, 25571\n160 out: [11:55:42] [Download-1/ERROR] [minecraft/AccountProfileKeyPairManager]: Failed to retrieve profile key pair\n161 out: com.mojang.authlib.exceptions.MinecraftClientHttpException: Status: 401\n…(+1907 chars)",
+      "mode": "headlessmc",
+      "previousSession": {
+        "mode": "headlessmc",
+        "backend": "headlessmc",
+        "host": "127.0.0.1",
+        "port": 25571,
+        "username": "AgentBot",
+        "connectedAt": "2026-12-17T03:55:46.876Z",
+        "adapter": null
+      }
+    }
+  }
+}

@@ -1,0 +1,2220 @@
+{
+  "name": "e2e-mcagent-compat",
+  "startedAt": "2026-12-17T05:53:12.042Z",
+  "checks": [
+    {
+      "name": "mc_cache clear ok",
+      "ok": true
+    },
+    {
+      "name": "mc_adapters lists the registered mcagent-compat adapter (backend=mineflayer)",
+      "ok": true,
+      "detail": [
+        "mcagent-compat",
+        "azalea-bridge",
+        "neoforge-bot-compat",
+        "youer",
+        "paper-recipe-compat"
+      ]
+    },
+    {
+      "name": "mcagent-compat adapter description mentions /mcagent + SLP marker",
+      "ok": true
+    },
+    {
+      "name": "process baseline has no headlessmc process",
+      "ok": true,
+      "detail": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mcagent-compat server process is up (javaCount >= 1)",
+      "ok": true,
+      "detail": 4
+    },
+    {
+      "name": "A: probe auto -> mode=adapted:mcagent-compat, backend=mineflayer, adapter=mcagent-compat",
+      "ok": true,
+      "detail": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client"
+    },
+    {
+      "name": "A: evidence has SLP marker + modded NeoForge + successful Mineflayer login probe",
+      "ok": true,
+      "detail": [
+        "Server List Ping OK in 124ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "explicit adapter marker: mcagent-compat",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 2164ms (username AgentBot_p, version 1.21.1)",
+        "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+        "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+        "protocol login probe succeeded (joined at spawn in 2164ms)",
+        "mcagent_compat provides /mcagent status|payloads|session|menu JSON interfaces and records skipped mod payloads"
+      ]
+    },
+    {
+      "name": "A: server log shows mcagent-compat v0.1.0 ready + SLP marker/announcement",
+      "ok": true
+    },
+    {
+      "name": "A: server log records bypassed required channels for the probe vanilla connection",
+      "ok": true
+    },
+    {
+      "name": "A: server log shows required payload testmod + rollinggate channels",
+      "ok": true
+    },
+    {
+      "name": "B: mc_connect auto -> adapted:mcagent-compat (backend=mineflayer, adapter=mcagent-compat)",
+      "ok": true,
+      "detail": "adapted:mcagent-compat"
+    },
+    {
+      "name": "B: connect reused cached auto decision (fromCache=true)",
+      "ok": true
+    },
+    {
+      "name": "B: processModel.launchesGameClient=false",
+      "ok": true
+    },
+    {
+      "name": "B: no new Java process started and no headlessmc process (no game client)",
+      "ok": true,
+      "detail": {
+        "before": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "after": [
+          24444,
+          14236,
+          2448,
+          8728
+        ]
+      }
+    },
+    {
+      "name": "B: server log shows CompatBot joined the game",
+      "ok": true
+    },
+    {
+      "name": "C: mc_state inWorld, username CompatBot, numeric position, serverBrand neoforge",
+      "ok": true,
+      "detail": {
+        "pos": {
+          "x": 55.5,
+          "y": 64,
+          "z": -63.888
+        },
+        "brand": "neoforge"
+      }
+    },
+    {
+      "name": "C: mc_observe has real world data (blocks>0, state inWorld, inventory, chat array)",
+      "ok": true,
+      "detail": {
+        "nonAir": 429
+      }
+    },
+    {
+      "name": "C: mc_chat works in adapted:mcagent-compat",
+      "ok": true
+    },
+    {
+      "name": "C: server log shows <CompatBot> hello from mcagent-compat e2e",
+      "ok": true
+    },
+    {
+      "name": "D: /mcagent status returns JSON with mod/adapter/config/stats/sessions",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "mod": "mcagent_compat",
+        "version": "0.1.0",
+        "adapter": "mcagent-compat",
+        "marker": "[mc-agent:adapter=mcagent-compat]",
+        "serverStartedAt": "2026-12-17T05:52:26.310598700Z",
+        "server": {
+          "onlinePlayers": 1,
+          "maxPlayers": 8,
+          "motd": "mc-agent local NeoForge compat test\n[mc-agent:adapter=mcagent-compat]"
+        },
+        "config": {
+          "enabled": true,
+          "admitVanillaClients": true,
+          "dropUnsupportedClientboundPayloads": true,
+          "ignoreUnsupportedServerboundPayloads": true,
+          "announceAdapterMarker": true,
+          "adapterId": "mcagent-compat",
+          "logSkippedPayloads": true
+        },
+        "stats": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 2,
+          "requiredComponentSkips": 8,
+          "clientboundPayloadsDropped": 4,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 0,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "sessions": [
+          {
+            "name": "CompatBot",
+            "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+            "address": "/127.0.0.1:60177",
+            "loginAt": "2026-12-17T05:53:17.539374600Z",
+            "protocol": "play",
+            "compatBypass": true,
+            "connectionId": "65a262a3"
+          }
+        ],
+        "topRequiredComponents": [
+          {
+            "id": "mcagent_test:hello",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "mcagent_test:sync",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.610395100Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_hello",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.611569600Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_sync",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          }
+        ],
+        "topClientboundDropped": [
+          {
+            "id": "mcagent_test:sync",
+            "direction": "outbound",
+            "count": 4,
+            "phase": "play",
+            "firstAt": "2026-12-17T05:53:16.239073800Z",
+            "lastAt": "2026-12-17T05:53:21.324568Z",
+            "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+          }
+        ],
+        "topServerboundIgnored": [],
+        "capabilities": {
+          "admitVanillaProtocolClients": true,
+          "structuredCommands": true,
+          "standardContainerMenu": "minecraft:generic_9x6",
+          "payloadObservability": true,
+          "slpMarker": "[mc-agent:adapter=mcagent-compat]"
+        }
+      }
+    },
+    {
+      "name": "D: status stats show required skips >= 4 and clientbound dropped >= 1",
+      "ok": true,
+      "detail": {
+        "compatJoins": 2,
+        "configNegotiationBypasses": 2,
+        "requiredComponentSkips": 8,
+        "clientboundPayloadsDropped": 4,
+        "serverboundPayloadsIgnored": 0,
+        "commandsExecuted": 0,
+        "menusOpened": 0,
+        "menuClicks": 0,
+        "applesGiven": 0,
+        "activeCompatSessions": 1
+      }
+    },
+    {
+      "name": "D: status sessions include CompatBot with compatBypass=true",
+      "ok": true,
+      "detail": [
+        {
+          "name": "CompatBot",
+          "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+          "address": "/127.0.0.1:60177",
+          "loginAt": "2026-12-17T05:53:17.539374600Z",
+          "protocol": "play",
+          "compatBypass": true,
+          "connectionId": "65a262a3"
+        }
+      ]
+    },
+    {
+      "name": "D: /mcagent help returns JSON command list incl. status/payloads/menu/nearby",
+      "ok": true,
+      "detail": [
+        {
+          "usage": "/mcagent status",
+          "description": "JSON status: server, config, stats, sessions, top skipped payloads"
+        },
+        {
+          "usage": "/mcagent payloads",
+          "description": "JSON list of skipped required channels / dropped clientbound / ignored inbound mod payloads"
+        },
+        {
+          "usage": "/mcagent sessions",
+          "description": "JSON list of active vanilla-protocol (compat) player sessions"
+        },
+        {
+          "usage": "/mcagent players",
+          "description": "JSON list of online players with position/health/compat flag"
+        },
+        {
+          "usage": "/mcagent where",
+          "description": "JSON position/dimension/health of the executing player"
+        },
+        {
+          "usage": "/mcagent nearby [radius 1-8]",
+          "description": "JSON nearby block histogram and players (default radius 3)"
+        },
+        {
+          "usage": "/mcagent menu",
+          "description": "Open the standard 9x6 chest menu (minecraft:generic_9x6): action slots 0-5, 8, 53"
+        },
+        {
+          "usage": "/mcagent version",
+          "description": "JSON mod/version/adapter marker"
+        },
+        {
+          "usage": "/mcagent reset",
+          "description": "Reset counters (permission level 2)"
+        },
+        {
+          "usage": "/mcagent help",
+          "description": "This help"
+        }
+      ]
+    },
+    {
+      "name": "D: /mcagent version returns mod/version/adapter/marker JSON",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "mod": "mcagent_compat",
+        "version": "0.1.0",
+        "adapter": "mcagent-compat",
+        "marker": "[mc-agent:adapter=mcagent-compat]",
+        "minecraft": "1.21.1",
+        "neoforge": "21.1.x",
+        "side": "server"
+      }
+    },
+    {
+      "name": "D: /mcagent where returns player position/dimension/health JSON",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "name": "CompatBot",
+        "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+        "x": 55.5,
+        "y": 64,
+        "z": -63.888,
+        "blockPosition": {
+          "x": 55,
+          "y": 64,
+          "z": -64
+        },
+        "dimension": "minecraft:overworld",
+        "health": 20,
+        "maxHealth": 20,
+        "food": 20,
+        "onGround": true,
+        "adapter": "mcagent-compat",
+        "latencyMs": 0,
+        "compat": true,
+        "address": "/127.0.0.1:60177"
+      }
+    },
+    {
+      "name": "D: /mcagent players lists CompatBot as compat=true with coordinates",
+      "ok": true,
+      "detail": [
+        {
+          "name": "CompatBot",
+          "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+          "x": 55.5,
+          "y": 64,
+          "z": -63.888,
+          "health": 20,
+          "compat": true
+        }
+      ]
+    },
+    {
+      "name": "D: /mcagent nearby 2 returns block histogram (nonAir>0)",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "radius": 2,
+        "origin": {
+          "x": 55,
+          "y": 64,
+          "z": -64
+        },
+        "dimension": "minecraft:overworld",
+        "nonAir": 12,
+        "topBlocks": [
+          {
+            "block": "minecraft:sand",
+            "count": 12
+          }
+        ],
+        "nearbyPlayers": [],
+        "adapter": "mcagent-compat"
+      }
+    },
+    {
+      "name": "D: /mcagent sessions lists CompatBot as active compat session",
+      "ok": true,
+      "detail": [
+        {
+          "name": "CompatBot",
+          "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+          "address": "/127.0.0.1:60177",
+          "loginAt": "2026-12-17T05:53:17.539374600Z",
+          "protocol": "play",
+          "compatBypass": true,
+          "connectionId": "65a262a3"
+        }
+      ]
+    },
+    {
+      "name": "D: /mcagent payloads records skipped required mod channels (rollinggate-required + testmod)",
+      "ok": true,
+      "detail": [
+        "mcagent_test:hello",
+        "mcagent_test:sync",
+        "rolling_gate:server_rules_hello",
+        "rolling_gate:server_rules_sync"
+      ]
+    },
+    {
+      "name": "D: /mcagent payloads records dropped clientbound mod payload mcagent_test:sync",
+      "ok": true,
+      "detail": [
+        {
+          "id": "mcagent_test:sync",
+          "direction": "outbound",
+          "count": 4,
+          "phase": "play",
+          "firstAt": "2026-12-17T05:53:16.239073800Z",
+          "lastAt": "2026-12-17T05:53:21.324568Z",
+          "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+        }
+      ]
+    },
+    {
+      "name": "E: inbound test bot joined and sent mcagent_test:hello without being disconnected",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "username": "InboundBot",
+        "channel": "mcagent_test:hello"
+      }
+    },
+    {
+      "name": "E: server log records ignored serverbound mod payload mcagent_test:hello",
+      "ok": true
+    },
+    {
+      "name": "E: /mcagent payloads shows inbound mcagent_test:hello ignored (not disconnected)",
+      "ok": true,
+      "detail": [
+        {
+          "id": "mcagent_test:hello",
+          "direction": "inbound",
+          "count": 1,
+          "phase": "play",
+          "firstAt": "2026-12-17T05:53:25.677594900Z",
+          "lastAt": "2026-12-17T05:53:25.677594900Z",
+          "reason": "modded payload not negotiated on this vanilla-protocol connection"
+        }
+      ]
+    },
+    {
+      "name": "F: mc_screen before opening menu returns screen=null",
+      "ok": true
+    },
+    {
+      "name": "F: /mcagent menu returns JSON ack (menu_opened, menuType=generic_9x6, windowId)",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "action": "menu_opened",
+        "windowId": 1,
+        "menuType": "minecraft:generic_9x6",
+        "title": "mc-agent compat",
+        "adapter": "mcagent-compat",
+        "layout": {
+          "menuType": "minecraft:generic_9x6",
+          "slots": 54,
+          "title": "mc-agent compat",
+          "actions": {
+            "0": "status",
+            "1": "players",
+            "2": "nearby",
+            "3": "payloads",
+            "4": "refresh",
+            "5": "sessions",
+            "8": "give_apple",
+            "53": "close"
+          }
+        }
+      }
+    },
+    {
+      "name": "F: mc_screen returns standard container window minecraft:generic_9x6 with 90 slots and title",
+      "ok": true,
+      "detail": {
+        "screen": "minecraft:generic_9x6",
+        "title": "mc-agent compat",
+        "slots": 90
+      }
+    },
+    {
+      "name": "F: menu slot 0 = book \"action: status\" (customName parsed by mc_screen)",
+      "ok": true,
+      "detail": {
+        "slot": 0,
+        "name": "book",
+        "displayName": "Book",
+        "customName": "action: status",
+        "count": 1
+      }
+    },
+    {
+      "name": "F: menu slot 8 = apple \"action: give_apple\" and slot 53 = barrier \"action: close\"",
+      "ok": true,
+      "detail": {
+        "s8": {
+          "slot": 8,
+          "name": "apple",
+          "displayName": "Apple",
+          "customName": "action: give_apple",
+          "count": 1
+        },
+        "s53": {
+          "slot": 53,
+          "name": "barrier",
+          "displayName": "Barrier",
+          "customName": "action: close",
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "F: menu summary slots include compat stats + adapter id (slot 9/17)",
+      "ok": true,
+      "detail": {
+        "s9": {
+          "slot": 9,
+          "name": "emerald",
+          "displayName": "Emerald",
+          "customName": "compat: joins=3",
+          "count": 4
+        },
+        "s17": {
+          "slot": 17,
+          "name": "map",
+          "displayName": "Empty Map",
+          "customName": "adapter: mcagent-compat",
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "F: clicking a display-only slot is swallowed (item stays in menu, not picked up)",
+      "ok": true,
+      "detail": {
+        "index": 9,
+        "item": {
+          "slot": 9,
+          "name": "emerald",
+          "displayName": "Emerald",
+          "customName": "compat: joins=3",
+          "count": 4
+        }
+      }
+    },
+    {
+      "name": "F: mc_click slot 4 (refresh) returns JSON ack and updates menu slot 13 menu_clicks",
+      "ok": true,
+      "detail": {
+        "ack": {
+          "ok": true,
+          "action": "refresh",
+          "slot": 4,
+          "menuClicks": 1,
+          "stats": {
+            "compatJoins": 3,
+            "configNegotiationBypasses": 3,
+            "requiredComponentSkips": 12,
+            "clientboundPayloadsDropped": 7,
+            "serverboundPayloadsIgnored": 1,
+            "commandsExecuted": 10,
+            "menusOpened": 1,
+            "menuClicks": 1,
+            "applesGiven": 0,
+            "activeCompatSessions": 1
+          },
+          "adapter": "mcagent-compat"
+        },
+        "s13": {
+          "slot": 13,
+          "name": "diamond",
+          "displayName": "Diamond",
+          "customName": "compat: menu_clicks=1",
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "F: mc_click slot 0 (status) delivers full status JSON (with stats/sessions)",
+      "ok": true,
+      "detail": {
+        "compatJoins": 3,
+        "configNegotiationBypasses": 3,
+        "requiredComponentSkips": 12,
+        "clientboundPayloadsDropped": 7,
+        "serverboundPayloadsIgnored": 1,
+        "commandsExecuted": 10,
+        "menusOpened": 1,
+        "menuClicks": 2,
+        "applesGiven": 0,
+        "activeCompatSessions": 1
+      }
+    },
+    {
+      "name": "F: mc_click slot 8 (give_apple) returns JSON ack with applesGiven>=1",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "action": "give_apple",
+        "slot": 8,
+        "applesGiven": 1,
+        "menuClicks": 3,
+        "adapter": "mcagent-compat"
+      }
+    },
+    {
+      "name": "F: give_apple increases bot inventory apple count by 1 (visible in mc_observe)",
+      "ok": true,
+      "detail": {
+        "applesBefore": 2,
+        "applesAfter": 3
+      }
+    },
+    {
+      "name": "F: menu summary slot 13/15 reflect clicks + apples_given",
+      "ok": true,
+      "detail": {
+        "s13": {
+          "slot": 13,
+          "name": "diamond",
+          "displayName": "Diamond",
+          "customName": "compat: menu_clicks=3",
+          "count": 1
+        },
+        "s15": {
+          "slot": 15,
+          "name": "apple",
+          "displayName": "Apple",
+          "customName": "compat: apples_given=1",
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "F: mc_click slot 53 (close) returns JSON ack and closes the container window",
+      "ok": true,
+      "detail": {
+        "ack": {
+          "ok": true,
+          "action": "close",
+          "slot": 53,
+          "menuClicks": 4,
+          "adapter": "mcagent-compat"
+        },
+        "screen": null
+      }
+    },
+    {
+      "name": "G: periodic mcagent_test:sync sends are dropped repeatedly and counted (clientboundPayloadsDropped >= 2)",
+      "ok": true,
+      "detail": [
+        {
+          "id": "mcagent_test:sync",
+          "direction": "outbound",
+          "count": 8,
+          "phase": "play",
+          "firstAt": "2026-12-17T05:53:16.239073800Z",
+          "lastAt": "2026-12-17T05:53:31.279853900Z",
+          "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+        }
+      ]
+    },
+    {
+      "name": "G: skipped payload logging is deduplicated (mcagent_test:sync drop logged exactly once despite repeated sends)",
+      "ok": true,
+      "detail": {
+        "dropLogCount": 1
+      }
+    },
+    {
+      "name": "G: required component bypass logging is deduplicated (logged once despite multiple joins)",
+      "ok": true,
+      "detail": {
+        "reqLogCount": 1
+      }
+    },
+    {
+      "name": "H: mc_move moves the adapted protocol bot (>0.3 blocks in 20 ticks; up to 4 headings)",
+      "ok": true,
+      "detail": {
+        "moved": 3.056,
+        "start": {
+          "x": 55.5,
+          "y": 64,
+          "z": -63.888
+        },
+        "end": {
+          "x": 55.5,
+          "y": 65.024,
+          "z": -66.767
+        },
+        "yawUsed": 0
+      }
+    },
+    {
+      "name": "H: mc_look yaw≈180 works",
+      "ok": true,
+      "detail": 180
+    },
+    {
+      "name": "H: mc_interact switch_hotbar works",
+      "ok": true,
+      "detail": "switch_hotbar"
+    },
+    {
+      "name": "H: mc_screenshot -> structured UNSUPPORTED_BY_MODE with mode=adapted:mcagent-compat",
+      "ok": true,
+      "detail": "Mineflayer is a headless protocol bot: it has no renderer, framebuffer or window, so no screenshot can be captured. Use mc_observe / mc_state / mc_screen for structured world data, or connect with mode=\"headlessmc\" when a real client rendering surface is required."
+    },
+    {
+      "name": "I: server log has no severe exceptions / crashes from skipped payloads (UnsupportedOperationException, ReportedException, etc.)",
+      "ok": true,
+      "detail": "clean"
+    },
+    {
+      "name": "I: server log shows testmod clientbound sync was sent and handled by compat drop",
+      "ok": true
+    },
+    {
+      "name": "J: mc_disconnect ok, mode=adapted:mcagent-compat",
+      "ok": true
+    },
+    {
+      "name": "J: server log shows CompatBot left the game",
+      "ok": true
+    },
+    {
+      "name": "J: no new Java/headlessmc processes after disconnect",
+      "ok": true,
+      "detail": {
+        "before": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "after": [
+          24444,
+          14236,
+          2448,
+          8728
+        ]
+      }
+    },
+    {
+      "name": "J: agent idle after disconnect (connected=false) while MCP server stays responsive",
+      "ok": true
+    },
+    {
+      "name": "J: server still answers SLP and routes adapted:mcagent-compat after disconnect (server healthy)",
+      "ok": true,
+      "detail": "adapted:mcagent-compat"
+    },
+    {
+      "name": "K: manual override mode=adapted:mcagent-compat -> override=true, registered adapter (no warning)",
+      "ok": true,
+      "detail": {
+        "requestedMode": "adapted:mcagent-compat",
+        "mode": "adapted:mcagent-compat",
+        "backend": "mineflayer",
+        "adapter": "mcagent-compat",
+        "reason": "manual override: mode=adapted:mcagent-compat (mc-agent Compat (self-developed NeoForge 21.1.x server compat mod))",
+        "confidence": 1,
+        "override": true,
+        "warning": null,
+        "alternatives": [
+          "mineflayer",
+          "headlessmc"
+        ],
+        "evidence": [
+          "Server List Ping OK in 6ms: version=\"1.21.1\" protocol=767 players=1/8",
+          "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+          "explicit adapter marker: mcagent-compat",
+          "mcVersion=1.21.1 (protocol 767)",
+          "Mineflayer login probe: joined at stage spawn in 257ms (username AgentBot_p, version 1.21.1)"
+        ],
+        "probeDigest": {
+          "pingOk": true,
+          "pingLatencyMs": 6,
+          "versionName": "1.21.1",
+          "protocol": 767,
+          "family": "neoforge",
+          "modded": true,
+          "hybrid": false,
+          "mcVersion": "1.21.1",
+          "clientVersion": "1.21.1",
+          "clientVersionSupported": true,
+          "loginOutcome": "joined",
+          "loginStage": "spawn",
+          "loginFailureKind": null,
+          "loginReason": null,
+          "loginDurationMs": 257,
+          "adapterMarkers": [
+            "mcagent-compat"
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "K: manual override mode=mineflayer -> override=true, mode=mineflayer, adapter=null",
+      "ok": true,
+      "detail": "manual override: mode=mineflayer (protocol bot; no game client)"
+    },
+    {
+      "name": "K: manual override mode=headlessmc -> override=true, mode=headlessmc",
+      "ok": true,
+      "detail": "manual override: mode=headlessmc (real client launched headless by HeadlessMC; no protocol bot)"
+    },
+    {
+      "name": "K: cache stores adapted:mcagent-compat for 25574",
+      "ok": true,
+      "detail": [
+        {
+          "key": "127.0.0.1:25574",
+          "mode": "adapted:mcagent-compat",
+          "backend": "mineflayer",
+          "adapter": "mcagent-compat"
+        }
+      ]
+    },
+    {
+      "name": "K: mc_probe useCache=true returns cached adapted:mcagent-compat",
+      "ok": true,
+      "detail": {
+        "cached": true,
+        "mode": "adapted:mcagent-compat"
+      }
+    },
+    {
+      "name": "K: unpatched NeoForge server (no compat mod) still rejects protocol bot -> auto route headlessmc",
+      "ok": true,
+      "detail": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC"
+    },
+    {
+      "name": "K: unpatched rejection reason is the stock NeoForge message (You are trying to connect to a server that is running NeoForge)",
+      "ok": true,
+      "detail": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server."
+    },
+    {
+      "name": "K: cache cleared at end",
+      "ok": true
+    }
+  ],
+  "steps": [
+    {
+      "name": "process baseline",
+      "at": "2026-12-17T05:53:14.725Z",
+      "data": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "A: mc_probe 25574",
+      "at": "2026-12-17T05:53:17.142Z",
+      "data": {
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "adapted:mcagent-compat",
+          "backend": "mineflayer",
+          "adapter": "mcagent-compat",
+          "reason": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+          "confidence": 0.97,
+          "override": false,
+          "warning": null,
+          "alternatives": [
+            "mineflayer",
+            "headlessmc"
+          ],
+          "evidence": [
+            "Server List Ping OK in 124ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: mcagent-compat",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe: joined at stage spawn in 2164ms (username AgentBot_p, version 1.21.1)",
+            "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+            "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+            "protocol login probe succeeded (joined at spawn in 2164ms)",
+            "mcagent_compat provides /mcagent status|payloads|session|menu JSON interfaces and records skipped mod payloads"
+          ],
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 124,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "joined",
+            "loginStage": "spawn",
+            "loginFailureKind": null,
+            "loginReason": null,
+            "loginDurationMs": 2164,
+            "adapterMarkers": [
+              "mcagent-compat"
+            ]
+          },
+          "error": null
+        },
+        "probeSummary": {
+          "classification": {
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "evidence": [
+              "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+              "explicit adapter marker: mcagent-compat",
+              "mcVersion=1.21.1 (protocol 767)"
+            ],
+            "mcVersion": "1.21.1",
+            "protocol": 767,
+            "versionName": "1.21.1",
+            "motd": "mc-agent local NeoForge compat test\n[mc-agent:adapter=mcagent-compat]",
+            "adapterMarkers": [
+              "mcagent-compat"
+            ],
+            "serverSoftware": null
+          },
+          "loginProbe": {
+            "outcome": "joined",
+            "stage": "spawn",
+            "failureKind": null,
+            "username": "AgentBot_p",
+            "version": "1.21.1",
+            "protocol": 767,
+            "durationMs": 2164,
+            "events": [
+              "creating bot",
+              "adapter paper-recipe-compat installed",
+              "connect",
+              "login",
+              "spawn"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "A: mc_connect 25574",
+      "at": "2026-12-17T05:53:18.958Z",
+      "data": {
+        "mode": "adapted:mcagent-compat",
+        "backend": "mineflayer",
+        "adapter": "mcagent-compat",
+        "fromCache": true,
+        "connectDurationMs": 1705,
+        "processModel": {
+          "launchesGameClient": false,
+          "description": "Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
+          "childGameProcesses": []
+        },
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "adapted:mcagent-compat",
+          "backend": "mineflayer",
+          "adapter": "mcagent-compat",
+          "reason": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+          "confidence": 0.97,
+          "override": false,
+          "warning": null,
+          "alternatives": [],
+          "evidence": [
+            "Server List Ping OK in 124ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: mcagent-compat",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe: joined at stage spawn in 2164ms (username AgentBot_p, version 1.21.1)",
+            "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+            "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+            "protocol login probe succeeded (joined at spawn in 2164ms)",
+            "mcagent_compat provides /mcagent status|payloads|session|menu JSON interfaces and records skipped mod payloads"
+          ],
+          "probeDigest": {
+            "family": "neoforge",
+            "modded": true,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "loginOutcome": "joined",
+            "loginFailureKind": null
+          },
+          "error": null
+        },
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": true,
+          "interact": true,
+          "click": true,
+          "setText": false,
+          "pressKey": false,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": false
+        }
+      }
+    },
+    {
+      "name": "B: processes after connect",
+      "at": "2026-12-17T05:53:22.967Z",
+      "data": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "C: mc_state",
+      "at": "2026-12-17T05:53:22.976Z",
+      "data": {
+        "backend": "mineflayer",
+        "mode": "adapted:mcagent-compat",
+        "adapter": "mcagent-compat",
+        "connected": true,
+        "inWorld": true,
+        "host": "127.0.0.1",
+        "port": 25574,
+        "username": "CompatBot",
+        "version": "1.21.1",
+        "protocolVersion": 767,
+        "connectedAt": "2026-12-17T05:53:18.070Z",
+        "spawnCount": 0,
+        "lastError": null,
+        "lastKick": null,
+        "recipeBypass": null,
+        "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+        "position": {
+          "x": 55.5,
+          "y": 64,
+          "z": -63.888
+        },
+        "blockPosition": {
+          "x": 55,
+          "y": 64,
+          "z": -64
+        },
+        "yawDeg": 180,
+        "pitchDeg": 0,
+        "velocity": {
+          "x": 0,
+          "y": -0.078,
+          "z": 0
+        },
+        "onGround": true,
+        "health": 20,
+        "food": 20,
+        "foodSaturation": 5,
+        "oxygen": null,
+        "experience": {
+          "level": 0,
+          "points": 0,
+          "progress": 0
+        },
+        "game": {
+          "gameMode": "survival",
+          "dimension": "overworld",
+          "difficulty": null,
+          "hardcore": false,
+          "serverBrand": "neoforge",
+          "levelType": "default"
+        },
+        "time": {
+          "age": 43119,
+          "timeOfDay": 19119,
+          "day": 1,
+          "isDay": false
+        },
+        "weather": {
+          "isRaining": false,
+          "thunderState": 0
+        },
+        "heldItem": null,
+        "quickBarSlot": 3,
+        "entityCount": 120,
+        "playerCount": 1,
+        "players": [
+          {
+            "name": "CompatBot",
+            "ping": 0
+          }
+        ],
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": true,
+          "interact": true,
+          "click": true,
+          "setText": false,
+          "pressKey": false,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": false
+        }
+      }
+    },
+    {
+      "name": "C: mc_observe",
+      "at": "2026-12-17T05:53:22.995Z",
+      "data": {
+        "state": {
+          "backend": "mineflayer",
+          "mode": "adapted:mcagent-compat",
+          "adapter": "mcagent-compat",
+          "connected": true,
+          "inWorld": true,
+          "host": "127.0.0.1",
+          "port": 25574,
+          "username": "CompatBot",
+          "version": "1.21.1",
+          "protocolVersion": 767,
+          "connectedAt": "2026-12-17T05:53:18.070Z",
+          "spawnCount": 0,
+          "lastError": null,
+          "lastKick": null,
+          "recipeBypass": null,
+          "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+          "position": {
+            "x": 55.5,
+            "y": 64,
+            "z": -63.888
+          },
+          "blockPosition": {
+            "x": 55,
+            "y": 64,
+            "z": -64
+          },
+          "yawDeg": 180,
+          "pitchDeg": 0,
+          "velocity": {
+            "x": 0,
+            "y": -0.078,
+            "z": 0
+          },
+          "onGround": true,
+          "health": 20,
+          "food": 20,
+          "foodSaturation": 5,
+          "oxygen": null,
+          "experience": {
+            "level": 0,
+            "points": 0,
+            "progress": 0
+          },
+          "game": {
+            "gameMode": "survival",
+            "dimension": "overworld",
+            "difficulty": null,
+            "hardcore": false,
+            "serverBrand": "neoforge",
+            "levelType": "default"
+          },
+          "time": {
+            "age": 43119,
+            "timeOfDay": 19119,
+            "day": 1,
+            "isDay": false
+          },
+          "weather": {
+            "isRaining": false,
+            "thunderState": 0
+          },
+          "heldItem": null,
+          "quickBarSlot": 3,
+          "entityCount": 120,
+          "playerCount": 1,
+          "players": [
+            {
+              "name": "CompatBot",
+              "ping": 0
+            }
+          ],
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": true,
+            "interact": true,
+            "click": true,
+            "setText": false,
+            "pressKey": false,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": false
+          }
+        },
+        "nonAir": 429,
+        "blockTypes": [
+          "sand",
+          "sandstone",
+          "water",
+          "dirt",
+          "stone",
+          "grass_block"
+        ],
+        "entities": 1,
+        "inventory": 1,
+        "chat": []
+      }
+    },
+    {
+      "name": "D: /mcagent status",
+      "at": "2026-12-17T05:53:23.228Z",
+      "data": {
+        "ok": true,
+        "mod": "mcagent_compat",
+        "version": "0.1.0",
+        "adapter": "mcagent-compat",
+        "marker": "[mc-agent:adapter=mcagent-compat]",
+        "serverStartedAt": "2026-12-17T05:52:26.310598700Z",
+        "server": {
+          "onlinePlayers": 1,
+          "maxPlayers": 8,
+          "motd": "mc-agent local NeoForge compat test\n[mc-agent:adapter=mcagent-compat]"
+        },
+        "config": {
+          "enabled": true,
+          "admitVanillaClients": true,
+          "dropUnsupportedClientboundPayloads": true,
+          "ignoreUnsupportedServerboundPayloads": true,
+          "announceAdapterMarker": true,
+          "adapterId": "mcagent-compat",
+          "logSkippedPayloads": true
+        },
+        "stats": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 2,
+          "requiredComponentSkips": 8,
+          "clientboundPayloadsDropped": 4,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 0,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "sessions": [
+          {
+            "name": "CompatBot",
+            "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+            "address": "/127.0.0.1:60177",
+            "loginAt": "2026-12-17T05:53:17.539374600Z",
+            "protocol": "play",
+            "compatBypass": true,
+            "connectionId": "65a262a3"
+          }
+        ],
+        "topRequiredComponents": [
+          {
+            "id": "mcagent_test:hello",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "mcagent_test:sync",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.610395100Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_hello",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.611569600Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_sync",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          }
+        ],
+        "topClientboundDropped": [
+          {
+            "id": "mcagent_test:sync",
+            "direction": "outbound",
+            "count": 4,
+            "phase": "play",
+            "firstAt": "2026-12-17T05:53:16.239073800Z",
+            "lastAt": "2026-12-17T05:53:21.324568Z",
+            "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+          }
+        ],
+        "topServerboundIgnored": [],
+        "capabilities": {
+          "admitVanillaProtocolClients": true,
+          "structuredCommands": true,
+          "standardContainerMenu": "minecraft:generic_9x6",
+          "payloadObservability": true,
+          "slpMarker": "[mc-agent:adapter=mcagent-compat]"
+        }
+      }
+    },
+    {
+      "name": "D: /mcagent help",
+      "at": "2026-12-17T05:53:23.308Z",
+      "data": {
+        "ok": true,
+        "mod": "mcagent_compat",
+        "version": "0.1.0",
+        "adapter": "mcagent-compat",
+        "marker": "[mc-agent:adapter=mcagent-compat]",
+        "jsonPrefix": "[mcagent:json] ",
+        "menuLayout": {
+          "menuType": "minecraft:generic_9x6",
+          "slots": 54,
+          "title": "mc-agent compat",
+          "actions": {
+            "0": "status",
+            "1": "players",
+            "2": "nearby",
+            "3": "payloads",
+            "4": "refresh",
+            "5": "sessions",
+            "8": "give_apple",
+            "53": "close"
+          }
+        },
+        "commands": [
+          {
+            "usage": "/mcagent status",
+            "description": "JSON status: server, config, stats, sessions, top skipped payloads"
+          },
+          {
+            "usage": "/mcagent payloads",
+            "description": "JSON list of skipped required channels / dropped clientbound / ignored inbound mod payloads"
+          },
+          {
+            "usage": "/mcagent sessions",
+            "description": "JSON list of active vanilla-protocol (compat) player sessions"
+          },
+          {
+            "usage": "/mcagent players",
+            "description": "JSON list of online players with position/health/compat flag"
+          },
+          {
+            "usage": "/mcagent where",
+            "description": "JSON position/dimension/health of the executing player"
+          },
+          {
+            "usage": "/mcagent nearby [radius 1-8]",
+            "description": "JSON nearby block histogram and players (default radius 3)"
+          },
+          {
+            "usage": "/mcagent menu",
+            "description": "Open the standard 9x6 chest menu (minecraft:generic_9x6): action slots 0-5, 8, 53"
+          },
+          {
+            "usage": "/mcagent version",
+            "description": "JSON mod/version/adapter marker"
+          },
+          {
+            "usage": "/mcagent reset",
+            "description": "Reset counters (permission level 2)"
+          },
+          {
+            "usage": "/mcagent help",
+            "description": "This help"
+          }
+        ]
+      }
+    },
+    {
+      "name": "D: /mcagent where",
+      "at": "2026-12-17T05:53:23.531Z",
+      "data": {
+        "ok": true,
+        "name": "CompatBot",
+        "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+        "x": 55.5,
+        "y": 64,
+        "z": -63.888,
+        "blockPosition": {
+          "x": 55,
+          "y": 64,
+          "z": -64
+        },
+        "dimension": "minecraft:overworld",
+        "health": 20,
+        "maxHealth": 20,
+        "food": 20,
+        "onGround": true,
+        "adapter": "mcagent-compat",
+        "latencyMs": 0,
+        "compat": true,
+        "address": "/127.0.0.1:60177"
+      }
+    },
+    {
+      "name": "D: /mcagent nearby 2",
+      "at": "2026-12-17T05:53:23.917Z",
+      "data": {
+        "ok": true,
+        "radius": 2,
+        "origin": {
+          "x": 55,
+          "y": 64,
+          "z": -64
+        },
+        "dimension": "minecraft:overworld",
+        "nonAir": 12,
+        "topBlocks": [
+          {
+            "block": "minecraft:sand",
+            "count": 12
+          }
+        ],
+        "nearbyPlayers": [],
+        "adapter": "mcagent-compat"
+      }
+    },
+    {
+      "name": "D: /mcagent payloads (before periodic)",
+      "at": "2026-12-17T05:53:24.119Z",
+      "data": {
+        "ok": true,
+        "adapter": "mcagent-compat",
+        "totals": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 2,
+          "requiredComponentSkips": 8,
+          "clientboundPayloadsDropped": 4,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 7,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "requiredComponents": [
+          {
+            "id": "mcagent_test:hello",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "mcagent_test:sync",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.610395100Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_hello",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.611569600Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_sync",
+            "direction": "required",
+            "count": 2,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:17.333513100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          }
+        ],
+        "outbound": [
+          {
+            "id": "mcagent_test:sync",
+            "direction": "outbound",
+            "count": 4,
+            "phase": "play",
+            "firstAt": "2026-12-17T05:53:16.239073800Z",
+            "lastAt": "2026-12-17T05:53:21.324568Z",
+            "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+          }
+        ],
+        "inbound": [],
+        "note": "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored."
+      }
+    },
+    {
+      "name": "E: direct protocol bot sends mcagent_test:hello (required serverbound payload)",
+      "at": "2026-12-17T05:53:26.580Z",
+      "data": {
+        "ok": true,
+        "username": "InboundBot",
+        "channel": "mcagent_test:hello"
+      }
+    },
+    {
+      "name": "F: /mcagent menu ack",
+      "at": "2026-12-17T05:53:26.763Z",
+      "data": {
+        "ok": true,
+        "action": "menu_opened",
+        "windowId": 1,
+        "menuType": "minecraft:generic_9x6",
+        "title": "mc-agent compat",
+        "adapter": "mcagent-compat",
+        "layout": {
+          "menuType": "minecraft:generic_9x6",
+          "slots": 54,
+          "title": "mc-agent compat",
+          "actions": {
+            "0": "status",
+            "1": "players",
+            "2": "nearby",
+            "3": "payloads",
+            "4": "refresh",
+            "5": "sessions",
+            "8": "give_apple",
+            "53": "close"
+          }
+        }
+      }
+    },
+    {
+      "name": "F: mc_screen menu",
+      "at": "2026-12-17T05:53:26.768Z",
+      "data": {
+        "screen": "minecraft:generic_9x6",
+        "windowId": 1,
+        "title": "mc-agent compat",
+        "slotCount": 90,
+        "sample": [
+          {
+            "index": 0,
+            "item": {
+              "slot": 0,
+              "name": "book",
+              "displayName": "Book",
+              "customName": "action: status",
+              "count": 1
+            }
+          },
+          {
+            "index": 1,
+            "item": {
+              "slot": 1,
+              "name": "paper",
+              "displayName": "Paper",
+              "customName": "action: players",
+              "count": 1
+            }
+          },
+          {
+            "index": 2,
+            "item": {
+              "slot": 2,
+              "name": "compass",
+              "displayName": "Compass",
+              "customName": "action: nearby",
+              "count": 1
+            }
+          },
+          {
+            "index": 3,
+            "item": {
+              "slot": 3,
+              "name": "barrier",
+              "displayName": "Barrier",
+              "customName": "action: payloads",
+              "count": 1
+            }
+          },
+          {
+            "index": 4,
+            "item": {
+              "slot": 4,
+              "name": "clock",
+              "displayName": "Clock",
+              "customName": "action: refresh",
+              "count": 1
+            }
+          },
+          {
+            "index": 5,
+            "item": {
+              "slot": 5,
+              "name": "nether_star",
+              "displayName": "Nether Star",
+              "customName": "action: sessions",
+              "count": 1
+            }
+          },
+          {
+            "index": 6,
+            "empty": true
+          },
+          {
+            "index": 7,
+            "empty": true
+          },
+          {
+            "index": 8,
+            "item": {
+              "slot": 8,
+              "name": "apple",
+              "displayName": "Apple",
+              "customName": "action: give_apple",
+              "count": 1
+            }
+          },
+          {
+            "index": 9,
+            "item": {
+              "slot": 9,
+              "name": "emerald",
+              "displayName": "Emerald",
+              "customName": "compat: joins=3",
+              "count": 4
+            }
+          },
+          {
+            "index": 10,
+            "item": {
+              "slot": 10,
+              "name": "iron_ingot",
+              "displayName": "Iron Ingot",
+              "customName": "compat: required_skips=12",
+              "count": 1
+            }
+          },
+          {
+            "index": 11,
+            "item": {
+              "slot": 11,
+              "name": "gold_ingot",
+              "displayName": "Gold Ingot",
+              "customName": "compat: clientbound_dropped=7",
+              "count": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "F: refresh click",
+      "at": "2026-12-17T05:53:26.965Z",
+      "data": {
+        "ack": {
+          "ok": true,
+          "action": "refresh",
+          "slot": 4,
+          "menuClicks": 1,
+          "stats": {
+            "compatJoins": 3,
+            "configNegotiationBypasses": 3,
+            "requiredComponentSkips": 12,
+            "clientboundPayloadsDropped": 7,
+            "serverboundPayloadsIgnored": 1,
+            "commandsExecuted": 10,
+            "menusOpened": 1,
+            "menuClicks": 1,
+            "applesGiven": 0,
+            "activeCompatSessions": 1
+          },
+          "adapter": "mcagent-compat"
+        },
+        "screenSlot13": {
+          "index": 13,
+          "item": {
+            "slot": 13,
+            "name": "diamond",
+            "displayName": "Diamond",
+            "customName": "compat: menu_clicks=1",
+            "count": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "F: give_apple click",
+      "at": "2026-12-17T05:53:27.753Z",
+      "data": {
+        "applesBefore": 2,
+        "applesAfter": 3,
+        "ack": {
+          "ok": true,
+          "action": "give_apple",
+          "slot": 8,
+          "applesGiven": 1,
+          "menuClicks": 3,
+          "adapter": "mcagent-compat"
+        },
+        "invAfterItems": [
+          {
+            "slot": 36,
+            "name": "apple",
+            "displayName": "Apple",
+            "count": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "G: /mcagent payloads after periodic testmod sends",
+      "at": "2026-12-17T05:53:33.935Z",
+      "data": {
+        "ok": true,
+        "adapter": "mcagent-compat",
+        "totals": {
+          "compatJoins": 3,
+          "configNegotiationBypasses": 3,
+          "requiredComponentSkips": 12,
+          "clientboundPayloadsDropped": 8,
+          "serverboundPayloadsIgnored": 1,
+          "commandsExecuted": 10,
+          "menusOpened": 1,
+          "menuClicks": 4,
+          "applesGiven": 1,
+          "activeCompatSessions": 1
+        },
+        "requiredComponents": [
+          {
+            "id": "mcagent_test:hello",
+            "direction": "required",
+            "count": 3,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:25.027027100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "mcagent_test:sync",
+            "direction": "required",
+            "count": 3,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.610395100Z",
+            "lastAt": "2026-12-17T05:53:25.027027100Z",
+            "reason": "This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_hello",
+            "direction": "required",
+            "count": 3,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "SERVERBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.611569600Z",
+            "lastAt": "2026-12-17T05:53:25.027027100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          },
+          {
+            "id": "rolling_gate:server_rules_sync",
+            "direction": "required",
+            "count": 3,
+            "phase": "configuration",
+            "version": "1",
+            "flow": "CLIENTBOUND",
+            "optional": false,
+            "firstAt": "2026-12-17T05:53:15.612127Z",
+            "lastAt": "2026-12-17T05:53:25.027027100Z",
+            "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+          }
+        ],
+        "outbound": [
+          {
+            "id": "mcagent_test:sync",
+            "direction": "outbound",
+            "count": 8,
+            "phase": "play",
+            "firstAt": "2026-12-17T05:53:16.239073800Z",
+            "lastAt": "2026-12-17T05:53:31.279853900Z",
+            "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+          }
+        ],
+        "inbound": [
+          {
+            "id": "mcagent_test:hello",
+            "direction": "inbound",
+            "count": 1,
+            "phase": "play",
+            "firstAt": "2026-12-17T05:53:25.677594900Z",
+            "lastAt": "2026-12-17T05:53:25.677594900Z",
+            "reason": "modded payload not negotiated on this vanilla-protocol connection"
+          }
+        ],
+        "note": "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored."
+      }
+    },
+    {
+      "name": "H: mc_move",
+      "at": "2026-12-17T05:53:34.941Z",
+      "data": {
+        "yawUsed": 0,
+        "start": {
+          "x": 55.5,
+          "y": 64,
+          "z": -63.888
+        },
+        "end": {
+          "x": 55.5,
+          "y": 65.024,
+          "z": -66.767
+        },
+        "movedDistance": 3.056,
+        "ms": 962
+      }
+    },
+    {
+      "name": "J: processes after disconnect",
+      "at": "2026-12-17T05:53:36.644Z",
+      "data": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "K: cache entries",
+      "at": "2026-12-17T05:53:37.911Z",
+      "data": [
+        {
+          "key": "127.0.0.1:25574",
+          "mode": "adapted:mcagent-compat",
+          "backend": "mineflayer",
+          "adapter": "mcagent-compat"
+        }
+      ]
+    },
+    {
+      "name": "K: contrast unpatched NeoForge 25571 (no compat mod)",
+      "at": "2026-12-17T05:53:38.006Z",
+      "data": {
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "adapter": null,
+          "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+          "confidence": 0.9,
+          "override": false,
+          "warning": null,
+          "alternatives": [
+            "mineflayer",
+            "adapted:<name> (if a server-side compat adapter is installed)"
+          ],
+          "evidence": [
+            "Server List Ping OK in 17ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (69ms)",
+            "routing rule: modded server + protocol login not accepted → headlessmc"
+          ],
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 17,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "rejected",
+            "loginStage": "configuration",
+            "loginFailureKind": "modded-reject",
+            "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+            "loginDurationMs": 69,
+            "adapterMarkers": []
+          },
+          "error": null
+        },
+        "probeSummary": {
+          "outcome": "rejected",
+          "stage": "configuration",
+          "reason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+          "failureKind": "modded-reject",
+          "username": "AgentBot_p",
+          "version": "1.21.1",
+          "protocol": 767,
+          "durationMs": 69,
+          "events": [
+            "creating bot",
+            "adapter paper-recipe-compat installed",
+            "connect",
+            "kicked(configuration): You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server."
+          ]
+        }
+      }
+    }
+  ],
+  "notes": [],
+  "finishedAt": "2026-12-17T05:53:38.012Z",
+  "summary": {
+    "total": 68,
+    "passed": 68,
+    "failed": 0,
+    "failedNames": []
+  },
+  "serverLogTail": "[13:52:23] [Server thread/WARN] [minecraft/DedicatedServer]: The server will make no attempt to authenticate usernames. Beware.\n[13:52:23] [Server thread/WARN] [minecraft/DedicatedServer]: While this makes the game possible to play without internet access, it also opens up the ability for hackers to connect with any username they choose.\n[13:52:23] [Server thread/WARN] [minecraft/DedicatedServer]: To change this, set \"online-mode\" to \"true\" in the server.properties file.\n[13:52:23] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] loaded; registers required payloads mcagent_test:sync (playToClient) and mcagent_test:hello (playToServer)\n[13:52:23] [Server thread/INFO] [minecraft/DedicatedServer]: Preparing level \"world\"\n[13:52:25] [Server thread/INFO] [minecraft/MinecraftServer]: Preparing start region for dimension minecraft:overworld\n[13:52:26] [Worker-Main-11/INFO] [minecraft/LoggerChunkProgressListener]: Preparing spawn area: 0%\n[13:52:26] [Worker-Main-4/INFO] [minecraft/LoggerChunkProgressListener]: Preparing spawn area: 0%\n[13:52:26] [Server thread/INFO] [minecraft/LoggerChunkProgressListener]: Time elapsed: 681 ms\n[13:52:26] [Server thread/INFO] [minecraft/DedicatedServer]: Done (2.699s)! For help, type \"help\"\n[13:52:26] [Server thread/INFO] [ne.ne.ne.se.pe.PermissionAPI/]: Successfully initialized permission handler neoforge:default_handler\n[13:52:26] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] v0.1.0 ready: adapterId=mcagent-compat marker=[mc-agent:adapter=mcagent-compat] config=enabled\n[13:52:26] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol admission=true dropClientbound=true ignoreServerbound=true announceMarker=true\n[13:53:15] [Netty Server IO #2/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mcagent_test:sync (v1, flow=CLIENTBOUND, optional=false) - reason: This channel is missing on the client side, but required on the server!\n[13:53:15] [Netty Server IO #2/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component rolling_gate:server_rules_hello (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!\n[13:53:15] [Netty Server IO #2/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mcagent_test:hello (v1, flow=SERVERBOUND, optional=false) - reason: This channel is missing on the client side, but required on the server!\n[13:53:15] [Netty Server IO #2/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component rolling_gate:server_rules_sync (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!\n[13:53:16] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:62852] logged in with entity id 104 at (58.5, 71.0, -52.5)\n[13:53:16] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:16] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to AgentBot_p on login\n[13:53:16] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload mcagent_test:sync for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[13:53:16] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:62852 compatBypass=true skippedRequiredComponents=4 droppedClientboundPayloads=1\n[13:53:16] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Dolphin['Dolphin'/110, l='ServerLevel[world]', x=14.37, y=60.08, z=-67.54]\n[13:53:16] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] periodic mcagent_test:sync -> AgentBot_p\n[13:53:16] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Cod['Cod'/116, l='ServerLevel[world]', x=12.50, y=59.27, z=-60.54]\n[13:53:16] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Spider['Spider'/117, l='ServerLevel[world]', x=15.54, y=-31.00, z=-63.11]\n[13:53:16] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Creeper['Creeper'/118, l='ServerLevel[world]', x=14.15, y=-32.00, z=-57.01]\n[13:53:17] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Bat['Bat'/129, l='ServerLevel[world]', x=69.20, y=-31.94, z=-96.01]\n[13:53:17] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:17] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:17] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n[13:53:17] [Server thread/INFO] [minecraft/PlayerList]: CompatBot[/127.0.0.1:60177] logged in with entity id 139 at (55.49999999999966, 65.49520087700593, -63.88782248956798)\n[13:53:17] [Server thread/INFO] [minecraft/MinecraftServer]: CompatBot joined the game\n[13:53:17] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to CompatBot on login\n[13:53:17] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: CompatBot uuid=d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62 addr=/127.0.0.1:60177 compatBypass=true skippedRequiredComponents=8 droppedClientboundPayloads=3\n[13:53:21] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] periodic mcagent_test:sync -> CompatBot\n[13:53:23] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <CompatBot> hello from mcagent-compat e2e\n[13:53:25] [Server thread/INFO] [minecraft/PlayerList]: InboundBot[/127.0.0.1:60202] logged in with entity id 181 at (71.5, 75.0, -40.5)\n[13:53:25] [Server thread/INFO] [minecraft/MinecraftServer]: InboundBot joined the game\n[13:53:25] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to InboundBot on login\n[13:53:25] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: InboundBot uuid=c6cad9b3-08d5-36ae-9917-ff0fef5154a6 addr=/127.0.0.1:60202 compatBypass=true skippedRequiredComponents=12 droppedClientboundPayloads=5\n[13:53:25] [Netty Server IO #4/INFO] [mcagent-compat/]: [mcagent-compat] ignored unsupported serverbound mod payload mcagent_test:hello from vanilla-protocol connection (phase=play): modded payload not negotiated on this vanilla-protocol connection\n[13:53:26] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] periodic mcagent_test:sync -> CompatBot\n[13:53:26] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] periodic mcagent_test:sync -> InboundBot\n[13:53:26] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: InboundBot lost connection: Disconnected\n[13:53:26] [Server thread/INFO] [minecraft/MinecraftServer]: InboundBot left the game\n[13:53:26] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: InboundBot (compatBypass=true)\n[13:53:31] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] periodic mcagent_test:sync -> CompatBot\n[13:53:35] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: CompatBot lost connection: Disconnected\n[13:53:35] [Server thread/INFO] [minecraft/MinecraftServer]: CompatBot left the game\n[13:53:35] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: CompatBot (compatBypass=true)\n[13:53:36] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:60558] logged in with entity id 187 at (58.5, 71.0, -52.5)\n[13:53:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:36] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to AgentBot_p on login\n[13:53:36] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:60558 compatBypass=true skippedRequiredComponents=16 droppedClientboundPayloads=9\n[13:53:37] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n[13:53:37] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:60560] logged in with entity id 238 at (58.5, 71.0, -52.5)\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:37] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to AgentBot_p on login\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:60560 compatBypass=true skippedRequiredComponents=20 droppedClientboundPayloads=10\n[13:53:37] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n[13:53:37] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:60562] logged in with entity id 277 at (58.5, 71.0, -52.5)\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:37] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to AgentBot_p on login\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:60562 compatBypass=true skippedRequiredComponents=24 droppedClientboundPayloads=11\n[13:53:37] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n[13:53:37] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:60564] logged in with entity id 330 at (58.5, 71.0, -52.5)\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:37] [Server thread/INFO] [de.mc.te.McAgentTestMod/]: [mcagent-testmod] sending mcagent_test:sync to AgentBot_p on login\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:60564 compatBypass=true skippedRequiredComponents=28 droppedClientboundPayloads=12\n[13:53:37] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:37] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:37] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n",
+  "mcpServerLogTail": "[2026-12-17T05:53:13.411Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8767/mcp (health: http://127.0.0.1:8767/healthz)\n[2026-12-17T05:53:13.710Z] [mc-agent] INFO MCP session initialized: 0ff8d070-3d04-420c-acce-50ca546d0638\n[2026-12-17T05:53:17.133Z] [mc-agent] INFO probe 127.0.0.1:25574 -> family=neoforge login=joined decision=adapted:mcagent-compat {\"ms\":2400}\n[2026-12-17T05:53:17.214Z] [mc-agent] INFO using cached decision for 127.0.0.1:25574: mode=adapted:mcagent-compat (checked 2026-12-17T05:53:17.134Z)\n[2026-12-17T05:53:18.917Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25574 as CompatBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":1701}\n[2026-12-17T05:53:35.070Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n[2026-12-17T05:53:36.990Z] [mc-agent] INFO probe 127.0.0.1:25574 -> family=neoforge login=joined decision=adapted:mcagent-compat {\"ms\":340}\n[2026-12-17T05:53:37.258Z] [mc-agent] INFO probe 127.0.0.1:25574 -> family=neoforge login=joined decision=adapted:mcagent-compat {\"ms\":264}\n[2026-12-17T05:53:37.595Z] [mc-agent] INFO probe 127.0.0.1:25574 -> family=neoforge login=joined decision=mineflayer {\"ms\":333}\n[2026-12-17T05:53:37.905Z] [mc-agent] INFO probe 127.0.0.1:25574 -> family=neoforge login=joined decision=headlessmc {\"ms\":306}\n[2026-12-17T05:53:38.002Z] [mc-agent] INFO probe 127.0.0.1:25571 -> family=neoforge login=rejected decision=headlessmc {\"ms\":86}\n",
+  "payloadsSnapshot": {
+    "ok": true,
+    "adapter": "mcagent-compat",
+    "totals": {
+      "compatJoins": 3,
+      "configNegotiationBypasses": 3,
+      "requiredComponentSkips": 12,
+      "clientboundPayloadsDropped": 8,
+      "serverboundPayloadsIgnored": 1,
+      "commandsExecuted": 10,
+      "menusOpened": 1,
+      "menuClicks": 4,
+      "applesGiven": 1,
+      "activeCompatSessions": 1
+    },
+    "requiredComponents": [
+      {
+        "id": "mcagent_test:hello",
+        "direction": "required",
+        "count": 3,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "SERVERBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.612127Z",
+        "lastAt": "2026-12-17T05:53:25.027027100Z",
+        "reason": "This channel is missing on the client side, but required on the server!"
+      },
+      {
+        "id": "mcagent_test:sync",
+        "direction": "required",
+        "count": 3,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "CLIENTBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.610395100Z",
+        "lastAt": "2026-12-17T05:53:25.027027100Z",
+        "reason": "This channel is missing on the client side, but required on the server!"
+      },
+      {
+        "id": "rolling_gate:server_rules_hello",
+        "direction": "required",
+        "count": 3,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "SERVERBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.611569600Z",
+        "lastAt": "2026-12-17T05:53:25.027027100Z",
+        "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+      },
+      {
+        "id": "rolling_gate:server_rules_sync",
+        "direction": "required",
+        "count": 3,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "CLIENTBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.612127Z",
+        "lastAt": "2026-12-17T05:53:25.027027100Z",
+        "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+      }
+    ],
+    "outbound": [
+      {
+        "id": "mcagent_test:sync",
+        "direction": "outbound",
+        "count": 8,
+        "phase": "play",
+        "firstAt": "2026-12-17T05:53:16.239073800Z",
+        "lastAt": "2026-12-17T05:53:31.279853900Z",
+        "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+      }
+    ],
+    "inbound": [
+      {
+        "id": "mcagent_test:hello",
+        "direction": "inbound",
+        "count": 1,
+        "phase": "play",
+        "firstAt": "2026-12-17T05:53:25.677594900Z",
+        "lastAt": "2026-12-17T05:53:25.677594900Z",
+        "reason": "modded payload not negotiated on this vanilla-protocol connection"
+      }
+    ],
+    "note": "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored."
+  },
+  "statusSnapshot": {
+    "ok": true,
+    "mod": "mcagent_compat",
+    "version": "0.1.0",
+    "adapter": "mcagent-compat",
+    "marker": "[mc-agent:adapter=mcagent-compat]",
+    "serverStartedAt": "2026-12-17T05:52:26.310598700Z",
+    "server": {
+      "onlinePlayers": 1,
+      "maxPlayers": 8,
+      "motd": "mc-agent local NeoForge compat test\n[mc-agent:adapter=mcagent-compat]"
+    },
+    "config": {
+      "enabled": true,
+      "admitVanillaClients": true,
+      "dropUnsupportedClientboundPayloads": true,
+      "ignoreUnsupportedServerboundPayloads": true,
+      "announceAdapterMarker": true,
+      "adapterId": "mcagent-compat",
+      "logSkippedPayloads": true
+    },
+    "stats": {
+      "compatJoins": 2,
+      "configNegotiationBypasses": 2,
+      "requiredComponentSkips": 8,
+      "clientboundPayloadsDropped": 4,
+      "serverboundPayloadsIgnored": 0,
+      "commandsExecuted": 0,
+      "menusOpened": 0,
+      "menuClicks": 0,
+      "applesGiven": 0,
+      "activeCompatSessions": 1
+    },
+    "sessions": [
+      {
+        "name": "CompatBot",
+        "uuid": "d8ddfe25-71b4-3d61-a77d-1b24bd0e9b62",
+        "address": "/127.0.0.1:60177",
+        "loginAt": "2026-12-17T05:53:17.539374600Z",
+        "protocol": "play",
+        "compatBypass": true,
+        "connectionId": "65a262a3"
+      }
+    ],
+    "topRequiredComponents": [
+      {
+        "id": "mcagent_test:hello",
+        "direction": "required",
+        "count": 2,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "SERVERBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.612127Z",
+        "lastAt": "2026-12-17T05:53:17.333513100Z",
+        "reason": "This channel is missing on the client side, but required on the server!"
+      },
+      {
+        "id": "mcagent_test:sync",
+        "direction": "required",
+        "count": 2,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "CLIENTBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.610395100Z",
+        "lastAt": "2026-12-17T05:53:17.333513100Z",
+        "reason": "This channel is missing on the client side, but required on the server!"
+      },
+      {
+        "id": "rolling_gate:server_rules_hello",
+        "direction": "required",
+        "count": 2,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "SERVERBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.611569600Z",
+        "lastAt": "2026-12-17T05:53:17.333513100Z",
+        "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+      },
+      {
+        "id": "rolling_gate:server_rules_sync",
+        "direction": "required",
+        "count": 2,
+        "phase": "configuration",
+        "version": "1",
+        "flow": "CLIENTBOUND",
+        "optional": false,
+        "firstAt": "2026-12-17T05:53:15.612127Z",
+        "lastAt": "2026-12-17T05:53:17.333513100Z",
+        "reason": "Channel of mod \"RollingGate\" failed to connect: This channel is missing on the client side, but required on the server!"
+      }
+    ],
+    "topClientboundDropped": [
+      {
+        "id": "mcagent_test:sync",
+        "direction": "outbound",
+        "count": 4,
+        "phase": "play",
+        "firstAt": "2026-12-17T05:53:16.239073800Z",
+        "lastAt": "2026-12-17T05:53:21.324568Z",
+        "reason": "vanilla-protocol connection has no negotiated channel for this mod payload"
+      }
+    ],
+    "topServerboundIgnored": [],
+    "capabilities": {
+      "admitVanillaProtocolClients": true,
+      "structuredCommands": true,
+      "standardContainerMenu": "minecraft:generic_9x6",
+      "payloadObservability": true,
+      "slpMarker": "[mc-agent:adapter=mcagent-compat]"
+    }
+  }
+}

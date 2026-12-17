@@ -1,0 +1,143 @@
+{
+  "startedAt": "2026-12-17T05:50:27.839Z",
+  "steps": [
+    {
+      "name": "servers-start",
+      "ok": true
+    },
+    {
+      "name": "unit-tests",
+      "ok": true
+    },
+    {
+      "name": "e2e-stdio-smoke",
+      "ok": true,
+      "exitCode": 0,
+      "ms": 5886,
+      "checks": {
+        "total": 11,
+        "passed": 11,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "name": "e2e-vanilla",
+      "ok": true,
+      "exitCode": 0,
+      "ms": 14954,
+      "checks": {
+        "total": 37,
+        "passed": 37,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "name": "e2e-adapted",
+      "ok": true,
+      "exitCode": 0,
+      "ms": 20582,
+      "checks": {
+        "total": 44,
+        "passed": 44,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "name": "e2e-mcagent-compat",
+      "ok": true,
+      "exitCode": 0,
+      "ms": 27562,
+      "checks": {
+        "total": 68,
+        "passed": 68,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "name": "e2e-headlessmc",
+      "ok": true,
+      "exitCode": 0,
+      "ms": 64046,
+      "checks": {
+        "total": 43,
+        "passed": 43,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "name": "servers-stop",
+      "ok": true
+    }
+  ],
+  "reports": {
+    "e2e-stdio-smoke": "e2e-stdio-smoke.json",
+    "e2e-vanilla": "e2e-vanilla.json",
+    "e2e-adapted": "e2e-adapted.json",
+    "e2e-mcagent-compat": "e2e-mcagent-compat.json",
+    "e2e-headlessmc": "e2e-headlessmc.json"
+  },
+  "cleanup": {
+    "at": "2026-12-17T05:54:43.565Z",
+    "keepServers": false,
+    "ports": {
+      "8767": "closed",
+      "25570": "closed",
+      "25571": "closed",
+      "25572": "closed",
+      "25573": "closed",
+      "25574": "closed"
+    },
+    "portsAllClosed": true,
+    "processes": {
+      "javaPids": [],
+      "javaCount": 0,
+      "headlessmc": [],
+      "headlessmcCount": 0
+    },
+    "leftoverJava": [],
+    "leftoverHeadlessMc": [],
+    "headlessmcCount": 0,
+    "zombieClientFree": true
+  },
+  "copiedLogs": [
+    {
+      "src": "run/logs/vanilla-server.log",
+      "dst": "vanilla-server.log"
+    },
+    {
+      "src": "run/logs/neoforge-unpatched-server.log",
+      "dst": "neoforge-unpatched-server.log"
+    },
+    {
+      "src": "run/logs/neoforge-patched-server.log",
+      "dst": "neoforge-patched-server.log"
+    },
+    {
+      "src": "run/logs/neoforge-mcagent-server.log",
+      "dst": "neoforge-mcagent-server.log"
+    },
+    {
+      "src": "run/logs/marker-proxy.log",
+      "dst": "marker-proxy.log"
+    },
+    {
+      "src": "run/logs/headlessmc-mcp.log",
+      "dst": "headlessmc-mcp.log"
+    },
+    {
+      "src": ".hmc-home/xdg-data/headlessmc/client/mc-agent-neoforge/logs/latest.log",
+      "dst": "headlessmc-client-latest.log"
+    },
+    {
+      "src": ".hmc-home/xdg-state/headlessmc/logs/headlessmc.log",
+      "dst": "headlessmc-launcher.log"
+    }
+  ],
+  "finishedAt": "2026-12-17T05:54:43.576Z",
+  "ok": true
+}

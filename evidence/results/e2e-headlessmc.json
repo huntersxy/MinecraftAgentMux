@@ -1,0 +1,1127 @@
+{
+  "name": "e2e-headlessmc",
+  "startedAt": "2026-12-17T05:53:38.888Z",
+  "checks": [
+    {
+      "name": "process baseline: local java test servers present (>= 3) and no HeadlessMC process running",
+      "ok": true,
+      "detail": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mc_probe auto on unpatched NeoForge -> mode=headlessmc, backend=headlessmc",
+      "ok": true,
+      "detail": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC"
+    },
+    {
+      "name": "probe evidence: ping isModded=true + Mineflayer login rejected at configuration (modded-reject) with NeoForge message",
+      "ok": true,
+      "detail": [
+        "Server List Ping OK in 9ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (445ms)",
+        "routing rule: modded server + protocol login not accepted → headlessmc"
+      ]
+    },
+    {
+      "name": "decision reason states fallback to real headless client via HeadlessMC",
+      "ok": true,
+      "detail": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC"
+    },
+    {
+      "name": "mc_probe on a headlessmc-routed server does NOT launch any client or HEADLESSMC process",
+      "ok": true,
+      "detail": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mc_connect auto -> mode=headlessmc, backend=headlessmc, fromCache=true",
+      "ok": true,
+      "detail": "headlessmc"
+    },
+    {
+      "name": "processModel.launchesGameClient=true with gamePid and hmcMcpPid",
+      "ok": true,
+      "detail": {
+        "launchesGameClient": true,
+        "description": "Real Minecraft client JVM launched headlessly by HeadlessMC and controlled through headlessmc-mcp (hmc-mcp-bridge + HMC-Specifics).",
+        "gamePid": 31308,
+        "instance": "1",
+        "hmcMcpPid": 33824
+      }
+    },
+    {
+      "name": "a REAL game client JVM is now running (javaCount increased by 1) and its pid matches processModel.gamePid",
+      "ok": true,
+      "detail": {
+        "before": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "after": [
+          24444,
+          14236,
+          2448,
+          8728,
+          31308
+        ],
+        "gamePid": 31308
+      }
+    },
+    {
+      "name": "headlessmc-mcp child process is running (headlessmcCount >= 1)",
+      "ok": true,
+      "detail": [
+        {
+          "name": "headlessmc-mcp-windows-x64.exe",
+          "pid": 33824
+        }
+      ]
+    },
+    {
+      "name": "unpatched server log shows the real client joined the game",
+      "ok": true,
+      "detail": {
+        "clientName": "Offline"
+      }
+    },
+    {
+      "name": "HeadlessMC profile contains HMC-Specifics + hmc-mcp-bridge + the required server mod (rollinggate-required.jar)",
+      "ok": true,
+      "detail": [
+        "hmc-mcp-bridge.jar",
+        "hmc-specifics-1.21.1-3.0.1-neoforge-release.jar",
+        "rollinggate-required.jar"
+      ]
+    },
+    {
+      "name": "mc_status: connected, mode=headlessmc, inWorld=true, instance/pid present",
+      "ok": true
+    },
+    {
+      "name": "capabilities: state/observe/screen/click/setText/pressKey/chat/move/game_command=true; look/interact/screenshot=false",
+      "ok": true,
+      "detail": {
+        "connect": true,
+        "status": true,
+        "state": true,
+        "observe": true,
+        "screen": true,
+        "screenshot": false,
+        "chat": true,
+        "move": true,
+        "look": false,
+        "interact": false,
+        "click": true,
+        "setText": true,
+        "pressKey": true,
+        "wait": true,
+        "logs": true,
+        "rawGameCommand": true
+      }
+    },
+    {
+      "name": "mc_state: inWorld=true, numeric position (x/y/z), health in (0,20], dimension overworld, serverAddress=127.0.0.1:25571, brand neoforge",
+      "ok": true,
+      "detail": {
+        "position": {
+          "x": 58.5,
+          "y": 67,
+          "z": -24.207,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "health": 20,
+        "dimension": "minecraft:overworld",
+        "serverAddress": "127.0.0.1:25571",
+        "serverBrand": "neoforge"
+      }
+    },
+    {
+      "name": "mc_state: playerName + players list + clientVersion 1.21.1 + fps present",
+      "ok": true,
+      "detail": {
+        "playerName": "Offline",
+        "players": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "clientVersion": "1.21.1",
+        "fps": 59
+      }
+    },
+    {
+      "name": "mc_screen in world: screen=null (no GUI open)",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "mc_press_key \"e\" opens InventoryScreen",
+      "ok": true,
+      "detail": "InventoryScreen"
+    },
+    {
+      "name": "mc_screen(InventoryScreen) returns element tree (slots/buttons with ids/positions)",
+      "ok": true,
+      "detail": {
+        "count": 47
+      }
+    },
+    {
+      "name": "mc_press_key \"escape\" closes the inventory back to the world",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "mc_press_key \"escape\" opens a pause/menu screen with clickable buttons",
+      "ok": true,
+      "detail": {
+        "screen": "PauseScreen",
+        "buttons": [
+          "Advancements",
+          "Back to Game",
+          "Statistics",
+          "Give Feedback",
+          "Report Bugs",
+          "Options...",
+          "Player Reporting",
+          "Mods",
+          "Disconnect"
+        ]
+      }
+    },
+    {
+      "name": "mc_click(elementId) clicks the pause menu button and returns to the world (screen=null)",
+      "ok": true,
+      "detail": {
+        "clicked": true,
+        "screen": null
+      }
+    },
+    {
+      "name": "mc_press_key \"t\" opens ChatScreen",
+      "ok": true,
+      "detail": "ChatScreen"
+    },
+    {
+      "name": "mc_set_text sets text of the chat text field",
+      "ok": true,
+      "detail": {
+        "elementId": 0
+      }
+    },
+    {
+      "name": "pressing enter sends the typed chat to the server log",
+      "ok": true,
+      "detail": {
+        "screenAfter": null
+      }
+    },
+    {
+      "name": "mc_observe: state + screen + renderedText list captured from the real client font renderer",
+      "ok": true,
+      "detail": {
+        "lines": 1,
+        "sample": [
+          "<Offline> chat typed via mc_set_text"
+        ]
+      }
+    },
+    {
+      "name": "mc_observe rendered text contains real Minecraft HUD/chat strings",
+      "ok": true,
+      "detail": [
+        "<Offline> chat typed via mc_set_text"
+      ]
+    },
+    {
+      "name": "mc_chat sends chat through the real client (sent=true)",
+      "ok": true
+    },
+    {
+      "name": "server log records the real client chat message",
+      "ok": true,
+      "detail": "<Offline> hello from mc-agent headlessmc e2e"
+    },
+    {
+      "name": "mc_chat \"/list\" is sent as a command and its server reply reaches the real client (render text / client log)",
+      "ok": true,
+      "detail": {
+        "renderSnippet": "{x=0.0, y=252.0, text=There are 1 of a max of 8 players online: Offline}\n{x=0.0, y=243.0, text=<Offline> hello from mc-agent headlessmc e2e}\n{x=0.0, y=234.0, text=<Offline> chat typed via mc_set_text}"
+      }
+    },
+    {
+      "name": "mc_logs returns the real client instance log via headlessmc-mcp",
+      "ok": true,
+      "detail": "instance 1: mc-client-neoforge/1.21.1 [client, neoforge, 1.21.1, profile mc-agent-neoforge, running, pid 31308, controllable] D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\n13"
+    },
+    {
+      "name": "mc_move holds movement keys in the real client and player position changes (movedDistance > 0.2)",
+      "ok": true,
+      "detail": {
+        "start": {
+          "x": 58.5,
+          "y": 67,
+          "z": -24.207,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "end": {
+          "x": 58.5,
+          "y": 67,
+          "z": -20.3,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "movedDistance": 3.907
+      }
+    },
+    {
+      "name": "mc_game_command \"render 400 -t\" returns rendered on-screen text lines (HUD/chat)",
+      "ok": true,
+      "detail": "{x=0.0, y=234.0, text=<Offline> chat typed via mc_set_text}\n{x=0.0, y=252.0, text=There are 1 of a max of 8 players online: Offline}\n{x=0.0, y=243.0, text=<Offline> hello from mc-agent headlessmc e2e}"
+    },
+    {
+      "name": "mc_game_command \"metrics tps ping players\" returns metric output",
+      "ok": true,
+      "detail": "server.tps: n/a\nserver.ping: 0\nplayers.ping: min=0, avg=0.00, max=0\nplayers.count: 1\nplayers.list:\n  name      uuid                                   ping   gamemode\n  Offline   912c6f84-446d-3039-871"
+    },
+    {
+      "name": "mc_backend_raw list_instances shows our controllable running instance",
+      "ok": true,
+      "detail": "instance 1: mc-client-neoforge/1.21.1 [client, neoforge, 1.21.1, profile mc-agent-neoforge, running, pid 31308, controllable] D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge"
+    },
+    {
+      "name": "mc_wait(ms=300) returns fresh state",
+      "ok": true
+    },
+    {
+      "name": "mc_look in headlessmc -> UNSUPPORTED_BY_MODE with mode=headlessmc",
+      "ok": true,
+      "detail": "Capability \"look\" is not supported by the active mode (headlessmc, backend=headlessmc)."
+    },
+    {
+      "name": "mc_interact in headlessmc -> UNSUPPORTED_BY_MODE with mode=headlessmc",
+      "ok": true,
+      "detail": "Capability \"interact\" is not supported by the active mode (headlessmc, backend=headlessmc)."
+    },
+    {
+      "name": "mc_screenshot in headlessmc -> UNSUPPORTED_BY_MODE explaining headless rendering is disabled (with HMC output)",
+      "ok": true,
+      "detail": "Screenshot is unavailable in HeadlessMC headless mode: LWJGL is patched so nothing is rendered, and HMC-Specifics disables its screenshot command. Use mc_screen (GUI element tree), mc_observe (renderedText from Minecraft's font renderer), mc_state and sidecar process/log evidence instead."
+    },
+    {
+      "name": "mc_disconnect stops the real client without force kill (stopped=true, forcedKill=false)",
+      "ok": true
+    },
+    {
+      "name": "server log shows the real client left the game",
+      "ok": true,
+      "detail": "Offline left the game"
+    },
+    {
+      "name": "after disconnect: game JVM and headlessmc-mcp are gone; javaCount back to baseline",
+      "ok": true,
+      "detail": {
+        "before": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "after": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "headlessmc": []
+      }
+    },
+    {
+      "name": "mc_status after disconnect: idle (connected=false) and MCP server still responsive",
+      "ok": true
+    },
+    {
+      "name": "client latest.log contains chat + graceful stop (\"Stopping!\")",
+      "ok": true
+    }
+  ],
+  "steps": [
+    {
+      "name": "process baseline before connect",
+      "at": "2026-12-17T05:53:41.638Z",
+      "data": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mc_probe 25571",
+      "at": "2026-12-17T05:53:42.203Z",
+      "data": {
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "adapter": null,
+          "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+          "confidence": 0.9,
+          "override": false,
+          "warning": null,
+          "alternatives": [
+            "mineflayer",
+            "adapted:<name> (if a server-side compat adapter is installed)"
+          ],
+          "evidence": [
+            "Server List Ping OK in 9ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (445ms)",
+            "routing rule: modded server + protocol login not accepted → headlessmc"
+          ],
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 9,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "rejected",
+            "loginStage": "configuration",
+            "loginFailureKind": "modded-reject",
+            "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+            "loginDurationMs": 445,
+            "adapterMarkers": []
+          },
+          "error": null
+        },
+        "probe": {
+          "host": "127.0.0.1",
+          "port": 25571,
+          "probedAt": "2026-12-17T05:53:41.746Z",
+          "durationMs": 552,
+          "ping": {
+            "ok": true,
+            "host": "127.0.0.1",
+            "port": 25571,
+            "latencyMs": 9,
+            "legacy": false,
+            "raw": {
+              "isModded": true,
+              "description": "mc-agent local NeoForge test (unpatched)",
+              "players": {
+                "max": 8,
+                "online": 0
+              },
+              "version": {
+                "name": "1.21.1",
+                "protocol": 767
+              }
+            },
+            "version": {
+              "name": "1.21.1",
+              "protocol": 767
+            },
+            "players": {
+              "online": 0,
+              "max": 8,
+              "sample": []
+            },
+            "descriptionText": "mc-agent local NeoForge test (unpatched)",
+            "enforcesSecureChat": null,
+            "previewsChat": null,
+            "isModded": true,
+            "forgeData": null,
+            "modinfo": null,
+            "extraKeys": [
+              "isModded"
+            ]
+          },
+          "classification": {
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "evidence": [
+              "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+              "mcVersion=1.21.1 (protocol 767)"
+            ],
+            "mcVersion": "1.21.1",
+            "protocol": 767,
+            "versionName": "1.21.1",
+            "motd": "mc-agent local NeoForge test (unpatched)",
+            "adapterMarkers": [],
+            "serverSoftware": null
+          },
+          "clientVersion": {
+            "version": "1.21.1",
+            "protocol": 767,
+            "source": "ping",
+            "supported": true
+          },
+          "loginProbe": {
+            "outcome": "rejected",
+            "stage": "configuration",
+            "reason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
+            "failureKind": "modded-reject",
+            "username": "AgentBot_p",
+            "version": "1.21.1",
+            "protocol": 767,
+            "durationMs": 445,
+            "events": [
+              "creating bot",
+              "adapter paper-recipe-compat installed",
+              "connect",
+              "kicked(configuration): You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server."
+            ]
+          },
+          "preProbeAdapter": "paper-recipe-compat"
+        }
+      }
+    },
+    {
+      "name": "mc_connect 25571",
+      "at": "2026-12-17T05:54:24.933Z",
+      "data": {
+        "ok": true,
+        "mode": "headlessmc",
+        "backend": "headlessmc",
+        "fromCache": true,
+        "connectDurationMs": 41765,
+        "processModel": {
+          "launchesGameClient": true,
+          "description": "Real Minecraft client JVM launched headlessly by HeadlessMC and controlled through headlessmc-mcp (hmc-mcp-bridge + HMC-Specifics).",
+          "gamePid": 31308,
+          "instance": "1",
+          "hmcMcpPid": 33824
+        },
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "headlessmc",
+          "backend": "headlessmc",
+          "adapter": null,
+          "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+          "confidence": 0.9,
+          "override": false,
+          "warning": null,
+          "alternatives": [],
+          "evidence": [
+            "Server List Ping OK in 9ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (445ms)",
+            "routing rule: modded server + protocol login not accepted → headlessmc"
+          ],
+          "probeDigest": {
+            "family": "neoforge",
+            "modded": true,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "loginOutcome": "rejected",
+            "loginFailureKind": "modded-reject"
+          },
+          "error": null
+        },
+        "info": {
+          "instance": "1",
+          "pid": 31308,
+          "profile": "mc-agent-neoforge",
+          "connectDurationMs": 41494,
+          "worldLoaded": true,
+          "launch": {
+            "at": "2026-12-17T05:54:14.654Z",
+            "durationMs": 31248,
+            "instance": "1",
+            "pid": 31308,
+            "profile": "mc-agent-neoforge",
+            "mods": [
+              "D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\\mods\\rollinggate-required.jar"
+            ],
+            "menu": {
+              "ready": true,
+              "screen": "TitleScreen",
+              "clicks": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "processes after connect",
+      "at": "2026-12-17T05:54:31.694Z",
+      "data": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728,
+          31308
+        ],
+        "javaCount": 5,
+        "headlessmc": [
+          {
+            "name": "headlessmc-mcp-windows-x64.exe",
+            "pid": 33824
+          }
+        ],
+        "headlessmcCount": 1
+      }
+    },
+    {
+      "name": "headlessmc profile mods",
+      "at": "2026-12-17T05:54:31.697Z",
+      "data": [
+        "hmc-mcp-bridge.jar",
+        "hmc-specifics-1.21.1-3.0.1-neoforge-release.jar",
+        "rollinggate-required.jar"
+      ]
+    },
+    {
+      "name": "mc_status (headlessmc)",
+      "at": "2026-12-17T05:54:31.789Z",
+      "data": {
+        "connected": true,
+        "mode": "headlessmc",
+        "inWorld": true,
+        "instance": "1",
+        "pid": 31308,
+        "screen": null,
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": false,
+          "interact": false,
+          "click": true,
+          "setText": true,
+          "pressKey": true,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": true
+        },
+        "state": {
+          "position": {
+            "x": 58.5,
+            "y": 67,
+            "z": -24.207,
+            "yaw": 0,
+            "pitch": 0
+          },
+          "health": 20,
+          "dimension": "minecraft:overworld"
+        }
+      }
+    },
+    {
+      "name": "mc_state",
+      "at": "2026-12-17T05:54:31.863Z",
+      "data": {
+        "backend": "headlessmc",
+        "mode": "headlessmc",
+        "instance": "1",
+        "pid": 31308,
+        "profile": "mc-agent-neoforge",
+        "connected": true,
+        "inWorld": true,
+        "dead": false,
+        "screen": null,
+        "dimension": "minecraft:overworld",
+        "serverAddress": "127.0.0.1:25571",
+        "serverBrand": "neoforge",
+        "ping": 0,
+        "tps": null,
+        "playersCount": 1,
+        "players": [
+          {
+            "name": "Offline",
+            "uuid": "912c6f84-446d-3039-8711-7608ef7feac4",
+            "ping": 0,
+            "gamemode": "survival"
+          }
+        ],
+        "playerName": "Offline",
+        "position": {
+          "x": 58.5,
+          "y": 67,
+          "z": -24.207,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "health": 20,
+        "food": {
+          "food": 20,
+          "saturation": 5
+        },
+        "xp": 0,
+        "gameMode": "survival",
+        "deadMetric": false,
+        "worldTime": {
+          "game": 39843,
+          "day": 39843
+        },
+        "weather": "clear",
+        "difficulty": "normal",
+        "chunks": 81,
+        "entities": 121,
+        "clientVersion": "1.21.1",
+        "clientFps": 59,
+        "sessionSeconds": 13,
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": false,
+          "interact": false,
+          "click": true,
+          "setText": true,
+          "pressKey": true,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": true
+        },
+        "adapter": null
+      }
+    },
+    {
+      "name": "inventory screen",
+      "at": "2026-12-17T05:54:32.526Z",
+      "data": {
+        "screen": "InventoryScreen",
+        "elementCount": 47,
+        "sample": [
+          {
+            "id": 0,
+            "kind": "button",
+            "text": "",
+            "enabled": true,
+            "x": 216,
+            "y": 128,
+            "w": 20,
+            "h": 18,
+            "type": "ImageButton"
+          },
+          {
+            "id": 0,
+            "kind": "other",
+            "text": "",
+            "x": 266,
+            "y": 95,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 1,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 85,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 2,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 85,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 3,
+            "kind": "other",
+            "text": "",
+            "x": 210,
+            "y": 103,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          },
+          {
+            "id": 4,
+            "kind": "other",
+            "text": "",
+            "x": 228,
+            "y": 103,
+            "w": 18,
+            "h": 18,
+            "type": "Slot"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pause screen",
+      "at": "2026-12-17T05:54:33.388Z",
+      "data": {
+        "screen": "PauseScreen",
+        "elements": [
+          {
+            "id": 0,
+            "kind": "button",
+            "text": "Advancements",
+            "enabled": true,
+            "x": 98,
+            "y": 101,
+            "w": 98,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 1,
+            "kind": "button",
+            "text": "Back to Game",
+            "enabled": true,
+            "x": 98,
+            "y": 77,
+            "w": 204,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 2,
+            "kind": "button",
+            "text": "Statistics",
+            "enabled": true,
+            "x": 204,
+            "y": 101,
+            "w": 98,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 3,
+            "kind": "button",
+            "text": "Give Feedback",
+            "enabled": true,
+            "x": 98,
+            "y": 125,
+            "w": 98,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 4,
+            "kind": "button",
+            "text": "Report Bugs",
+            "enabled": true,
+            "x": 204,
+            "y": 125,
+            "w": 98,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 5,
+            "kind": "button",
+            "text": "Options...",
+            "enabled": true,
+            "x": 98,
+            "y": 149,
+            "w": 98,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 6,
+            "kind": "button",
+            "text": "Player Reporting",
+            "enabled": true,
+            "x": 204,
+            "y": 149,
+            "w": 98,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 7,
+            "kind": "button",
+            "text": "Mods",
+            "enabled": true,
+            "x": 98,
+            "y": 173,
+            "w": 204,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 8,
+            "kind": "button",
+            "text": "Disconnect",
+            "enabled": true,
+            "x": 98,
+            "y": 197,
+            "w": 204,
+            "h": 20,
+            "type": "Button"
+          },
+          {
+            "id": 9,
+            "kind": "other",
+            "text": "Game Menu",
+            "x": 0,
+            "y": 40,
+            "w": 400,
+            "h": 9,
+            "type": "StringWidget"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mc_click Back to Game",
+      "at": "2026-12-17T05:54:33.520Z",
+      "data": {
+        "elementId": 1,
+        "text": "Back to Game",
+        "screenNow": null,
+        "hmcOutput": "Clicking at x=200, y=87, button=0\nScreen now: {\"screen\":null}"
+      }
+    },
+    {
+      "name": "chat screen after pressing t",
+      "at": "2026-12-17T05:54:34.282Z",
+      "data": {
+        "screen": "ChatScreen",
+        "elements": [
+          {
+            "id": 0,
+            "kind": "textField",
+            "text": "",
+            "x": 4,
+            "y": 288,
+            "w": 396,
+            "h": 12,
+            "type": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "mc_observe",
+      "at": "2026-12-17T05:54:35.743Z",
+      "data": {
+        "state": {
+          "inWorld": true,
+          "position": {
+            "x": 58.5,
+            "y": 67,
+            "z": -24.207,
+            "yaw": 0,
+            "pitch": 0
+          }
+        },
+        "screen": null,
+        "renderedLines": 1,
+        "renderedSample": [
+          "<Offline> chat typed via mc_set_text"
+        ],
+        "chatFromRender": [
+          "<Offline> chat typed via mc_set_text"
+        ],
+        "notes": [
+          "HeadlessMC runs a real NeoForge client with LWJGL rendering patched out; \"screen\" is the GUI element tree and \"renderedText\" is the text Minecraft drew on screen (HUD/chat/menus) during the capture window.",
+          "Mineflayer-only fields (nearbyBlocks, nearbyEntities, inventory snapshot) are not available in headlessmc mode; use mc_screen / mc_observe renderedText / mc_game_command instead."
+        ]
+      }
+    },
+    {
+      "name": "mc_logs",
+      "at": "2026-12-17T05:54:37.108Z",
+      "data": {
+        "instanceLogHead": "instance 1: mc-client-neoforge/1.21.1 [client, neoforge, 1.21.1, profile mc-agent-neoforge, running, pid 31308, controllable] D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\\client\\mc-agent-neoforge\n136 out: [13:54:13] [Render thread/INFO] [minecraft/TextureAtlas]: Created: 512x512x4 minecraft:textures/atlas/banner_patterns.png-atlas\n137 out: [13:54:13] [Render thread/INFO] [minecraft/TextureAtlas]: Created: 1024x1024x4 minecraft:textures/atlas/armor_trims.png-atlas\n138 out: [13:54:13] [Render thread/INFO] [minecraft/TextureAtlas]: Created: 128x64x4 minecraft:textures/atlas/decorated_pot.png-at",
+        "serverPortion": [
+          "148 out: [13:54:14] [IO-Worker-1/INFO] [mojang/RealmsClient]: Could not authorize you against Realms server: javax.ws.rs.BadRequestException: Invalid session",
+          "173 out: [13:54:34] [Render thread/INFO] [minecraft/ChatComponent]: [Not Secure] [CHAT] \u001b[m<Offline> chat typed via mc_set_text",
+          "174 out: [13:54:35] [Render thread/INFO] [minecraft/ChatComponent]: [Not Secure] [CHAT] \u001b[m<Offline> hello from mc-agent headlessmc e2e",
+          "175 out: [13:54:35] [Render thread/INFO] [minecraft/ChatComponent]: [System] [CHAT] \u001b[mThere are 1 of a max of 8 players online: Offline"
+        ]
+      }
+    },
+    {
+      "name": "mc_move",
+      "at": "2026-12-17T05:54:38.823Z",
+      "data": {
+        "method": "HMC-Specifics key commands (press/hold/release)",
+        "keys": [
+          "w",
+          "space"
+        ],
+        "durationMs": 900,
+        "start": {
+          "x": 58.5,
+          "y": 67,
+          "z": -24.207,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "end": {
+          "x": 58.5,
+          "y": 67,
+          "z": -20.3,
+          "yaw": 0,
+          "pitch": 0
+        },
+        "movedDistance": 3.907,
+        "horizontalDistance": 3.907,
+        "note": "Position delta is measured from get_state metrics before/after the key hold. Keyboard movement depends on the game window receiving HMC keyboard input; check movedDistance."
+      }
+    },
+    {
+      "name": "mc_game_command render",
+      "at": "2026-12-17T05:54:39.251Z",
+      "data": {
+        "output": "{x=0.0, y=234.0, text=<Offline> chat typed via mc_set_text}\n{x=0.0, y=252.0, text=There are 1 of a max of 8 players online: Offline}\n{x=0.0, y=243.0, text=<Offline> hello from mc-agent headlessmc e2e}"
+      }
+    },
+    {
+      "name": "mc_screenshot (headlessmc)",
+      "at": "2026-12-17T05:54:39.643Z",
+      "data": {
+        "ok": false,
+        "error": {
+          "code": "UNSUPPORTED_BY_MODE",
+          "message": "Screenshot is unavailable in HeadlessMC headless mode: LWJGL is patched so nothing is rendered, and HMC-Specifics disables its screenshot command. Use mc_screen (GUI element tree), mc_observe (renderedText from Minecraft's font renderer), mc_state and sidecar process/log evidence instead.",
+          "details": {
+            "mode": "headlessmc",
+            "backend": "headlessmc",
+            "capability": "screenshot",
+            "supported": false,
+            "hmcOutput": "Failed to take screenshot: Screenshots are not available, because the game does not render (HeadlessMc's headless mode). Run the game with a display, e.g. Xvfb, or set -Dhmc.screenshots.enabled=true."
+          },
+          "mode": "headlessmc",
+          "backend": "headlessmc"
+        }
+      }
+    },
+    {
+      "name": "mc_disconnect",
+      "at": "2026-12-17T05:54:40.254Z",
+      "data": {
+        "ok": true,
+        "disconnected": true,
+        "stopped": true,
+        "forcedKill": false,
+        "instance": "1",
+        "pid": 31308
+      }
+    },
+    {
+      "name": "processes after disconnect",
+      "at": "2026-12-17T05:54:42.091Z",
+      "data": {
+        "javaPids": [
+          24444,
+          14236,
+          2448,
+          8728
+        ],
+        "javaCount": 4,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    }
+  ],
+  "notes": [],
+  "finishedAt": "2026-12-17T05:54:42.098Z",
+  "summary": {
+    "total": 43,
+    "passed": 43,
+    "failed": 0,
+    "failedNames": []
+  },
+  "target": "127.0.0.1:25571",
+  "clientName": "Offline",
+  "processBaseline": {
+    "javaPids": [
+      24444,
+      14236,
+      2448,
+      8728
+    ],
+    "javaCount": 4,
+    "headlessmc": [],
+    "headlessmcCount": 0
+  },
+  "processesAfterConnect": {
+    "javaPids": [
+      24444,
+      14236,
+      2448,
+      8728,
+      31308
+    ],
+    "javaCount": 5,
+    "headlessmc": [
+      {
+        "name": "headlessmc-mcp-windows-x64.exe",
+        "pid": 33824
+      }
+    ],
+    "headlessmcCount": 1
+  },
+  "processesAfterDisconnect": {
+    "javaPids": [
+      24444,
+      14236,
+      2448,
+      8728
+    ],
+    "javaCount": 4,
+    "headlessmc": [],
+    "headlessmcCount": 0
+  },
+  "serverLogTail": "[13:51:15] [main/INFO] [minecraft/AdvancementTree]: Loaded 1399 advancements\n[13:51:16] [Server thread/INFO] [minecraft/DedicatedServer]: Starting minecraft server version 1.21.1\n[13:51:16] [Server thread/INFO] [minecraft/DedicatedServer]: Loading properties\n[13:51:16] [Server thread/INFO] [minecraft/DedicatedServer]: Default game type: SURVIVAL\n[13:51:16] [Server thread/INFO] [minecraft/MinecraftServer]: Generating keypair\n[13:51:16] [Server thread/INFO] [minecraft/DedicatedServer]: Starting Minecraft server on 127.0.0.1:25571\n[13:51:16] [Server thread/INFO] [minecraft/ServerConnectionListener]: Using default channel type\n[13:51:16] [Server thread/WARN] [minecraft/DedicatedServer]: **** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!\n[13:51:16] [Server thread/WARN] [minecraft/DedicatedServer]: The server will make no attempt to authenticate usernames. Beware.\n[13:51:16] [Server thread/WARN] [minecraft/DedicatedServer]: While this makes the game possible to play without internet access, it also opens up the ability for hackers to connect with any username they choose.\n[13:51:16] [Server thread/WARN] [minecraft/DedicatedServer]: To change this, set \"online-mode\" to \"true\" in the server.properties file.\n[13:51:16] [Server thread/INFO] [minecraft/DedicatedServer]: Preparing level \"world\"\n[13:51:18] [Server thread/INFO] [minecraft/MinecraftServer]: Preparing start region for dimension minecraft:overworld\n[13:51:19] [Worker-Main-14/INFO] [minecraft/LoggerChunkProgressListener]: Preparing spawn area: 0%\n[13:51:19] [Worker-Main-7/INFO] [minecraft/LoggerChunkProgressListener]: Preparing spawn area: 0%\n[13:51:19] [Server thread/INFO] [minecraft/LoggerChunkProgressListener]: Time elapsed: 695 ms\n[13:51:19] [Server thread/INFO] [minecraft/DedicatedServer]: Done (2.861s)! For help, type \"help\"\n[13:51:19] [Server thread/INFO] [ne.ne.ne.se.pe.PermissionAPI/]: Successfully initialized permission handler neoforge:default_handler\n[13:53:09] [Server thread/INFO] [minecraft/ServerConfigurationPacketListenerImpl]: com.mojang.authlib.GameProfile@351d4b48[id=c4661ca1-0e09-3e84-bc45-cee294213600,name=WrongModeBot_p,properties={}] lost connection: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[13:53:09] [Server thread/WARN] [minecraft/Connection]: handleDisconnection() called twice\n[13:53:09] [Server thread/INFO] [minecraft/ServerConfigurationPacketListenerImpl]: com.mojang.authlib.GameProfile@572caede[id=49b7e61f-a993-3ada-be99-dd5a2e6af765,name=WrongModeBot,properties={}] lost connection: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[13:53:09] [Server thread/WARN] [minecraft/Connection]: handleDisconnection() called twice\n[13:53:10] [Server thread/INFO] [minecraft/ServerConfigurationPacketListenerImpl]: com.mojang.authlib.GameProfile@5fd2a1bd[id=fa9b036f-03ee-3b78-80a0-ce2146d7a21a,name=AgentBot_p,properties={}] lost connection: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[13:53:10] [Server thread/WARN] [minecraft/Connection]: handleDisconnection() called twice\n[13:53:38] [Server thread/INFO] [minecraft/ServerConfigurationPacketListenerImpl]: com.mojang.authlib.GameProfile@1abe9382[id=fa9b036f-03ee-3b78-80a0-ce2146d7a21a,name=AgentBot_p,properties={}] lost connection: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[13:53:38] [Server thread/WARN] [minecraft/Connection]: handleDisconnection() called twice\n[13:53:42] [Server thread/INFO] [minecraft/ServerConfigurationPacketListenerImpl]: com.mojang.authlib.GameProfile@3c0cefa1[id=fa9b036f-03ee-3b78-80a0-ce2146d7a21a,name=AgentBot_p,properties={}] lost connection: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[13:53:42] [Server thread/WARN] [minecraft/Connection]: handleDisconnection() called twice\n[13:54:18] [Server thread/INFO] [minecraft/PlayerList]: Offline[/127.0.0.1:55039] logged in with entity id 103 at (58.5, 67.0, -24.20671873726541)\n[13:54:18] [Server thread/INFO] [minecraft/MinecraftServer]: Offline joined the game\n[13:54:19] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Skeleton['Skeleton'/110, l='ServerLevel[world]', x=50.44, y=-16.00, z=16.90]\n[13:54:19] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Creeper['Creeper'/114, l='ServerLevel[world]', x=13.44, y=-23.00, z=6.44]\n[13:54:19] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Creeper['Creeper'/116, l='ServerLevel[world]', x=30.20, y=-16.00, z=20.15]\n[13:54:19] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Creeper['Creeper'/118, l='ServerLevel[world]', x=14.81, y=-32.00, z=-58.75]\n[13:54:19] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Turtle['Turtle'/121, l='ServerLevel[world]', x=15.63, y=62.75, z=-32.73]\n[13:54:34] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <Offline> chat typed via mc_set_text\n[13:54:35] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <Offline> hello from mc-agent headlessmc e2e\n[13:54:39] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: Offline lost connection: Disconnected\n[13:54:39] [Server thread/INFO] [minecraft/MinecraftServer]: Offline left the game\n",
+  "clientLatestLogTail": "\tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.client.RealmsClient.execute(RealmsClient.java:447) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?]\n\tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.client.RealmsClient.clientCompatible(RealmsClient.java:232) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?]\n\tat TRANSFORMER/minecraft@1.21.1/com.mojang.realmsclient.RealmsAvailability.lambda$check$0(RealmsAvailability.java:51) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?]\n\tat java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768) ~[?:?]\n\tat java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144) ~[?:?]\n\tat java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642) ~[?:?]\n\tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?]\n[1712月2026 13:54:14.863] [Render thread/INFO] [net.minecraft.client.gui.screens.ConnectScreen/]: Connecting to 127.0.0.1, 25571\n[1712月2026 13:54:15.320] [Download-2/ERROR] [net.minecraft.client.multiplayer.AccountProfileKeyPairManager/]: Failed to retrieve profile key pair\ncom.mojang.authlib.exceptions.MinecraftClientHttpException: Status: 401\n\tat MC-BOOTSTRAP/authlib@6.0.54/com.mojang.authlib.minecraft.client.MinecraftClient.readInputStream(MinecraftClient.java:100) ~[authlib-6.0.54.jar%23112!/:?]\n\tat MC-BOOTSTRAP/authlib@6.0.54/com.mojang.authlib.minecraft.client.MinecraftClient.post(MinecraftClient.java:65) ~[authlib-6.0.54.jar%23112!/:?]\n\tat MC-BOOTSTRAP/authlib@6.0.54/com.mojang.authlib.yggdrasil.YggdrasilUserApiService.getKeyPair(YggdrasilUserApiService.java:61) ~[authlib-6.0.54.jar%23112!/:?]\n\tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.multiplayer.AccountProfileKeyPairManager.fetchProfileKeyPair(AccountProfileKeyPairManager.java:130) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?]\n\tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.multiplayer.AccountProfileKeyPairManager.lambda$readOrFetchProfileKeyPair$0(AccountProfileKeyPairManager.java:75) ~[client-1.21.1-20240808.144430-srg.jar%23193!/:?]\n\tat java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768) ~[?:?]\n\tat java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144) ~[?:?]\n\tat java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642) ~[?:?]\n\tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?]\n[1712月2026 13:54:21.345] [Render thread/INFO] [net.minecraft.advancements.AdvancementTree/]: Loaded 2 advancements\n[1712月2026 13:54:34.859] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [Not Secure] [CHAT] \u001b[m<Offline> chat typed via mc_set_text\n[1712月2026 13:54:35.775] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [Not Secure] [CHAT] \u001b[m<Offline> hello from mc-agent headlessmc e2e\n[1712月2026 13:54:35.947] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] \u001b[mThere are 1 of a max of 8 players online: Offline\n[1712月2026 13:54:39.784] [Render thread/INFO] [net.minecraft.client.Minecraft/]: Stopping!\n",
+  "hmcMcpLogTail": "2026-12-17 11:55:05,368 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:02:24,631 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:04:13,723 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:08:21,962 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:11:52,545 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:14:57,481 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:19:05,916 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 12:20:43,182 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 13:26:58,277 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 13:28:57,482 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\nUnable to encode object of type class io.quarkiverse.mcp.server.runtime.mcpjava.QuarkusMcpServerSPI$ToolResponseRecord with io.quarkiverse.mcp.server.runtime.mcpjava.McpJavaToolResponseEncoder: text must not be null\n2026-12-17 13:32:14,236 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 13:33:58,179 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\nUnable to encode object of type class io.quarkiverse.mcp.server.runtime.mcpjava.QuarkusMcpServerSPI$ToolResponseRecord with io.quarkiverse.mcp.server.runtime.mcpjava.McpJavaToolResponseEncoder: text must not be null\n2026-12-17 13:42:11,728 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 13:44:30,335 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n2026-12-17 13:53:43,384 INFO  [io.github.headlesshq.mcp.hmc.HmcInitializer] (main) HeadlessMc data directory: D:\\CODE\\mc-agent\\.hmc-home\\xdg-data\\headlessmc\n",
+  "mcpServerLogTail": "[2026-12-17T05:53:40.379Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8767/mcp (health: http://127.0.0.1:8767/healthz)\n[2026-12-17T05:53:40.616Z] [mc-agent] INFO MCP session initialized: 619992e4-ecb4-4354-989e-9a8e98b9558d\n[2026-12-17T05:53:42.196Z] [mc-agent] INFO probe 127.0.0.1:25571 -> family=neoforge login=rejected decision=headlessmc {\"ms\":552}\n[2026-12-17T05:53:43.120Z] [mc-agent] INFO using cached decision for 127.0.0.1:25571: mode=headlessmc (checked 2026-12-17T05:53:42.198Z)\n[2026-12-17T05:53:43.126Z] [mc-agent] INFO starting headlessmc-mcp (exe): D:\\CODE\\mc-agent\\cache\\headlessmc-mcp\\headlessmc-mcp-windows-x64.exe \n[2026-12-17T05:53:43.383Z] [mc-agent] INFO headlessmc-mcp connected {\"name\":\"headlessmc-mcp\",\"title\":\"HeadlessMc\",\"icons\":[{\"src\":\"https://raw.githubusercontent.com/headlesshq/headlessmc-mcp/main/docs/logo.png\",\"mimeType\":\"image/png\",\"sizes\":[\"512x512\"],\"theme\":\"light\"},{\"src\":\"https://raw.githubusercontent.com/headlesshq/headlessmc-mcp/main/docs/logo-dark.png\",\"mimeType\":\"image/png\",\"sizes\":[\"512x512\"],\"theme\":\"dark\"}],\"version\":\"0.1.0\",\"websiteUrl\":\"https://github.com/headlesshq/headlessmc-mcp\"}\n[2026-12-17T05:53:43.400Z] [mc-agent] INFO prepared 1 extra client mod(s) for profile mc-agent-neoforge [\"D:\\\\CODE\\\\mc-agent\\\\.hmc-home\\\\xdg-data\\\\headlessmc\\\\client\\\\mc-agent-neoforge\\\\mods\\\\rollinggate-required.jar\"]\n[2026-12-17T05:53:43.405Z] [mc-agent] INFO launching HeadlessMC client neoforge 1.21.1 (profile mc-agent-neoforge, headless=true, offline=true)\n[2026-12-17T05:54:14.654Z] [mc-agent] INFO HeadlessMC launch_client finished in 31248ms {\"instance\":\"1\",\"pid\":\"31308\"}\n[2026-12-17T05:54:14.690Z] [mc-agent] INFO HeadlessMC client menu check {\"ready\":true,\"screen\":\"TitleScreen\",\"clicks\":0}\n[2026-12-17T05:54:18.852Z] [mc-agent] INFO HeadlessMC client joined 127.0.0.1:25571 in 35729ms {\"result\":\"Condition met: {\\\"inWorld\\\":true,\\\"dead\\\":false,\\\"screen\\\":\\\"ReceivingLevelScreen\\\",\\\"metrics\\\":{\\\"client.version\\\":\\\"1.21.1\\\",\\\"client.fps\\\":18,\\\"client.mspt\\\":{\\\"avg\\\":2.531618,\\\"max\\\":56.1143},\\\"server.connected\\\":true,\\\"s…(+737 chars)\"}\n[2026-12-17T05:54:24.616Z] [mc-agent] INFO HeadlessMC world load wait: world visible (screen=null)\n"
+}

@@ -1,0 +1,23 @@
+{
+  "at": "2026-12-17T05:54:43.565Z",
+  "keepServers": false,
+  "ports": {
+    "8767": "closed",
+    "25570": "closed",
+    "25571": "closed",
+    "25572": "closed",
+    "25573": "closed",
+    "25574": "closed"
+  },
+  "portsAllClosed": true,
+  "processes": {
+    "javaPids": [],
+    "javaCount": 0,
+    "headlessmc": [],
+    "headlessmcCount": 0
+  },
+  "leftoverJava": [],
+  "leftoverHeadlessMc": [],
+  "headlessmcCount": 0,
+  "zombieClientFree": true
+}

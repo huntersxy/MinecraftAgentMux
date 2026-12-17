@@ -1,0 +1,156 @@
+{
+  "generatedAt": "2026-12-17T05:54:42.425Z",
+  "entries": [
+    {
+      "scenario": "vanilla",
+      "target": "127.0.0.1:25570",
+      "server": "local vanilla 1.21.1 (Mineflayer target, no client)",
+      "mode": "mineflayer",
+      "backend": "mineflayer",
+      "adapter": null,
+      "fromCache": true,
+      "connectDurationMs": 1167,
+      "processModel": {
+        "launchesGameClient": false,
+        "gamePid": null,
+        "hmcMcpPid": null
+      },
+      "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1357ms) → direct protocol bot, no game client",
+      "evidence": [
+        "Server List Ping OK in 11ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 1357ms (username AgentBot_p, version 1.21.1)"
+      ],
+      "scenarioChecks": {
+        "total": 37,
+        "passed": 37,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "scenario": "adapted-signature",
+      "target": "127.0.0.1:25572",
+      "server": "NeoForge 21.1.248 + rollinggate-required + azalea-bridge 2.5.0 coremod (no marker)",
+      "mode": "adapted:neoforge-bot-compat",
+      "backend": "mineflayer",
+      "adapter": "neoforge-bot-compat",
+      "fromCache": true,
+      "connectDurationMs": 2947,
+      "processModel": {
+        "launchesGameClient": false,
+        "gamePid": null,
+        "hmcMcpPid": null
+      },
+      "reason": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 2218ms) → no game client started",
+      "evidence": [
+        "Server List Ping OK in 121ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 2218ms (username AgentBot_p, version 1.21.1)",
+        "modded server family=neoforge (status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping))",
+        "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 2218ms",
+        "meaning: the server either has no client-required network components, or a server-side compat coremod (e.g. azalea-bridge / neoforge-bot-compat) bypassed NeoForge negotiation"
+      ],
+      "scenarioChecks": {
+        "total": 44,
+        "passed": 44,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "scenario": "adapted-explicit-marker",
+      "target": "127.0.0.1:25573",
+      "server": "marker-proxy 25573 -> patched server, SLP advertises [mc-agent:adapter=azalea-bridge]",
+      "mode": "adapted:azalea-bridge",
+      "backend": "mineflayer",
+      "adapter": "azalea-bridge",
+      "fromCache": true,
+      "connectDurationMs": null,
+      "processModel": {
+        "launchesGameClient": false,
+        "gamePid": null,
+        "hmcMcpPid": null
+      },
+      "reason": "server explicitly advertises the azalea-bridge NeoForge compat coremod; protocol login probe succeeded (joined) → protocol bot direct, no game client",
+      "evidence": [
+        "Server List Ping OK in 14ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "explicit adapter marker: azalea-bridge",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 405ms (username AgentBot_p, version 1.21.1)",
+        "Server List Ping advertises [mc-agent:adapter=azalea-bridge]",
+        "protocol login probe succeeded (joined in 405ms)"
+      ],
+      "scenarioChecks": {
+        "total": 44,
+        "passed": 44,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "scenario": "adapted-mcagent-compat",
+      "target": "127.0.0.1:25574",
+      "server": "NeoForge 21.1.248 + rollinggate-required + mcagent-testmod + self-developed mcagent-compat mod (SLP marker [mc-agent:adapter=mcagent-compat])",
+      "mode": "adapted:mcagent-compat",
+      "backend": "mineflayer",
+      "adapter": "mcagent-compat",
+      "fromCache": true,
+      "connectDurationMs": 1705,
+      "processModel": {
+        "launchesGameClient": false,
+        "gamePid": null,
+        "hmcMcpPid": null
+      },
+      "reason": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+      "evidence": [
+        "Server List Ping OK in 124ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "explicit adapter marker: mcagent-compat",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 2164ms (username AgentBot_p, version 1.21.1)",
+        "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+        "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+        "protocol login probe succeeded (joined at spawn in 2164ms)",
+        "mcagent_compat provides /mcagent status|payloads|session|menu JSON interfaces and records skipped mod payloads"
+      ],
+      "scenarioChecks": {
+        "total": 68,
+        "passed": 68,
+        "failed": 0,
+        "failedNames": []
+      }
+    },
+    {
+      "scenario": "headlessmc",
+      "target": "127.0.0.1:25571",
+      "server": "NeoForge 21.1.248 + rollinggate-required (rejects protocol bot; no compat adapter)",
+      "mode": "headlessmc",
+      "backend": "headlessmc",
+      "adapter": null,
+      "fromCache": true,
+      "connectDurationMs": 41765,
+      "processModel": {
+        "launchesGameClient": true,
+        "gamePid": 31308,
+        "hmcMcpPid": 33824
+      },
+      "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC",
+      "evidence": [
+        "Server List Ping OK in 9ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (445ms)",
+        "routing rule: modded server + protocol login not accepted → headlessmc"
+      ],
+      "scenarioChecks": {
+        "total": 43,
+        "passed": 43,
+        "failed": 0,
+        "failedNames": []
+      }
+    }
+  ]
+}

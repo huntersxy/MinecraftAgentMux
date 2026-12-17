@@ -1,0 +1,1015 @@
+/**
+ * HeadlessMC backend.
+ *
+ * Launches a REAL Minecraft client (NeoForge/Fabric/Forge) headlessly through
+ * the official HeadlessMc MCP server (headlessmc-mcp), which installs the
+ * HMC-Specifics mod + hmc-mcp-bridge into the client profile and exposes
+ * get_state / get_screen / click / set_text / press_key / chat / connect /
+ * wait_for / game_command / instance_log / stop_instance.
+ *
+ * This backend is an MCP client of headlessmc-mcp over stdio. It keeps every
+ * HeadlessMC file (data, config, state, cache, .minecraft, temp) inside the
+ * project's .hmc-home directory via XDG_ and APPDATA overrides, so the user's real
+ * %APPDATA%\.minecraft is never touched.
+ */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, copyFileSync, statSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { AgentError, CODES } from '../core/errors.js';
+import { sleep, truncate, clampInt, flattenChat } from '../core/util.js';
+
+const CAPABILITIES = Object.freeze({
+  connect: true,
+  status: true,
+  state: true,
+  observe: true,
+  screen: true,
+  screenshot: false, // attempted through HMC-Specifics; disabled in HeadlessMC headless mode (no rendering)
+  chat: true,
+  move: true, // keyboard commands via HMC-Specifics `key`; experimental, verified in local test
+  look: false,
+  interact: false,
+  click: true,
+  setText: true,
+  pressKey: true,
+  wait: true,
+  logs: true,
+  rawGameCommand: true,
+});
+
+function extractJson(text) {
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    /* search below */
+  }
+  for (let start = 0; start < trimmed.length; start++) {
+    const ch = trimmed[start];
+    if (ch !== '{' && ch !== '[') continue;
+    const open = ch;
+    const close = open === '{' ? '}' : ']';
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < trimmed.length; i++) {
+      const c = trimmed[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') {
+        inStr = true;
+        continue;
+      }
+      if (c === open) depth++;
+      else if (c === close) {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(trimmed.slice(start, i + 1));
+          } catch {
+            break; // try a later start
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parsePosition(pos) {
+  if (!pos) return null;
+  if (typeof pos === 'string') return pos;
+  if (typeof pos === 'object') {
+    const x = pos.x ?? pos[0];
+    const y = pos.y ?? pos[1];
+    const z = pos.z ?? pos[2];
+    if ([x, y, z].every((v) => typeof v === 'number')) {
+      return {
+        x: Math.round(x * 1000) / 1000,
+        y: Math.round(y * 1000) / 1000,
+        z: Math.round(z * 1000) / 1000,
+        ...(pos.yaw !== undefined ? { yaw: pos.yaw } : {}),
+        ...(pos.pitch !== undefined ? { pitch: pos.pitch } : {}),
+      };
+    }
+  }
+  return pos;
+}
+
+function shellQuote(s) {
+  return `"${String(s).replace(/"/g, '\\"')}"`;
+}
+
+export class HeadlessMcBackend {
+  constructor({ config, logger, decision = null, serverConfig = {}, clientMods = [] }) {
+    this.name = 'headlessmc';
+    this.config = config;
+    this.hmc = config.headlessmc;
+    this.logger = logger;
+    this.decision = decision;
+    this.serverConfig = serverConfig || {};
+    this.profile = this.serverConfig.headlessmcProfile || this.hmc.profile;
+    this.extraMods = [...(this.hmc.extraMods || []), ...(this.serverConfig.clientMods || []), ...(clientMods || [])];
+    this.client = null;
+    this.transport = null;
+    this.instance = null;
+    this.gamePid = null;
+    this.connected = false;
+    this.inWorld = false;
+    this.host = null;
+    this.port = null;
+    this.connectedAt = null;
+    this.stderrTail = [];
+    this.lastState = null;
+    this.lastError = null;
+    this.launchInfo = null;
+  }
+
+  capabilities() {
+    return { ...CAPABILITIES };
+  }
+
+  describe() {
+    return {
+      backend: 'headlessmc',
+      mode: 'headlessmc',
+      adapter: null,
+      instance: this.instance,
+      pid: this.gamePid,
+      profile: this.profile,
+      connected: this.connected,
+      inWorld: this.inWorld,
+      host: this.host,
+      port: this.port,
+      connectedAt: this.connectedAt,
+      launch: this.launchInfo,
+      lastError: this.lastError,
+    };
+  }
+
+  /* ------------------------------ layout & spawn ------------------------- */
+
+  _homePaths() {
+    const h = this.hmc;
+    return {
+      home: h.homeDir,
+      xdgConfig: h.env.XDG_CONFIG_HOME || path.join(h.homeDir, 'xdg-config'),
+      xdgData: h.env.XDG_DATA_HOME || path.join(h.homeDir, 'xdg-data'),
+      xdgState: h.env.XDG_STATE_HOME || path.join(h.homeDir, 'xdg-state'),
+      xdgCache: h.env.XDG_CACHE_HOME || path.join(h.homeDir, 'xdg-cache'),
+      localAppData: h.env.LOCALAPPDATA || path.join(h.homeDir, 'localappdata'),
+      appData: h.env.APPDATA || path.join(h.homeDir, 'appdata'),
+      tmp: h.env.TMP || path.join(h.homeDir, 'tmp'),
+      mcDir: h.mcDir || path.join(h.homeDir, 'mc'),
+    };
+  }
+
+  _ensureLayout() {
+    const p = this._homePaths();
+    for (const d of [p.home, p.xdgConfig, p.xdgData, p.xdgState, p.xdgCache, p.localAppData, p.appData, p.tmp, p.mcDir, path.join(p.mcDir, '.minecraft'), path.join(p.localAppData, 'state')]) {
+      mkdirSync(d, { recursive: true });
+    }
+    // HeadlessMC's own config.properties (project-local config dir)
+    const cfgDir = path.join(p.xdgConfig, 'headlessmc');
+    mkdirSync(cfgDir, { recursive: true });
+    const cfgFile = path.join(cfgDir, 'config.properties');
+    const wanted = [
+      ['hmc.files.mc', p.mcDir.replace(/\\/g, '/')],
+      ['hmc.java.download', 'false'],
+      ...(this.hmc.javaHome ? [['hmc.java.versions', this.hmc.javaHome.replace(/\\/g, '/')]] : []),
+    ];
+    let lines = [];
+    try {
+      if (existsSync(cfgFile)) lines = readFileSync(cfgFile, 'utf8').split(/\r?\n/);
+    } catch {
+      lines = [];
+    }
+    const keys = new Set(lines.filter((l) => !l.trim().startsWith('#')).map((l) => l.split('=')[0].trim()));
+    let changed = false;
+    for (const [k, v] of wanted) {
+      if (!keys.has(k)) {
+        lines.push(`${k}=${v}`);
+        changed = true;
+      }
+    }
+    if (changed || !existsSync(cfgFile)) {
+      try {
+        writeFileSync(cfgFile, lines.join('\n').replace(/\n+$/, '') + '\n');
+      } catch (e) {
+        this.logger.warn('cannot write HeadlessMC config.properties', e.message);
+      }
+    }
+    return p;
+  }
+
+  _profileDir() {
+    const p = this._homePaths();
+    return path.join(p.xdgData, 'headlessmc', 'client', String(this.profile).toLowerCase());
+  }
+
+  _prepareExtraMods() {
+    if (!this.extraMods?.length) return [];
+    const modsDir = path.join(this._profileDir(), 'mods');
+    mkdirSync(modsDir, { recursive: true });
+    const copied = [];
+    for (const spec of this.extraMods) {
+      const src = path.isAbsolute(spec) ? spec : path.join(this.config.root, spec);
+      if (!existsSync(src)) {
+        this.logger.warn(`extra client mod not found: ${src}`);
+        continue;
+      }
+      const dest = path.join(modsDir, path.basename(src));
+      copyFileSync(src, dest);
+      copied.push(dest);
+    }
+    this.logger.info(`prepared ${copied.length} extra client mod(s) for profile ${this.profile}`, copied);
+    return copied;
+  }
+
+  /** Headless-friendly options.txt (skips the accessibility onboarding, no pause on lost focus). */
+  _writeHeadlessOptions() {
+    const dir = this._profileDir();
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'options.txt');
+    const defaults = {
+      pauseOnLostFocus: 'false',
+      onboardAccessibility: 'false',
+      narrator: '0',
+      renderDistance: '4',
+      simulationDistance: '4',
+      maxFps: '60',
+      enableVsync: 'false',
+      graphicsMode: '0',
+      particles: '2',
+      entityShadows: 'false',
+      fullscreen: 'false',
+      skipMultiplayerWarning: 'true',
+      autoJump: 'false',
+      tutorialStep: 'none',
+    };
+    let lines = [];
+    try {
+      if (existsSync(file)) lines = readFileSync(file, 'utf8').split(/\r?\n/);
+    } catch {
+      lines = [];
+    }
+    const present = new Map();
+    lines.forEach((l, i) => {
+      const idx = l.indexOf(':');
+      if (idx > 0) present.set(l.slice(0, idx), i);
+    });
+    let changed = !existsSync(file);
+    for (const [k, v] of Object.entries(defaults)) {
+      if (present.has(k)) {
+        // force the two options that matter for unattended headless runs
+        if ((k === 'onboardAccessibility' || k === 'pauseOnLostFocus') && lines[present.get(k)] !== `${k}:${v}`) {
+          lines[present.get(k)] = `${k}:${v}`;
+          changed = true;
+        }
+      } else {
+        lines.push(`${k}:${v}`);
+        changed = true;
+      }
+    }
+    if (changed) {
+      try {
+        writeFileSync(file, lines.filter((l) => l !== undefined).join('\n') + '\n');
+      } catch (e) {
+        this.logger.warn('cannot write HeadlessMC options.txt', e.message);
+      }
+    }
+  }
+
+  async _screenRaw() {
+    const { text, json } = await this._jsonTool('get_screen', { instance: this.instance }, { timeoutMs: 15000 });
+    if (json) return json;
+    return { screen: null, elements: [], rawText: text };
+  }
+
+  /**
+   * HeadlessMC's launch_client resolves once the main menu starts loading, which
+   * can still be the accessibility onboarding screen on a fresh profile. Dismiss
+   * it (Continue button) and wait until the title screen or a world is reached.
+   */
+  async _waitForMenu(timeoutMs = 60000) {
+    const deadline = Date.now() + timeoutMs;
+    let last = null;
+    let clicks = 0;
+    while (Date.now() < deadline) {
+      let scr;
+      try {
+        scr = await this._screenRaw();
+      } catch (e) {
+        await sleep(500);
+        continue;
+      }
+      last = scr;
+      const name = String(scr.screen || '');
+      if (!scr.screen) return { ready: true, screen: null, note: 'no screen (in a world)' };
+      if (/TitleScreen|MainMenu/i.test(name) || (scr.elements || []).some((e) => /singleplayer|multiplayer|单人|多人/i.test(e.text || ''))) {
+        return { ready: true, screen: name, clicks };
+      }
+      if (/Accessibility|Onboarding|Welcome|Intro|Language/i.test(name)) {
+        const elements = (scr.elements || []).filter((e) => e.enabled !== false && (e.kind === 'button' || e.type === 'Button' || e.type === 'TextAndIcon'));
+        const cont = elements.find((e) => /continue|继续|done|完成|ok|yes|accept/i.test(String(e.text || ''))) || elements[elements.length - 1];
+        if (cont && clicks < 8) {
+          this.logger.info(`dismissing ${name} via button ${cont.id} ("${String(cont.text || '').slice(0, 40)}")`);
+          try {
+            await this._tool('click', { instance: this.instance, elementId: cont.id, button: 0 }, { timeoutMs: 15000 });
+            clicks++;
+          } catch (e) {
+            this.logger.warn('onboarding click failed', e.message);
+          }
+          await sleep(700);
+          continue;
+        }
+      }
+      // Loading screen (GenericMessageScreen etc.) or other transitional screen: wait.
+      await sleep(600);
+    }
+    return { ready: false, screen: last?.screen || null, clicks, note: `menu wait timed out after ${timeoutMs}ms` };
+  }
+
+  _spawnSpec() {
+    const h = this.hmc;
+    const p = this._homePaths();
+    const useExe = h.runtime === 'exe' || (h.runtime !== 'jar' && h.command && existsSync(h.command));
+    if (useExe && existsSync(h.command)) {
+      return { command: h.command, args: [], kind: 'exe' };
+    }
+    if (existsSync(h.jar)) {
+      const java = h.java || 'java';
+      const args = ['-Dhmc.files.mc=' + p.mcDir, '-Dhmc.java.download=false'];
+      if (h.javaHome) args.push('-Dhmc.java.versions=' + h.javaHome.replace(/\\/g, '/'));
+      args.push('-jar', h.jar);
+      return { command: java, args, kind: 'jar' };
+    }
+    throw new AgentError(
+      CODES.HEADLESSMC_UNAVAILABLE,
+      'HeadlessMC MCP binary is not available. Download headlessmc-mcp-windows-x64.exe (or headlessmc-mcp.jar + Java 25) from https://github.com/headlesshq/headlessmc-mcp/releases into cache/headlessmc-mcp/, or set MC_AGENT_HMC_BIN.',
+      { expectedExe: h.command, expectedJar: h.jar, runtime: h.runtime },
+    );
+  }
+
+  async _ensureClient() {
+    if (this.client) return this.client;
+    this._ensureLayout();
+    const spec = this._spawnSpec();
+    const env = { ...process.env, ...this.hmc.env };
+    const logFile = this.hmc.logFile;
+    mkdirSync(path.dirname(logFile), { recursive: true });
+    const appendLog = (line) => {
+      try {
+        appendFileSync(logFile, line);
+      } catch {
+        /* ignore */
+      }
+    };
+    this.logger.info(`starting headlessmc-mcp (${spec.kind}): ${spec.command} ${spec.args.join(' ')}`);
+    const transport = new StdioClientTransport({ command: spec.command, args: spec.args, env, cwd: this.config.root, stderr: 'pipe' });
+    transport.stderr?.on('data', (chunk) => {
+      const text = chunk.toString();
+      appendLog(text);
+      for (const l of text.split(/\r?\n/)) {
+        if (!l.trim()) continue;
+        this.stderrTail.push(l);
+        if (this.stderrTail.length > 80) this.stderrTail.shift();
+      }
+    });
+    const client = new Client({ name: 'mc-agent', version: this.config.version || '0.1.0' });
+    try {
+      await Promise.race([
+        client.connect(transport),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('headlessmc-mcp initialize timed out after 30s')), 30000)),
+      ]);
+    } catch (e) {
+      try {
+        await client.close();
+      } catch {}
+      throw new AgentError(CODES.HEADLESSMC_UNAVAILABLE, `Failed to start headlessmc-mcp: ${e.message}`, {
+        command: spec.command,
+        args: spec.args,
+        stderrTail: this.stderrTail.slice(-20),
+        logFile,
+      });
+    }
+    this.client = client;
+    this.transport = transport;
+    this.logger.info('headlessmc-mcp connected', client.getServerVersion?.());
+    return client;
+  }
+
+  /* ------------------------------- tool calls ----------------------------- */
+
+  async _tool(name, args = {}, { timeoutMs = 60000, raw = false } = {}) {
+    const client = await this._ensureClient();
+    let result;
+    try {
+      result = await client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs });
+    } catch (e) {
+      throw new AgentError(CODES.BACKEND_ERROR, `headlessmc-mcp tool ${name} failed: ${e.message}`, { tool: name, args, timeoutMs });
+    }
+    const text = (result.content || [])
+      .filter((c) => c && c.type === 'text')
+      .map((c) => c.text)
+      .join('\n');
+    if (result.isError) {
+      if (raw) return { isError: true, text, result };
+      throw new AgentError(CODES.BACKEND_ERROR, truncate(text || `headlessmc-mcp tool ${name} returned an error`, 1200), { tool: name, args, hmcText: truncate(text, 4000) });
+    }
+    if (raw) return { isError: false, text, result };
+    return text;
+  }
+
+  async _jsonTool(name, args, opts = {}) {
+    const text = await this._tool(name, args, opts);
+    const json = extractJson(text);
+    return { text, json };
+  }
+
+  _parseInstanceLine(desc) {
+    // "instance client-abcd: neoforge, 1.21.1, profile mc-agent-neoforge, running, pid 1234, controllable] D:\...\client\mc-agent-neoforge"
+    const idMatch = desc.match(/^instance (\S+):/);
+    if (!idMatch) return null;
+    return {
+      id: idMatch[1],
+      running: /\brunning\b/.test(desc),
+      controllable: /\bcontrollable\b/.test(desc),
+      pid: Number((desc.match(/\bpid (\d+)/) || [])[1]) || null,
+      profile: (desc.match(/\bprofile ([A-Za-z0-9._-]+)/) || [])[1] || null,
+      raw: desc,
+    };
+  }
+
+  async _listInstances() {
+    const text = await this._tool('list_instances', {}, { timeoutMs: 15000 });
+    const out = [];
+    for (const line of String(text).split(/\r?\n/)) {
+      const p = this._parseInstanceLine(line.trim());
+      if (p) out.push(p);
+    }
+    return out;
+  }
+
+  async _ensureInstance() {
+    if (!existsSync(this.hmc.command) && !existsSync(this.hmc.jar)) {
+      throw new AgentError(CODES.HEADLESSMC_UNAVAILABLE, 'HeadlessMC MCP binary is missing; see README for download instructions.', { expectedExe: this.hmc.command, expectedJar: this.hmc.jar });
+    }
+    await this._ensureClient();
+    const existing = await this._listInstances();
+    const mine = existing.find((i) => i.running && i.controllable && i.profile && i.profile.toLowerCase() === String(this.profile).toLowerCase());
+    if (mine) {
+      this.instance = mine.id;
+      this.gamePid = mine.pid;
+      this.logger.info(`reusing running HeadlessMC instance ${mine.id} (pid ${mine.pid})`);
+      await this._waitForMenu(20000).catch(() => {});
+      return mine;
+    }
+    const mods = this._prepareExtraMods();
+    this._writeHeadlessOptions();
+    const t0 = Date.now();
+    this.logger.info(`launching HeadlessMC client ${this.hmc.loader} ${this.hmc.mcVersion} (profile ${this.profile}, headless=${this.hmc.headless}, offline=${this.hmc.offline})`);
+    const text = await this._tool(
+      'launch_client',
+      {
+        version: this.hmc.mcVersion,
+        loader: this.hmc.loader,
+        profile: this.profile,
+        headless: !!this.hmc.headless,
+        offline: !!this.hmc.offline,
+        // Per-server override (config/servers.json "host:port".jvmArgs), falling back to the global HeadlessMC JVM args.
+        jvmArgs: this.serverConfig.jvmArgs || this.hmc.jvmArgs,
+        timeoutSeconds: this.hmc.launchTimeoutSeconds,
+      },
+      { timeoutMs: (this.hmc.launchTimeoutSeconds + 30) * 1000 },
+    );
+    const m = text.match(/instance (\S+):/);
+    const pidM = text.match(/\bpid (\d+)/);
+    const launchMs = Date.now() - t0;
+    this.logger.info(`HeadlessMC launch_client finished in ${launchMs}ms`, { instance: m?.[1] || null, pid: pidM?.[1] || null });
+    if (!m) {
+      throw new AgentError(CODES.HEADLESSMC_LAUNCH_FAILED, truncate(`launch_client did not report an instance: ${text}`, 1200), { hmcOutput: truncate(text, 8000), launchMs });
+    }
+    this.instance = m[1];
+    this.gamePid = pidM ? Number(pidM[1]) : null;
+    this.launchInfo = { at: new Date().toISOString(), durationMs: launchMs, instance: this.instance, pid: this.gamePid, profile: this.profile, mods };
+    const menu = await this._waitForMenu(60000).catch((e) => ({ ready: false, error: e.message }));
+    this.launchInfo.menu = menu;
+    this.logger.info(`HeadlessMC client menu check`, menu);
+    return { id: this.instance, pid: this.gamePid, running: true, controllable: true, profile: this.profile, raw: text, menu };
+  }
+
+  /* ------------------------------- lifecycle ------------------------------ */
+
+  async connect({ host, port = 25565, clientMods = [], timeoutMs } = {}) {
+    this.host = host;
+    this.port = port;
+    if (clientMods?.length) this.extraMods.push(...clientMods);
+    const t0 = Date.now();
+    const inst = await this._ensureInstance();
+    // If the client is already in a world (e.g. previous session), leave it first.
+    try {
+      const st = await this.state();
+      if (st.inWorld) {
+        this.logger.info('HeadlessMC client is already in a world; disconnecting before joining the new server');
+        await this._tool('disconnect', { instance: inst.id }, { timeoutMs: 20000 }).catch(() => {});
+        await sleep(1500);
+      }
+    } catch {
+      /* ignore */
+    }
+    await this._tool('connect', { instance: inst.id, host, port: Number(port) }, { timeoutMs: 30000 });
+    const connectTimeout = timeoutMs ? Math.ceil(timeoutMs / 1000) : this.hmc.connectTimeoutSeconds;
+    try {
+      const r = await this._tool('wait_for', { instance: inst.id, condition: 'in_world', timeoutSeconds: connectTimeout }, { timeoutMs: (connectTimeout + 20) * 1000 });
+      this.logger.info(`HeadlessMC client joined ${host}:${port} in ${Date.now() - t0}ms`, { result: truncate(r, 200) });
+    } catch (e) {
+      // Gather state + logs for diagnostics
+      const logs = await this._tool('instance_log', { instance: inst.id, lines: 80 }, { timeoutMs: 15000 }).catch(() => '');
+      const stateText = await this._tool('get_state', { instance: inst.id }, { timeoutMs: 10000 }).catch(() => '');
+      this.lastError = e.message;
+      throw new AgentError(
+        CODES.CONNECT_FAILED,
+        `Real HeadlessMC client (instance ${inst.id}) failed to join ${host}:${port}: ${truncate(e.message, 500)}`,
+        { stage: 'join', instance: inst.id, pid: this.gamePid, hmcState: truncate(stateText, 2000), instanceLogTail: truncate(String(logs), 4000) },
+      );
+    }
+    this.connected = true;
+    this.inWorld = true;
+    this.connectedAt = new Date().toISOString();
+    // wait until the "ReceivingLevelScreen"/loading screen closes so state/observe see the real world
+    const loadDeadline = Date.now() + 25000;
+    let loaded = false;
+    while (Date.now() < loadDeadline) {
+      try {
+        const raw = await this._rawState();
+        if (raw.inWorld && !raw.screen) {
+          loaded = true;
+          break;
+        }
+      } catch {
+        /* retry */
+      }
+      await sleep(400);
+    }
+    this.logger.info(`HeadlessMC world load wait: ${loaded ? 'world visible (screen=null)' : 'timeout (still on loading screen)'}`);
+    return {
+      backend: 'headlessmc',
+      mode: 'headlessmc',
+      instance: inst.id,
+      pid: this.gamePid,
+      profile: this.profile,
+      host,
+      port,
+      connectDurationMs: Date.now() - t0,
+      worldLoaded: loaded,
+      launch: this.launchInfo,
+      state: await this.state().catch(() => null),
+    };
+  }
+
+  /* ------------------------------ observation ----------------------------- */
+
+  async _rawState() {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client has not been launched/connected yet', { mode: 'headlessmc', backend: 'headlessmc' });
+    const { text, json } = await this._jsonTool('get_state', { instance: this.instance }, { timeoutMs: 15000 });
+    if (!json) return { inWorld: false, dead: false, screen: null, metrics: {}, rawText: text };
+    return json;
+  }
+
+  _normalizeState(raw) {
+    const m = raw?.metrics || {};
+    let position = parsePosition(m['player.position']);
+    if (!position && m['player.position'] !== undefined) position = m['player.position'];
+    const serverAddress = m['server.address'] ?? null;
+    return {
+      inWorld: !!raw?.inWorld,
+      dead: !!raw?.dead,
+      screen: raw?.screen ?? null,
+      dimension: m['world.dimension'] ?? null,
+      serverAddress,
+      serverBrand: m['server.brand'] ?? null,
+      ping: m['server.ping'] ?? null,
+      tps: m['server.tps'] ?? null,
+      playersCount: m['players.count'] ?? null,
+      players: m['players.list'] ?? null,
+      playerName: m['player.name'] ?? null,
+      position,
+      health: m['player.health'] ?? null,
+      food: m['player.food'] ?? null,
+      xp: m['player.xp'] ?? null,
+      gameMode: m['player.gamemode'] ?? null,
+      deadMetric: m['player.dead'] ?? null,
+      worldTime: m['world.time'] ?? null,
+      weather: m['world.weather'] ?? null,
+      difficulty: m['world.difficulty'] ?? null,
+      chunks: m['world.chunks'] ?? null,
+      entities: m['world.entities'] ?? null,
+      clientVersion: m['client.version'] ?? null,
+      clientFps: m['client.fps'] ?? null,
+      sessionSeconds: m['server.session'] ?? null,
+    };
+  }
+
+  async status() {
+    const d = this.describe();
+    if (!this.client || !this.instance) {
+      return { ...d, capabilities: this.capabilities(), hmcBinary: this.hmc.runtime, hmcDataDir: path.join(this._homePaths().xdgData, 'headlessmc') };
+    }
+    let st = null;
+    try {
+      const raw = await this._rawState();
+      this.lastState = raw;
+      st = this._normalizeState(raw);
+    } catch (e) {
+      d.error = e.message;
+    }
+    return { ...d, inWorld: st?.inWorld ?? this.inWorld, screen: st?.screen ?? null, state: st, capabilities: this.capabilities(), hmcDataDir: path.join(this._homePaths().xdgData, 'headlessmc') };
+  }
+
+  async state() {
+    if (!this.instance) {
+      return { backend: 'headlessmc', mode: 'headlessmc', inWorld: false, connected: false, capabilities: this.capabilities() };
+    }
+    const raw = await this._rawState();
+    this.lastState = raw;
+    this.inWorld = !!raw?.inWorld;
+    const normalized = this._normalizeState(raw);
+    return {
+      backend: 'headlessmc',
+      mode: 'headlessmc',
+      instance: this.instance,
+      pid: this.gamePid,
+      profile: this.profile,
+      connected: this.connected,
+      ...normalized,
+      // expose the raw metrics for advanced consumers
+      metrics: raw?.metrics || {},
+      capabilities: this.capabilities(),
+    };
+  }
+
+  async screen() {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    const { text, json } = await this._jsonTool('get_screen', { instance: this.instance }, { timeoutMs: 15000 });
+    if (!json) {
+      return { backend: 'headlessmc', mode: 'headlessmc', screen: null, rawText: truncate(text, 2000), note: 'get_screen returned non-JSON output' };
+    }
+    return {
+      backend: 'headlessmc',
+      mode: 'headlessmc',
+      screen: json.screen ?? null,
+      class: json.class ?? null,
+      elements: json.elements || [],
+      note: json.screen === null ? 'no screen open: the client is in the world (no GUI)' : undefined,
+    };
+  }
+
+  async _renderText(ms = 250) {
+    try {
+      const text = await this._tool('game_command', { instance: this.instance, command: `render ${ms} -t`, timeoutSeconds: Math.max(5, Math.ceil(ms / 1000) + 5) }, { timeoutMs: 20000 });
+      const lines = [];
+      for (const line of String(text).split(/\r?\n/)) {
+        const m = line.match(/^\{x=([^,]+), y=([^,]+), text=(.*)\}$/);
+        if (m) lines.push({ x: Number(m[1]), y: Number(m[2]), text: m[3] });
+      }
+      return { raw: text, lines, capturedMs: ms };
+    } catch (e) {
+      return { raw: '', lines: [], capturedMs: ms, error: e.message };
+    }
+  }
+
+  async observe(args = {}) {
+    const state = await this.state();
+    const screen = await this.screen();
+    const includeRender = args.includeRender !== false;
+    const rendered = includeRender ? await this._renderText(clampInt(args.renderMs, 50, 2000, 250)) : null;
+    const renderedText = rendered ? rendered.lines.map((l) => l.text) : [];
+    const chatCandidates = renderedText.filter((t) => /^</.test(t) || /^\[/.test(t) || /chat|joined|left|whisper/i.test(t));
+    return {
+      backend: 'headlessmc',
+      mode: 'headlessmc',
+      observedAt: new Date().toISOString(),
+      state,
+      screen,
+      renderedText: rendered
+        ? { capturedMs: rendered.capturedMs, lines: rendered.lines, texts: renderedText, raw: truncate(rendered.raw, 6000), ...(rendered.error ? { error: rendered.error } : {}) }
+        : null,
+      chatFromRender: chatCandidates.slice(-20),
+      notes: [
+        'HeadlessMC runs a real NeoForge client with LWJGL rendering patched out; "screen" is the GUI element tree and "renderedText" is the text Minecraft drew on screen (HUD/chat/menus) during the capture window.',
+        'Mineflayer-only fields (nearbyBlocks, nearbyEntities, inventory snapshot) are not available in headlessmc mode; use mc_screen / mc_observe renderedText / mc_game_command instead.',
+      ],
+    };
+  }
+
+  async screenshot(args = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    const name = String(args.name || `hmc-${Date.now()}.png`).replace(/[^A-Za-z0-9._-]/g, '_');
+    const file = path.join(this.config.screenshotsDir, name.endsWith('.png') ? name : `${name}.png`);
+    mkdirSync(this.config.screenshotsDir, { recursive: true });
+    let text;
+    let failed = null;
+    try {
+      text = await this._tool('game_command', { instance: this.instance, command: `screenshot ${shellQuote(file)} --timeout 8`, timeoutSeconds: 12 }, { timeoutMs: 20000 });
+    } catch (e) {
+      failed = e;
+      text = e.details?.hmcText || e.message;
+    }
+    if (!failed && existsSync(file) && statSync(file).size > 0) {
+      const bytes = statSync(file).size;
+      let width = null;
+      let height = null;
+      try {
+        const b = readFileSync(file);
+        if (b.length > 24 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+          width = b.readUInt32BE(16);
+          height = b.readUInt32BE(20);
+        }
+        return { backend: 'headlessmc', mode: 'headlessmc', available: true, saved: true, path: file, bytes, width, height, base64: b.toString('base64'), hmcOutput: text };
+      } catch (e) {
+        throw new AgentError(CODES.ACTION_FAILED, `Screenshot file was written but could not be read: ${e.message}`, { path: file });
+      }
+    }
+    const out = String(text || '');
+    if (/headless|not render|rendering|disabled|only if the game renders|not supported/i.test(out) || failed) {
+      throw new AgentError(
+        CODES.UNSUPPORTED_BY_MODE,
+        'Screenshot is unavailable in HeadlessMC headless mode: LWJGL is patched so nothing is rendered, and HMC-Specifics disables its screenshot command. Use mc_screen (GUI element tree), mc_observe (renderedText from Minecraft\'s font renderer), mc_state and sidecar process/log evidence instead.',
+        { mode: 'headlessmc', backend: 'headlessmc', capability: 'screenshot', supported: false, hmcOutput: truncate(out, 1200) },
+      );
+    }
+    throw new AgentError(CODES.ACTION_FAILED, `HMC screenshot command failed: ${truncate(out || 'no output', 800)}`, { mode: 'headlessmc', backend: 'headlessmc' });
+  }
+
+  /* -------------------------------- actions ------------------------------- */
+
+  async chat({ message } = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    if (typeof message !== 'string' || !message.trim()) throw new AgentError(CODES.INVALID_ARGS, 'message must be a non-empty string');
+    if (message.length > 256) throw new AgentError(CODES.INVALID_ARGS, `message is ${message.length} chars; Minecraft chat limit is 256`);
+    if (/[\r\n]/.test(message)) throw new AgentError(CODES.INVALID_ARGS, 'message must be a single line');
+    const out = await this._tool('chat', { instance: this.instance, message }, { timeoutMs: 20000 });
+    return { backend: 'headlessmc', mode: 'headlessmc', sent: true, asCommand: message.startsWith('/'), message, hmcOutput: truncate(out, 1000), state: await this.state().catch(() => null) };
+  }
+
+  async click({ elementId, id, button = 0 } = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    const eid = elementId ?? id;
+    if (!Number.isInteger(eid)) throw new AgentError(CODES.INVALID_ARGS, 'elementId (integer id from mc_screen elements[].id) is required in headlessmc mode; for Mineflayer use slot');
+    const out = await this._tool('click', { instance: this.instance, elementId: eid, button: clampInt(button, 0, 1, 0) }, { timeoutMs: 20000 });
+    let newScreen = null;
+    const idx = out.lastIndexOf('Screen now:');
+    if (idx >= 0) newScreen = extractJson(out.slice(idx + 'Screen now:'.length));
+    const screen = newScreen ? { screen: newScreen.screen ?? null, class: newScreen.class ?? null, elements: newScreen.elements || [] } : await this.screen().catch(() => null);
+    return { backend: 'headlessmc', mode: 'headlessmc', clicked: true, elementId: eid, button: clampInt(button, 0, 1, 0), hmcOutput: truncate(out, 1500), screen };
+  }
+
+  async setText({ id, elementId, text } = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    const eid = elementId ?? id;
+    if (!Number.isInteger(eid)) throw new AgentError(CODES.INVALID_ARGS, 'elementId (text field id from mc_screen elements[].id) is required');
+    if (typeof text !== 'string') throw new AgentError(CODES.INVALID_ARGS, 'text must be a string');
+    const out = await this._tool('set_text', { instance: this.instance, elementId: eid, text }, { timeoutMs: 20000 });
+    return { backend: 'headlessmc', mode: 'headlessmc', set: true, elementId: eid, text, hmcOutput: truncate(out, 1000) };
+  }
+
+  async pressKey({ key } = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    if (typeof key !== 'string' || !key.trim()) throw new AgentError(CODES.INVALID_ARGS, 'key is required, e.g. "escape" or "enter" (see HMC-Specifics key command)');
+    const out = await this._tool('press_key', { instance: this.instance, key: key.trim() }, { timeoutMs: 20000 });
+    // GUI changes happen on a later client tick; wait briefly so the returned screen is the new one.
+    await sleep(350);
+    return { backend: 'headlessmc', mode: 'headlessmc', pressed: true, key: key.trim(), hmcOutput: truncate(out, 1000), screen: await this.screen().catch(() => null) };
+  }
+
+  async wait({ ms, ticks } = {}) {
+    let waitMs;
+    if (Number.isFinite(ms)) waitMs = clampInt(ms, 50, 120000, 1000);
+    else if (Number.isFinite(ticks)) waitMs = clampInt(ticks * 50, 50, 120000, 1000);
+    else throw new AgentError(CODES.INVALID_ARGS, 'Provide ms or ticks');
+    await sleep(waitMs);
+    return { backend: 'headlessmc', mode: 'headlessmc', waitedMs: waitMs, state: await this.state().catch(() => null) };
+  }
+
+  async look() {
+    throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'HMC-Specifics has no mouse-look command, so mc_look is not available in headlessmc mode. Use mc_press_key/mc_game_command or drive orientation through game commands.', {
+      mode: 'headlessmc',
+      backend: 'headlessmc',
+      capability: 'look',
+      supported: false,
+    });
+  }
+
+  async interact(args = {}) {
+    throw new AgentError(
+      CODES.UNSUPPORTED_BY_MODE,
+      `mc_interact(action="${args.action || ''}") is not implemented for headlessmc mode. HMC-Specifics exposes GUI clicks (mc_click/mc_set_text/mc_press_key), keyboard keys (mc_press_key/mc_move), chat & commands (mc_chat) and raw in-game commands (mc_game_command).`,
+      { mode: 'headlessmc', backend: 'headlessmc', capability: 'interact', supported: false, action: args.action || null },
+    );
+  }
+
+  /**
+   * Move by holding keyboard movement keys through HMC-Specifics' `key` command.
+   * Keys are pressed with `-indefinite` and released in a finally block.
+   */
+  async move(args = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    const forward = Number.isFinite(args.forward) ? Math.max(-1, Math.min(1, args.forward)) : 0;
+    const strafe = Number.isFinite(args.strafe) ? Math.max(-1, Math.min(1, args.strafe)) : 0;
+    const jump = !!args.jump;
+    const sprint = !!args.sprint;
+    const sneak = !!args.sneak;
+    let ms = clampInt(args.durationMs, 100, 20000, 1000);
+    if (args.ticks !== undefined) ms = clampInt(Math.round(Number(args.ticks) * 50), 100, 20000, ms);
+    const keys = [];
+    if (forward > 0) keys.push('w');
+    if (forward < 0) keys.push('s');
+    if (strafe > 0) keys.push('a'); // positive = left
+    if (strafe < 0) keys.push('d');
+    if (jump) keys.push('space');
+    if (sprint) keys.push('left.control');
+    if (sneak) keys.push('left.shift');
+    if (!keys.length) throw new AgentError(CODES.INVALID_ARGS, 'At least one of forward, strafe, jump, sprint or sneak must be non-zero/true');
+    const before = (await this.state().catch(() => ({}))).position || null;
+    const keyCmd = async (cmd) => {
+      const out = await this._tool('game_command', { instance: this.instance, command: cmd, timeoutSeconds: 8 }, { timeoutMs: 15000 });
+      if (/Failed to find key|Unknown|Exception|not found/i.test(out)) throw new AgentError(CODES.ACTION_FAILED, `HMC key command failed (${cmd}): ${truncate(out, 300)}`, { hmcOutput: truncate(out, 1000) });
+      return out;
+    };
+    const pressed = [];
+    try {
+      for (const k of keys) {
+        await keyCmd(`key ${k} -indefinite`);
+        pressed.push(k);
+      }
+      await sleep(ms);
+    } finally {
+      for (const k of pressed.reverse()) {
+        await keyCmd(`key ${k} -release`).catch((e) => this.logger.warn('key release failed', { key: k, error: e.message }));
+      }
+    }
+    await sleep(150);
+    const after = (await this.state().catch(() => ({}))).position || null;
+    let movedDistance = null;
+    let horizontalDistance = null;
+    let movedUp = null;
+    if (before && after && typeof before.x === 'number' && typeof after.x === 'number') {
+      movedDistance = Math.round(Math.hypot(after.x - before.x, after.y - before.y, after.z - before.z) * 1000) / 1000;
+      horizontalDistance = Math.round(Math.hypot(after.x - before.x, after.z - before.z) * 1000) / 1000;
+      movedUp = Math.round((after.y - before.y) * 1000) / 1000;
+    }
+    return {
+      backend: 'headlessmc',
+      mode: 'headlessmc',
+      method: 'HMC-Specifics key commands (press/hold/release)',
+      durationMs: ms,
+      keys,
+      controls: { forward, strafe, jump, sprint, sneak },
+      start: before,
+      end: after,
+      movedDistance,
+      horizontalDistance,
+      movedUp,
+      note: 'Position delta is measured from get_state metrics before/after the key hold. Keyboard movement depends on the game window receiving HMC keyboard input; check movedDistance.',
+      state: await this.state().catch(() => null),
+    };
+  }
+
+  async gameCommand({ command, timeoutSeconds = 30 } = {}) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    if (typeof command !== 'string' || !command.trim()) throw new AgentError(CODES.INVALID_ARGS, 'command is required (HMC-Specifics command line, e.g. "metrics tps ping" or "render 200 -t")');
+    const sec = clampInt(timeoutSeconds, 1, 300, 30);
+    const out = await this._tool('game_command', { instance: this.instance, command, timeoutSeconds: sec }, { timeoutMs: (sec + 15) * 1000 });
+    return { backend: 'headlessmc', mode: 'headlessmc', command, hmcOutput: out, json: extractJson(out) };
+  }
+
+  async logs({ lines = 80, filter } = {}) {
+    const n = clampInt(lines, 1, 500, 80);
+    const res = { backend: 'headlessmc', mode: 'headlessmc', lines: n };
+    if (this.instance) {
+      try {
+        const args = { instance: this.instance, lines: n };
+        if (filter) args.filter = String(filter);
+        res.instanceLog = await this._tool('instance_log', args, { timeoutMs: 15000 });
+      } catch (e) {
+        res.instanceLogError = e.message;
+      }
+    }
+    res.mcpStderrTail = this.stderrTail.slice(-n);
+    return res;
+  }
+
+  async rawTool({ tool, args = {} } = {}) {
+    if (typeof tool !== 'string' || !tool.trim()) throw new AgentError(CODES.INVALID_ARGS, 'tool is required (e.g. "game_command", "instance_log", "list_instances", "hmc")');
+    const allowed = new Set(['get_state', 'get_screen', 'click', 'set_text', 'press_key', 'chat', 'connect', 'disconnect', 'wait_for', 'game_command', 'instance_log', 'list_instances', 'list_profiles', 'hmc', 'hmc_job', 'stop_instance', 'launch_client', 'start_server', 'server_command']);
+    if (!allowed.has(tool)) throw new AgentError(CODES.INVALID_ARGS, `Tool "${tool}" is not allowed through mc_backend_raw. Allowed: ${[...allowed].join(', ')}`);
+    const a = { ...(args || {}) };
+    if (this.instance && !['launch_client', 'list_instances', 'hmc', 'hmc_job', 'start_server', 'server_command', 'list_profiles'].includes(tool) && a.instance === undefined) a.instance = this.instance;
+    const out = await this._tool(tool, a, { timeoutMs: 120000, raw: true });
+    return { backend: 'headlessmc', mode: 'headlessmc', tool, isError: out.isError, text: out.text, json: extractJson(out.text) };
+  }
+
+  /* ------------------------------ shutdown -------------------------------- */
+
+  async _waitForExit(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const list = await this._listInstances();
+        const mine = list.find((i) => i.id === this.instance);
+        if (!mine || !mine.running) return true;
+      } catch {
+        return true; // MCP gone => treat as exited
+      }
+      await sleep(500);
+    }
+    return false;
+  }
+
+  async disconnect({ force = false, keepClient = false } = {}) {
+    const wasConnected = this.connected;
+    const instance = this.instance;
+    const keep = keepClient || this.hmc.keepClientOnDisconnect;
+    let stopped = false;
+    let forced = false;
+    let instanceLogTail = null;
+    if (this.client && instance) {
+      try {
+        if (this.inWorld) await this._tool('disconnect', { instance }, { timeoutMs: 15000 }).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+      if (!keep) {
+        try {
+          await this._tool('stop_instance', { instance, force: !!force }, { timeoutMs: 20000 });
+        } catch (e) {
+          this.logger.warn('stop_instance failed', e.message);
+        }
+        stopped = await this._waitForExit(15000);
+        if (!stopped) {
+          try {
+            await this._tool('stop_instance', { instance, force: true }, { timeoutMs: 15000 });
+            forced = true;
+          } catch {
+            /* ignore */
+          }
+          await sleep(1200);
+          stopped = await this._waitForExit(5000);
+        }
+        try {
+          instanceLogTail = truncate(await this._tool('instance_log', { instance, lines: 25 }, { timeoutMs: 8000 }), 1500);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    // If we stopped the client, close the headlessmc-mcp child process too.
+    if (!keep) {
+      try {
+        await this.client?.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.transport?.close?.();
+      } catch {
+        /* ignore */
+      }
+      this.client = null;
+      this.transport = null;
+      // Last resort: kill the game JVM if it is still alive
+      if (this.gamePid) {
+        try {
+          process.kill(this.gamePid, 0);
+          await sleep(300);
+          process.kill(this.gamePid);
+          this.logger.warn(`killed leftover HeadlessMC game process pid ${this.gamePid}`);
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+    this.connected = false;
+    this.inWorld = false;
+    this.lastState = null;
+    const out = { backend: 'headlessmc', disconnected: true, wasConnected, instance, pid: this.gamePid, stopped, forcedKill: forced, clientKeptRunning: keep, instanceLogTail };
+    if (!keep) {
+      this.instance = null;
+      this.gamePid = null;
+      this.host = null;
+      this.port = null;
+    }
+    return out;
+  }
+
+  async shutdown() {
+    return this.disconnect({ force: false });
+  }
+}

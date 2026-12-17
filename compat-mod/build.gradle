@@ -1,0 +1,52 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.150'
+}
+
+group = 'dev.mcagent'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    version = '21.1.248'
+    mods {
+        mcagent_compat {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+neoFormRuntime {
+    // The NeoForge 1.21.1 sources fail under the local JDK 21.0.12 javac in
+    // RecompileSourcesActionWithJDK ("Line: 1 ..ticks.package-info..: null");
+    // NeoFormRuntime ships ECJ and compiles the same sources cleanly.
+    useEclipseCompiler = true
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+jar {
+    archiveBaseName = 'mcagent-compat'
+    manifest {
+        attributes(
+            'Specification-Title': 'mc-agent Compat',
+            'Specification-Vendor': 'mc-agent',
+            'Specification-Version': project.version,
+            'Implementation-Title': 'mc-agent Compat',
+            'Implementation-Version': project.version,
+            'Implementation-Vendor': 'mc-agent'
+        )
+    }
+}

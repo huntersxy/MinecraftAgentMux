@@ -1,0 +1,93 @@
+package dev.mcagent.compat;
+
+import java.time.Instant;
+
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Lifecycle / command / player events on the NeoForge game event bus.
+ */
+@EventBusSubscriber(modid = McAgentCompatMod.MODID, bus = EventBusSubscriber.Bus.GAME)
+public final class CompatEvents {
+    private static final Logger LOG = LoggerFactory.getLogger("mcagent-compat");
+
+    private CompatEvents() {}
+
+    @SubscribeEvent
+    public static void onRegisterCommands(RegisterCommandsEvent event) {
+        CompatCommands.register(event.getDispatcher());
+    }
+
+    @SubscribeEvent
+    public static void onServerStarted(ServerStartedEvent event) {
+        MinecraftServer server = event.getServer();
+        CompatState.setServerStartedAt(Instant.now().toString());
+        String marker = CompatConfig.marker();
+        if (CompatConfig.enabled() && CompatConfig.announceAdapterMarker()) {
+            try {
+                String motd = server.getMotd();
+                if (motd == null) motd = "";
+                if (!motd.contains(marker)) {
+                    String updated = motd.isBlank() ? marker : motd + (motd.endsWith("\n") ? "" : "\n") + marker;
+                    server.setMotd(updated);
+                    server.invalidateStatus();
+                }
+                CompatState.setAdapterMarkerAnnounced(marker);
+            } catch (Throwable t) {
+                LOG.warn("[mcagent-compat] failed to append SLP MOTD marker: {}", t.toString());
+            }
+        }
+        LOG.info("[mcagent-compat] v{} ready: adapterId={} marker={} config={}",
+                McAgentCompatMod.VERSION, CompatConfig.adapterId(), marker, CompatConfig.enabled() ? "enabled" : "disabled");
+        LOG.info("[mcagent-compat] vanilla-protocol admission={} dropClientbound={} ignoreServerbound={} announceMarker={}",
+                CompatConfig.admitVanillaClients(), CompatConfig.dropUnsupportedClientboundPayloads(),
+                ConfigSafe.ignoreServerbound(), CompatConfig.announceAdapterMarker());
+    }
+
+    @SubscribeEvent
+    public static void onServerStopping(ServerStoppingEvent event) {
+        LOG.info("[mcagent-compat] stopping; summary stats={}", CompatJson.toJson(CompatState.statsMap()));
+    }
+
+    @SubscribeEvent
+    public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            try {
+                CompatState.onLogin(player);
+            } catch (Throwable t) {
+                LOG.warn("[mcagent-compat] onLogin tracking failed: {}", t.toString());
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            try {
+                CompatState.onLogout(player);
+            } catch (Throwable t) {
+                LOG.warn("[mcagent-compat] onLogout tracking failed: {}", t.toString());
+            }
+        }
+    }
+
+    /** Tiny guard so the log line cannot throw if config is unavailable early. */
+    private static final class ConfigSafe {
+        static boolean ignoreServerbound() {
+            try {
+                return CompatConfig.ignoreUnsupportedServerboundPayloads();
+            } catch (Throwable t) {
+                return true;
+            }
+        }
+    }
+}
