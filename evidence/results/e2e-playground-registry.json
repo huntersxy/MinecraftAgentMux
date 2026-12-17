@@ -1,0 +1,2106 @@
+{
+  "name": "e2e-playground-registry",
+  "startedAt": "2026-12-17T09:00:26.538Z",
+  "checks": [
+    {
+      "name": "test server port 25575 reachable",
+      "ok": true,
+      "detail": "127.0.0.1:25575"
+    },
+    {
+      "name": "official playground server port 25565 reachable (untouched)",
+      "ok": true,
+      "detail": "127.0.0.1:25565"
+    },
+    {
+      "name": "copy test server pid is running",
+      "ok": true,
+      "detail": 37152
+    },
+    {
+      "name": "official playground server pid is running",
+      "ok": true,
+      "detail": 23320
+    },
+    {
+      "name": "MCP tools/list exposes mc_* tools",
+      "ok": true,
+      "detail": "21 tools"
+    },
+    {
+      "name": "mc_status idle ok",
+      "ok": true
+    },
+    {
+      "name": "dedicated test cache cleared",
+      "ok": true
+    },
+    {
+      "name": "mc_adapters lists mcagent-compat with data map / datamaps / recipe notes",
+      "ok": true,
+      "detail": {
+        "id": "mcagent-compat",
+        "mode": "adapted:mcagent-compat",
+        "title": "mc-agent Compat (self-developed NeoForge 21.1.x server compat mod)",
+        "description": "NeoForge 21.1.x server running the self-developed compat-mod/ (mcagent_compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation and skipping mandatory registry data maps / extended clientbound enums / custom feature flags only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.",
+        "backend": "mineflayer",
+        "priority": 90,
+        "detection": "explicit marker [mc-agent:adapter=mcagent-compat] (SLP MOTD, appended by the mod)",
+        "installsClientHooks": true,
+        "notes": "Self-developed mod source in compat-mod/ (NeoForge 21.1.x, server only). The mod skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections (recorded and exposed via /mcagent status|payloads|datamaps), and the adapter drops modded 1.21.1 declare_recipes frames before ProtoDef parses them. Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots)."
+      }
+    },
+    {
+      "name": "process baseline contains official server + copy server (and any live client) and no headlessmc",
+      "ok": true,
+      "detail": {
+        "javaPids": [
+          23320,
+          37152
+        ],
+        "javaCount": 2,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "probe auto -> mode=adapted:mcagent-compat, backend=mineflayer, adapter=mcagent-compat",
+      "ok": true,
+      "detail": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client"
+    },
+    {
+      "name": "probe SLP sees NeoForge 1.21.1 + mcagent-compat marker",
+      "ok": true,
+      "detail": [
+        "mcagent-compat"
+      ]
+    },
+    {
+      "name": "probe login probe joined at spawn (no mandatory-data-map rejection)",
+      "ok": true,
+      "detail": {
+        "outcome": "joined",
+        "stage": "spawn",
+        "failureKind": null,
+        "username": "AgentBot_p",
+        "version": "1.21.1",
+        "protocol": 767,
+        "durationMs": 877,
+        "events": [
+          "creating bot",
+          "adapter mcagent-compat installed",
+          "connect",
+          "login",
+          "spawn"
+        ]
+      }
+    },
+    {
+      "name": "probe pre-probe adapter installed modded recipe bypass (mcagent-compat)",
+      "ok": true,
+      "detail": "mcagent-compat"
+    },
+    {
+      "name": "probe evidence includes marker + modded + successful login probe",
+      "ok": true,
+      "detail": [
+        "Server List Ping OK in 12ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "explicit adapter marker: mcagent-compat",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 877ms (username AgentBot_p, version 1.21.1)",
+        "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+        "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+        "protocol login probe succeeded (joined at spawn in 877ms)",
+        "mcagent_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads"
+      ]
+    },
+    {
+      "name": "server log shows mcagent-compat v0.2.0 ready + registry checks (5 mandatory data maps, 6 extended enums)",
+      "ok": true,
+      "detail": "[mcagent-compat] v0.2.0 ready: adapterId=mcagent-compat marker=[mc-agent:adapter=mcagent-compat] config=enabled\r"
+    },
+    {
+      "name": "server log shows dataMapAdmission/enumAdmission/featureFlagAdmission=true",
+      "ok": true
+    },
+    {
+      "name": "mc_connect auto -> adapted:mcagent-compat (protocol bot, no client)",
+      "ok": true,
+      "detail": "adapted:mcagent-compat"
+    },
+    {
+      "name": "mc_connect reused cached probe decision (fromCache=true)",
+      "ok": true
+    },
+    {
+      "name": "mc_connect processModel.launchesGameClient=false",
+      "ok": true,
+      "detail": {
+        "launchesGameClient": false,
+        "description": "Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
+        "childGameProcesses": []
+      }
+    },
+    {
+      "name": "no new Java JVM started (no game client) and no headlessmc process",
+      "ok": true,
+      "detail": {
+        "before": [
+          23320,
+          37152
+        ],
+        "after": [
+          23320,
+          37152
+        ]
+      }
+    },
+    {
+      "name": "server log shows RegBot joined the game",
+      "ok": true
+    },
+    {
+      "name": "mc_state inWorld, username RegBot, numeric position, serverBrand neoforge",
+      "ok": true,
+      "detail": {
+        "pos": {
+          "x": 96.5,
+          "y": 131,
+          "z": -62.541
+        },
+        "brand": "neoforge"
+      }
+    },
+    {
+      "name": "modded 1.21.1 declare_recipes frame was dropped client-side (recipeBypass skippedPackets>=1)",
+      "ok": true,
+      "detail": {
+        "enabled": true,
+        "skippedPackets": 1
+      }
+    },
+    {
+      "name": "mc_observe in modded playground world (blocks>0, state inWorld, inventory + chat arrays)",
+      "ok": true,
+      "detail": {
+        "nonAir": 70
+      }
+    },
+    {
+      "name": "mc_chat works on the 19-mod server",
+      "ok": true
+    },
+    {
+      "name": "server log shows <RegBot> hello from mcagent-compat registry e2e",
+      "ok": true
+    },
+    {
+      "name": "/mcagent status returns 0.2.0 JSON with new config defaults + stats",
+      "ok": true,
+      "detail": {
+        "enabled": true,
+        "admitVanillaClients": true,
+        "dropUnsupportedClientboundPayloads": true,
+        "ignoreUnsupportedServerboundPayloads": true,
+        "ignoreMandatoryRegistryDataMaps": true,
+        "ignoreExtendedClientboundEnums": true,
+        "ignoreCustomFeatureFlags": true,
+        "announceAdapterMarker": true,
+        "adapterId": "mcagent-compat",
+        "logSkippedPayloads": true
+      }
+    },
+    {
+      "name": "/mcagent status stats count data map + enum bypasses",
+      "ok": true,
+      "detail": {
+        "compatJoins": 2,
+        "configNegotiationBypasses": 4,
+        "requiredComponentSkips": 752,
+        "dataMapNegotiationsBypassed": 2,
+        "mandatoryDataMapsSkipped": 10,
+        "extensibleEnumChecksBypassed": 2,
+        "extensibleEnumsSkipped": 12,
+        "customFeatureFlagChecksBypassed": 0,
+        "customFeatureFlagsSkipped": 0,
+        "clientboundPayloadsDropped": 71,
+        "serverboundPayloadsIgnored": 0,
+        "commandsExecuted": 0,
+        "menusOpened": 0,
+        "menuClicks": 0,
+        "applesGiven": 0,
+        "activeCompatSessions": 1
+      }
+    },
+    {
+      "name": "/mcagent status topDataMaps lists all 5 Mekanism mandatory data maps (registry mekanism:chemical)",
+      "ok": true,
+      "detail": [
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_cooled_coolant",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_fuel",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_heated_coolant",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_radioactivity",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_solid_tag",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        }
+      ]
+    },
+    {
+      "name": "/mcagent status topExtensibleEnums lists extended clientbound enums",
+      "ok": true,
+      "detail": [
+        "net.minecraft.world.damagesource.DamageEffects",
+        "net.minecraft.world.entity.vehicle.Boat$Type",
+        "net.minecraft.world.inventory.RecipeBookType",
+        "net.minecraft.world.item.ItemDisplayContext",
+        "net.minecraft.world.item.Rarity",
+        "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier"
+      ]
+    },
+    {
+      "name": "/mcagent status sessions include RegBot compatBypass=true",
+      "ok": true,
+      "detail": [
+        {
+          "name": "RegBot",
+          "protocol": "play",
+          "compatBypass": true,
+          "loginAt": "2026-12-17T09:00:28.580913800Z"
+        }
+      ]
+    },
+    {
+      "name": "/mcagent status capabilities advertise data map admission + observability",
+      "ok": true,
+      "detail": {
+        "admitVanillaProtocolClients": true,
+        "ignoreMandatoryRegistryDataMaps": true,
+        "ignoreExtendedClientboundEnums": true,
+        "ignoreCustomFeatureFlags": true,
+        "structuredCommands": true,
+        "standardContainerMenu": "minecraft:generic_9x6",
+        "payloadObservability": true,
+        "dataMapObservability": true,
+        "slpMarker": "[mc-agent:adapter=mcagent-compat]"
+      }
+    },
+    {
+      "name": "/mcagent payloads dataMaps records all 5 mandatory Mekanism data maps",
+      "ok": true,
+      "detail": [
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_cooled_coolant",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_fuel",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_heated_coolant",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_attribute_radioactivity",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        },
+        {
+          "kind": "data_map",
+          "id": "mekanism:chemical_solid_tag",
+          "registry": "mekanism:chemical",
+          "mandatory": true,
+          "count": 2
+        }
+      ]
+    },
+    {
+      "name": "/mcagent payloads extensibleEnums records 6 extended clientbound enums",
+      "ok": true,
+      "detail": [
+        "net.minecraft.world.damagesource.DamageEffects",
+        "net.minecraft.world.entity.vehicle.Boat$Type",
+        "net.minecraft.world.inventory.RecipeBookType",
+        "net.minecraft.world.item.ItemDisplayContext",
+        "net.minecraft.world.item.Rarity",
+        "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier"
+      ]
+    },
+    {
+      "name": "/mcagent payloads still records skipped required channels + dropped clientbound payloads",
+      "ok": true,
+      "detail": {
+        "required": 4,
+        "outbound": 4,
+        "totals": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 4,
+          "requiredComponentSkips": 752,
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0,
+          "clientboundPayloadsDropped": 73,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 1,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        }
+      }
+    },
+    {
+      "name": "/mcagent datamaps lists 5 skipped mandatory data maps + enum/flag config",
+      "ok": true,
+      "detail": {
+        "config": {
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true
+        },
+        "skipped": [
+          "mekanism:chemical_attribute_cooled_coolant",
+          "mekanism:chemical_attribute_fuel",
+          "mekanism:chemical_attribute_heated_coolant",
+          "mekanism:chemical_attribute_radioactivity",
+          "mekanism:chemical_solid_tag"
+        ]
+      }
+    },
+    {
+      "name": "/mcagent datamaps reports extensibleEnums >=6 and customFeatureFlags=0",
+      "ok": true,
+      "detail": {
+        "enums": 6,
+        "flags": 0
+      }
+    },
+    {
+      "name": "/mcagent help lists datamaps + payloads + menu commands",
+      "ok": true,
+      "detail": [
+        "/mcagent status",
+        "/mcagent payloads",
+        "/mcagent datamaps",
+        "/mcagent sessions",
+        "/mcagent players",
+        "/mcagent where",
+        "/mcagent nearby [radius 1-8]",
+        "/mcagent menu",
+        "/mcagent version",
+        "/mcagent reset",
+        "/mcagent help"
+      ]
+    },
+    {
+      "name": "/mcagent version returns 0.2.0 adapter/marker JSON",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "mod": "mcagent_compat",
+        "version": "0.2.0",
+        "adapter": "mcagent-compat",
+        "marker": "[mc-agent:adapter=mcagent-compat]",
+        "minecraft": "1.21.1",
+        "neoforge": "21.1.x",
+        "side": "server"
+      }
+    },
+    {
+      "name": "/mcagent where returns RegBot position/dimension/health",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "name": "RegBot",
+        "uuid": "4b7bb398-0cc2-3255-bff0-a151f2699230",
+        "x": 96.5,
+        "y": 131,
+        "z": -62.541,
+        "blockPosition": {
+          "x": 96,
+          "y": 131,
+          "z": -63
+        },
+        "dimension": "minecraft:overworld",
+        "health": 20,
+        "maxHealth": 20,
+        "food": 20,
+        "onGround": true,
+        "adapter": "mcagent-compat",
+        "latencyMs": 0,
+        "compat": true,
+        "address": "/127.0.0.1:56647"
+      }
+    },
+    {
+      "name": "/mcagent players lists RegBot compat=true",
+      "ok": true,
+      "detail": [
+        {
+          "name": "RegBot",
+          "uuid": "4b7bb398-0cc2-3255-bff0-a151f2699230",
+          "x": 96.5,
+          "y": 131,
+          "z": -62.541,
+          "health": 20,
+          "compat": true
+        }
+      ]
+    },
+    {
+      "name": "/mcagent nearby 2 returns block histogram (nonAir>0)",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "radius": 2,
+        "origin": {
+          "x": 96,
+          "y": 131,
+          "z": -63
+        },
+        "dimension": "minecraft:overworld",
+        "nonAir": 9,
+        "topBlocks": [
+          {
+            "block": "minecraft:stone",
+            "count": 9
+          }
+        ],
+        "nearbyPlayers": [],
+        "adapter": "mcagent-compat"
+      }
+    },
+    {
+      "name": "/mcagent menu opens standard minecraft:generic_9x6 menu",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "action": "menu_opened",
+        "windowId": 1,
+        "menuType": "minecraft:generic_9x6",
+        "title": "mc-agent compat",
+        "adapter": "mcagent-compat",
+        "layout": {
+          "menuType": "minecraft:generic_9x6",
+          "slots": 54,
+          "title": "mc-agent compat",
+          "actions": {
+            "0": "status",
+            "1": "players",
+            "2": "nearby",
+            "3": "payloads",
+            "4": "refresh",
+            "5": "sessions",
+            "8": "give_apple",
+            "53": "close"
+          }
+        }
+      }
+    },
+    {
+      "name": "mc_screen returns 90-slot generic_9x6 menu for /mcagent menu",
+      "ok": true,
+      "detail": {
+        "screen": "minecraft:generic_9x6",
+        "slots": 90
+      }
+    },
+    {
+      "name": "menu display slots 45-47 show data_map / enum / feature_flag bypass counters",
+      "ok": true,
+      "detail": {
+        "s45": {
+          "slot": 45,
+          "name": "ender_eye",
+          "displayName": "Eye of Ender",
+          "customName": "compat: data_map_skips=10 (checks=2)",
+          "count": 1
+        },
+        "s46": {
+          "slot": 46,
+          "name": "enchanted_book",
+          "displayName": "Enchanted Book",
+          "customName": "compat: enum_checks_bypassed=2",
+          "count": 1
+        },
+        "s47": {
+          "slot": 47,
+          "name": "name_tag",
+          "displayName": "Name Tag",
+          "customName": "compat: feature_flag_checks_bypassed=0",
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "menu action slot 3 (payloads) returns JSON including dataMaps",
+      "ok": true,
+      "detail": [
+        "mekanism:chemical_attribute_cooled_coolant",
+        "mekanism:chemical_attribute_fuel",
+        "mekanism:chemical_attribute_heated_coolant",
+        "mekanism:chemical_attribute_radioactivity",
+        "mekanism:chemical_solid_tag"
+      ]
+    },
+    {
+      "name": "menu action slot 53 (close) closes the menu",
+      "ok": true,
+      "detail": {
+        "ack": "close",
+        "screen": null
+      }
+    },
+    {
+      "name": "bot is on the controlled stone platform near spawn (RCON tp)",
+      "ok": true,
+      "detail": {
+        "posP": {
+          "x": 96.5,
+          "y": 152,
+          "z": -62.5
+        },
+        "expected": {
+          "x": 96.5,
+          "y": 152,
+          "z": -62.5
+        }
+      }
+    },
+    {
+      "name": "mc_move moves the protocol bot (>0.3 blocks in 12 ticks)",
+      "ok": true,
+      "detail": {
+        "moved": 1.456,
+        "start": {
+          "x": 96.5,
+          "y": 152,
+          "z": -62.5
+        },
+        "end": {
+          "x": 96.5,
+          "y": 152,
+          "z": -63.956
+        },
+        "yawUsed": 0
+      }
+    },
+    {
+      "name": "mc_look yaw≈180 pitch≈5 works",
+      "ok": true,
+      "detail": {
+        "yawDeg": 180,
+        "pitchDeg": 4.95
+      }
+    },
+    {
+      "name": "mc_interact dig_block breaks the target block (dirt -> air)",
+      "ok": true,
+      "detail": {
+        "action": "dig_block",
+        "before": "dirt",
+        "after": "air"
+      }
+    },
+    {
+      "name": "mc_interact switch_hotbar selects dirt in hotbar slot 0",
+      "ok": true,
+      "detail": {
+        "held": {
+          "slot": 36,
+          "name": "dirt",
+          "displayName": "Dirt",
+          "count": 8
+        }
+      }
+    },
+    {
+      "name": "mc_interact place_block places dirt on the stone platform",
+      "ok": true,
+      "detail": {
+        "action": "place_block",
+        "after": "dirt"
+      }
+    },
+    {
+      "name": "mc_screenshot -> structured UNSUPPORTED_BY_MODE for adapted:mcagent-compat",
+      "ok": true,
+      "detail": "Mineflayer is a headless protocol bot: it has no renderer, framebuffer or window, so no screenshot can be captured. Use mc_observe / mc_state / mc_screen for structured world data, or connect with mode=\"headlessmc\" when a real client rendering surface is required."
+    },
+    {
+      "name": "bot remains connected and in-world after ~8s of movement/observe loops",
+      "ok": true,
+      "detail": {
+        "inWorld": true,
+        "pos": {
+          "x": 96.5,
+          "y": 152,
+          "z": -64.541
+        },
+        "loopMs": 5675
+      }
+    },
+    {
+      "name": "/mcagent status still lists RegBot session and counters after actions",
+      "ok": true,
+      "detail": {
+        "stats": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 4,
+          "requiredComponentSkips": 752,
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0,
+          "clientboundPayloadsDropped": 404,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 9,
+          "menusOpened": 1,
+          "menuClicks": 2,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "sessions": [
+          "RegBot"
+        ]
+      }
+    },
+    {
+      "name": "each mandatory data map skip is logged exactly once (deduped across probe + connect)",
+      "ok": true,
+      "detail": [
+        {
+          "id": "mekanism:chemical_attribute_cooled_coolant",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_attribute_heated_coolant",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_attribute_fuel",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_attribute_radioactivity",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_solid_tag",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "extended enum skip logging is deduplicated per enum class",
+      "ok": true,
+      "detail": {
+        "enumLogCount": 1
+      }
+    },
+    {
+      "name": "required channel bypass logging is deduplicated per channel id (no duplicates despite multiple logins)",
+      "ok": true,
+      "detail": {
+        "loggedChannels": 376,
+        "duplicates": []
+      }
+    },
+    {
+      "name": "server log has no severe exceptions/crash during probe, connect and play actions",
+      "ok": true,
+      "detail": "clean"
+    },
+    {
+      "name": "server log no longer contains the NeoForge vanilla-client rejection message",
+      "ok": true
+    },
+    {
+      "name": "server log shows dropped modded play payloads recorded instead of crashing (e.g. outbound mod payloads)",
+      "ok": true
+    },
+    {
+      "name": "server log shows vanilla-protocol player joined with compatBypass=true + skippedDataMaps=...",
+      "ok": true
+    },
+    {
+      "name": "mc_disconnect ok, mode=adapted:mcagent-compat",
+      "ok": true
+    },
+    {
+      "name": "server log shows RegBot left the game",
+      "ok": true
+    },
+    {
+      "name": "no new Java/headlessmc processes after disconnect",
+      "ok": true,
+      "detail": {
+        "before": [
+          23320,
+          37152
+        ],
+        "after": [
+          23320,
+          37152
+        ]
+      }
+    },
+    {
+      "name": "agent idle after disconnect (connected=false) while MCP server stays responsive",
+      "ok": true
+    },
+    {
+      "name": "server still healthy after disconnect: probe auto routes adapted:mcagent-compat with joined login probe",
+      "ok": true,
+      "detail": {
+        "mode": "adapted:mcagent-compat",
+        "login": "joined"
+      }
+    },
+    {
+      "name": "official playground server pid still alive and port 25565 still open",
+      "ok": true,
+      "detail": {
+        "officialPid": 23320,
+        "officialPort": true
+      }
+    },
+    {
+      "name": "official server mods/ still has only the old 0.1.0 jar (not modified/replaced by this test)",
+      "ok": true,
+      "detail": {
+        "officialLogExists": true,
+        "officialJar01": true,
+        "officialJar02": false
+      }
+    },
+    {
+      "name": "official server + copy server + live client Java PIDs all still present at end",
+      "ok": true,
+      "detail": {
+        "final": [
+          23320,
+          37152
+        ],
+        "baseline": [
+          23320,
+          37152
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "name": "process baseline",
+      "at": "2026-12-17T09:00:27.446Z",
+      "data": {
+        "javaPids": [
+          23320,
+          37152
+        ],
+        "javaCount": 2,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mc_probe",
+      "at": "2026-12-17T09:00:28.369Z",
+      "data": {
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "adapted:mcagent-compat",
+          "backend": "mineflayer",
+          "adapter": "mcagent-compat",
+          "reason": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+          "confidence": 0.97,
+          "override": false,
+          "warning": null,
+          "alternatives": [
+            "mineflayer",
+            "headlessmc"
+          ],
+          "evidence": [
+            "Server List Ping OK in 12ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: mcagent-compat",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe: joined at stage spawn in 877ms (username AgentBot_p, version 1.21.1)",
+            "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+            "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+            "protocol login probe succeeded (joined at spawn in 877ms)",
+            "mcagent_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads"
+          ],
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 12,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "joined",
+            "loginStage": "spawn",
+            "loginFailureKind": null,
+            "loginReason": null,
+            "loginDurationMs": 877,
+            "adapterMarkers": [
+              "mcagent-compat"
+            ]
+          },
+          "error": null
+        },
+        "classification": {
+          "family": "neoforge",
+          "modded": true,
+          "hybrid": false,
+          "evidence": [
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: mcagent-compat",
+            "mcVersion=1.21.1 (protocol 767)"
+          ],
+          "mcVersion": "1.21.1",
+          "protocol": 767,
+          "versionName": "1.21.1",
+          "motd": "[MC-Agent] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: mc-agent\n[mc-agent:adapter=mcagent-compat]",
+          "adapterMarkers": [
+            "mcagent-compat"
+          ],
+          "serverSoftware": null
+        },
+        "loginProbe": {
+          "outcome": "joined",
+          "stage": "spawn",
+          "failureKind": null,
+          "username": "AgentBot_p",
+          "version": "1.21.1",
+          "protocol": 767,
+          "durationMs": 877,
+          "events": [
+            "creating bot",
+            "adapter mcagent-compat installed",
+            "connect",
+            "login",
+            "spawn"
+          ]
+        },
+        "preProbeAdapter": "mcagent-compat",
+        "probeDurationMs": 919
+      }
+    },
+    {
+      "name": "mc_connect",
+      "at": "2026-12-17T09:00:29.136Z",
+      "data": {
+        "mode": "adapted:mcagent-compat",
+        "backend": "mineflayer",
+        "adapter": "mcagent-compat",
+        "fromCache": true,
+        "connectDurationMs": 760,
+        "processModel": {
+          "launchesGameClient": false,
+          "description": "Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
+          "childGameProcesses": []
+        },
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "adapted:mcagent-compat",
+          "backend": "mineflayer",
+          "adapter": "mcagent-compat",
+          "reason": "server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+          "confidence": 0.97,
+          "override": false,
+          "warning": null,
+          "alternatives": [],
+          "evidence": [
+            "Server List Ping OK in 12ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: mcagent-compat",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe: joined at stage spawn in 877ms (username AgentBot_p, version 1.21.1)",
+            "Server List Ping advertises [mc-agent:adapter=mcagent-compat]",
+            "modded server family=neoforge admitted by the mcagent_compat mod (vanilla-protocol connection path)",
+            "protocol login probe succeeded (joined at spawn in 877ms)",
+            "mcagent_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads"
+          ],
+          "probeDigest": {
+            "family": "neoforge",
+            "modded": true,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "loginOutcome": "joined",
+            "loginFailureKind": null
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "name": "processes after connect",
+      "at": "2026-12-17T09:00:29.513Z",
+      "data": {
+        "javaPids": [
+          23320,
+          37152
+        ],
+        "javaCount": 2,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mc_state",
+      "at": "2026-12-17T09:00:29.519Z",
+      "data": {
+        "backend": "mineflayer",
+        "mode": "adapted:mcagent-compat",
+        "adapter": "mcagent-compat",
+        "connected": true,
+        "inWorld": true,
+        "host": "127.0.0.1",
+        "port": 25575,
+        "username": "RegBot",
+        "version": "1.21.1",
+        "protocolVersion": 767,
+        "connectedAt": "2026-12-17T09:00:28.739Z",
+        "spawnCount": 0,
+        "lastError": null,
+        "lastKick": null,
+        "recipeBypass": {
+          "enabled": true,
+          "skippedPackets": 1
+        },
+        "uuid": "4b7bb398-0cc2-3255-bff0-a151f2699230",
+        "position": {
+          "x": 96.5,
+          "y": 131,
+          "z": -62.541
+        },
+        "blockPosition": {
+          "x": 96,
+          "y": 131,
+          "z": -63
+        },
+        "yawDeg": 270,
+        "pitchDeg": 0,
+        "velocity": {
+          "x": 0,
+          "y": -0.078,
+          "z": 0
+        },
+        "onGround": true,
+        "health": 20,
+        "food": 20,
+        "foodSaturation": 5,
+        "oxygen": null,
+        "experience": {
+          "level": 0,
+          "points": 0,
+          "progress": 0
+        },
+        "game": {
+          "gameMode": "survival",
+          "dimension": "overworld",
+          "difficulty": null,
+          "hardcore": false,
+          "serverBrand": "neoforge",
+          "levelType": "default"
+        },
+        "time": {
+          "age": 137815,
+          "timeOfDay": 17815,
+          "day": 5,
+          "isDay": false
+        },
+        "weather": {
+          "isRaining": false,
+          "thunderState": 0
+        },
+        "heldItem": {
+          "slot": 36,
+          "name": "dirt",
+          "displayName": "Dirt",
+          "count": 8
+        },
+        "quickBarSlot": 0,
+        "entityCount": 38,
+        "playerCount": 1,
+        "players": [
+          {
+            "name": "RegBot",
+            "ping": 0
+          }
+        ],
+        "capabilities": {
+          "connect": true,
+          "status": true,
+          "state": true,
+          "observe": true,
+          "screen": true,
+          "screenshot": false,
+          "chat": true,
+          "move": true,
+          "look": true,
+          "interact": true,
+          "click": true,
+          "setText": false,
+          "pressKey": false,
+          "wait": true,
+          "logs": true,
+          "rawGameCommand": false
+        }
+      }
+    },
+    {
+      "name": "mc_observe",
+      "at": "2026-12-17T09:00:29.525Z",
+      "data": {
+        "state": {
+          "x": 96.5,
+          "y": 131,
+          "z": -62.541
+        },
+        "nonAir": 70,
+        "topBlocks": [
+          [
+            "stone",
+            69
+          ],
+          [
+            "dirt",
+            1
+          ]
+        ],
+        "entities": 0,
+        "inventory": 1
+      }
+    },
+    {
+      "name": "/mcagent status",
+      "at": "2026-12-17T09:00:29.707Z",
+      "data": {
+        "ok": true,
+        "mod": "mcagent_compat",
+        "version": "0.2.0",
+        "adapter": "mcagent-compat",
+        "marker": "[mc-agent:adapter=mcagent-compat]",
+        "serverStartedAt": "2026-12-17T09:00:25.919508200Z",
+        "server": {
+          "onlinePlayers": 1,
+          "maxPlayers": 8,
+          "motd": "[MC-Agent] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: mc-agent\n[mc-agent:adapter=mcagent-compat]"
+        },
+        "config": {
+          "enabled": true,
+          "admitVanillaClients": true,
+          "dropUnsupportedClientboundPayloads": true,
+          "ignoreUnsupportedServerboundPayloads": true,
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true,
+          "announceAdapterMarker": true,
+          "adapterId": "mcagent-compat",
+          "logSkippedPayloads": true
+        },
+        "stats": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 4,
+          "requiredComponentSkips": 752,
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0,
+          "clientboundPayloadsDropped": 71,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 0,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "sessions": [
+          {
+            "name": "RegBot",
+            "protocol": "play",
+            "compatBypass": true,
+            "loginAt": "2026-12-17T09:00:28.580913800Z"
+          }
+        ],
+        "topRequiredComponents": [
+          {
+            "id": "ae2:",
+            "direction": "required",
+            "count": 2
+          },
+          {
+            "id": "ae2:assembler_animation",
+            "direction": "required",
+            "count": 2
+          }
+        ],
+        "topClientboundDropped": [
+          {
+            "id": "twilightforest:travellers_wings_state",
+            "direction": "outbound",
+            "count": 26
+          },
+          {
+            "id": "ars_nouveau:update_mana",
+            "direction": "outbound",
+            "count": 5
+          }
+        ],
+        "topServerboundIgnored": [],
+        "topDataMaps": [
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_cooled_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_fuel",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_heated_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_radioactivity",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_solid_tag",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          }
+        ],
+        "topExtensibleEnums": [
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.damagesource.DamageEffects",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.inventory.RecipeBookType",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.ItemDisplayContext",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.Rarity",
+            "networkCheck": "BIDIRECTIONAL",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          }
+        ],
+        "topCustomFeatureFlags": [],
+        "capabilities": {
+          "admitVanillaProtocolClients": true,
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true,
+          "structuredCommands": true,
+          "standardContainerMenu": "minecraft:generic_9x6",
+          "payloadObservability": true,
+          "dataMapObservability": true,
+          "slpMarker": "[mc-agent:adapter=mcagent-compat]"
+        }
+      }
+    },
+    {
+      "name": "/mcagent payloads (summary)",
+      "at": "2026-12-17T09:00:29.809Z",
+      "data": {
+        "totals": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 4,
+          "requiredComponentSkips": 752,
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0,
+          "clientboundPayloadsDropped": 73,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 1,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "dataMaps": [
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_cooled_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_fuel",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_heated_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_radioactivity",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_solid_tag",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          }
+        ],
+        "extensibleEnums": [
+          "net.minecraft.world.damagesource.DamageEffects",
+          "net.minecraft.world.entity.vehicle.Boat$Type",
+          "net.minecraft.world.inventory.RecipeBookType",
+          "net.minecraft.world.item.ItemDisplayContext",
+          "net.minecraft.world.item.Rarity",
+          "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier"
+        ],
+        "requiredCount": 4,
+        "outboundTop": [
+          {
+            "id": "twilightforest:travellers_wings_state",
+            "direction": "outbound",
+            "count": 28
+          },
+          {
+            "id": "ars_nouveau:update_mana",
+            "direction": "outbound",
+            "count": 5
+          },
+          {
+            "id": "create:clientbound_chain_conveyor",
+            "direction": "outbound",
+            "count": 4
+          },
+          {
+            "id": "curios:set_icons",
+            "direction": "outbound",
+            "count": 4
+          }
+        ],
+        "inboundTop": []
+      }
+    },
+    {
+      "name": "/mcagent datamaps",
+      "at": "2026-12-17T09:00:29.910Z",
+      "data": {
+        "ok": true,
+        "adapter": "mcagent-compat",
+        "totals": {
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0
+        },
+        "skipped": [
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_cooled_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_fuel",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_heated_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_radioactivity",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_solid_tag",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          }
+        ],
+        "extensibleEnums": [
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.damagesource.DamageEffects",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.inventory.RecipeBookType",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.ItemDisplayContext",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.Rarity",
+            "networkCheck": "BIDIRECTIONAL",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          }
+        ],
+        "customFeatureFlags": [],
+        "config": {
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true
+        },
+        "note": "Mandatory registry data maps / extended clientbound enums / custom feature flags are skipped only for vanilla-protocol (ConnectionType.OTHER) connections; real NeoForge clients keep the stock checks."
+      }
+    },
+    {
+      "name": "menu screen summary",
+      "at": "2026-12-17T09:00:30.516Z",
+      "data": {
+        "screen": "minecraft:generic_9x6",
+        "title": "mc-agent compat",
+        "slots": 90,
+        "s45": {
+          "slot": 45,
+          "name": "ender_eye",
+          "displayName": "Eye of Ender",
+          "customName": "compat: data_map_skips=10 (checks=2)",
+          "count": 1
+        },
+        "s46": {
+          "slot": 46,
+          "name": "enchanted_book",
+          "displayName": "Enchanted Book",
+          "customName": "compat: enum_checks_bypassed=2",
+          "count": 1
+        },
+        "s47": {
+          "slot": 47,
+          "name": "name_tag",
+          "displayName": "Name Tag",
+          "customName": "compat: feature_flag_checks_bypassed=0",
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "platform setup (RCON)",
+      "at": "2026-12-17T09:00:31.118Z",
+      "data": {
+        "px": 96,
+        "pz": -63,
+        "groundY": 151,
+        "platform": "fill 90 151 -69 102 151 -57 minecraft:stone",
+        "clearAir": "fill 90 152 -69 102 156 -57 minecraft:air"
+      }
+    },
+    {
+      "name": "mc_move",
+      "at": "2026-12-17T09:00:34.185Z",
+      "data": {
+        "yawUsed": 0,
+        "start": {
+          "x": 96.5,
+          "y": 152,
+          "z": -62.5
+        },
+        "end": {
+          "x": 96.5,
+          "y": 152,
+          "z": -63.956
+        },
+        "movedDistance": 1.456,
+        "ms": 607
+      }
+    },
+    {
+      "name": "mc_interact dig_block",
+      "at": "2026-12-17T09:00:36.951Z",
+      "data": {
+        "backend": "mineflayer",
+        "action": "dig_block",
+        "broken": true,
+        "blockBefore": "dirt",
+        "blockAfter": "air",
+        "target": {
+          "x": 98,
+          "y": 153,
+          "z": -63
+        },
+        "distance": 2,
+        "elapsedMs": 798,
+        "state": {
+          "backend": "mineflayer",
+          "mode": "adapted:mcagent-compat",
+          "adapter": "mcagent-compat",
+          "connected": true,
+          "inWorld": true,
+          "host": "127.0.0.1",
+          "port": 25575,
+          "username": "RegBot",
+          "version": "1.21.1",
+          "protocolVersion": 767,
+          "connectedAt": "2026-12-17T09:00:28.739Z",
+          "spawnCount": 0,
+          "lastError": null,
+          "lastKick": null,
+          "recipeBypass": {
+            "enabled": true,
+            "skippedPackets": 1
+          },
+          "uuid": "4b7bb398-0cc2-3255-bff0-a151f2699230",
+          "position": {
+            "x": 96.5,
+            "y": 152,
+            "z": -62.5
+          },
+          "blockPosition": {
+            "x": 96,
+            "y": 152,
+            "z": -63
+          },
+          "yawDeg": -90,
+          "pitchDeg": -3.45,
+          "velocity": {
+            "x": 0,
+            "y": -0.078,
+            "z": 0
+          },
+          "onGround": true,
+          "health": 20,
+          "food": 20,
+          "foodSaturation": 5,
+          "oxygen": null,
+          "experience": {
+            "level": 0,
+            "points": 0,
+            "progress": 0
+          },
+          "game": {
+            "gameMode": "survival",
+            "dimension": "overworld",
+            "difficulty": null,
+            "hardcore": false,
+            "serverBrand": "neoforge",
+            "levelType": "default"
+          },
+          "time": {
+            "age": 137955,
+            "timeOfDay": 17955,
+            "day": 5,
+            "isDay": false
+          },
+          "weather": {
+            "isRaining": false,
+            "thunderState": 0
+          },
+          "heldItem": {
+            "slot": 36,
+            "name": "dirt",
+            "displayName": "Dirt",
+            "count": 8
+          },
+          "quickBarSlot": 0,
+          "entityCount": 84,
+          "playerCount": 1,
+          "players": [
+            {
+              "name": "RegBot",
+              "ping": 0
+            }
+          ],
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": true,
+            "interact": true,
+            "click": true,
+            "setText": false,
+            "pressKey": false,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": false
+          }
+        },
+        "mode": "adapted:mcagent-compat",
+        "adapter": "mcagent-compat"
+      }
+    },
+    {
+      "name": "mc_interact place_block",
+      "at": "2026-12-17T09:00:38.465Z",
+      "data": {
+        "backend": "mineflayer",
+        "action": "place_block",
+        "placed": true,
+        "target": {
+          "x": 97,
+          "y": 152,
+          "z": -63
+        },
+        "face": "up",
+        "blockAfter": "dirt",
+        "heldItemAfter": {
+          "slot": 36,
+          "name": "dirt",
+          "displayName": "Dirt",
+          "count": 7
+        },
+        "state": {
+          "backend": "mineflayer",
+          "mode": "adapted:mcagent-compat",
+          "adapter": "mcagent-compat",
+          "connected": true,
+          "inWorld": true,
+          "host": "127.0.0.1",
+          "port": 25575,
+          "username": "RegBot",
+          "version": "1.21.1",
+          "protocolVersion": 767,
+          "connectedAt": "2026-12-17T09:00:28.739Z",
+          "spawnCount": 0,
+          "lastError": null,
+          "lastKick": null,
+          "recipeBypass": {
+            "enabled": true,
+            "skippedPackets": 1
+          },
+          "uuid": "4b7bb398-0cc2-3255-bff0-a151f2699230",
+          "position": {
+            "x": 96.5,
+            "y": 152,
+            "z": -62.5
+          },
+          "blockPosition": {
+            "x": 96,
+            "y": 152,
+            "z": -63
+          },
+          "yawDeg": -90,
+          "pitchDeg": -58.35,
+          "velocity": {
+            "x": 0,
+            "y": -0.078,
+            "z": 0
+          },
+          "onGround": true,
+          "health": 20,
+          "food": 20,
+          "foodSaturation": 5,
+          "oxygen": null,
+          "experience": {
+            "level": 0,
+            "points": 0,
+            "progress": 0
+          },
+          "game": {
+            "gameMode": "survival",
+            "dimension": "overworld",
+            "difficulty": null,
+            "hardcore": false,
+            "serverBrand": "neoforge",
+            "levelType": "default"
+          },
+          "time": {
+            "age": 137995,
+            "timeOfDay": 17995,
+            "day": 5,
+            "isDay": false
+          },
+          "weather": {
+            "isRaining": false,
+            "thunderState": 0
+          },
+          "heldItem": {
+            "slot": 36,
+            "name": "dirt",
+            "displayName": "Dirt",
+            "count": 7
+          },
+          "quickBarSlot": 0,
+          "entityCount": 84,
+          "playerCount": 1,
+          "players": [
+            {
+              "name": "RegBot",
+              "ping": 0
+            }
+          ],
+          "capabilities": {
+            "connect": true,
+            "status": true,
+            "state": true,
+            "observe": true,
+            "screen": true,
+            "screenshot": false,
+            "chat": true,
+            "move": true,
+            "look": true,
+            "interact": true,
+            "click": true,
+            "setText": false,
+            "pressKey": false,
+            "wait": true,
+            "logs": true,
+            "rawGameCommand": false
+          }
+        },
+        "mode": "adapted:mcagent-compat",
+        "adapter": "mcagent-compat"
+      }
+    },
+    {
+      "name": "data map skip log counts",
+      "at": "2026-12-17T09:00:44.210Z",
+      "data": [
+        {
+          "id": "mekanism:chemical_attribute_cooled_coolant",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_attribute_heated_coolant",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_attribute_fuel",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_attribute_radioactivity",
+          "count": 1
+        },
+        {
+          "id": "mekanism:chemical_solid_tag",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "notes": [],
+  "finishedAt": "2026-12-17T09:00:45.248Z",
+  "summary": {
+    "total": 71,
+    "passed": 71,
+    "failed": 0,
+    "failedNames": []
+  },
+  "target": "127.0.0.1:25575",
+  "username": "RegBot",
+  "mcp": {
+    "port": 8791,
+    "log": "D:\\CODE\\mc-agent\\evidence\\logs\\mcp-server-playground-registry.log",
+    "cacheFile": "D:\\CODE\\mc-agent\\run\\state\\server-cache-playground-registry.json"
+  },
+  "serverLog": "D:\\CODE\\mc-agent\\evidence\\logs\\playground-registry-test-server.log",
+  "officialServer": {
+    "pid": 23320,
+    "alive": true,
+    "port25565Open": true,
+    "jar01": true,
+    "jar02": false
+  },
+  "copyServer": {
+    "pid": 37152,
+    "dir": "D:\\CODE\\mc-agent\\playground\\server-registry-test",
+    "port": 25575,
+    "rconPort": 25595
+  },
+  "serverLogTail": "[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:render_bolt (v10.7.19, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:sync_recent_crafted_results (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component curios:sync_stack (v1.0, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Curios API\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:eject_color (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:chemical_network (v10.7.19, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:potion_sync (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:compass_request (vae2, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:item_gui_interact (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component waystones:edit_waystone_group (v5, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Waystones\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:minecart_shader_sync (vimmersiveengineering, flow=BOTH, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedbackpacks:request_player_settings (v3.26.27, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Sophisticated Backpacks\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:transfer_full_slot (v1.5.49, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:highlight_area (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:speedloader_sync (vimmersiveengineering, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:request_planarium (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:toggle_ctrl_down (vae2, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:set_ghost_slot (vimmersiveengineering, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:portable_teleport (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:contraption_disassemble (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:configure_stockswitch (v6.0.10, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:assembler_animation (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component waystones:inventory_button (v5, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Waystones\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:key (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:request_energy_update (vimmersiveengineering, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component guideme:open_guide (v1.0, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"GuideME\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component farmersdelight:rich_soil_boost_particles (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Farmer's Delight\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedbackpacks:mob_catcher_capture_effect (v3.26.27, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Backpacks\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:linked_storage_contents (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:compass_response (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:sync_rail_graph (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:update_spell_sound_all (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:get_persistent_data (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:sync_empty_slot_icons (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:timed_event (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:item_button (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:place_package_port (v6.0.10, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:reactive_spell (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component farmersdelight:flip_skillet (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Farmer's Delight\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:no_spam_chat (vimmersiveengineering, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:config_value (vae2, flow=BOTH, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:mounted_storage_contents (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:clear_pattern_access_terminal (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:hotkey (vae2, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:sync_tag (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:qio_place (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component mekanism:mode (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ae2:network_status (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:storage_search_packet (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:contraption_actor_toggle (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:remove_train (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Netty Server IO #7/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: bypassing required network component create:update_elevator_floors (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload mekanism:batch_security for vanilla-protocol connection (phase=configuration): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_cooled_coolant (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_fuel (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_heated_coolant (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_radioactivity (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_solid_tag (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.damagesource.DamageEffects (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.entity.vehicle.Boat$Type (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.inventory.RecipeBookType (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.item.ItemDisplayContext (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.item.Rarity (networkCheck=BIDIRECTIONAL) - vanilla clients have no extended enum entries\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[17:00:27] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:56646] logged in with entity id 68 at (96.5, 78.0, -43.5)\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload twilightforest:sync_quests for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload curios:sync_data for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload curios:sync_curios for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload curios:set_icons for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload neoforge:sync_attachments for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload jade:server_ping_v1 for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:56646 compatBypass=true skippedRequiredComponents=376 droppedClientboundPayloads=8 skippedDataMaps=5\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload sophisticatedcore:sync_recent_crafted_results for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:27] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload twilightforest:sync_uncrafting_config for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload ars_nouveau:update_mana for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload ars_nouveau:init_docs for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload ars_nouveau:sync_player_cap for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload immersiveengineering:multiblock_sync for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload create:sync_edge_group for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Netty Server IO #7/INFO] [immersiveengineering/]: Recipes for potions: minecraft:long_night_vision, ars_nouveau:mana_regen_potion, minecraft:long_leaping, minecraft:weakness, minecraft:strong_swiftness, minecraft:long_strength, ars_nouveau:spell_damage_potion, minecraft:water_breathing, ars_nouveau:shielding_potion_strong, minecraft:water, minecraft:weaving, minecraft:long_slowness, minecraft:fire_resistance, ars_nouveau:freezing_potion_strong, ars_nouveau:recovery_potion_long, minecraft:healing, minecraft:slowness, ars_nouveau:blasting_potion_long, minecraft:long_regeneration, minecraft:harming, minecraft:awkward, ars_nouveau:mana_regen_potion_long, ars_nouveau:freezing_potion, minecraft:strong_harming, ars_nouveau:recovery_potion, minecraft:strong_poison, ars_nouveau:mana_regen_potion_strong, ars_nouveau:spell_damage_potion_strong, minecraft:strong_regeneration, minecraft:long_swiftness, ars_nouveau:shielding_potion, minecraft:oozing, minecraft:invisibility, minecraft:strength, minecraft:swiftness, ars_nouveau:blasting_potion, minecraft:leaping, minecraft:night_vision, minecraft:strong_slowness, minecraft:wind_charged, minecraft:strong_strength, minecraft:long_invisibility, minecraft:long_poison, ars_nouveau:spell_damage_potion_long, minecraft:long_turtle_master, minecraft:long_water_breathing, minecraft:regeneration, ars_nouveau:shielding_potion_long, minecraft:turtle_master, minecraft:strong_turtle_master, ars_nouveau:recovery_potion_strong, ars_nouveau:blasting_potion_strong, minecraft:slow_falling, minecraft:strong_leaping, minecraft:poison, minecraft:infested, minecraft:long_fire_resistance, minecraft:strong_healing, minecraft:long_weakness, minecraft:long_slow_falling, ars_nouveau:freezing_potion_long\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload mekanism:player_radiation for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload create:clientbound_chain_conveyor for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload create:server_speed for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload ars_nouveau:sync_lit_entities for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload twilightforest:travellers_wings_state for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[17:00:28] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] dropped unsupported clientbound mod payload mekanism:reset_client for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[17:00:28] [Server thread/INFO] [minecraft/PlayerList]: RegBot[/127.0.0.1:56647] logged in with entity id 126 at (96.49999999999962, 131.0, -62.54108008143281)\n[17:00:28] [Server thread/INFO] [minecraft/MinecraftServer]: RegBot joined the game\n[17:00:28] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: RegBot uuid=4b7bb398-0cc2-3255-bff0-a151f2699230 addr=/127.0.0.1:56647 compatBypass=true skippedRequiredComponents=752 droppedClientboundPayloads=33 skippedDataMaps=10\n[17:00:29] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <RegBot> hello from mcagent-compat registry e2e\n[17:00:31] [RCON Listener #1/INFO] [minecraft/GenericThread]: Thread RCON Client /127.0.0.1 started\n[17:00:31] [Server thread/INFO] [minecraft/MinecraftServer]: [Rcon: Successfully filled 169 block(s)]\n[17:00:31] [RCON Client /127.0.0.1 #2/INFO] [minecraft/RconClient]: Thread RCON Client /127.0.0.1 shutting down\n[17:00:31] [RCON Listener #1/INFO] [minecraft/GenericThread]: Thread RCON Client /127.0.0.1 started\n[17:00:31] [RCON Client /127.0.0.1 #3/INFO] [minecraft/RconClient]: Thread RCON Client /127.0.0.1 shutting down\n[17:00:31] [RCON Listener #1/INFO] [minecraft/GenericThread]: Thread RCON Client /127.0.0.1 started\n[17:00:31] [Server thread/INFO] [minecraft/MinecraftServer]: [Rcon: Teleported RegBot to 96.500000, 152.000000, -62.500000]\n[17:00:32] [RCON Client /127.0.0.1 #4/INFO] [minecraft/RconClient]: Thread RCON Client /127.0.0.1 shutting down\n[17:00:34] [RCON Listener #1/INFO] [minecraft/GenericThread]: Thread RCON Client /127.0.0.1 started\n[17:00:34] [Server thread/INFO] [minecraft/MinecraftServer]: [Rcon: Teleported RegBot to 96.500000, 152.000000, -62.500000]\n[17:00:34] [RCON Client /127.0.0.1 #5/INFO] [minecraft/RconClient]: Thread RCON Client /127.0.0.1 shutting down\n[17:00:35] [RCON Listener #1/INFO] [minecraft/GenericThread]: Thread RCON Client /127.0.0.1 started\n[17:00:35] [Server thread/INFO] [minecraft/MinecraftServer]: [Rcon: Changed the block at 98, 153, -63]\n[17:00:35] [RCON Client /127.0.0.1 #6/INFO] [minecraft/RconClient]: Thread RCON Client /127.0.0.1 shutting down\n[17:00:36] [RCON Listener #1/INFO] [minecraft/GenericThread]: Thread RCON Client /127.0.0.1 started\n[17:00:36] [Server thread/INFO] [minecraft/MinecraftServer]: [Rcon: Replaced a slot on RegBot with [Dirt]]\n[17:00:37] [RCON Client /127.0.0.1 #7/INFO] [minecraft/RconClient]: Thread RCON Client /127.0.0.1 shutting down\n[17:00:44] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: RegBot lost connection: Disconnected\n[17:00:44] [Server thread/INFO] [minecraft/MinecraftServer]: RegBot left the game\n[17:00:44] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: RegBot (compatBypass=true)\n[17:00:44] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:54766] logged in with entity id 301 at (96.5, 78.0, -43.5)\n[17:00:44] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[17:00:44] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:54766 compatBypass=true skippedRequiredComponents=1128 droppedClientboundPayloads=414 skippedDataMaps=15\n[17:00:44] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[17:00:44] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[17:00:44] [Server thread/INFO] [mcagent-compat/]: [mcagent-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n",
+  "mcpServerLogTail": "[2026-12-17T09:00:26.991Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8791/mcp (health: http://127.0.0.1:8791/healthz)\n[2026-12-17T09:00:27.210Z] [mc-agent] INFO MCP session initialized: 6f2ecda9-a529-429c-9429-4314bc8ed705\n[2026-12-17T09:00:28.366Z] [mc-agent] INFO probe 127.0.0.1:25575 -> family=neoforge login=joined decision=adapted:mcagent-compat {\"ms\":917}\n[2026-12-17T09:00:28.374Z] [mc-agent] INFO using cached decision for 127.0.0.1:25575: mode=adapted:mcagent-compat (checked 2026-12-17T09:00:28.366Z)\n[2026-12-17T09:00:29.133Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25575 as RegBot (1.21.1) {\"events\":[\"adapter mcagent-compat hooks installed\",\"connect\",\"login\",\"spawn\"],\"ms\":758}\n[2026-12-17T09:00:44.216Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n[2026-12-17T09:00:44.935Z] [mc-agent] INFO probe 127.0.0.1:25575 -> family=neoforge login=joined decision=adapted:mcagent-compat {\"ms\":232}\n",
+  "statusSnapshot": {
+    "ok": true,
+    "mod": "mcagent_compat",
+    "version": "0.2.0",
+    "adapter": "mcagent-compat",
+    "marker": "[mc-agent:adapter=mcagent-compat]",
+    "serverStartedAt": "2026-12-17T09:00:25.919508200Z",
+    "server": {
+      "onlinePlayers": 1,
+      "maxPlayers": 8,
+      "motd": "[MC-Agent] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: mc-agent\n[mc-agent:adapter=mcagent-compat]"
+    },
+    "config": {
+      "enabled": true,
+      "admitVanillaClients": true,
+      "dropUnsupportedClientboundPayloads": true,
+      "ignoreUnsupportedServerboundPayloads": true,
+      "ignoreMandatoryRegistryDataMaps": true,
+      "ignoreExtendedClientboundEnums": true,
+      "ignoreCustomFeatureFlags": true,
+      "announceAdapterMarker": true,
+      "adapterId": "mcagent-compat",
+      "logSkippedPayloads": true
+    },
+    "stats": {
+      "compatJoins": 2,
+      "configNegotiationBypasses": 4,
+      "requiredComponentSkips": 752,
+      "dataMapNegotiationsBypassed": 2,
+      "mandatoryDataMapsSkipped": 10,
+      "extensibleEnumChecksBypassed": 2,
+      "extensibleEnumsSkipped": 12,
+      "customFeatureFlagChecksBypassed": 0,
+      "customFeatureFlagsSkipped": 0,
+      "clientboundPayloadsDropped": 71,
+      "serverboundPayloadsIgnored": 0,
+      "commandsExecuted": 0,
+      "menusOpened": 0,
+      "menuClicks": 0,
+      "applesGiven": 0,
+      "activeCompatSessions": 1
+    },
+    "sessions": [
+      {
+        "name": "RegBot",
+        "protocol": "play",
+        "compatBypass": true,
+        "loginAt": "2026-12-17T09:00:28.580913800Z"
+      }
+    ],
+    "topRequiredComponents": [
+      {
+        "id": "ae2:",
+        "direction": "required",
+        "count": 2
+      },
+      {
+        "id": "ae2:assembler_animation",
+        "direction": "required",
+        "count": 2
+      }
+    ],
+    "topClientboundDropped": [
+      {
+        "id": "twilightforest:travellers_wings_state",
+        "direction": "outbound",
+        "count": 26
+      },
+      {
+        "id": "ars_nouveau:update_mana",
+        "direction": "outbound",
+        "count": 5
+      }
+    ],
+    "topServerboundIgnored": [],
+    "topDataMaps": [
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_cooled_coolant",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_fuel",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_heated_coolant",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_radioactivity",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_solid_tag",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      }
+    ],
+    "topExtensibleEnums": [
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.damagesource.DamageEffects",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.inventory.RecipeBookType",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.item.ItemDisplayContext",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.item.Rarity",
+        "networkCheck": "BIDIRECTIONAL",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      }
+    ],
+    "topCustomFeatureFlags": [],
+    "capabilities": {
+      "admitVanillaProtocolClients": true,
+      "ignoreMandatoryRegistryDataMaps": true,
+      "ignoreExtendedClientboundEnums": true,
+      "ignoreCustomFeatureFlags": true,
+      "structuredCommands": true,
+      "standardContainerMenu": "minecraft:generic_9x6",
+      "payloadObservability": true,
+      "dataMapObservability": true,
+      "slpMarker": "[mc-agent:adapter=mcagent-compat]"
+    }
+  },
+  "payloadsSnapshot": {
+    "totals": {
+      "compatJoins": 2,
+      "configNegotiationBypasses": 4,
+      "requiredComponentSkips": 752,
+      "dataMapNegotiationsBypassed": 2,
+      "mandatoryDataMapsSkipped": 10,
+      "extensibleEnumChecksBypassed": 2,
+      "extensibleEnumsSkipped": 12,
+      "customFeatureFlagChecksBypassed": 0,
+      "customFeatureFlagsSkipped": 0,
+      "clientboundPayloadsDropped": 73,
+      "serverboundPayloadsIgnored": 0,
+      "commandsExecuted": 1,
+      "menusOpened": 0,
+      "menuClicks": 0,
+      "applesGiven": 0,
+      "activeCompatSessions": 1
+    },
+    "dataMaps": [
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_cooled_coolant",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_fuel",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_heated_coolant",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_radioactivity",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_solid_tag",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      }
+    ],
+    "extensibleEnums": [
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.damagesource.DamageEffects",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.inventory.RecipeBookType",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.item.ItemDisplayContext",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.item.Rarity",
+        "networkCheck": "BIDIRECTIONAL",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      }
+    ],
+    "customFeatureFlags": [],
+    "requiredCount": 4,
+    "outboundCount": 4,
+    "inboundCount": 0
+  }
+}

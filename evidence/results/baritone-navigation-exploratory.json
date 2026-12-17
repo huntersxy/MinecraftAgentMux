@@ -1,0 +1,220 @@
+{
+  "name": "baritone-navigation-exploratory",
+  "kind": "exploratory-manual",
+  "notAnAutomatedReport": true,
+  "note": "Hand-written summary of exploratory runs performed in this session. It is NOT the output of test/e2e/nav.mjs or test/e2e/baritone-client.mjs (those were written but not executed, per instruction to stop compiling/testing). Raw evidence is in the log files referenced per row.",
+  "at": "2026-12-17",
+  "environment": {
+    "host": "local Windows, Node 26.12.1, JDK 21.0.12",
+    "servers": "local vanilla 1.21.1 offline server on 127.0.0.1:25570 (servers/vanilla), never 25565",
+    "untouched": ["127.0.0.1:25565 playground", "pid 12984 visible client", "8767 running mc-agent serve"],
+    "headlessmc": {
+      "binary": "cache/headlessmc-mcp/headlessmc-mcp-windows-x64.exe",
+      "clientLoader": "neoforge",
+      "clientVersionResolved": "21.1.268",
+      "mcVersion": "1.21.1",
+      "profile": "baritone-neoforge",
+      "offlineAccount": "Offline",
+      "jvmArgs": "-Xms256M -Xmx1024M -XX:MaxMetaspaceSize=512M -XX:ReservedCodeCacheSize=128M -Xss512K"
+    },
+    "baritone": {
+      "release": "v1.11.3",
+      "publishedAt": "2026-09-01T22:42:35Z",
+      "releaseNote": "For Minecraft 1.21 and 1.21.1. Forge is supported. Fabric is supported. NeoForge is supported.",
+      "jar": "cache/baritone/baritone-standalone-neoforge-1.11.3.jar",
+      "bytes": 4747053,
+      "sha256": "a6b3bb3df1a1bdead9ca86035c8778c379718aaafeac90d1a6348bdcbf93159d",
+      "modId": "baritoe",
+      "license": "LGPL-3.0, used as an unmodified client-side mod jar only"
+    },
+    "bridgeMod": {
+      "id": "mcagent_baritone_bridge",
+      "version": "0.1.0",
+      "jar": "client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.1.0.jar",
+      "license": "MIT",
+      "purpose": "pre-warm Baritone's lazy loot/registry loader off the client thread so #mine cannot deadlock"
+    }
+  },
+  "protocolBot": {
+    "engine": "src/backends/mineflayer-nav.js (mineflayer-pathfinder 2.4.5)",
+    "logs": {
+      "longGoto": "evidence/logs/protocol-bot-goto-192-0.log",
+      "backend": "run/logs/proto-goto-test.log"
+    },
+    "results": [
+      {
+        "scenario": "goto (192,0) from spawn (58.5,72,-51.5) — the historical greedy-walk death target",
+        "ok": true,
+        "arrived": true,
+        "end": { "x": 192.548, "y": 61, "z": 0.5 },
+        "traveledDistance": 144.2,
+        "elapsedMs": 61244,
+        "health": "20 at every 5s sample, food 20",
+        "stuckRecoveries": 0
+      },
+      {
+        "scenario": "goto through a solid 5x25 stone wall at x=132",
+        "ok": true,
+        "blocksDug": 1,
+        "dugPositions": [{ "x": 132, "y": 101, "z": -76 }],
+        "end": { "x": 140.346, "y": 100, "z": -75.5 }
+      },
+      {
+        "scenario": "goto 6-block-high stone platform (scaffolding required)",
+        "ok": true,
+        "end": { "x": 151.5, "y": 106, "z": -75.5 },
+        "scaffold": { "scaffoldBlocks": 6, "gathered": 6, "crafted": 0 }
+      },
+      {
+        "scenario": "goto target inside a sealed bedrock box",
+        "ok": false,
+        "errorReason": "NO_PATH",
+        "lastPathStatus": "noPath",
+        "note": "failed cleanly with a structured reason, no hang"
+      },
+      {
+        "scenario": "mc_stop during a long goto",
+        "ok": true,
+        "stopped": true,
+        "taskState": "cancelled",
+        "errorReason": "CANCELLED",
+        "controlsReleased": true,
+        "driftAfter1_5s": 0.33,
+        "pathfinderMovingAfter": false
+      },
+      {
+        "scenario": "low-health danger guard during goto (/damage 15)",
+        "ok": false,
+        "taskState": "failed",
+        "errorReason": "DANGER_LOW_HEALTH",
+        "healthWhenAborted": 5,
+        "healthAfterServerEffectCleared": 13,
+        "died": false
+      },
+      {
+        "scenario": "mine oak_log x4 by block type",
+        "ok": true,
+        "mined": 4,
+        "collected": { "oak_log": 3 },
+        "targetsFound": 32,
+        "unreachable": 0,
+        "failures": 0
+      },
+      {
+        "scenario": "mine stone x3 in a 3x1x3 region",
+        "ok": true,
+        "mined": 3,
+        "collected": { "cobblestone": 3 }
+      },
+      {
+        "scenario": "mine one oak_planks at (163,101,-80)",
+        "ok": true,
+        "mined": 1,
+        "collected": { "oak_planks": 1 }
+      },
+      {
+        "scenario": "follow a second protocol bot (FollowTarget) that walks away, then mc_stop",
+        "ok": true,
+        "distanceSamples": [4.81, 4.6, 4.4, 4.96, 4.81],
+        "finalDistanceBeforeStop": 3.42,
+        "stopTaskState": "cancelled",
+        "driftAfterStop": 0.0,
+        "pathfinderMovingAfter": false
+      }
+    ]
+  },
+  "realClient": {
+    "engine": "src/core/baritone-driver.js (official Baritone commands over HMC-Specifics chat)",
+    "logs": {
+      "loadProbe": "evidence/logs/baritone-real-client-probe.log",
+      "goto": "evidence/logs/baritone-client-goto-170-38.log",
+      "gotoBackend": "evidence/logs/baritone-real-client-goto-backend.log",
+      "mineNoBridge": "evidence/logs/baritone-real-client-mine-backend.log",
+      "mineWithBridge": "evidence/logs/baritone-client-latest.log",
+      "mineBlacklistAttempt": "evidence/logs/baritone-client-mine-blacklist-attempt.log",
+      "followStop": "evidence/logs/baritone-real-client-mine-follow-backend.log"
+    },
+    "results": [
+      {
+        "scenario": "Baritone loads in the real headless NeoForge client",
+        "ok": true,
+        "evidence": [
+          "Mod List: Baritone 1.11.3 (baritoe)",
+          "Successfully loaded Mixin Connector [baritone.launch.BaritoneMixinConnector]",
+          "Baritone settings file not found, resetting.",
+          "Baritone world data dir: ...\\baritone\\127.0.0.1_25570\\minecraft\\overworld_384",
+          "#version -> You are running Baritone v1.11.3",
+          "#help lists goto/mine/follow/path/proc/eta/set/..."
+        ]
+      },
+      {
+        "scenario": "#goto 170 -38 from (58.5,72,-51.5)",
+        "ok": true,
+        "command": "#goto 170 -38",
+        "receipt": "Going to: GoalXZ{x=170,z=-38}",
+        "end": { "x": 170.4, "y": 61.92, "z": -37.5 },
+        "elapsedSeconds": 36,
+        "horizontalDistance": "~109 blocks including a ~6 block descent",
+        "health": 20
+      },
+      {
+        "scenario": "#mine without the warm-up bridge",
+        "ok": false,
+        "symptom": "client thread deadlock: get_state / get_screen / render all returned 'MCP error -32001: Request timed out' for 120s+, no crash report, CPU busy",
+        "cause": "Baritone 1.11.3 BlockOptionalMeta$ServerLevelStub.registryAccess().join() on the client thread while the reload barrier posts back to that same thread",
+        "logs": "evidence/logs/baritone-real-client-mine-backend.log"
+      },
+      {
+        "scenario": "#mine 3 oak_planks with the warm-up bridge (first attempt, target in unloaded chunk)",
+        "ok": false,
+        "receipts": ["Mining [BlockOptionalMeta{block=Block{minecraft:oak_planks},properties={}}]", "Unable to find any path ... blacklisting presumably unreachable closest instance..."],
+        "note": "no deadlock; Baritone blacklisted and kept running (its own behaviour)"
+      },
+      {
+        "scenario": "#mine 3 oak_planks with the warm-up bridge (flat platform, items in reach)",
+        "ok": true,
+        "receipts": ["Mining [BlockOptionalMeta{block=Block{minecraft:oak_planks},properties={}}]", "Have 3 valid items"],
+        "statusQueriesResponsive": "16/16 get_state calls returned, health 20",
+        "serverClear": "Found 3 matching item(s) on player Offline",
+        "logs": "evidence/logs/baritone-client-latest.log"
+      },
+      {
+        "scenario": "#follow player FollowTarget with followRadius 3",
+        "ok": true,
+        "receipts": ["Following these entities:", "RemotePlayer['FollowTarget'/511, l='ClientLevel', x=75.50, y=74.00, z=-48.50]"],
+        "distances": [3.0, 3.0, 2.2, 2.4, 2.3, 2.4, 3.0],
+        "note": "target teleported east 5 times; client tracked it"
+      },
+      {
+        "scenario": "#stop",
+        "ok": true,
+        "receipts": ["ok canceled", "No process in control"],
+        "driftAfterStop": 0.0
+      },
+      {
+        "scenario": "#proc / #eta status",
+        "ok": true,
+        "receipts": ["Class: baritone.kf", "Priority: -1.000000", "Display name: Mine BlockOptionalMetaLookup{...}", "Last command: REVALIDATE_GOAL_AND_PATH ...", "No process in control (idle)"]
+      },
+      {
+        "scenario": "respawn handling (client joined while dead)",
+        "ok": true,
+        "actions": [{ "kind": "respawn now", "output": "Respawning..." }],
+        "note": "HeadlessMcBackend._respawnIfDead()"
+      }
+    ]
+  },
+  "supersededBy": [
+    "evidence/results/e2e-nav.json (test/e2e/nav.mjs, 37/37, isolated MCP 8795)",
+    "evidence/results/e2e-baritone-client.json (test/e2e/baritone-client.mjs, 32/32, isolated MCP 8796)",
+    "evidence/results/nav-regression-summary.json (unit 52/52; vanilla 37/37; adapted 44/44; mcagent-compat 69/69; fixes and cleanup)"
+  ],
+  "notVerifiedAtArchiveTime": [
+    "The follow-up source refinements (self-selected best tool, multi-round drop pickup, mine scaffolding avoiding target blocks, configurable navigation guards, driver stop/status without Baritone, config-driven scaffold budget) had not been recompiled or re-tested when this exploratory summary was written.",
+    "test/unit/nav.test.mjs, test/e2e/nav.mjs and test/e2e/baritone-client.mjs had been written but not executed at that time."
+  ],
+  "stillNotVerified": [
+    "Baritone on Forge/Fabric clients, MC versions other than 1.21.1, modded NeoForge servers (Baritone only ran against the local vanilla test server 25570).",
+    "stdio-smoke and the 25571 headlessmc fallback e2e were not re-run in the verification round; run-all.mjs as a single orchestration was not run (scenarios were run individually with isolated ports/caches)."
+  ]
+}

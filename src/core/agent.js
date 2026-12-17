@@ -503,6 +503,11 @@ export class McAgent extends EventEmitter {
       logs: ['logs', 'logs'],
       game_command: ['gameCommand', 'rawGameCommand'],
       raw: ['rawTool', 'rawGameCommand'],
+      goto: ['goto', 'goto'],
+      mine: ['mine', 'mine'],
+      follow: ['follow', 'follow'],
+      stop: ['stop', 'stop'],
+      path: ['path', 'path'],
     };
     const entry = map[tool];
     if (!entry) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);

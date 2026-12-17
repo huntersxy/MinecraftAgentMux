@@ -10,6 +10,7 @@ import mineflayer from 'mineflayer';
 import Vec3 from 'vec3';
 import { AgentError, CODES } from '../core/errors.js';
 import { flattenChat, truncate, sleep, clampInt } from '../core/util.js';
+import { MineflayerNavigator } from './mineflayer-nav.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -31,6 +32,11 @@ const CAPABILITIES = Object.freeze({
   wait: true,
   logs: true,
   rawGameCommand: false,
+  goto: true,
+  mine: true,
+  follow: true,
+  stop: true,
+  path: true,
 });
 
 const r3 = (n) => (typeof n === 'number' ? Math.round(n * 1000) / 1000 : n);
@@ -88,6 +94,7 @@ export class MineflayerBackend extends EventEmitter {
     this.lastKick = null;
     this.spawnCount = 0;
     this.recipeBypass = null;
+    this.nav = null;
   }
 
   capabilities() {
@@ -113,6 +120,11 @@ export class MineflayerBackend extends EventEmitter {
       recipeBypass: this.recipeBypass
         ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
         : null,
+      navigation: {
+        engine: 'mineflayer-pathfinder',
+        activeTaskId: this.nav?.store?.active?.taskId || null,
+        canDig: this.nav?.movements?.canDig ?? null,
+      },
     };
   }
 
@@ -268,6 +280,12 @@ export class MineflayerBackend extends EventEmitter {
       }
       await sleep(150);
       this._attachPersistentListeners();
+      try {
+        this.nav = new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+      } catch (e) {
+        this.logger.warn('navigation initialisation failed', e.message);
+        this.nav = null;
+      }
       this.logger.info(`mineflayer bot connected to ${host}:${port} as ${username} (${this.bot.version})`, { events: result.events, ms: Date.now() - t0 });
       return {
         backend: 'mineflayer',
@@ -832,6 +850,36 @@ export class MineflayerBackend extends EventEmitter {
     return { backend: 'mineflayer', chatLog: this.chatLog.slice(-n), total: this.chatLog.length };
   }
 
+  /* ----------------------- high-level navigation ----------------------- */
+
+  _requireNav() {
+    this._requireInWorld();
+    if (!this.nav || this.nav.bot !== this.bot) {
+      this.nav = new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+    }
+    return this.nav;
+  }
+
+  async goto(args = {}) {
+    return this._requireNav().goto(args);
+  }
+
+  async mine(args = {}) {
+    return this._requireNav().mine(args);
+  }
+
+  async follow(args = {}) {
+    return this._requireNav().follow(args);
+  }
+
+  async stop(args = {}) {
+    return this._requireNav().stop(args);
+  }
+
+  async path(args = {}) {
+    return this._requireNav().status(args);
+  }
+
   async disconnect() {
     const bot = this.bot;
     if (!bot) {
@@ -842,6 +890,12 @@ export class MineflayerBackend extends EventEmitter {
     const wasConnected = this.connected;
     this.connected = false;
     this.inWorld = false;
+    try {
+      this.nav?.dispose?.();
+    } catch {
+      /* ignore */
+    }
+    this.nav = null;
     await new Promise((resolve) => {
       let done = false;
       const finish = () => {

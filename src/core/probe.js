@@ -372,7 +372,7 @@ export function classifyPing(ping) {
 export function classifyProbeFailure(reason, errCode, ctx = {}) {
   const text = String(reason || '');
   const low = text.toLowerCase();
-  if (/mods that require|neoforge|fml|missing required|incompatible client|mod (?:list|reject|mismatch)|channel negotiat|unsupported channel|network component|registry data|extensible enum|feature flag|install neoforge|running neoforge/i.test(low)) {
+  if (/mods that require|neoforge|fml|missing required|incompatible client|mod (?:list|reject|mismatch)|channel negotiat|unsupported channel|network component|registry data|mandatory data map|extended enum|extensible enum|feature\s*flags?|install neoforge|running neoforge|does not support vanilla clients/i.test(low)) {
     return 'modded-reject';
   }
   if (/white-?list|not whitelisted/i.test(low)) return 'whitelist';

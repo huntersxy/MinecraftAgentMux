@@ -1,0 +1,149 @@
+/**
+ * Pure decision helpers for high-level navigation safety:
+ * danger detection (health / lava / drowning / death) and stuck detection
+ * with recovery escalation. Kept free of mineflayer/backend imports so they
+ * can be unit tested deterministically.
+ */
+
+export const NAV_REASONS = Object.freeze({
+  ARRIVED: 'ARRIVED',
+  INVALID_ARGS: 'INVALID_ARGS',
+  TARGET_NOT_FOUND: 'TARGET_NOT_FOUND',
+  NO_PATH: 'NO_PATH',
+  NO_LOCATIONS: 'NO_LOCATIONS',
+  STUCK: 'STUCK',
+  TIMEOUT: 'TIMEOUT',
+  CANCELLED: 'CANCELLED',
+  DEATH: 'DEATH',
+  DANGER_LOW_HEALTH: 'DANGER_LOW_HEALTH',
+  DANGER_LAVA: 'DANGER_LAVA',
+  DANGER_DROWNING: 'DANGER_DROWNING',
+  TARGET_LOST: 'TARGET_LOST',
+  DISCONNECTED: 'DISCONNECTED',
+  PARTIAL: 'PARTIAL',
+  BARITONE_UNAVAILABLE: 'BARITONE_UNAVAILABLE',
+  WARMUP_REQUIRED: 'WARMUP_REQUIRED',
+  INTERNAL_ERROR: 'INTERNAL_ERROR',
+});
+
+export const DEFAULT_GUARD = Object.freeze({
+  dangerHealth: 6, // abort when health <= this (3 hearts) before dying
+  drowningOxygen: 6, // abort when underwater air <= this
+  stuckMs: 6000, // no 0.4+ block movement for this long => stuck
+  maxStuckRecoveries: 3,
+  progressEpsilon: 0.4,
+  damageWindowMs: 5000,
+  damageWindowMax: 9, // >= 9 HP lost within the window => danger abort
+  lavaEscapeMs: 4000,
+  drowningEscapeMs: 5000,
+});
+
+const LAVA_BLOCKS = new Set(['lava', 'flowing_lava']);
+const WATER_BLOCKS = new Set(['water', 'flowing_water', 'bubble_column']);
+
+export function isLavaBlockName(name) {
+  return LAVA_BLOCKS.has(String(name || '').toLowerCase());
+}
+
+export function isWaterBlockName(name) {
+  return WATER_BLOCKS.has(String(name || '').toLowerCase());
+}
+
+/**
+ * Evaluate immediate dangers from a snapshot of the bot's surroundings.
+ * Returns null when safe, otherwise { kind, reason, message, details }.
+ */
+export function evaluateDanger(snapshot = {}, guard = DEFAULT_GUARD) {
+  const g = { ...DEFAULT_GUARD, ...guard };
+  const { dead, health, oxygen, inLava, inWater, feetBlock, headBlock, damageWindow } = snapshot;
+  if (dead) {
+    return { kind: 'death', reason: NAV_REASONS.DEATH, message: 'Bot died during the navigation task' };
+  }
+  if (inLava || isLavaBlockName(feetBlock) || isLavaBlockName(headBlock)) {
+    return { kind: 'lava', reason: NAV_REASONS.DANGER_LAVA, message: 'Bot is in lava', details: { health, feetBlock, headBlock } };
+  }
+  if ((inWater || isWaterBlockName(feetBlock) || isWaterBlockName(headBlock)) && typeof oxygen === 'number' && oxygen <= g.drowningOxygen) {
+    return { kind: 'drowning', reason: NAV_REASONS.DANGER_DROWNING, message: `Bot is drowning (oxygen=${oxygen})`, details: { oxygen, health } };
+  }
+  if (typeof health === 'number' && health <= g.dangerHealth) {
+    return { kind: 'low_health', reason: NAV_REASONS.DANGER_LOW_HEALTH, message: `Bot health is critically low (${health} <= ${g.dangerHealth})`, details: { health } };
+  }
+  if (damageWindow && typeof damageWindow.lost === 'number' && damageWindow.lost >= g.damageWindowMax) {
+    return { kind: 'damage_spike', reason: NAV_REASONS.DANGER_LOW_HEALTH, message: `Bot took ${damageWindow.lost} damage within ${g.damageWindowMs}ms`, details: { damageWindow, health } };
+  }
+  return null;
+}
+
+export function createStuckTracker() {
+  return { lastPos: null, lastProgressAt: 0, attempts: 0 };
+}
+
+/** Reset stuck state (call when starting a new goal / target). */
+export function resetStuckTracker(tracker, now = Date.now()) {
+  tracker.lastPos = null;
+  tracker.lastProgressAt = now;
+  tracker.attempts = 0;
+  return tracker;
+}
+
+/**
+ * Track movement progress and classify stuck states.
+ * Returns { status: 'moving'|'busy'|'at_goal'|'waiting'|'stuck_recover'|'stuck_limit', ... }.
+ */
+export function updateStuckTracker(tracker, { pos, now = Date.now(), busy = false, atGoal = false, guard = DEFAULT_GUARD } = {}) {
+  const g = { ...DEFAULT_GUARD, ...guard };
+  if (!pos) return { status: 'unknown' };
+  const p = { x: Number(pos.x), y: Number(pos.y), z: Number(pos.z) };
+  if (!tracker.lastPos) {
+    tracker.lastPos = p;
+    tracker.lastProgressAt = now;
+    return { status: 'moving', moved: 0 };
+  }
+  if (atGoal) {
+    tracker.attempts = 0;
+    tracker.lastPos = p;
+    tracker.lastProgressAt = now;
+    return { status: 'at_goal' };
+  }
+  if (busy) {
+    tracker.lastPos = p;
+    tracker.lastProgressAt = now;
+    return { status: 'busy' };
+  }
+  const moved = Math.hypot(p.x - tracker.lastPos.x, p.y - tracker.lastPos.y, p.z - tracker.lastPos.z);
+  if (moved >= g.progressEpsilon) {
+    tracker.lastPos = p;
+    tracker.lastProgressAt = now;
+    tracker.attempts = 0;
+    return { status: 'moving', moved };
+  }
+  const idleMs = now - tracker.lastProgressAt;
+  if (idleMs < g.stuckMs) return { status: 'waiting', idleMs };
+  tracker.attempts += 1;
+  tracker.lastProgressAt = now;
+  if (tracker.attempts <= g.maxStuckRecoveries) {
+    return { status: 'stuck_recover', attempts: tracker.attempts, idleMs };
+  }
+  return { status: 'stuck_limit', attempts: tracker.attempts, idleMs };
+}
+
+/**
+ * Feed the rolling damage window. Returns the updated window plus lost HP.
+ */
+export function updateDamageWindow(window, { health, now = Date.now(), guard = DEFAULT_GUARD } = {}) {
+  const g = { ...DEFAULT_GUARD, ...guard };
+  const w = window || { lastHealth: null, samples: [], lost: 0 };
+  if (typeof health !== 'number') return w;
+  if (w.lastHealth === null) {
+    w.lastHealth = health;
+    return w;
+  }
+  if (health < w.lastHealth) {
+    w.samples.push({ at: now, lost: w.lastHealth - health });
+  }
+  w.lastHealth = health;
+  const cutoff = now - g.damageWindowMs;
+  w.samples = w.samples.filter((s) => s.at >= cutoff);
+  w.lost = w.samples.reduce((n, s) => n + s.lost, 0);
+  return w;
+}

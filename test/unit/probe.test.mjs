@@ -70,6 +70,9 @@ test('classifyPing: unreachable ping', () => {
 
 test('classifyProbeFailure categories', () => {
   assert.equal(classifyProbeFailure('You are trying to connect to a server that is running NeoForge, but you are not.'), 'modded-reject');
+  assert.equal(classifyProbeFailure('This server does not support vanilla clients as it has mandatory registry data maps: mekanism:chemical_attribute_cooled_coolant (mekanism:chemical)'), 'modded-reject');
+  assert.equal(classifyProbeFailure('This server does not support vanilla clients as it has extended enums used in clientbound networking'), 'modded-reject');
+  assert.equal(classifyProbeFailure('This server does not support vanilla clients as it has custom FeatureFlags'), 'modded-reject');
   assert.equal(classifyProbeFailure('You are not white-listed on this server!'), 'whitelist');
   assert.equal(classifyProbeFailure('Outdated client! Please use 1.21.1'), 'version-mismatch');
   assert.equal(classifyProbeFailure('kicked (empty reason)', undefined, { stage: 'configuration', modded: true }), 'modded-reject');

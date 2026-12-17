@@ -77,6 +77,31 @@ test('auto: NeoForge that rejects protocol bot (modded-reject) -> headlessmc', (
   assert.match(d.reason, /fallback to real headless client via HeadlessMC/);
 });
 
+test('auto: NeoForge mandatory registry data map rejection (config off / old mod) -> headlessmc', () => {
+  const d = decideMode({
+    probe: mkProbe({ family: 'neoforge', modded: true, loginOutcome: 'rejected', loginStage: 'configuration', failureKind: 'modded-reject', loginReason: 'This server does not support vanilla clients as it has mandatory registry data maps: mekanism:chemical_attribute_cooled_coolant (mekanism:chemical)' }),
+    registry,
+    requestedMode: 'auto',
+    config,
+  });
+  assert.equal(d.mode, 'headlessmc');
+  assert.equal(d.backend, 'headlessmc');
+});
+
+test('mcagent-compat adapter: modded 1.21.1 marker installs the modded declare_recipes bypass for probe/connect', () => {
+  const p = mkProbe({ family: 'neoforge', modded: true, markers: ['mcagent-compat'], mcVersion: '1.21.1', protocol: 767 });
+  const pre = registry.pickForProbe({ ping: p.ping, classification: p.classification });
+  assert.equal(pre.id, 'mcagent-compat');
+  assert.equal(typeof pre.install, 'function');
+  const adapter = registry.get('mcagent-compat');
+  const prep = adapter.prepare({ classification: p.classification, ping: p.ping, probe: p });
+  assert.equal(typeof prep.install, 'function');
+  // vanilla server with the same marker must not install modded recipe dropping
+  const vanilla = mkProbe({ family: 'vanilla', modded: false, markers: ['mcagent-compat'] });
+  assert.equal(registry.pickForProbe({ ping: vanilla.ping, classification: vanilla.classification }), null);
+  assert.equal(adapter.prepare({ classification: vanilla.classification, ping: vanilla.ping, probe: vanilla }), null);
+});
+
 test('auto: Forge that rejects protocol bot -> headlessmc', () => {
   const d = decideMode({ probe: mkProbe({ family: 'forge', modded: true, loginOutcome: 'rejected', loginStage: 'configuration', failureKind: 'modded-reject', loginReason: 'This server has mods that require Forge to be installed on the client' }), registry, requestedMode: 'auto', config });
   assert.equal(d.mode, 'headlessmc');

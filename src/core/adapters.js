@@ -35,7 +35,7 @@ export function builtinAdapters() {
       id: 'mcagent-compat',
       title: 'mc-agent Compat (self-developed NeoForge 21.1.x server compat mod)',
       description:
-        'NeoForge 21.1.x server running the self-developed compat-mod/ (mcagent_compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.',
+        'NeoForge 21.1.x server running the self-developed compat-mod/ (mcagent_compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation and skipping mandatory registry data maps / extended clientbound enums / custom feature flags only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.',
       backend: 'mineflayer',
       priority: 90,
       detection: 'explicit marker [mc-agent:adapter=mcagent-compat] (SLP MOTD, appended by the mod)',
@@ -48,7 +48,7 @@ export function builtinAdapters() {
           'Server List Ping advertises [mc-agent:adapter=mcagent-compat]',
           ...(cl.modded ? [`modded server family=${cl.family} admitted by the mcagent_compat mod (vanilla-protocol connection path)`] : []),
           ...(probeOk ? [`protocol login probe succeeded (${p.outcome} at ${p.stage} in ${p.durationMs}ms)`] : []),
-          'mcagent_compat provides /mcagent status|payloads|session|menu JSON interfaces and records skipped mod payloads',
+          'mcagent_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads',
         ];
         return {
           matched: true,
@@ -57,8 +57,17 @@ export function builtinAdapters() {
           reason: 'server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed)',
         };
       },
+      prepare(ctx) {
+        const cl = ctx.classification;
+        if (!cl?.adapterMarkers?.includes('mcagent-compat')) return null;
+        if (!cl.modded) return null;
+        // Modded recipe serializers are not part of mineflayer's static 1.21.1 ProtoDef
+        // schema; dropping the declare_recipes frame (0x77 on 1.20.6/1.21.1) avoids a
+        // client-side parse error while keeping the rest of the connection intact.
+        return { id: 'mcagent-compat', install: recipeBypass, botOptions: {} };
+      },
       notes:
-        'Self-developed mod source in compat-mod/ (NeoForge 21.1.x, server only). Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots).',
+        'Self-developed mod source in compat-mod/ (NeoForge 21.1.x, server only). The mod skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections (recorded and exposed via /mcagent status|payloads|datamaps), and the adapter drops modded 1.21.1 declare_recipes frames before ProtoDef parses them. Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots).',
     },
     {
       id: 'azalea-bridge',
@@ -176,6 +185,8 @@ export function builtinAdapters() {
       },
       install: recipeBypass,
       prepare(ctx) {
+        const cl = ctx.classification;
+        if (!isPaperLike(cl) || cl?.mcVersion !== '1.20.6') return null;
         return { id: 'paper-recipe-compat', install: recipeBypass, botOptions: {} };
       },
       notes: 'Server recipe synchronization is lost; local static recipes remain usable.',

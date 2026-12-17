@@ -36,6 +36,8 @@ export function loadConfig(overrides = {}) {
   const hmcHome = process.env.MC_AGENT_HMC_HOME || path.join(root, '.hmc-home');
   const hmcExe = process.env.MC_AGENT_HMC_BIN || path.join(root, 'cache', 'headlessmc-mcp', 'headlessmc-mcp-windows-x64.exe');
   const hmcJar = process.env.MC_AGENT_HMC_JAR || path.join(root, 'cache', 'headlessmc-mcp', 'headlessmc-mcp.jar');
+  const baritoneJar = process.env.MC_AGENT_BARITONE_JAR || path.join(root, 'cache', 'baritone', 'baritone-standalone-neoforge-1.11.3.jar');
+  const baritoneBridgeJar = process.env.MC_AGENT_BARITONE_BRIDGE_JAR || path.join(root, 'client-mods', 'baritone-bridge', 'build', 'mcagent_baritone_bridge-0.1.0.jar');
   const java25 = process.env.MC_AGENT_JAVA25 || path.join(root, 'cache', 'jdk-25', 'bin', 'java.exe');
   const javaHome = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java.exe') : 'java';
   const javaHomeDir = process.env.MC_AGENT_JAVA_HOME || process.env.JAVA_HOME || null;
@@ -72,12 +74,27 @@ export function loadConfig(overrides = {}) {
     offline: envBool('MC_AGENT_HMC_OFFLINE', true),
     headless: envBool('MC_AGENT_HMC_HEADLESS', true),
     keepClientOnDisconnect: envBool('MC_AGENT_HMC_KEEP_CLIENT', false),
+    baritone: {
+      // Official Baritone standalone NeoForge mod jar for Minecraft 1.21.1 (LGPL-3.0,
+      // used as a client-side mod only). Auto-copied into the HeadlessMC profile mods/
+      // folder before launching a client; see README "Baritone / navigation".
+      enabled: envBool('MC_AGENT_BARITONE_ENABLED', true),
+      install: envBool('MC_AGENT_BARITONE_INSTALL', true),
+      jar: baritoneJar,
+      // Tiny client-side bridge that pre-warms Baritone's lazy server-registry
+      // loader on a background thread (prevents the #mine deadlock; see README).
+      bridgeJar: baritoneBridgeJar,
+      version: '1.11.3',
+    },
     extraMods: (process.env.MC_AGENT_HMC_EXTRA_MODS || '').split(';').map((s) => s.trim()).filter(Boolean),
     logFile: path.join(runDir, 'logs', 'headlessmc-mcp.log'),
     ...(serversCfg.headlessmc || {}),
   };
   // resolve env/path values (serversCfg.headlessmc may override)
   headlessmc.env = { ...headlessmc.env, ...(serversCfg.headlessmc?.env || {}) };
+  headlessmc.baritone = { ...headlessmc.baritone, ...(serversCfg.headlessmc?.baritone || {}) };
+  if (headlessmc.baritone?.jar && !path.isAbsolute(headlessmc.baritone.jar)) headlessmc.baritone.jar = path.join(root, headlessmc.baritone.jar);
+  if (headlessmc.baritone?.bridgeJar && !path.isAbsolute(headlessmc.baritone.bridgeJar)) headlessmc.baritone.bridgeJar = path.join(root, headlessmc.baritone.bridgeJar);
   if (serversCfg.headlessmc?.command) headlessmc.command = path.isAbsolute(serversCfg.headlessmc.command) ? serversCfg.headlessmc.command : path.join(root, serversCfg.headlessmc.command);
   if (serversCfg.headlessmc?.jar) headlessmc.jar = path.isAbsolute(serversCfg.headlessmc.jar) ? serversCfg.headlessmc.jar : path.join(root, serversCfg.headlessmc.jar);
   if (serversCfg.headlessmc?.java) headlessmc.java = path.isAbsolute(serversCfg.headlessmc.java) ? serversCfg.headlessmc.java : path.join(root, serversCfg.headlessmc.java);
@@ -111,6 +128,28 @@ export function loadConfig(overrides = {}) {
       spawnWaitMs: 8000,
     },
     defaults,
+    navigation: {
+      // High-level navigation guards shared by the Mineflayer navigator and the
+      // HeadlessMC/Baritone driver. Values are conservative so a task aborts
+      // before the bot/real client dies instead of looping into a death loop.
+      guard: {
+        dangerHealth: envInt('MC_AGENT_NAV_DANGER_HEALTH', 6),
+        drowningOxygen: envInt('MC_AGENT_NAV_DROWNING_OXYGEN', 6),
+        stuckMs: envInt('MC_AGENT_NAV_STUCK_MS', 6000),
+        maxStuckRecoveries: envInt('MC_AGENT_NAV_MAX_STUCK_RECOVERIES', 3),
+        damageWindowMs: envInt('MC_AGENT_NAV_DAMAGE_WINDOW_MS', 5000),
+        damageWindowMax: envInt('MC_AGENT_NAV_DAMAGE_WINDOW_MAX', 9),
+      },
+      scaffolding: {
+        min: envInt('MC_AGENT_NAV_SCAFFOLD_MIN', 8),
+        budgetMs: envInt('MC_AGENT_NAV_SCAFFOLD_BUDGET_MS', 2200),
+      },
+      pathfinder: {
+        thinkTimeoutMs: envInt('MC_AGENT_NAV_THINK_TIMEOUT_MS', 10000),
+        tickTimeoutMs: envInt('MC_AGENT_NAV_TICK_TIMEOUT_MS', 50),
+      },
+      ...(serversCfg.navigation || {}),
+    },
     servers: serversCfg.servers || {},
     headlessmc,
     version: '0.1.0',

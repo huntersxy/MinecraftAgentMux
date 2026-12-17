@@ -51,6 +51,19 @@ public final class CompatEvents {
         LOG.info("[mcagent-compat] vanilla-protocol admission={} dropClientbound={} ignoreServerbound={} announceMarker={}",
                 CompatConfig.admitVanillaClients(), CompatConfig.dropUnsupportedClientboundPayloads(),
                 ConfigSafe.ignoreServerbound(), CompatConfig.announceAdapterMarker());
+        LOG.info("[mcagent-compat] dataMapAdmission={} enumAdmission={} featureFlagAdmission={}",
+                CompatConfig.ignoreMandatoryRegistryDataMaps(), CompatConfig.ignoreExtendedClientboundEnums(),
+                CompatConfig.ignoreCustomFeatureFlags());
+        try {
+            int allMaps = CompatInspect.dataMaps().size();
+            int mandatoryMaps = CompatInspect.mandatoryDataMaps().size();
+            int extendedEnums = CompatInspect.extendedClientboundEnums().size();
+            int moddedFlags = CompatInspect.moddedFeatureFlags().size();
+            LOG.info("[mcagent-compat] registry checks: dataMaps={} mandatoryDataMaps={} extendedClientboundEnums={} customFeatureFlags={}",
+                    allMaps, mandatoryMaps, extendedEnums, moddedFlags);
+        } catch (Throwable t) {
+            LOG.warn("[mcagent-compat] registry check summary failed: {}", t.toString());
+        }
     }
 
     @SubscribeEvent

@@ -1,12 +1,12 @@
 {
   "name": "e2e-vanilla",
-  "startedAt": "2026-12-17T05:52:35.793Z",
+  "startedAt": "2026-12-17T16:54:57.632Z",
   "checks": [
     {
       "name": "tools/list exposes the unified tool set (>= 20 tools)",
       "ok": true,
       "detail": {
-        "count": 21
+        "count": 26
       }
     },
     {
@@ -36,15 +36,15 @@
     {
       "name": "mc_probe auto: vanilla -> mineflayer (backend mineflayer, no adapter)",
       "ok": true,
-      "detail": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1357ms) → direct protocol bot, no game client"
+      "detail": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1193ms) → direct protocol bot, no game client"
     },
     {
       "name": "probe evidence contains SLP version/protocol + real login probe joined",
       "ok": true,
       "detail": [
-        "Server List Ping OK in 11ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "Server List Ping OK in 186ms: version=\"1.21.1\" protocol=767 players=0/8",
         "mcVersion=1.21.1 (protocol 767)",
-        "Mineflayer login probe: joined at stage spawn in 1357ms (username AgentBot_p, version 1.21.1)"
+        "Mineflayer login probe: joined at stage spawn in 1193ms (username AgentBot_p, version 1.21.1)"
       ]
     },
     {
@@ -52,12 +52,11 @@
       "ok": true,
       "detail": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
@@ -80,16 +79,14 @@
       "ok": true,
       "detail": {
         "before": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
         "after": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ]
       }
     },
@@ -130,7 +127,12 @@
           "pressKey": false,
           "wait": true,
           "logs": true,
-          "rawGameCommand": false
+          "rawGameCommand": false,
+          "goto": true,
+          "mine": true,
+          "follow": true,
+          "stop": true,
+          "path": true
         }
       }
     },
@@ -140,8 +142,8 @@
       "detail": {
         "position": {
           "x": 68.5,
-          "y": 58.566,
-          "z": -75.527
+          "y": 60.798,
+          "z": -81.537
         },
         "username": "MCPBot",
         "health": 20,
@@ -160,16 +162,13 @@
       "name": "mc_observe: state + nearbyBlocks counts(nonAir>0) + nearbyEntities + inventory + chat array",
       "ok": true,
       "detail": {
-        "nonAir": 887,
+        "nonAir": 729,
         "blockTypes": [
           "water",
-          "sand",
-          "sandstone",
-          "stone",
-          "dirt",
-          "tall_seagrass"
+          "kelp_plant",
+          "kelp"
         ],
-        "entityCount": 11,
+        "entityCount": 0,
         "inventoryItems": 0
       }
     },
@@ -178,11 +177,8 @@
       "ok": true,
       "detail": [
         "water",
-        "sand",
-        "sandstone",
-        "stone",
-        "dirt",
-        "tall_seagrass"
+        "kelp_plant",
+        "kelp"
       ]
     },
     {
@@ -202,13 +198,13 @@
       "ok": true,
       "detail": [
         {
-          "at": "2026-12-17T05:52:45.977Z",
+          "at": "2026-12-17T16:55:05.532Z",
           "text": "<MCPBot> hello from mc-agent vanilla e2e",
           "position": "chat",
           "sender": "c7a78a4f-dd53-3788-b996-914f10e4545b"
         },
         {
-          "at": "2026-12-17T05:52:46.080Z",
+          "at": "2026-12-17T16:55:05.600Z",
           "text": "There are 1 of a max of 8 players online: MCPBot",
           "position": "system",
           "sender": null
@@ -219,16 +215,16 @@
       "name": "mc_move forward 20 ticks (+sprint/jump) moved > 0.4 blocks (real physics)",
       "ok": true,
       "detail": {
-        "moved": 3.133,
+        "moved": 2.86,
         "start": {
           "x": 68.5,
-          "y": 58.216,
-          "z": -75.527
+          "y": 60.448,
+          "z": -81.537
         },
         "end": {
           "x": 68.5,
-          "y": 60.925,
-          "z": -77.099
+          "y": 62.794,
+          "z": -83.173
         },
         "yawUsed": 0
       }
@@ -293,7 +289,7 @@
       "detail": {
         "key": "127.0.0.1:25570",
         "mode": "mineflayer",
-        "checkedAt": "2026-12-17T05:52:39.099Z"
+        "checkedAt": "2026-12-17T16:55:01.690Z"
       }
     },
     {
@@ -309,16 +305,14 @@
       "ok": true,
       "detail": {
         "before": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
         "after": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
         "headlessmc": []
       }
@@ -331,9 +325,9 @@
   "steps": [
     {
       "name": "tools/list",
-      "at": "2026-12-17T05:52:37.566Z",
+      "at": "2026-12-17T16:55:00.225Z",
       "data": {
-        "count": 21,
+        "count": 26,
         "names": [
           "mc_status",
           "mc_probe",
@@ -355,20 +349,25 @@
           "mc_game_command",
           "mc_wait",
           "mc_logs",
+          "mc_goto",
+          "mc_mine",
+          "mc_follow",
+          "mc_stop",
+          "mc_path",
           "mc_backend_raw"
         ]
       }
     },
     {
       "name": "mc_status (idle)",
-      "at": "2026-12-17T05:52:37.580Z",
+      "at": "2026-12-17T16:55:00.241Z",
       "data": {
         "agent": {
           "name": "mc-agent",
           "version": "0.1.0",
           "root": "D:\\CODE\\mc-agent",
-          "pid": 25268,
-          "time": "2026-12-17T05:52:37.573Z"
+          "pid": 2052,
+          "time": "2026-12-17T16:55:00.234Z"
         },
         "connected": false,
         "mode": null,
@@ -379,12 +378,12 @@
             "id": "mcagent-compat",
             "mode": "adapted:mcagent-compat",
             "title": "mc-agent Compat (self-developed NeoForge 21.1.x server compat mod)",
-            "description": "NeoForge 21.1.x server running the self-developed compat-mod/ (mcagent_compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.",
+            "description": "NeoForge 21.1.x server running the self-developed compat-mod/ (mcagent_compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation and skipping mandatory registry data maps / extended clientbound enums / custom feature flags only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.",
             "backend": "mineflayer",
             "priority": 90,
             "detection": "explicit marker [mc-agent:adapter=mcagent-compat] (SLP MOTD, appended by the mod)",
-            "installsClientHooks": false,
-            "notes": "Self-developed mod source in compat-mod/ (NeoForge 21.1.x, server only). Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots)."
+            "installsClientHooks": true,
+            "notes": "Self-developed mod source in compat-mod/ (NeoForge 21.1.x, server only). The mod skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections (recorded and exposed via /mcagent status|payloads|datamaps), and the adapter drops modded 1.21.1 declare_recipes frames before ProtoDef parses them. Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots)."
           },
           {
             "id": "azalea-bridge",
@@ -432,26 +431,9 @@
           }
         ],
         "cache": {
-          "file": "D:\\CODE\\mc-agent\\run\\state\\server-cache.json",
-          "entries": 2,
-          "servers": [
-            {
-              "key": "127.0.0.1:25571",
-              "mode": "headlessmc",
-              "backend": "headlessmc",
-              "checkedAt": "2026-12-17T05:42:10.530Z",
-              "expiresAt": "2026-12-17T11:42:10.530Z",
-              "reason": "modded neoforge server rejected/could not accept the protocol bot (modded-reject at configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.) → fallback to real headless client via HeadlessMC"
-            },
-            {
-              "key": "127.0.0.1:25570",
-              "mode": "mineflayer",
-              "backend": "mineflayer",
-              "checkedAt": "2026-12-17T05:52:33.265Z",
-              "expiresAt": "2026-12-17T11:52:33.265Z",
-              "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1269ms) → direct protocol bot, no game client"
-            }
-          ]
+          "file": "D:\\CODE\\mc-agent\\run\\state\\server-cache-vanilla-regress.json",
+          "entries": 0,
+          "servers": []
         },
         "headlessmc": {
           "enabled": true,
@@ -471,14 +453,14 @@
     },
     {
       "name": "mc_probe",
-      "at": "2026-12-17T05:52:39.106Z",
+      "at": "2026-12-17T16:55:01.692Z",
       "data": {
         "decision": {
           "requestedMode": "auto",
           "mode": "mineflayer",
           "backend": "mineflayer",
           "adapter": null,
-          "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1357ms) → direct protocol bot, no game client",
+          "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1193ms) → direct protocol bot, no game client",
           "confidence": 0.92,
           "override": false,
           "warning": null,
@@ -486,13 +468,13 @@
             "headlessmc"
           ],
           "evidence": [
-            "Server List Ping OK in 11ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "Server List Ping OK in 186ms: version=\"1.21.1\" protocol=767 players=0/8",
             "mcVersion=1.21.1 (protocol 767)",
-            "Mineflayer login probe: joined at stage spawn in 1357ms (username AgentBot_p, version 1.21.1)"
+            "Mineflayer login probe: joined at stage spawn in 1193ms (username AgentBot_p, version 1.21.1)"
           ],
           "probeDigest": {
             "pingOk": true,
-            "pingLatencyMs": 11,
+            "pingLatencyMs": 186,
             "versionName": "1.21.1",
             "protocol": 767,
             "family": "vanilla",
@@ -505,7 +487,7 @@
             "loginStage": "spawn",
             "loginFailureKind": null,
             "loginReason": null,
-            "loginDurationMs": 1357,
+            "loginDurationMs": 1193,
             "adapterMarkers": []
           },
           "error": null
@@ -513,13 +495,13 @@
         "probe": {
           "host": "127.0.0.1",
           "port": 25570,
-          "probedAt": "2026-12-17T05:52:37.677Z",
-          "durationMs": 1511,
+          "probedAt": "2026-12-17T16:55:00.494Z",
+          "durationMs": 1441,
           "ping": {
             "ok": true,
             "host": "127.0.0.1",
             "port": 25570,
-            "latencyMs": 11,
+            "latencyMs": 186,
             "legacy": false,
             "raw": {
               "version": {
@@ -576,43 +558,40 @@
             "username": "AgentBot_p",
             "version": "1.21.1",
             "protocol": 767,
-            "durationMs": 1357,
+            "durationMs": 1193,
             "events": [
               "creating bot",
-              "adapter paper-recipe-compat installed",
               "connect",
               "login",
               "spawn"
             ]
-          },
-          "preProbeAdapter": "paper-recipe-compat"
+          }
         }
       }
     },
     {
       "name": "process baseline before connect",
-      "at": "2026-12-17T05:52:40.541Z",
+      "at": "2026-12-17T16:55:02.979Z",
       "data": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
     },
     {
       "name": "mc_connect",
-      "at": "2026-12-17T05:52:41.725Z",
+      "at": "2026-12-17T16:55:03.589Z",
       "data": {
         "mode": "mineflayer",
         "backend": "mineflayer",
         "adapter": null,
         "fromCache": true,
-        "connectDurationMs": 1167,
+        "connectDurationMs": 602,
         "processModel": {
           "launchesGameClient": false,
           "description": "Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
@@ -623,15 +602,15 @@
           "mode": "mineflayer",
           "backend": "mineflayer",
           "adapter": null,
-          "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1357ms) → direct protocol bot, no game client",
+          "reason": "vanilla server accepted the Mineflayer protocol login probe (joined at spawn in 1193ms) → direct protocol bot, no game client",
           "confidence": 0.92,
           "override": false,
           "warning": null,
           "alternatives": [],
           "evidence": [
-            "Server List Ping OK in 11ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "Server List Ping OK in 186ms: version=\"1.21.1\" protocol=767 players=0/8",
             "mcVersion=1.21.1 (protocol 767)",
-            "Mineflayer login probe: joined at stage spawn in 1357ms (username AgentBot_p, version 1.21.1)"
+            "Mineflayer login probe: joined at stage spawn in 1193ms (username AgentBot_p, version 1.21.1)"
           ],
           "probeDigest": {
             "family": "vanilla",
@@ -657,28 +636,27 @@
             "login",
             "spawn"
           ],
-          "connectDurationMs": 1165
+          "connectDurationMs": 601
         }
       }
     },
     {
       "name": "processes after connect",
-      "at": "2026-12-17T05:52:45.927Z",
+      "at": "2026-12-17T16:55:05.447Z",
       "data": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
     },
     {
       "name": "mc_status (connected)",
-      "at": "2026-12-17T05:52:45.935Z",
+      "at": "2026-12-17T16:55:05.459Z",
       "data": {
         "ok": true,
         "isError": false,
@@ -701,12 +679,17 @@
           "pressKey": false,
           "wait": true,
           "logs": true,
-          "rawGameCommand": false
+          "rawGameCommand": false,
+          "goto": true,
+          "mine": true,
+          "follow": true,
+          "stop": true,
+          "path": true
         },
         "position": {
           "x": 68.5,
-          "y": 58.566,
-          "z": -75.527
+          "y": 60.798,
+          "z": -81.537
         },
         "health": 20,
         "game": {
@@ -721,7 +704,7 @@
     },
     {
       "name": "mc_state",
-      "at": "2026-12-17T05:52:45.943Z",
+      "at": "2026-12-17T16:55:05.469Z",
       "data": {
         "backend": "mineflayer",
         "mode": "mineflayer",
@@ -733,21 +716,26 @@
         "username": "MCPBot",
         "version": "1.21.1",
         "protocolVersion": 767,
-        "connectedAt": "2026-12-17T05:52:40.757Z",
+        "connectedAt": "2026-12-17T16:55:03.141Z",
         "spawnCount": 0,
         "lastError": null,
         "lastKick": null,
         "recipeBypass": null,
+        "navigation": {
+          "engine": "mineflayer-pathfinder",
+          "activeTaskId": null,
+          "canDig": true
+        },
         "uuid": "c7a78a4f-dd53-3788-b996-914f10e4545b",
         "position": {
           "x": 68.5,
-          "y": 58.566,
-          "z": -75.527
+          "y": 60.798,
+          "z": -81.537
         },
         "blockPosition": {
           "x": 68,
-          "y": 58,
-          "z": -76
+          "y": 60,
+          "z": -82
         },
         "yawDeg": 90,
         "pitchDeg": 12,
@@ -759,8 +747,8 @@
         "onGround": false,
         "health": 20,
         "food": 20,
-        "foodSaturation": 5,
-        "oxygen": 3,
+        "foodSaturation": 3,
+        "oxygen": 9,
         "experience": {
           "level": 0,
           "points": 0,
@@ -775,18 +763,18 @@
           "levelType": "default"
         },
         "time": {
-          "age": 56339,
-          "timeOfDay": 8339,
-          "day": 2,
+          "age": 307999,
+          "timeOfDay": 1000,
+          "day": 0,
           "isDay": true
         },
         "weather": {
-          "isRaining": false,
+          "isRaining": true,
           "thunderState": 0
         },
         "heldItem": null,
         "quickBarSlot": 3,
-        "entityCount": 118,
+        "entityCount": 8,
         "playerCount": 1,
         "players": [
           {
@@ -810,13 +798,18 @@
           "pressKey": false,
           "wait": true,
           "logs": true,
-          "rawGameCommand": false
+          "rawGameCommand": false,
+          "goto": true,
+          "mine": true,
+          "follow": true,
+          "stop": true,
+          "path": true
         }
       }
     },
     {
       "name": "mc_observe",
-      "at": "2026-12-17T05:52:45.968Z",
+      "at": "2026-12-17T16:55:05.487Z",
       "data": {
         "state": {
           "backend": "mineflayer",
@@ -829,21 +822,26 @@
           "username": "MCPBot",
           "version": "1.21.1",
           "protocolVersion": 767,
-          "connectedAt": "2026-12-17T05:52:40.757Z",
+          "connectedAt": "2026-12-17T16:55:03.141Z",
           "spawnCount": 0,
           "lastError": null,
           "lastKick": null,
           "recipeBypass": null,
+          "navigation": {
+            "engine": "mineflayer-pathfinder",
+            "activeTaskId": null,
+            "canDig": true
+          },
           "uuid": "c7a78a4f-dd53-3788-b996-914f10e4545b",
           "position": {
             "x": 68.5,
-            "y": 58.541,
-            "z": -75.527
+            "y": 60.798,
+            "z": -81.537
           },
           "blockPosition": {
             "x": 68,
-            "y": 58,
-            "z": -76
+            "y": 60,
+            "z": -82
           },
           "yawDeg": 90,
           "pitchDeg": 12,
@@ -855,8 +853,8 @@
           "onGround": false,
           "health": 20,
           "food": 20,
-          "foodSaturation": 5,
-          "oxygen": 3,
+          "foodSaturation": 3,
+          "oxygen": 9,
           "experience": {
             "level": 0,
             "points": 0,
@@ -871,18 +869,18 @@
             "levelType": "default"
           },
           "time": {
-            "age": 56339,
-            "timeOfDay": 8339,
-            "day": 2,
+            "age": 307999,
+            "timeOfDay": 1000,
+            "day": 0,
             "isDay": true
           },
           "weather": {
-            "isRaining": false,
+            "isRaining": true,
             "thunderState": 0
           },
           "heldItem": null,
           "quickBarSlot": 3,
-          "entityCount": 118,
+          "entityCount": 8,
           "playerCount": 1,
           "players": [
             {
@@ -906,214 +904,54 @@
             "pressKey": false,
             "wait": true,
             "logs": true,
-            "rawGameCommand": false
+            "rawGameCommand": false,
+            "goto": true,
+            "mine": true,
+            "follow": true,
+            "stop": true,
+            "path": true
           }
         },
         "nearbyBlocks": {
           "radius": 6,
           "origin": {
             "x": 68,
-            "y": 58,
-            "z": -76
+            "y": 60,
+            "z": -82
           },
           "scanned": 925,
-          "nonAir": 887,
+          "nonAir": 729,
           "counts": {
-            "water": 743,
-            "sand": 85,
-            "sandstone": 28,
-            "stone": 13,
-            "dirt": 10,
-            "tall_seagrass": 8
+            "water": 724,
+            "kelp_plant": 4,
+            "kelp": 1
           },
           "nearest": {
             "water": {
               "x": 68,
-              "y": 58,
-              "z": -76,
+              "y": 60,
+              "z": -82,
               "distance": 0
             },
-            "sand": {
-              "x": 66,
-              "y": 58,
-              "z": -74,
-              "distance": 2.83
+            "kelp_plant": {
+              "x": 63,
+              "y": 60,
+              "z": -82,
+              "distance": 5
             },
-            "dirt": {
-              "x": 65,
-              "y": 57,
-              "z": -75,
-              "distance": 3.32
-            },
-            "sandstone": {
-              "x": 65,
-              "y": 57,
-              "z": -73,
-              "distance": 4.36
-            },
-            "stone": {
-              "x": 65,
-              "y": 55,
-              "z": -73,
-              "distance": 5.2
-            },
-            "tall_seagrass": {
-              "x": 66,
-              "y": 59,
-              "z": -74,
-              "distance": 3
+            "kelp": {
+              "x": 63,
+              "y": 61,
+              "z": -82,
+              "distance": 5.1
             }
           },
           "truncated": false
         },
         "nearbyEntities": {
           "radius": 12,
-          "total": 11,
-          "entities": [
-            {
-              "id": 35,
-              "type": "water_creature",
-              "name": "squid",
-              "displayName": "Squid",
-              "username": null,
-              "position": {
-                "x": 71.822,
-                "y": 54.461,
-                "z": -74.619
-              },
-              "distance": 5.34
-            },
-            {
-              "id": 25,
-              "type": "water_creature",
-              "name": "squid",
-              "displayName": "Squid",
-              "username": null,
-              "position": {
-                "x": 75.565,
-                "y": 58.171,
-                "z": -75.802
-              },
-              "distance": 7.08
-            },
-            {
-              "id": 27,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 72.954,
-                "y": 52,
-                "z": -71.737
-              },
-              "distance": 8.77
-            },
-            {
-              "id": 29,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 74.395,
-                "y": 53.032,
-                "z": -81.282
-              },
-              "distance": 9.91
-            },
-            {
-              "id": 52,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 77.739,
-                "y": 56.608,
-                "z": -79.257
-              },
-              "distance": 10.15
-            },
-            {
-              "id": 30,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 76.12,
-                "y": 57.995,
-                "z": -82.486
-              },
-              "distance": 10.33
-            },
-            {
-              "id": 26,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 75.495,
-                "y": 51.871,
-                "z": -79.371
-              },
-              "distance": 10.4
-            },
-            {
-              "id": 33,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 74.954,
-                "y": 53.977,
-                "z": -82.925
-              },
-              "distance": 10.83
-            },
-            {
-              "id": 31,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 76.621,
-                "y": 60.54,
-                "z": -82.763
-              },
-              "distance": 11.06
-            },
-            {
-              "id": 28,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 79.301,
-                "y": 59.063,
-                "z": -78.053
-              },
-              "distance": 11.11
-            },
-            {
-              "id": 34,
-              "type": "water_creature",
-              "name": "cod",
-              "displayName": "Cod",
-              "username": null,
-              "position": {
-                "x": 79.78,
-                "y": 57.879,
-                "z": -76.522
-              },
-              "distance": 11.34
-            }
-          ],
+          "total": 0,
+          "entities": [],
           "truncated": false
         },
         "inventory": {
@@ -1128,18 +966,18 @@
     },
     {
       "name": "mc_logs after chat/command",
-      "at": "2026-12-17T05:52:46.557Z",
+      "at": "2026-12-17T16:55:06.097Z",
       "data": {
         "backend": "mineflayer",
         "chatLog": [
           {
-            "at": "2026-12-17T05:52:45.977Z",
+            "at": "2026-12-17T16:55:05.532Z",
             "text": "<MCPBot> hello from mc-agent vanilla e2e",
             "position": "chat",
             "sender": "c7a78a4f-dd53-3788-b996-914f10e4545b"
           },
           {
-            "at": "2026-12-17T05:52:46.080Z",
+            "at": "2026-12-17T16:55:05.600Z",
             "text": "There are 1 of a max of 8 players online: MCPBot",
             "position": "system",
             "sender": null
@@ -1152,7 +990,7 @@
     },
     {
       "name": "mc_move",
-      "at": "2026-12-17T05:52:47.604Z",
+      "at": "2026-12-17T16:55:07.111Z",
       "data": {
         "yawUsed": 0,
         "ticks": 20,
@@ -1165,23 +1003,23 @@
         },
         "start": {
           "x": 68.5,
-          "y": 58.216,
-          "z": -75.527
+          "y": 60.448,
+          "z": -81.537
         },
         "end": {
           "x": 68.5,
-          "y": 60.925,
-          "z": -77.099
+          "y": 62.794,
+          "z": -83.173
         },
-        "movedDistance": 3.133,
-        "horizontalDistance": 1.573,
+        "movedDistance": 2.86,
+        "horizontalDistance": 1.637,
         "onGround": false,
-        "ms": 1000
+        "ms": 960
       }
     },
     {
       "name": "mc_look",
-      "at": "2026-12-17T05:52:47.655Z",
+      "at": "2026-12-17T16:55:07.160Z",
       "data": {
         "previousYawDeg": 0,
         "yawDeg": 90,
@@ -1190,7 +1028,7 @@
     },
     {
       "name": "mc_screenshot (mineflayer)",
-      "at": "2026-12-17T05:52:47.967Z",
+      "at": "2026-12-17T16:55:07.471Z",
       "data": {
         "ok": false,
         "error": {
@@ -1209,27 +1047,21 @@
     },
     {
       "name": "mc_cache",
-      "at": "2026-12-17T05:52:47.977Z",
+      "at": "2026-12-17T16:55:07.482Z",
       "data": {
         "entries": [
           {
-            "key": "127.0.0.1:25571",
-            "mode": "headlessmc",
-            "checkedAt": "2026-12-17T05:42:10.530Z",
-            "expiresAt": "2026-12-17T11:42:10.530Z"
-          },
-          {
             "key": "127.0.0.1:25570",
             "mode": "mineflayer",
-            "checkedAt": "2026-12-17T05:52:39.099Z",
-            "expiresAt": "2026-12-17T11:52:39.099Z"
+            "checkedAt": "2026-12-17T16:55:01.690Z",
+            "expiresAt": "2026-12-17T22:55:01.690Z"
           }
         ]
       }
     },
     {
       "name": "mc_disconnect",
-      "at": "2026-12-17T05:52:47.985Z",
+      "at": "2026-12-17T16:55:07.489Z",
       "data": {
         "ok": true,
         "disconnected": true,
@@ -1242,29 +1074,28 @@
           "host": "127.0.0.1",
           "port": 25570,
           "username": "MCPBot",
-          "connectedAt": "2026-12-17T05:52:41.712Z",
+          "connectedAt": "2026-12-17T16:55:03.586Z",
           "adapter": null
         }
       }
     },
     {
       "name": "processes after disconnect",
-      "at": "2026-12-17T05:52:49.862Z",
+      "at": "2026-12-17T16:55:09.713Z",
       "data": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
     }
   ],
   "notes": [],
-  "finishedAt": "2026-12-17T05:52:49.870Z",
+  "finishedAt": "2026-12-17T16:55:09.719Z",
   "summary": {
     "total": 37,
     "passed": 37,
@@ -1272,6 +1103,6 @@
     "failedNames": []
   },
   "target": "127.0.0.1:25570",
-  "mcpServerLog": "[2026-12-17T05:52:37.228Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8767/mcp (health: http://127.0.0.1:8767/healthz)\n[2026-12-17T05:52:37.493Z] [mc-agent] INFO MCP session initialized: 86338ba1-b91d-400c-a2b2-2df5427f2a0f\n[2026-12-17T05:52:39.098Z] [mc-agent] INFO probe 127.0.0.1:25570 -> family=vanilla login=joined decision=mineflayer {\"ms\":1511}\n[2026-12-17T05:52:40.545Z] [mc-agent] INFO using cached decision for 127.0.0.1:25570: mode=mineflayer (checked 2026-12-17T05:52:39.099Z)\n[2026-12-17T05:52:41.711Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25570 as MCPBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":1164}\n[2026-12-17T05:52:47.980Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n",
-  "serverLogTail": "[13:50:46] [Server thread/WARN]: **** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!\n[13:50:46] [Server thread/WARN]: The server will make no attempt to authenticate usernames. Beware.\n[13:50:46] [Server thread/WARN]: While this makes the game possible to play without internet access, it also opens up the ability for hackers to connect with any username they choose.\n[13:50:46] [Server thread/WARN]: To change this, set \"online-mode\" to \"true\" in the server.properties file.\n[13:50:46] [Server thread/INFO]: Preparing level \"world\"\n[13:50:48] [Server thread/INFO]: Preparing start region for dimension minecraft:overworld\n[13:50:48] [Worker-Main-2/INFO]: Preparing spawn area: 0%\n[13:50:48] [Worker-Main-2/INFO]: Preparing spawn area: 0%\n[13:50:48] [Server thread/INFO]: Time elapsed: 847 ms\n[13:50:48] [Server thread/INFO]: Done (2.876s)! For help, type \"help\"\n[13:52:33] [Server thread/INFO]: AgentBot_p[/127.0.0.1:55595] logged in with entity id 136 at (58.5, 67.0, -44.5)\n[13:52:33] [Server thread/INFO]: AgentBot_p joined the game\n[13:52:33] [Server thread/INFO]: AgentBot_p lost connection: Disconnected\n[13:52:33] [Server thread/INFO]: AgentBot_p left the game\n[13:52:33] [Server thread/INFO]: StdioBot[/127.0.0.1:55605] logged in with entity id 137 at (70.5, 77.0, -43.5)\n[13:52:33] [Server thread/INFO]: StdioBot joined the game\n[13:52:34] [Server thread/INFO]: [Not Secure] <StdioBot> hello from stdio transport\n[13:52:34] [Server thread/INFO]: StdioBot lost connection: Disconnected\n[13:52:34] [Server thread/INFO]: StdioBot left the game\n[13:52:38] [Server thread/INFO]: AgentBot_p[/127.0.0.1:64563] logged in with entity id 139 at (58.5, 67.0, -44.5)\n[13:52:38] [Server thread/INFO]: AgentBot_p joined the game\n[13:52:38] [Server thread/WARN]: UUID of added entity already exists: ckl['Skeleton'/141, l='ServerLevel[world]', x=128.01, y=-6.00, z=-79.49]\n[13:52:39] [Server thread/INFO]: AgentBot_p lost connection: Disconnected\n[13:52:39] [Server thread/INFO]: AgentBot_p left the game\n[13:52:40] [Server thread/INFO]: MCPBot[/127.0.0.1:64567] logged in with entity id 142 at (68.49999999999977, 60.96567595706754, -75.52650562824493)\n[13:52:40] [Server thread/INFO]: MCPBot joined the game\n[13:52:45] [Server thread/INFO]: [Not Secure] <MCPBot> hello from mc-agent vanilla e2e\n[13:52:48] [Server thread/INFO]: MCPBot lost connection: Disconnected\n[13:52:48] [Server thread/INFO]: MCPBot left the game\n"
+  "mcpServerLog": "[2026-12-17T16:54:59.850Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8790/mcp (health: http://127.0.0.1:8790/healthz)\n[2026-12-17T16:55:00.091Z] [mc-agent] INFO MCP session initialized: 0fb8a769-ecbb-4f78-843f-87c0c1fee14b\n[2026-12-17T16:55:01.689Z] [mc-agent] INFO probe 127.0.0.1:25570 -> family=vanilla login=joined decision=mineflayer {\"ms\":1441}\n[2026-12-17T16:55:02.985Z] [mc-agent] INFO using cached decision for 127.0.0.1:25570: mode=mineflayer (checked 2026-12-17T16:55:01.690Z)\n[2026-12-17T16:55:03.585Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25570 as MCPBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":600}\n[2026-12-17T16:55:07.486Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n",
+  "serverLogTail": "Starting net.minecraft.server.Main\n[00:53:18] [ServerMain/INFO]: Environment: Environment[sessionHost=https://sessionserver.mojang.com, servicesHost=https://api.minecraftservices.com, name=PROD]\n[00:53:20] [ServerMain/INFO]: Loaded 1290 recipes\n[00:53:21] [ServerMain/INFO]: Loaded 1399 advancements\n[00:53:22] [Server thread/INFO]: Starting minecraft server version 1.21.1\n[00:53:22] [Server thread/INFO]: Loading properties\n[00:53:22] [Server thread/INFO]: Default game type: SURVIVAL\n[00:53:22] [Server thread/INFO]: Generating keypair\n[00:53:22] [Server thread/INFO]: Starting Minecraft server on 127.0.0.1:25570\n[00:53:22] [Server thread/INFO]: Using default channel type\n[00:53:22] [Server thread/WARN]: **** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!\n[00:53:22] [Server thread/WARN]: The server will make no attempt to authenticate usernames. Beware.\n[00:53:22] [Server thread/WARN]: While this makes the game possible to play without internet access, it also opens up the ability for hackers to connect with any username they choose.\n[00:53:22] [Server thread/WARN]: To change this, set \"online-mode\" to \"true\" in the server.properties file.\n[00:53:22] [Server thread/INFO]: Preparing level \"world\"\n[00:53:24] [Server thread/INFO]: Preparing start region for dimension minecraft:overworld\n[00:53:25] [Worker-Main-14/INFO]: Preparing spawn area: 0%\n[00:53:25] [Server thread/INFO]: Time elapsed: 367 ms\n[00:53:25] [Server thread/INFO]: Done (2.717s)! For help, type \"help\"\n[00:55:01] [Server thread/INFO]: AgentBot_p[/127.0.0.1:61348] logged in with entity id 10 at (58.5, 67.0, -44.5)\n[00:55:01] [Server thread/INFO]: AgentBot_p joined the game\n[00:55:01] [Server thread/INFO]: AgentBot_p lost connection: Disconnected\n[00:55:01] [Server thread/INFO]: AgentBot_p left the game\n[00:55:03] [Server thread/INFO]: MCPBot[/127.0.0.1:61352] logged in with entity id 11 at (68.49999999999977, 61.772952052905126, -81.53680677583687)\n[00:55:03] [Server thread/INFO]: MCPBot joined the game\n[00:55:03] [Server thread/WARN]: UUID of added entity already exists: cff['Bee'/12, l='ServerLevel[world]', x=14.90, y=66.20, z=-39.18]\n[00:55:05] [Server thread/INFO]: [Not Secure] <MCPBot> hello from mc-agent vanilla e2e\n[00:55:07] [Server thread/INFO]: MCPBot lost connection: Disconnected\n[00:55:07] [Server thread/INFO]: MCPBot left the game\n"
 }

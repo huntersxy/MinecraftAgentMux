@@ -112,8 +112,20 @@ test('installRecipePacketBypass drops only play/1.20.6 declare_recipes frames (0
   assert.deepEqual(client.pushed.pop(), Buffer.from([0x77, 0x02]));
 });
 
-test('installRecipePacketBypass is inert for versions other than 1.20.6', () => {
+test('installRecipePacketBypass also drops 1.21.1 declare_recipes frames (0x77)', () => {
   const client = fakeClient({ state: 'play', version: '1.21.1' });
+  const control = installRecipePacketBypass(client, { enabled: true });
+  assert.equal(control.packetId, 0x77);
+  client.deserializer._transform(Buffer.from([0x77, 0xde, 0xad]), 'buffer', () => {});
+  assert.equal(control.skippedPackets, 1);
+  assert.equal(client.pushed.length, 0);
+  client.deserializer._transform(Buffer.from([0x2b, 0x00]), 'buffer', () => {});
+  assert.deepEqual(client.pushed.pop(), Buffer.from([0x2b, 0x00]));
+  control.dispose();
+});
+
+test('installRecipePacketBypass is inert for versions without declare_recipes data', () => {
+  const client = fakeClient({ state: 'play', version: '0.0.0' });
   const original = client.deserializer._transform;
   const control = installRecipePacketBypass(client);
   assert.equal(client.deserializer._transform, original);

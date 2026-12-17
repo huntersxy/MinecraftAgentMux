@@ -22,7 +22,7 @@ import net.neoforged.fml.config.ModConfig;
 @Mod(McAgentCompatMod.MODID)
 public class McAgentCompatMod {
     public static final String MODID = "mcagent_compat";
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.2.0";
     public static final String DEFAULT_ADAPTER_ID = "mcagent-compat";
 
     public McAgentCompatMod(IEventBus modEventBus, ModContainer modContainer) {

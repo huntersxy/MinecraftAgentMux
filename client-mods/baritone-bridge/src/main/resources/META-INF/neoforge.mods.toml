@@ -1,0 +1,28 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="mcagent_baritone_bridge"
+version="0.1.0"
+displayName="mc-agent Baritone Bridge"
+description='''
+Client-side helper for mc-agent headless real clients running Baritone 1.11.x on
+Minecraft 1.21.1. It warms up Baritone's lazy loot/registry loader on a background
+thread so that Baritone command handling on the client thread (#mine, #goto <block>)
+does not deadlock on the reloadable server-registry barrier.
+'''
+
+[[dependencies.mcagent_baritone_bridge]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.248,)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.mcagent_baritone_bridge]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+ordering="NONE"
+side="CLIENT"

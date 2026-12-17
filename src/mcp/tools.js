@@ -29,6 +29,18 @@ function jsonResult(result) {
   };
 }
 
+/**
+ * Navigation tasks always return the full structured payload (taskId, state,
+ * progress, result, error.reason) AND set MCP isError when the task ended in
+ * failed/cancelled state (payload.ok === false), matching the repo convention
+ * for failed actions (mc_interact etc.) while keeping the task metadata.
+ */
+function navResult(result) {
+  const res = jsonResult(result);
+  if (result && result.ok === false) res.isError = true;
+  return res;
+}
+
 function errorResult(err, agent) {
   const e = toAgentError(err);
   const ctx = {};
@@ -412,6 +424,119 @@ export function registerTools(server, agent) {
       annotations: READ_ONLY,
     },
     wrap(agent, async (args) => jsonResult(await agent.dispatch('logs', args))),
+  );
+
+  /* --------------------------- navigation (Baritone-grade) ------------------ */
+
+  server.registerTool(
+    'mc_goto',
+    {
+      title: 'Go to coordinates / player (Baritone-grade pathfinding)',
+      description:
+        'High-level goto. mineflayer/adapted: mineflayer-pathfinder with digging, 1x1 towers, auto scaffolding blocks, parkour/sprint, lava/fire avoidance, stuck recovery (nudge + replan) and danger guards (low health / lava / drowning abort with a structured reason). headlessmc: sends Baritone `#goto <x> <z>` (or `#goto <x> <y> <z>`) to the real client and tracks position/health via get_state + chat receipts; requires the Baritone NeoForge mod loaded in the client. Starts a background task (taskId) and waits up to waitMs (default = timeoutMs). Returns structured JSON: { ok, taskId, type, state: running|completed|failed|cancelled, goal, progress, result, error:{reason,...} }. Starting a new nav task supersedes the previous one; cancel with mc_stop, inspect with mc_path.',
+      inputSchema: {
+        x: z.number().optional().describe('Target X (block coordinate)'),
+        y: z.number().optional().describe('Target Y (optional in mineflayer GoalNear and headlessmc #goto x z)'),
+        z: z.number().optional().describe('Target Z (block coordinate)'),
+        target: z.string().optional().describe('mineflayer: player name or entity name to walk near (ignored in headlessmc; use mc_follow)'),
+        player: z.string().optional().describe('Alias of target'),
+        entityId: z.number().int().optional().describe('mineflayer: entity id to walk near'),
+        type: z.string().optional().describe('mineflayer: entity type (e.g. cow, villager)'),
+        range: z.number().min(0).max(32).optional().describe('mineflayer: GoalNear tolerance in blocks (default 1 for coords, 2 for entities)'),
+        goal: z.enum(['near', 'xz', 'block']).optional().describe('mineflayer goal type: near (GoalNear, default when y given), xz (GoalXZ, default without y), block (GoalBlock exact)'),
+        timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Task timeout (default 180000ms)'),
+        waitMs: z.number().int().min(0).max(1800000).optional().describe('How long this tool call waits for completion before returning state="running" (default = timeoutMs)'),
+        stuckMs: z.number().int().min(2000).max(300000).optional().describe('headlessmc/mineflayer: no-movement threshold before stuck recovery/failure (default 6000 mineflayer / 15000 headlessmc)'),
+        scaffoldMin: z.number().int().min(0).max(128).optional().describe('mineflayer: target scaffolding-block supply to gather before pathing (default 8)'),
+        scaffoldBudgetMs: z.number().int().min(0).max(30000).optional().describe('mineflayer: time budget for gathering scaffolding blocks (default 2200ms)'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => navResult(await agent.dispatch('goto', args))),
+  );
+
+  server.registerTool(
+    'mc_mine',
+    {
+      title: 'Mine blocks: type / coordinates / region / count (Baritone-grade)',
+      description:
+        'High-level mining that paths to each target and collects drops. mineflayer/adapted: args block (name or array), or x,y,z for one block, or from/to region (box); count (default 1, 0 or all=true = mine all found up to max), radius (default 32), collect (default true). Returns mined count, per-item collected inventory delta and structure errors (NO_LOCATIONS / NO_PATH / PARTIAL / DANGER_* / STUCK / TIMEOUT). headlessmc: sends Baritone `#mine [quantity] <block...>` to the real client; quantity is Baritone\'s desired total inventory count (0 = all it can find); coordinate/region mining is mineflayer-only. Requires the Baritone mod + mc-agent Baritone bridge warm-up mod (auto-installed) to avoid Baritone 1.11.x\'s #mine client-thread deadlock. Supports taskId/state/waitMs/mc_stop/mc_path.',
+      inputSchema: {
+        block: z.union([z.string(), z.array(z.string())]).optional().describe('Block name(s): "oak_log" or ["stone","coal_ore"]'),
+        blocks: z.union([z.string(), z.array(z.string())]).optional().describe('Alias of block'),
+        x: z.number().optional().describe('mineflayer: specific block X'),
+        y: z.number().optional().describe('mineflayer: specific block Y'),
+        z: z.number().optional().describe('mineflayer: specific block Z'),
+        from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('mineflayer: region min corner'),
+        to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('mineflayer: region max corner'),
+        count: z.number().int().min(0).max(512).optional().describe('Number of blocks to mine (default 1; 0 = all up to max). headlessmc: Baritone quantity = desired total inventory count'),
+        max: z.number().int().min(1).max(512).optional().describe('Cap when count=0/all=true (default 64)'),
+        radius: z.number().min(2).max(128).optional().describe('mineflayer: block search radius (default 32)'),
+        all: z.boolean().optional().describe('Mine all matching blocks up to max'),
+        collect: z.boolean().optional().describe('mineflayer: walk to dropped items (default true)'),
+        legitMine: z.boolean().optional().describe('headlessmc: set Baritone legitMine=true before #mine'),
+        warmupTimeoutMs: z.number().int().min(5000).max(180000).optional().describe('headlessmc: how long to wait for the Baritone warm-up bridge before failing with WARMUP_REQUIRED (default 90000)'),
+        scaffoldMin: z.number().int().min(0).max(128).optional().describe('mineflayer: target scaffolding-block supply to gather before mining (default 8)'),
+        scaffoldBudgetMs: z.number().int().min(0).max(30000).optional().describe('mineflayer: budget for gathering scaffolding blocks before the task (default 1800ms)'),
+        timeoutMs: z.number().int().min(1000).max(1800000).optional(),
+        waitMs: z.number().int().min(0).max(1800000).optional(),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    wrap(agent, async (args) => navResult(await agent.dispatch('mine', args))),
+  );
+
+  server.registerTool(
+    'mc_follow',
+    {
+      title: 'Follow a player or entity (Baritone-grade)',
+      description:
+        'Follows a player/entity at stopDistance (default 3). mineflayer/adapted: dynamic GoalFollow with the same Movements/danger/stuck guards; completes on timeout (endedBy=timeout) or when once=true reaches stopDistance, or on TARGET_LOST / danger / mc_stop. headlessmc: sends `#set followRadius <stopDistance>` + Baritone `#follow player <name>` (or `#follow entity <type>`) to the real client; follows until timeoutMs (default 60000, completes endedBy=timeout) or mc_stop. Starts a background task with taskId; default waitMs=5000 (returns state="running").',
+      inputSchema: {
+        target: z.string().optional().describe('Player name or entity name'),
+        player: z.string().optional().describe('Alias of target (player name)'),
+        username: z.string().optional().describe('Alias of target (player name)'),
+        entityId: z.number().int().optional().describe('mineflayer: entity id'),
+        type: z.string().optional().describe('headlessmc: entity type for `#follow entity <type>`; mineflayer: entity type name'),
+        stopDistance: z.number().min(1).max(32).optional().describe('Stop/follow distance in blocks (default 3)'),
+        distance: z.number().min(1).max(32).optional().describe('Alias of stopDistance'),
+        once: z.boolean().optional().describe('mineflayer: complete as soon as stopDistance is reached'),
+        timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Task timeout (default 60000ms)'),
+        waitMs: z.number().int().min(0).max(1800000).optional().describe('How long to block before returning state="running" (default 5000ms)'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => navResult(await agent.dispatch('follow', args))),
+  );
+
+  server.registerTool(
+    'mc_stop',
+    {
+      title: 'Stop / cancel a navigation task',
+      description:
+        'Cancels the active goto/mine/follow task (or a specific taskId): mineflayer clears pathfinder goals, stops digging, releases movement keys and deactivates items; headlessmc sends Baritone `#stop` (also clears externally started Baritone pathing) and cancels the tracked task. Returns { ok, stopped, taskId, state, ... }.',
+      inputSchema: {
+        taskId: z.string().optional().describe('Only cancel this task id (default: active task)'),
+        cancelReason: z.string().optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('stop', args))),
+  );
+
+  server.registerTool(
+    'mc_path',
+    {
+      title: 'Navigation task status / path progress',
+      description:
+        'Reports the active or given task (taskId) and live path/progress: state, position, distanceToGoal, pathfinder path summary (length/next nodes/toBreak/toPlace) and stuck attempts in mineflayer mode; in headlessmc mode reports the task snapshot, client state and parsed Baritone `#proc`/`#eta` receipts (Baritone #path only starts pathing, it is not a status query). Also lists recent finished tasks.',
+      inputSchema: {
+        taskId: z.string().optional().describe('Task id to inspect (default: active task)'),
+        probe: z.boolean().optional().describe('headlessmc: send #proc/#eta for live process status (default true)'),
+      },
+      annotations: READ_ONLY,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('path', args))),
   );
 
   server.registerTool(

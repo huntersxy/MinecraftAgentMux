@@ -1,6 +1,6 @@
 {
   "name": "e2e-adapted",
-  "startedAt": "2026-12-17T05:52:50.852Z",
+  "startedAt": "2026-12-17T16:55:22.131Z",
   "checks": [
     {
       "name": "mc_cache clear ok",
@@ -11,12 +11,11 @@
       "ok": true,
       "detail": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
@@ -24,18 +23,18 @@
     {
       "name": "A: probe auto on patched NeoForge -> mode=adapted:neoforge-bot-compat, backend=mineflayer",
       "ok": true,
-      "detail": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 2218ms) → no game client started"
+      "detail": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 1381ms) → no game client started"
     },
     {
       "name": "A: evidence shows NeoForge ping (isModded) + successful Mineflayer login probe on a modded server",
       "ok": true,
       "detail": [
-        "Server List Ping OK in 121ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "Server List Ping OK in 125ms: version=\"1.21.1\" protocol=767 players=0/8",
         "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
         "mcVersion=1.21.1 (protocol 767)",
-        "Mineflayer login probe: joined at stage spawn in 2218ms (username AgentBot_p, version 1.21.1)",
+        "Mineflayer login probe: joined at stage spawn in 1381ms (username AgentBot_p, version 1.21.1)",
         "modded server family=neoforge (status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping))",
-        "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 2218ms",
+        "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 1381ms",
         "meaning: the server either has no client-required network components, or a server-side compat coremod (e.g. azalea-bridge / neoforge-bot-compat) bypassed NeoForge negotiation"
       ]
     },
@@ -43,12 +42,12 @@
       "name": "A: adapter match explains signature (server-side compat or no client-required components)",
       "ok": true,
       "detail": [
-        "Server List Ping OK in 121ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "Server List Ping OK in 125ms: version=\"1.21.1\" protocol=767 players=0/8",
         "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
         "mcVersion=1.21.1 (protocol 767)",
-        "Mineflayer login probe: joined at stage spawn in 2218ms (username AgentBot_p, version 1.21.1)",
+        "Mineflayer login probe: joined at stage spawn in 1381ms (username AgentBot_p, version 1.21.1)",
         "modded server family=neoforge (status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping))",
-        "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 2218ms",
+        "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 1381ms",
         "meaning: the server either has no client-required network components, or a server-side compat coremod (e.g. azalea-bridge / neoforge-bot-compat) bypassed NeoForge negotiation"
       ]
     },
@@ -74,16 +73,14 @@
       "ok": true,
       "detail": {
         "before": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
         "after": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ]
       }
     },
@@ -96,9 +93,9 @@
       "ok": true,
       "detail": {
         "pos": {
-          "x": 73.5,
+          "x": 69.78,
           "y": 68,
-          "z": -48.229
+          "z": -48.7
         },
         "brand": "neoforge"
       }
@@ -119,16 +116,16 @@
       "name": "A: mc_move moves the adapted protocol bot (> 0.3 blocks in 20 ticks; tries up to 4 headings with jump)",
       "ok": true,
       "detail": {
-        "moved": 0.471,
+        "moved": 3.165,
         "start": {
-          "x": 73.5,
-          "y": 68,
-          "z": -48.229
-        },
-        "end": {
-          "x": 73.5,
+          "x": 69.78,
           "y": 68,
           "z": -48.7
+        },
+        "end": {
+          "x": 69.78,
+          "y": 68.797,
+          "z": -51.763
         },
         "yawUsed": 0
       }
@@ -164,9 +161,9 @@
         "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
         "explicit adapter marker: azalea-bridge",
         "mcVersion=1.21.1 (protocol 767)",
-        "Mineflayer login probe: joined at stage spawn in 405ms (username AgentBot_p, version 1.21.1)",
+        "Mineflayer login probe: joined at stage spawn in 206ms (username AgentBot_p, version 1.21.1)",
         "Server List Ping advertises [mc-agent:adapter=azalea-bridge]",
-        "protocol login probe succeeded (joined in 405ms)"
+        "protocol login probe succeeded (joined in 206ms)"
       ]
     },
     {
@@ -187,16 +184,14 @@
       "ok": true,
       "detail": {
         "before": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
         "after": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ]
       }
     },
@@ -319,29 +314,28 @@
   "steps": [
     {
       "name": "process baseline",
-      "at": "2026-12-17T05:52:53.906Z",
+      "at": "2026-12-17T16:55:26.008Z",
       "data": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
     },
     {
       "name": "A: mc_probe 25572",
-      "at": "2026-12-17T05:52:56.373Z",
+      "at": "2026-12-17T16:55:27.567Z",
       "data": {
         "decision": {
           "requestedMode": "auto",
           "mode": "adapted:neoforge-bot-compat",
           "backend": "mineflayer",
           "adapter": "neoforge-bot-compat",
-          "reason": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 2218ms) → no game client started",
+          "reason": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 1381ms) → no game client started",
           "confidence": 0.78,
           "override": false,
           "warning": null,
@@ -350,17 +344,17 @@
             "headlessmc"
           ],
           "evidence": [
-            "Server List Ping OK in 121ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "Server List Ping OK in 125ms: version=\"1.21.1\" protocol=767 players=0/8",
             "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
             "mcVersion=1.21.1 (protocol 767)",
-            "Mineflayer login probe: joined at stage spawn in 2218ms (username AgentBot_p, version 1.21.1)",
+            "Mineflayer login probe: joined at stage spawn in 1381ms (username AgentBot_p, version 1.21.1)",
             "modded server family=neoforge (status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping))",
-            "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 2218ms",
+            "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 1381ms",
             "meaning: the server either has no client-required network components, or a server-side compat coremod (e.g. azalea-bridge / neoforge-bot-compat) bypassed NeoForge negotiation"
           ],
           "probeDigest": {
             "pingOk": true,
-            "pingLatencyMs": 121,
+            "pingLatencyMs": 125,
             "versionName": "1.21.1",
             "protocol": 767,
             "family": "neoforge",
@@ -373,7 +367,7 @@
             "loginStage": "spawn",
             "loginFailureKind": null,
             "loginReason": null,
-            "loginDurationMs": 2218,
+            "loginDurationMs": 1381,
             "adapterMarkers": []
           },
           "error": null
@@ -381,13 +375,13 @@
         "probe": {
           "host": "127.0.0.1",
           "port": 25572,
-          "probedAt": "2026-12-17T05:52:54.118Z",
-          "durationMs": 2450,
+          "probedAt": "2026-12-17T16:55:26.176Z",
+          "durationMs": 1548,
           "ping": {
             "ok": true,
             "host": "127.0.0.1",
             "port": 25572,
-            "latencyMs": 121,
+            "latencyMs": 125,
             "legacy": false,
             "raw": {
               "isModded": true,
@@ -448,29 +442,27 @@
             "username": "AgentBot_p",
             "version": "1.21.1",
             "protocol": 767,
-            "durationMs": 2218,
+            "durationMs": 1381,
             "events": [
               "creating bot",
-              "adapter paper-recipe-compat installed",
               "connect",
               "login",
               "spawn"
             ]
-          },
-          "preProbeAdapter": "paper-recipe-compat"
+          }
         }
       }
     },
     {
       "name": "A: mc_connect 25572",
-      "at": "2026-12-17T05:52:59.493Z",
+      "at": "2026-12-17T16:55:28.330Z",
       "data": {
         "mode": "adapted:neoforge-bot-compat",
         "backend": "mineflayer",
         "adapter": "neoforge-bot-compat",
         "fromCache": true,
         "version": "1.21.1",
-        "connectDurationMs": 2947,
+        "connectDurationMs": 757,
         "processModel": {
           "launchesGameClient": false,
           "description": "Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
@@ -481,18 +473,18 @@
           "mode": "adapted:neoforge-bot-compat",
           "backend": "mineflayer",
           "adapter": "neoforge-bot-compat",
-          "reason": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 2218ms) → no game client started",
+          "reason": "modded NeoForge-style server accepted a plain Mineflayer protocol login (server-side compat or no client-required components); protocol bot connects directly (joined at stage spawn in 1381ms) → no game client started",
           "confidence": 0.78,
           "override": false,
           "warning": null,
           "alternatives": [],
           "evidence": [
-            "Server List Ping OK in 121ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "Server List Ping OK in 125ms: version=\"1.21.1\" protocol=767 players=0/8",
             "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
             "mcVersion=1.21.1 (protocol 767)",
-            "Mineflayer login probe: joined at stage spawn in 2218ms (username AgentBot_p, version 1.21.1)",
+            "Mineflayer login probe: joined at stage spawn in 1381ms (username AgentBot_p, version 1.21.1)",
             "modded server family=neoforge (status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping))",
-            "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 2218ms",
+            "vanilla-protocol Mineflayer login probe succeeded: outcome=joined, stage=spawn, 1381ms",
             "meaning: the server either has no client-required network components, or a server-side compat coremod (e.g. azalea-bridge / neoforge-bot-compat) bypassed NeoForge negotiation"
           ],
           "probeDigest": {
@@ -521,28 +513,32 @@
           "pressKey": false,
           "wait": true,
           "logs": true,
-          "rawGameCommand": false
+          "rawGameCommand": false,
+          "goto": true,
+          "mine": true,
+          "follow": true,
+          "stop": true,
+          "path": true
         }
       }
     },
     {
       "name": "A: processes after connect",
-      "at": "2026-12-17T05:53:00.803Z",
+      "at": "2026-12-17T16:55:29.560Z",
       "data": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
     },
     {
       "name": "A: mc_state",
-      "at": "2026-12-17T05:53:00.825Z",
+      "at": "2026-12-17T16:55:29.566Z",
       "data": {
         "backend": "mineflayer",
         "mode": "adapted:neoforge-bot-compat",
@@ -554,23 +550,28 @@
         "username": "AdaptBot",
         "version": "1.21.1",
         "protocolVersion": 767,
-        "connectedAt": "2026-12-17T05:52:57.167Z",
+        "connectedAt": "2026-12-17T16:55:27.776Z",
         "spawnCount": 0,
         "lastError": null,
         "lastKick": null,
         "recipeBypass": null,
+        "navigation": {
+          "engine": "mineflayer-pathfinder",
+          "activeTaskId": null,
+          "canDig": true
+        },
         "uuid": "ef1c41ec-c47d-36bc-90d4-6704e065bb3a",
         "position": {
-          "x": 73.5,
+          "x": 69.78,
           "y": 68,
-          "z": -48.229
+          "z": -48.7
         },
         "blockPosition": {
-          "x": 73,
+          "x": 69,
           "y": 68,
           "z": -49
         },
-        "yawDeg": 180,
+        "yawDeg": 90,
         "pitchDeg": 0,
         "velocity": {
           "x": 0,
@@ -596,8 +597,8 @@
           "levelType": "default"
         },
         "time": {
-          "age": 19339,
-          "timeOfDay": 19339,
+          "age": 18959,
+          "timeOfDay": 18959,
           "day": 0,
           "isDay": false
         },
@@ -607,7 +608,7 @@
         },
         "heldItem": null,
         "quickBarSlot": 0,
-        "entityCount": 131,
+        "entityCount": 129,
         "playerCount": 1,
         "players": [
           {
@@ -631,13 +632,18 @@
           "pressKey": false,
           "wait": true,
           "logs": true,
-          "rawGameCommand": false
+          "rawGameCommand": false,
+          "goto": true,
+          "mine": true,
+          "follow": true,
+          "stop": true,
+          "path": true
         }
       }
     },
     {
       "name": "A: mc_observe",
-      "at": "2026-12-17T05:53:00.893Z",
+      "at": "2026-12-17T16:55:29.571Z",
       "data": {
         "state": {
           "backend": "mineflayer",
@@ -650,23 +656,28 @@
           "username": "AdaptBot",
           "version": "1.21.1",
           "protocolVersion": 767,
-          "connectedAt": "2026-12-17T05:52:57.167Z",
+          "connectedAt": "2026-12-17T16:55:27.776Z",
           "spawnCount": 0,
           "lastError": null,
           "lastKick": null,
           "recipeBypass": null,
+          "navigation": {
+            "engine": "mineflayer-pathfinder",
+            "activeTaskId": null,
+            "canDig": true
+          },
           "uuid": "ef1c41ec-c47d-36bc-90d4-6704e065bb3a",
           "position": {
-            "x": 73.5,
+            "x": 69.78,
             "y": 68,
-            "z": -48.229
+            "z": -48.7
           },
           "blockPosition": {
-            "x": 73,
+            "x": 69,
             "y": 68,
             "z": -49
           },
-          "yawDeg": 180,
+          "yawDeg": 90,
           "pitchDeg": 0,
           "velocity": {
             "x": 0,
@@ -692,8 +703,8 @@
             "levelType": "default"
           },
           "time": {
-            "age": 19339,
-            "timeOfDay": 19339,
+            "age": 18959,
+            "timeOfDay": 18959,
             "day": 0,
             "isDay": false
           },
@@ -703,7 +714,7 @@
           },
           "heldItem": null,
           "quickBarSlot": 0,
-          "entityCount": 131,
+          "entityCount": 129,
           "playerCount": 1,
           "players": [
             {
@@ -727,17 +738,22 @@
             "pressKey": false,
             "wait": true,
             "logs": true,
-            "rawGameCommand": false
+            "rawGameCommand": false,
+            "goto": true,
+            "mine": true,
+            "follow": true,
+            "stop": true,
+            "path": true
           }
         },
-        "nonAir": 301,
+        "nonAir": 269,
         "blockTypes": [
           "dirt",
           "grass_block",
           "oak_leaves",
           "lilac",
-          "oak_log",
-          "short_grass"
+          "short_grass",
+          "oak_log"
         ],
         "entities": 0,
         "inventoryItems": 0,
@@ -746,27 +762,27 @@
     },
     {
       "name": "A: mc_move",
-      "at": "2026-12-17T05:53:02.363Z",
+      "at": "2026-12-17T16:55:30.700Z",
       "data": {
         "yawUsed": 0,
         "start": {
-          "x": 73.5,
-          "y": 68,
-          "z": -48.229
-        },
-        "end": {
-          "x": 73.5,
+          "x": 69.78,
           "y": 68,
           "z": -48.7
         },
-        "movedDistance": 0.471,
-        "ms": 1025,
+        "end": {
+          "x": 69.78,
+          "y": 68.797,
+          "z": -51.763
+        },
+        "movedDistance": 3.165,
+        "ms": 1011,
         "attempts": 4
       }
     },
     {
       "name": "B: mc_probe 25573 (marker proxy)",
-      "at": "2026-12-17T05:53:04.028Z",
+      "at": "2026-12-17T16:55:32.814Z",
       "data": {
         "decision": {
           "requestedMode": "auto",
@@ -786,9 +802,9 @@
             "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
             "explicit adapter marker: azalea-bridge",
             "mcVersion=1.21.1 (protocol 767)",
-            "Mineflayer login probe: joined at stage spawn in 405ms (username AgentBot_p, version 1.21.1)",
+            "Mineflayer login probe: joined at stage spawn in 206ms (username AgentBot_p, version 1.21.1)",
             "Server List Ping advertises [mc-agent:adapter=azalea-bridge]",
-            "protocol login probe succeeded (joined in 405ms)"
+            "protocol login probe succeeded (joined in 206ms)"
           ],
           "probeDigest": {
             "pingOk": true,
@@ -805,7 +821,7 @@
             "loginStage": "spawn",
             "loginFailureKind": null,
             "loginReason": null,
-            "loginDurationMs": 405,
+            "loginDurationMs": 206,
             "adapterMarkers": [
               "azalea-bridge"
             ]
@@ -815,8 +831,8 @@
         "probe": {
           "host": "127.0.0.1",
           "port": 25573,
-          "probedAt": "2026-12-17T05:53:03.598Z",
-          "durationMs": 420,
+          "probedAt": "2026-12-17T16:55:32.605Z",
+          "durationMs": 220,
           "ping": {
             "ok": true,
             "host": "127.0.0.1",
@@ -885,22 +901,20 @@
             "username": "AgentBot_p",
             "version": "1.21.1",
             "protocol": 767,
-            "durationMs": 405,
+            "durationMs": 206,
             "events": [
               "creating bot",
-              "adapter paper-recipe-compat installed",
               "connect",
               "login",
               "spawn"
             ]
-          },
-          "preProbeAdapter": "paper-recipe-compat"
+          }
         }
       }
     },
     {
       "name": "B: mc_connect 25573",
-      "at": "2026-12-17T05:53:05.072Z",
+      "at": "2026-12-17T16:55:33.766Z",
       "data": {
         "mode": "adapted:azalea-bridge",
         "backend": "mineflayer",
@@ -926,9 +940,9 @@
             "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
             "explicit adapter marker: azalea-bridge",
             "mcVersion=1.21.1 (protocol 767)",
-            "Mineflayer login probe: joined at stage spawn in 405ms (username AgentBot_p, version 1.21.1)",
+            "Mineflayer login probe: joined at stage spawn in 206ms (username AgentBot_p, version 1.21.1)",
             "Server List Ping advertises [mc-agent:adapter=azalea-bridge]",
-            "protocol login probe succeeded (joined in 405ms)"
+            "protocol login probe succeeded (joined in 206ms)"
           ],
           "probeDigest": {
             "family": "neoforge",
@@ -954,28 +968,27 @@
             "login",
             "spawn"
           ],
-          "connectDurationMs": 988
+          "connectDurationMs": 946
         }
       }
     },
     {
       "name": "B: processes after connect",
-      "at": "2026-12-17T05:53:06.936Z",
+      "at": "2026-12-17T16:55:35.566Z",
       "data": {
         "javaPids": [
-          24444,
-          14236,
-          2448,
-          8728
+          29332,
+          30456,
+          9792
         ],
-        "javaCount": 4,
+        "javaCount": 3,
         "headlessmc": [],
         "headlessmcCount": 0
       }
     },
     {
       "name": "C: mc_cache entries",
-      "at": "2026-12-17T05:53:07.092Z",
+      "at": "2026-12-17T16:55:35.919Z",
       "data": [
         {
           "key": "127.0.0.1:25572",
@@ -993,7 +1006,7 @@
     },
     {
       "name": "C: forced mineflayer on unpatched NeoForge",
-      "at": "2026-12-17T05:53:09.455Z",
+      "at": "2026-12-17T16:55:38.156Z",
       "data": {
         "ok": false,
         "error": {
@@ -1016,14 +1029,14 @@
               "adapter": null,
               "reason": "manual override: mode=mineflayer (protocol bot; no game client)",
               "evidence": [
-                "Server List Ping OK in 97ms: version=\"1.21.1\" protocol=767 players=0/8",
+                "Server List Ping OK in 98ms: version=\"1.21.1\" protocol=767 players=0/8",
                 "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
                 "mcVersion=1.21.1 (protocol 767)",
-                "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (202ms)"
+                "Mineflayer login probe failed: outcome=rejected stage=configuration kind=modded-reject reason=You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server. (132ms)"
               ],
               "probeDigest": {
                 "pingOk": true,
-                "pingLatencyMs": 97,
+                "pingLatencyMs": 98,
                 "versionName": "1.21.1",
                 "protocol": 767,
                 "family": "neoforge",
@@ -1036,7 +1049,7 @@
                 "loginStage": "configuration",
                 "loginFailureKind": "modded-reject",
                 "loginReason": "You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.",
-                "loginDurationMs": 202,
+                "loginDurationMs": 132,
                 "adapterMarkers": []
               }
             }
@@ -1048,14 +1061,14 @@
     }
   ],
   "notes": [],
-  "finishedAt": "2026-12-17T05:53:10.459Z",
+  "finishedAt": "2026-12-17T16:55:39.621Z",
   "summary": {
     "total": 44,
     "passed": 44,
     "failed": 0,
     "failedNames": []
   },
-  "mcpServerLog": "[2026-12-17T05:52:52.443Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8767/mcp (health: http://127.0.0.1:8767/healthz)\n[2026-12-17T05:52:52.856Z] [mc-agent] INFO MCP session initialized: f5ae6ec9-91db-47c9-bfe8-1400488dfa08\n[2026-12-17T05:52:56.363Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=adapted:neoforge-bot-compat {\"ms\":2450}\n[2026-12-17T05:52:56.500Z] [mc-agent] INFO using cached decision for 127.0.0.1:25572: mode=adapted:neoforge-bot-compat (checked 2026-12-17T05:52:56.365Z)\n[2026-12-17T05:52:59.440Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25572 as AdaptBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":2937}\n[2026-12-17T05:53:02.415Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n[2026-12-17T05:53:04.009Z] [mc-agent] INFO probe 127.0.0.1:25573 -> family=neoforge login=joined decision=adapted:azalea-bridge {\"ms\":420}\n[2026-12-17T05:53:04.076Z] [mc-agent] INFO using cached decision for 127.0.0.1:25573: mode=adapted:azalea-bridge (checked 2026-12-17T05:53:04.013Z)\n[2026-12-17T05:53:05.069Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25573 as MarkerBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":987}\n[2026-12-17T05:53:07.064Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n[2026-12-17T05:53:07.497Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=adapted:azalea-bridge {\"ms\":396}\n[2026-12-17T05:53:07.946Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=mineflayer {\"ms\":330}\n[2026-12-17T05:53:08.209Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=headlessmc {\"ms\":253}\n[2026-12-17T05:53:09.449Z] [mc-agent] WARN connect failed in mode=mineflayer: Kicked by server during configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[2026-12-17T05:53:10.448Z] [mc-agent] INFO probe 127.0.0.1:25571 -> family=neoforge login=rejected decision=mineflayer {\"ms\":35}\n",
-  "patchedServerLogTail": "[13:52:56] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:52:56] [Server thread/WARN] [minecraft/PersistentEntitySectionManager]: UUID of added entity already exists: Dolphin['Dolphin'/127, l='ServerLevel[world]', x=15.86, y=49.38, z=-62.01]\n[13:52:56] [Server thread/WARN] [minecraft/Connection]: handleDisconnection() called twice\n[13:52:56] [Server thread/INFO] [minecraft/PlayerList]: AdaptBot[/127.0.0.1:50913] logged in with entity id 132 at (73.49999999999997, 68.0, -48.22938776675378)\n[13:52:56] [Server thread/INFO] [minecraft/MinecraftServer]: AdaptBot joined the game\n[13:53:01] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <AdaptBot> hello from adapted neoforge-bot-compat\n[13:53:02] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AdaptBot lost connection: Disconnected\n[13:53:02] [Server thread/INFO] [minecraft/MinecraftServer]: AdaptBot left the game\n[13:53:03] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:58223] logged in with entity id 146 at (58.5, 71.0, -48.5)\n[13:53:03] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:04] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:04] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:04] [Server thread/INFO] [minecraft/PlayerList]: MarkerBot[/127.0.0.1:58228] logged in with entity id 155 at (67.5, 73.0, -38.5)\n[13:53:04] [Server thread/INFO] [minecraft/MinecraftServer]: MarkerBot joined the game\n[13:53:06] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <MarkerBot> hello via marker proxy\n[13:53:07] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: MarkerBot lost connection: Disconnected\n[13:53:07] [Server thread/INFO] [minecraft/MinecraftServer]: MarkerBot left the game\n[13:53:07] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:62769] logged in with entity id 170 at (58.5, 71.0, -48.5)\n[13:53:07] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:07] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:07] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:07] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:62771] logged in with entity id 179 at (58.5, 71.0, -48.5)\n[13:53:07] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:07] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:07] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[13:53:08] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:62773] logged in with entity id 189 at (58.5, 71.0, -48.5)\n[13:53:08] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[13:53:08] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[13:53:08] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n",
+  "mcpServerLog": "[2026-12-17T16:55:24.340Z] [mc-agent] INFO mc-agent MCP Streamable HTTP listening on http://127.0.0.1:8791/mcp (health: http://127.0.0.1:8791/healthz)\n[2026-12-17T16:55:24.505Z] [mc-agent] INFO MCP session initialized: 81e2d619-7f2d-4b24-9938-ded79c238960\n[2026-12-17T16:55:27.562Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=adapted:neoforge-bot-compat {\"ms\":1548}\n[2026-12-17T16:55:27.570Z] [mc-agent] INFO using cached decision for 127.0.0.1:25572: mode=adapted:neoforge-bot-compat (checked 2026-12-17T16:55:27.563Z)\n[2026-12-17T16:55:28.326Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25572 as AdaptBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":755}\n[2026-12-17T16:55:30.756Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n[2026-12-17T16:55:32.811Z] [mc-agent] INFO probe 127.0.0.1:25573 -> family=neoforge login=joined decision=adapted:azalea-bridge {\"ms\":220}\n[2026-12-17T16:55:32.817Z] [mc-agent] INFO using cached decision for 127.0.0.1:25573: mode=adapted:azalea-bridge (checked 2026-12-17T16:55:32.812Z)\n[2026-12-17T16:55:33.762Z] [mc-agent] INFO mineflayer bot connected to 127.0.0.1:25573 as MarkerBot (1.21.1) {\"events\":[\"connect\",\"login\",\"spawn\"],\"ms\":945}\n[2026-12-17T16:55:35.663Z] [mc-agent] INFO mineflayer bot connection ended mc-agent disconnect\n[2026-12-17T16:55:36.069Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=adapted:azalea-bridge {\"ms\":143}\n[2026-12-17T16:55:36.235Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=mineflayer {\"ms\":164}\n[2026-12-17T16:55:36.352Z] [mc-agent] INFO probe 127.0.0.1:25572 -> family=neoforge login=joined decision=headlessmc {\"ms\":114}\n[2026-12-17T16:55:38.154Z] [mc-agent] WARN connect failed in mode=mineflayer: Kicked by server during configuration: You are trying to connect to a server that is running NeoForge, but you are not. Please install NeoForge Version: 21.1.248 to connect to this server.\n[2026-12-17T16:55:39.606Z] [mc-agent] INFO probe 127.0.0.1:25571 -> family=neoforge login=rejected decision=mineflayer {\"ms\":63}\n",
+  "patchedServerLogTail": "\tat MC-BOOTSTRAP/io.netty.buffer@4.1.97.Final/io.netty.buffer.AbstractByteBuf.writeBytes(AbstractByteBuf.java:1132) ~[netty-buffer-4.1.97.Final.jar%23101!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.transport@4.1.97.Final/io.netty.channel.socket.nio.NioSocketChannel.doReadBytes(NioSocketChannel.java:357) ~[netty-transport-4.1.97.Final.jar%23106!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.transport@4.1.97.Final/io.netty.channel.nio.AbstractNioByteChannel$NioByteUnsafe.read(AbstractNioByteChannel.java:151) ~[netty-transport-4.1.97.Final.jar%23106!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.transport@4.1.97.Final/io.netty.channel.nio.NioEventLoop.processSelectedKey(NioEventLoop.java:788) ~[netty-transport-4.1.97.Final.jar%23106!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.transport@4.1.97.Final/io.netty.channel.nio.NioEventLoop.processSelectedKeysOptimized(NioEventLoop.java:724) ~[netty-transport-4.1.97.Final.jar%23106!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.transport@4.1.97.Final/io.netty.channel.nio.NioEventLoop.processSelectedKeys(NioEventLoop.java:650) ~[netty-transport-4.1.97.Final.jar%23106!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.transport@4.1.97.Final/io.netty.channel.nio.NioEventLoop.run(NioEventLoop.java:562) ~[netty-transport-4.1.97.Final.jar%23106!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.common@4.1.97.Final/io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:997) ~[netty-common-4.1.97.Final.jar%23103!/:4.1.97.Final] {}\n\tat MC-BOOTSTRAP/io.netty.common@4.1.97.Final/io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74) ~[netty-common-4.1.97.Final.jar%23103!/:4.1.97.Final] {}\n\tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {}\n[00:55:32] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[00:55:32] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[00:55:32] [Server thread/INFO] [minecraft/PlayerList]: MarkerBot[/127.0.0.1:50382] logged in with entity id 157 at (67.5, 73.0, -38.5)\n[00:55:32] [Server thread/INFO] [minecraft/MinecraftServer]: MarkerBot joined the game\n[00:55:35] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] <MarkerBot> hello via marker proxy\n[00:55:35] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: MarkerBot lost connection: Disconnected\n[00:55:35] [Server thread/INFO] [minecraft/MinecraftServer]: MarkerBot left the game\n[00:55:36] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:50389] logged in with entity id 172 at (58.5, 71.0, -48.5)\n[00:55:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[00:55:36] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[00:55:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[00:55:36] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:50391] logged in with entity id 189 at (58.5, 71.0, -48.5)\n[00:55:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[00:55:36] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[00:55:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[00:55:36] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:50393] logged in with entity id 190 at (58.5, 71.0, -48.5)\n[00:55:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[00:55:36] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[00:55:36] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n",
   "proxyLog": "[marker-proxy] listening on 127.0.0.1:25573 -> 127.0.0.1:25572 (adapter=azalea-bridge)\n[marker-proxy] injected [mc-agent:adapter=azalea-bridge] into status response for one client\n"
 }

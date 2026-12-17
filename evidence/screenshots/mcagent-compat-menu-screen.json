@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-17T05:53:26.768Z",
+  "capturedAt": "2026-12-17T16:56:49.708Z",
   "note": "mc_screen output for /mcagent menu on 127.0.0.1:25574 (standard minecraft:generic_9x6 chest window)",
   "mc_screen": {
     "backend": "mineflayer",
@@ -111,7 +111,7 @@
           "slot": 11,
           "name": "gold_ingot",
           "displayName": "Gold Ingot",
-          "customName": "compat: clientbound_dropped=7",
+          "customName": "compat: clientbound_dropped=4",
           "count": 1
         }
       },
@@ -141,7 +141,7 @@
           "slot": 14,
           "name": "experience_bottle",
           "displayName": "Bottle o' Enchanting",
-          "customName": "compat: commands=9",
+          "customName": "compat: commands=10",
           "count": 1
         }
       },
@@ -181,7 +181,7 @@
           "slot": 18,
           "name": "paper",
           "displayName": "Paper",
-          "customName": "outbound: mcagent_test:sync x7",
+          "customName": "outbound: mcagent_test:sync x4",
           "count": 1
         }
       },
@@ -327,15 +327,33 @@
       },
       {
         "index": 45,
-        "empty": true
+        "item": {
+          "slot": 45,
+          "name": "ender_eye",
+          "displayName": "Eye of Ender",
+          "customName": "compat: data_map_skips=0 (checks=0)",
+          "count": 1
+        }
       },
       {
         "index": 46,
-        "empty": true
+        "item": {
+          "slot": 46,
+          "name": "enchanted_book",
+          "displayName": "Enchanted Book",
+          "customName": "compat: enum_checks_bypassed=0",
+          "count": 1
+        }
       },
       {
         "index": 47,
-        "empty": true
+        "item": {
+          "slot": 47,
+          "name": "name_tag",
+          "displayName": "Name Tag",
+          "customName": "compat: feature_flag_checks_bypassed=0",
+          "count": 1
+        }
       },
       {
         "index": 48,
@@ -481,7 +499,7 @@
           "slot": 81,
           "name": "apple",
           "displayName": "Apple",
-          "count": 2
+          "count": 4
         }
       },
       {

@@ -1,0 +1,134 @@
+{
+  "name": "nav-and-baritone-e2e-verification",
+  "at": "2026-12-17T16:52:29Z..2026-12-17T16:57:00Z (local session 2026-12-18 00:30-00:57 CST)",
+  "machine": "Windows 11, Node 26.12.1, JDK 21.0.12; live 25565 server / pid 12984 client / 8767 serve were already stopped by the owner and were not touched",
+  "isolation": {
+    "dedicatedPorts": {
+      "vanilla_test_server": 25570,
+      "neoforge_unpatched": 25571,
+      "neoforge_patched": 25572,
+      "marker_proxy": 25573,
+      "neoforge_mcagent_compat": 25574,
+      "mcp_servers": [8790, 8791, 8792, 8795, 8796],
+      "live_ports_untouched": [25565, 8767]
+    },
+    "dedicatedCaches": [
+      "run/state/server-cache-nav.json",
+      "run/state/server-cache-baritone.json",
+      "run/state/server-cache-vanilla-regress.json",
+      "run/state/server-cache-adapted-regress.json",
+      "run/state/server-cache-mcagent-compat-regress.json"
+    ],
+    "headlessmcProfile": "baritone-neoforge (.hmc-home/xdg-data/headlessmc/client/baritone-neoforge; config/servers.json 127.0.0.1:25570.headlessmcProfile)"
+  },
+  "unit": {
+    "command": "node --test --test-isolation=none test/unit/probe.test.mjs test/unit/router.test.mjs test/unit/cache-compat.test.mjs test/unit/nav.test.mjs",
+    "tests": 52,
+    "pass": 52,
+    "fail": 0,
+    "breakdown": {
+      "probe": 9,
+      "router": 22,
+      "cache-compat": 3,
+      "nav": 18
+    },
+    "log": "evidence/logs/unit-tests-nav-session.log",
+    "notes": "nav.test.mjs went 16/17 -> 18/18 after (a) fixing the over-specific case-sensitive regex in the _parseMineArgs test (implementation was correct: 'Coordinate/region mining is available in mineflayer mode.') and (b) adding a regression test for Baritone receipts carrying ANSI colour escapes."
+  },
+  "e2e": [
+    {
+      "name": "test/e2e/nav.mjs",
+      "tag": "protocol-bot navigation (mineflayer/adapted pathfinder driver)",
+      "checks": { "total": 37, "passed": 37, "failed": 0 },
+      "report": "evidence/results/e2e-nav.json",
+      "log": "evidence/logs/e2e-nav.log",
+      "mcpLog": "evidence/logs/mcp-server-nav.log",
+      "mcpPort": 8795,
+      "server": "127.0.0.1:25570 (local vanilla 1.21.1)",
+      "scenarios": [
+        "A tools/list exposes mc_goto/mc_mine/mc_follow/mc_stop/mc_path and >=26 tools",
+        "connect mineflayer with navigation capabilities, launchesGameClient=false",
+        "B cross-terrain goto (58.5,72,-51.5) -> (192,0): completed, alive, traveled >100 blocks (the historical greedy-walk death target)",
+        "C goto dug through a solid stone wall at x=132 (pickaxe given)",
+        "D scaffolding: climbed a 6-block stone tower to y=106 using gathered/placed blocks",
+        "E sealed bedrock box -> structured NO_PATH failure (isError=true, error.reason=NO_PATH)",
+        "F mc_path mid-run shows live path + moving=true; mc_stop cancels (controlsReleased) with drift <1 block and pathfinder idle",
+        "G /damage 15 -> DANGER_LOW_HEALTH abort while health still >0",
+        "H mine 4 oak_log by block type, >=3 collected into inventory, per-item delta + positions reported",
+        "I mine 3 stone in a 3x1x3 region -> 3 cobblestone collected",
+        "J mine a single coordinate -> mined 1 + collected drop",
+        "K follow a moving second bot (FollowTarget): bounded distance, ends near target, mc_stop stops drift",
+        "L mc_path idle + task history; INVALID_ARGS for unknown block / missing goto coords / unknown taskId",
+        "M disconnect: no new java process, agent idle"
+      ]
+    },
+    {
+      "name": "test/e2e/baritone-client.mjs",
+      "tag": "real HeadlessMC NeoForge 21.1.268 client + official Baritone v1.11.3 + mc-agent warm-up bridge",
+      "checks": { "total": 32, "passed": 32, "failed": 0 },
+      "report": "evidence/results/e2e-baritone-client.json",
+      "log": "evidence/logs/e2e-baritone-client.log",
+      "mcpLog": "evidence/logs/mcp-server-baritone.log",
+      "clientLog": "evidence/logs/baritone-client-e2e-latest.log",
+      "serverLog": "evidence/logs/vanilla-server-baritone-e2e.log",
+      "mcpPort": 8796,
+      "server": "127.0.0.1:25570 (local vanilla 1.21.1)",
+      "scenarios": [
+        "prerequisites: cache/baritone/baritone-standalone-neoforge-1.11.3.jar + client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.1.0.jar present",
+        "A connect headlessmc (launchesGameClient=true, dedicated profile baritone-neoforge, Baritone 1.11.3 loaded, capabilities goto/mine/follow/stop/path true, game JVM + headlessmc-mcp running)",
+        "B client alive in world on flat test platform (y=74)",
+        "C mc_goto -> Baritone #goto 88 74 -49 completed, receipt 'Going to: GoalBlock{...}', moved >=10 blocks, health>0",
+        "D mc_mine -> Baritone #mine 3 oak_planks completed (receipts 'Mining [...]' + 'Have 3 valid items'), responsive, inventory cleared before and /clear reports 3 planks after",
+        "E mc_follow -> #follow player FollowTarget acknowledged; mc_path parses #proc (processActive=true); client tracked target teleports to final distance <8",
+        "F mc_stop -> #stop receipt 'ok canceled'; client drift <1 block",
+        "G mc_status capabilities + INVALID_ARGS for goto-by-player and coordinate-mining in headlessmc mode",
+        "H client latest.log contains Baritone receipts (ANSI-stripped) and the bridge load + warm-up READY",
+        "I mc_disconnect stops client + headlessmc-mcp; no leftover headlessmc/extra JVM; agent idle"
+      ]
+    },
+    {
+      "name": "test/e2e/vanilla.mjs (regression)",
+      "checks": { "total": 37, "passed": 37, "failed": 0 },
+      "report": "evidence/results/e2e-vanilla.json",
+      "log": "evidence/logs/e2e-vanilla.log",
+      "mcpPort": 8790,
+      "cache": "run/state/server-cache-vanilla-regress.json"
+    },
+    {
+      "name": "test/e2e/adapted.mjs (regression)",
+      "checks": { "total": 44, "passed": 44, "failed": 0 },
+      "report": "evidence/results/e2e-adapted.json",
+      "log": "evidence/logs/e2e-adapted.log",
+      "mcpPort": 8791,
+      "cache": "run/state/server-cache-adapted-regress.json"
+    },
+    {
+      "name": "test/e2e/mcagent-compat.mjs (regression)",
+      "checks": { "total": 69, "passed": 69, "failed": 0 },
+      "report": "evidence/results/e2e-mcagent-compat.json",
+      "log": "evidence/logs/e2e-mcagent-compat.log",
+      "mcpPort": 8792,
+      "cache": "run/state/server-cache-mcagent-compat-regress.json"
+    }
+  ],
+  "fixesFoundByRerun": [
+    "servers/vanilla/ops.json was missing the helper accounts used by the e2e scripts (NavOp, BaritoneOp); without op, /fill /setblock /tp /gamerule silently failed, NavOp was kicked for spam, and NavBot fell ~26 blocks from a floating platform to its death. Added both with their offline UUIDs and made both scripts verify operator privileges before setup.",
+    "baritone-driver receipt parsing did not strip ANSI colour escapes; the real client log contains '\\u001b[95mBaritone', so '[Baritone]' receipts were never matched and goto/mine/follow tasks never completed. stripAnsi() now normalizes log lines before matching (unit test added).",
+    "Failed/cancelled navigation tasks now set MCP isError=true while keeping the full structured payload (taskId/state/result/error.reason), matching mc_interact/repo convention; e2e E expects this.",
+    "health listener now reports a single lethal hit (health<=0) as DEATH instead of DANGER_LOW_HEALTH.",
+    "mine driver sends '#stop' before a new task and sets legitMine explicitly (true/false) because Baritone persists settings (profile had legitMine=true).",
+    "e2e arena fixtures teleport the helper/bot near the arena first and wait for chunks to load, since server /fill into unloaded chunks fails with 'That position is not loaded'; baritone-client arena shrunk to a 31x11 loaded region.",
+    "e2e mine precondition uses '/clear Offline oak_planks' through the client itself (removes items) then '/clear ... 0' count, avoiding stale inventory from earlier runs; /clear success is only broadcast when items exist."
+  ],
+  "cleanup": {
+    "commands": ["node scripts/servers.mjs stop all"],
+    "portsClosed": [25570, 25571, 25572, 25573, 25574, 8790, 8791, 8792, 8795, 8796],
+    "javaOrHeadlessMcProcesses": 0,
+    "livePorts": "25565 and 8767 were already closed when this verification started and were never touched"
+  },
+  "notVerifiedLeft": [
+    "Baritone on Forge/Fabric clients, Minecraft versions other than 1.21.1, and modded NeoForge servers (Baritone was only run against the local vanilla test server 25570).",
+    "run-all.mjs one-shot orchestration including the new nav scenario was not run as a whole; the scenarios were run individually with isolated ports/caches (run-all still uses 8767 and starts all servers).",
+    "stdio-smoke / headlessmc fallback (25571) e2e were not re-run in this session (no code paths in those areas changed; unit tests cover router/adapters)."
+  ]
+}

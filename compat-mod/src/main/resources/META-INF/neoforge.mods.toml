@@ -5,12 +5,13 @@ issueTrackerURL = "https://example.invalid/mcagent-compat"
 
 [[mods]]
 modId = "mcagent_compat"
-version = "0.1.0"
+version = "0.2.0"
 displayName = "mc-agent Compat"
 description = '''
 Self-developed NeoForge 1.21.1 server-side compatibility mod for mc-agent.
 Lets plain vanilla-protocol clients (Mineflayer/Azalea/protocol bots) join NeoForge modded servers,
-safely drops/records unsupported mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP,
+skips mandatory registry data maps / extended clientbound enums / custom feature flags only for
+OTHER connections, safely drops/records unsupported mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP,
 and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu for AI agents.
 '''
 

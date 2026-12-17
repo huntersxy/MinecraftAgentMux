@@ -80,6 +80,15 @@ public final class CompatState {
             if (reason != null) m.put("reason", reason);
             return m;
         }
+
+        /** Compact form used by chat JSON responses (stays small enough for 4096-char chat limits). */
+        synchronized Map<String, Object> toCompactMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            m.put("direction", direction);
+            m.put("count", count);
+            return m;
+        }
     }
 
     public static final class SessionInfo {
@@ -112,11 +121,82 @@ public final class CompatState {
             m.put("connectionId", connectionId);
             return m;
         }
+
+        Map<String, Object> toCompactMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", name);
+            m.put("protocol", protocol);
+            m.put("compatBypass", compatMarked);
+            m.put("loginAt", loginAt);
+            return m;
+        }
+    }
+
+    /**
+     * Stat for configuration checks bypassed for OTHER connections: mandatory registry data
+     * maps, extended clientbound extensible enums, and custom feature flags.
+     */
+    public static final class FeatureStat {
+        public final String kind; // data_map | extensible_enum | feature_flag
+        public final String id;
+        public final String detail; // registry id / network check / null
+        public final Boolean mandatory;
+        public final String firstAt;
+        public String lastAt;
+        public long count;
+
+        FeatureStat(String kind, String id, String detail, Boolean mandatory) {
+            this.kind = kind;
+            this.id = id;
+            this.detail = detail;
+            this.mandatory = mandatory;
+            this.firstAt = Instant.now().toString();
+            this.lastAt = this.firstAt;
+            this.count = 0;
+        }
+
+        synchronized void hit() {
+            this.count++;
+            this.lastAt = Instant.now().toString();
+        }
+
+        synchronized Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", kind);
+            m.put("id", id);
+            if (detail != null) m.put("detail", detail);
+            if ("data_map".equals(kind)) {
+                m.put("registry", detail);
+                m.put("mandatory", mandatory != null ? mandatory : Boolean.TRUE);
+            }
+            m.put("count", count);
+            m.put("firstAt", firstAt);
+            m.put("lastAt", lastAt);
+            return m;
+        }
+
+        /** Compact form used by chat JSON responses. */
+        synchronized Map<String, Object> toCompactMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", kind);
+            m.put("id", id);
+            if ("data_map".equals(kind)) {
+                m.put("registry", detail);
+                m.put("mandatory", mandatory != null ? mandatory : Boolean.TRUE);
+            } else if ("extensible_enum".equals(kind) && detail != null) {
+                m.put("networkCheck", detail);
+            }
+            m.put("count", count);
+            return m;
+        }
     }
 
     private static final Map<String, PayloadStat> OUTBOUND = new ConcurrentHashMap<>();
     private static final Map<String, PayloadStat> INBOUND = new ConcurrentHashMap<>();
     private static final Map<String, PayloadStat> REQUIRED = new ConcurrentHashMap<>();
+    private static final Map<String, FeatureStat> DATA_MAPS = new ConcurrentHashMap<>();
+    private static final Map<String, FeatureStat> EXTENSIBLE_ENUMS = new ConcurrentHashMap<>();
+    private static final Map<String, FeatureStat> FEATURE_FLAGS = new ConcurrentHashMap<>();
     private static final Map<UUID, SessionInfo> SESSIONS = new ConcurrentHashMap<>();
     private static final Map<Connection, Boolean> COMPAT_CONNECTIONS = Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -125,6 +205,12 @@ public final class CompatState {
     private static final AtomicLong OUTBOUND_DROPPED = new AtomicLong();
     private static final AtomicLong INBOUND_IGNORED = new AtomicLong();
     private static final AtomicLong REQUIRED_BYPASSED = new AtomicLong();
+    private static final AtomicLong DATA_MAP_NEGOTIATIONS_BYPASSED = new AtomicLong();
+    private static final AtomicLong DATA_MAPS_SKIPPED = new AtomicLong();
+    private static final AtomicLong EXTENSIBLE_ENUM_CHECKS_BYPASSED = new AtomicLong();
+    private static final AtomicLong EXTENSIBLE_ENUMS_SKIPPED = new AtomicLong();
+    private static final AtomicLong FEATURE_FLAG_CHECKS_BYPASSED = new AtomicLong();
+    private static final AtomicLong FEATURE_FLAGS_SKIPPED = new AtomicLong();
     private static final AtomicLong COMMANDS_EXECUTED = new AtomicLong();
     private static final AtomicLong MENUS_OPENED = new AtomicLong();
     private static final AtomicLong MENU_CLICKS = new AtomicLong();
@@ -203,6 +289,46 @@ public final class CompatState {
         }
     }
 
+    /** Called once per OTHER connection whose mandatory-data-map rejection was skipped. */
+    public static void recordDataMapNegotiationBypass() {
+        DATA_MAP_NEGOTIATIONS_BYPASSED.incrementAndGet();
+    }
+
+    public static void recordDataMapSkipped(String id, String registry, boolean mandatory) {
+        FeatureStat stat = DATA_MAPS.computeIfAbsent(id, k -> new FeatureStat("data_map", id, registry, mandatory));
+        stat.hit();
+        DATA_MAPS_SKIPPED.incrementAndGet();
+        if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
+            LOG.info("[mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map {} (registry={}) - vanilla clients do not have this synced data map", id, registry);
+        }
+    }
+
+    public static void recordExtensibleEnumCheckBypass() {
+        EXTENSIBLE_ENUM_CHECKS_BYPASSED.incrementAndGet();
+    }
+
+    public static void recordExtensibleEnumSkipped(String className, String networkCheck) {
+        FeatureStat stat = EXTENSIBLE_ENUMS.computeIfAbsent(className, k -> new FeatureStat("extensible_enum", className, networkCheck, null));
+        stat.hit();
+        EXTENSIBLE_ENUMS_SKIPPED.incrementAndGet();
+        if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
+            LOG.info("[mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for {} (networkCheck={}) - vanilla clients have no extended enum entries", className, networkCheck);
+        }
+    }
+
+    public static void recordFeatureFlagCheckBypass() {
+        FEATURE_FLAG_CHECKS_BYPASSED.incrementAndGet();
+    }
+
+    public static void recordFeatureFlagSkipped(String id) {
+        FeatureStat stat = FEATURE_FLAGS.computeIfAbsent(id, k -> new FeatureStat("feature_flag", id, "modded", null));
+        stat.hit();
+        FEATURE_FLAGS_SKIPPED.incrementAndGet();
+        if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
+            LOG.info("[mcagent-compat] vanilla-protocol connection: skipping custom feature flag check for {} - vanilla clients do not know this flag", id);
+        }
+    }
+
     public static void onLogin(ServerPlayer player) {
         ConnectionType type = null;
         try {
@@ -235,8 +361,8 @@ public final class CompatState {
                 Integer.toHexString(System.identityHashCode(conn)));
         SESSIONS.put(player.getUUID(), info);
         COMPAT_JOINS.incrementAndGet();
-        LOG.info("[mcagent-compat] vanilla-protocol player joined: {} uuid={} addr={} compatBypass={} skippedRequiredComponents={} droppedClientboundPayloads={}",
-                info.name, info.uuid, info.address, marked, REQUIRED_BYPASSED.get(), OUTBOUND_DROPPED.get());
+        LOG.info("[mcagent-compat] vanilla-protocol player joined: {} uuid={} addr={} compatBypass={} skippedRequiredComponents={} droppedClientboundPayloads={} skippedDataMaps={}",
+                info.name, info.uuid, info.address, marked, REQUIRED_BYPASSED.get(), OUTBOUND_DROPPED.get(), DATA_MAPS_SKIPPED.get());
     }
 
     public static void onLogout(ServerPlayer player) {
@@ -278,11 +404,20 @@ public final class CompatState {
         OUTBOUND.clear();
         INBOUND.clear();
         REQUIRED.clear();
+        DATA_MAPS.clear();
+        EXTENSIBLE_ENUMS.clear();
+        FEATURE_FLAGS.clear();
         COMPAT_JOINS.set(0);
         CONFIG_BYPASSES.set(0);
         OUTBOUND_DROPPED.set(0);
         INBOUND_IGNORED.set(0);
         REQUIRED_BYPASSED.set(0);
+        DATA_MAP_NEGOTIATIONS_BYPASSED.set(0);
+        DATA_MAPS_SKIPPED.set(0);
+        EXTENSIBLE_ENUM_CHECKS_BYPASSED.set(0);
+        EXTENSIBLE_ENUMS_SKIPPED.set(0);
+        FEATURE_FLAG_CHECKS_BYPASSED.set(0);
+        FEATURE_FLAGS_SKIPPED.set(0);
         COMMANDS_EXECUTED.set(0);
         MENUS_OPENED.set(0);
         MENU_CLICKS.set(0);
@@ -294,6 +429,12 @@ public final class CompatState {
         m.put("compatJoins", COMPAT_JOINS.get());
         m.put("configNegotiationBypasses", CONFIG_BYPASSES.get());
         m.put("requiredComponentSkips", REQUIRED_BYPASSED.get());
+        m.put("dataMapNegotiationsBypassed", DATA_MAP_NEGOTIATIONS_BYPASSED.get());
+        m.put("mandatoryDataMapsSkipped", DATA_MAPS_SKIPPED.get());
+        m.put("extensibleEnumChecksBypassed", EXTENSIBLE_ENUM_CHECKS_BYPASSED.get());
+        m.put("extensibleEnumsSkipped", EXTENSIBLE_ENUMS_SKIPPED.get());
+        m.put("customFeatureFlagChecksBypassed", FEATURE_FLAG_CHECKS_BYPASSED.get());
+        m.put("customFeatureFlagsSkipped", FEATURE_FLAGS_SKIPPED.get());
         m.put("clientboundPayloadsDropped", OUTBOUND_DROPPED.get());
         m.put("serverboundPayloadsIgnored", INBOUND_IGNORED.get());
         m.put("commandsExecuted", COMMANDS_EXECUTED.get());
@@ -310,20 +451,46 @@ public final class CompatState {
         List<Map<String, Object>> out = new ArrayList<>();
         for (PayloadStat s : values) {
             if (out.size() >= limit) break;
-            out.add(s.toMap());
+            out.add(s.toCompactMap());
         }
         return out;
     }
 
-    public static Map<String, Object> payloadsMap(int limit) {
+    private static List<Map<String, Object>> listFeatureOf(Map<String, FeatureStat> map, int limit) {
+        List<FeatureStat> values = new ArrayList<>(map.values());
+        values.sort(Comparator.comparingLong((FeatureStat s) -> s.count).reversed().thenComparing(s -> s.id));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (FeatureStat s : values) {
+            if (out.size() >= limit) break;
+            out.add(s.toCompactMap());
+        }
+        return out;
+    }
+
+    public static List<Map<String, Object>> skippedDataMaps(int limit) {
+        return listFeatureOf(DATA_MAPS, limit);
+    }
+
+    public static List<Map<String, Object>> skippedExtensibleEnums(int limit) {
+        return listFeatureOf(EXTENSIBLE_ENUMS, limit);
+    }
+
+    public static List<Map<String, Object>> skippedFeatureFlags(int limit) {
+        return listFeatureOf(FEATURE_FLAGS, limit);
+    }
+
+    public static Map<String, Object> payloadsMap(int payloadLimit, int featureLimit) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ok", true);
         m.put("adapter", CompatConfig.adapterId());
         m.put("totals", statsMap());
-        m.put("requiredComponents", listOf(REQUIRED, limit));
-        m.put("outbound", listOf(OUTBOUND, limit));
-        m.put("inbound", listOf(INBOUND, limit));
-        m.put("note", "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored.");
+        m.put("requiredComponents", listOf(REQUIRED, payloadLimit));
+        m.put("outbound", listOf(OUTBOUND, payloadLimit));
+        m.put("inbound", listOf(INBOUND, payloadLimit));
+        m.put("dataMaps", listFeatureOf(DATA_MAPS, featureLimit));
+        m.put("extensibleEnums", listFeatureOf(EXTENSIBLE_ENUMS, featureLimit));
+        m.put("customFeatureFlags", listFeatureOf(FEATURE_FLAGS, featureLimit));
+        m.put("note", "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored; dataMaps are mandatory registry data maps skipped for vanilla-protocol connections; extensibleEnums/customFeatureFlags are configuration checks bypassed for vanilla-protocol connections.");
         return m;
     }
 
@@ -332,6 +499,17 @@ public final class CompatState {
         values.sort(Comparator.comparing(s -> s.loginAt));
         List<Map<String, Object>> out = new ArrayList<>();
         for (SessionInfo s : values) out.add(s.toMap());
+        return out;
+    }
+
+    public static List<Map<String, Object>> sessionsCompact(int limit) {
+        List<SessionInfo> values = new ArrayList<>(SESSIONS.values());
+        values.sort(Comparator.comparing(s -> s.loginAt));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (SessionInfo s : values) {
+            if (out.size() >= limit) break;
+            out.add(s.toCompactMap());
+        }
         return out;
     }
 
@@ -344,8 +522,17 @@ public final class CompatState {
         all.sort(Comparator.comparingLong((PayloadStat s) -> s.count).reversed().thenComparing(s -> s.id));
         List<Map<String, Object>> out = new ArrayList<>();
         for (PayloadStat s : all) {
+            if (out.size() >= 12) break;
+            out.add(s.toCompactMap());
+        }
+        List<FeatureStat> features = new ArrayList<>();
+        features.addAll(DATA_MAPS.values());
+        features.addAll(EXTENSIBLE_ENUMS.values());
+        features.addAll(FEATURE_FLAGS.values());
+        features.sort(Comparator.comparingLong((FeatureStat s) -> s.count).reversed().thenComparing(s -> s.id));
+        for (FeatureStat s : features) {
             if (out.size() >= 18) break;
-            out.add(s.toMap());
+            out.add(s.toCompactMap());
         }
         return out;
     }
@@ -371,10 +558,13 @@ public final class CompatState {
         m.put("server", srv);
         m.put("config", configMap());
         m.put("stats", statsMap());
-        m.put("sessions", sessionsList());
-        m.put("topRequiredComponents", listOf(REQUIRED, 5));
-        m.put("topClientboundDropped", listOf(OUTBOUND, 5));
-        m.put("topServerboundIgnored", listOf(INBOUND, 5));
+        m.put("sessions", sessionsCompact(3));
+        m.put("topRequiredComponents", listOf(REQUIRED, 2));
+        m.put("topClientboundDropped", listOf(OUTBOUND, 2));
+        m.put("topServerboundIgnored", listOf(INBOUND, 2));
+        m.put("topDataMaps", listFeatureOf(DATA_MAPS, 6));
+        m.put("topExtensibleEnums", listFeatureOf(EXTENSIBLE_ENUMS, 6));
+        m.put("topCustomFeatureFlags", listFeatureOf(FEATURE_FLAGS, 3));
         return m;
     }
 
@@ -384,6 +574,9 @@ public final class CompatState {
         m.put("admitVanillaClients", CompatConfig.admitVanillaClients());
         m.put("dropUnsupportedClientboundPayloads", CompatConfig.dropUnsupportedClientboundPayloads());
         m.put("ignoreUnsupportedServerboundPayloads", CompatConfig.ignoreUnsupportedServerboundPayloads());
+        m.put("ignoreMandatoryRegistryDataMaps", CompatConfig.ignoreMandatoryRegistryDataMaps());
+        m.put("ignoreExtendedClientboundEnums", CompatConfig.ignoreExtendedClientboundEnums());
+        m.put("ignoreCustomFeatureFlags", CompatConfig.ignoreCustomFeatureFlags());
         m.put("announceAdapterMarker", CompatConfig.announceAdapterMarker());
         m.put("adapterId", CompatConfig.adapterId());
         m.put("logSkippedPayloads", CompatConfig.logSkippedPayloads());

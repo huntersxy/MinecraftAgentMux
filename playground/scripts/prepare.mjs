@@ -3,7 +3,7 @@
  * Prepare the playground server + client directories from mod-manifest.json.
  *
  * - server/mods/: every manifest jar whose target != "client" (10 content mods,
- *   8 dependencies, Jade) + mcagent-compat-0.1.0.jar
+ *   8 dependencies, Jade) + mcagent-compat-0.2.0.jar
  * - client/.minecraft/mods/: every manifest jar (including client-only JEI)
  * - server configuration: eula, server.properties (port 25565, offline, RCON),
  *   user_jvm_args.txt, ops.json, config/mcagent_compat-common.toml
@@ -56,11 +56,11 @@ function syncDir(dir, files, extra = []) {
 // ---------------- server ----------------
 const SERVER = path.join(PLAY, 'server');
 const serverMods = path.join(SERVER, 'mods');
-const compatJar = path.join(ROOT, 'compat-mod', 'build', 'libs', 'mcagent-compat-0.1.0.jar');
+const compatJar = path.join(ROOT, 'compat-mod', 'build', 'libs', 'mcagent-compat-0.2.0.jar');
 if (!fs.existsSync(compatJar)) throw new Error(`mcagent-compat jar missing: ${compatJar} (run compat-mod build first)`);
 
 const serverJars = manifest.mods.filter((m) => m.target !== 'client').map((m) => ({ filename: m.file.filename }));
-syncDir(serverMods, serverJars, [{ filename: 'mcagent-compat-0.1.0.jar', src: compatJar }]);
+syncDir(serverMods, serverJars, [{ filename: 'mcagent-compat-0.2.0.jar', src: compatJar }]);
 
 fs.writeFileSync(path.join(SERVER, 'eula.txt'), 'eula=true\n');
 fs.writeFileSync(
@@ -154,6 +154,12 @@ const compatConfig = `[compat]
 \tdropUnsupportedClientboundPayloads = true
 \t#For vanilla-protocol connections, ignore inbound modded payloads (instead of disconnecting) and record them.
 \tignoreUnsupportedServerboundPayloads = true
+\t#For vanilla-protocol connections, skip NeoForge's mandatory registry data map rejection (e.g. Mekanism chemical_attribute_*) and record each skipped data map. Real NeoForge clients still negotiate data maps.
+\tignoreMandatoryRegistryDataMaps = true
+\t#For vanilla-protocol connections, skip NeoForge's rejection when clientbound extensible enums are extended on the server and record the affected enum classes.
+\tignoreExtendedClientboundEnums = true
+\t#For vanilla-protocol connections, skip NeoForge's rejection when custom (modded) feature flags exist and record the flag ids.
+\tignoreCustomFeatureFlags = true
 \t#Append the [mc-agent:adapter=<adapterId>] marker to the SLP MOTD at server start so mc-agent auto-routing detects this mod.
 \tannounceAdapterMarker = true
 \t#Adapter id announced in the SLP marker and reported by /mcagent status.

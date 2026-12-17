@@ -47,9 +47,13 @@ public final class CompatJson {
         Map<String, Object> m = CompatState.statusMap(server);
         m.put("capabilities", map(
                 "admitVanillaProtocolClients", CompatConfig.enabled() && CompatConfig.admitVanillaClients(),
+                "ignoreMandatoryRegistryDataMaps", CompatConfig.enabled() && CompatConfig.ignoreMandatoryRegistryDataMaps(),
+                "ignoreExtendedClientboundEnums", CompatConfig.enabled() && CompatConfig.ignoreExtendedClientboundEnums(),
+                "ignoreCustomFeatureFlags", CompatConfig.enabled() && CompatConfig.ignoreCustomFeatureFlags(),
                 "structuredCommands", true,
                 "standardContainerMenu", "minecraft:generic_9x6",
                 "payloadObservability", true,
+                "dataMapObservability", true,
                 "slpMarker", CompatConfig.marker()));
         return m;
     }
@@ -70,6 +74,7 @@ public final class CompatJson {
         List<Map<String, Object>> commands = new ArrayList<>();
         commands.add(map("usage", "/mcagent status", "description", "JSON status: server, config, stats, sessions, top skipped payloads"));
         commands.add(map("usage", "/mcagent payloads", "description", "JSON list of skipped required channels / dropped clientbound / ignored inbound mod payloads"));
+        commands.add(map("usage", "/mcagent datamaps", "description", "JSON list of mandatory registry data maps / extended clientbound enums / custom feature flags skipped for vanilla-protocol connections"));
         commands.add(map("usage", "/mcagent sessions", "description", "JSON list of active vanilla-protocol (compat) player sessions"));
         commands.add(map("usage", "/mcagent players", "description", "JSON list of online players with position/health/compat flag"));
         commands.add(map("usage", "/mcagent where", "description", "JSON position/dimension/health of the executing player"));
@@ -107,7 +112,32 @@ public final class CompatJson {
     }
 
     public static Map<String, Object> payloads() {
-        return CompatState.payloadsMap(32);
+        // Keep the single-line chat JSON well below prismarine-chat's 4096-char flatten limit.
+        return CompatState.payloadsMap(4, 6);
+    }
+
+    public static Map<String, Object> dataMaps() {
+        Map<String, Object> totals = new LinkedHashMap<>();
+        Map<String, Object> allStats = CompatState.statsMap();
+        for (String key : new String[] {
+                "dataMapNegotiationsBypassed", "mandatoryDataMapsSkipped",
+                "extensibleEnumChecksBypassed", "extensibleEnumsSkipped",
+                "customFeatureFlagChecksBypassed", "customFeatureFlagsSkipped" }) {
+            totals.put(key, allStats.get(key));
+        }
+        Map<String, Object> m = map(
+                "ok", true,
+                "adapter", CompatConfig.adapterId(),
+                "totals", totals,
+                "skipped", CompatState.skippedDataMaps(6),
+                "extensibleEnums", CompatState.skippedExtensibleEnums(6),
+                "customFeatureFlags", CompatState.skippedFeatureFlags(4));
+        m.put("config", map(
+                "ignoreMandatoryRegistryDataMaps", CompatConfig.ignoreMandatoryRegistryDataMaps(),
+                "ignoreExtendedClientboundEnums", CompatConfig.ignoreExtendedClientboundEnums(),
+                "ignoreCustomFeatureFlags", CompatConfig.ignoreCustomFeatureFlags()));
+        m.put("note", "Mandatory registry data maps / extended clientbound enums / custom feature flags are skipped only for vanilla-protocol (ConnectionType.OTHER) connections; real NeoForge clients keep the stock checks.");
+        return m;
     }
 
     public static Map<String, Object> sessions() {

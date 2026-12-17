@@ -1,0 +1,516 @@
+/**
+ * Unit tests for the Baritone-grade navigation layer:
+ *   - src/core/nav-store.js  (task model: taskId / states / waiters / history)
+ *   - src/core/nav-guard.js  (danger detection, stuck tracking, damage window)
+ *   - src/core/baritone-driver.js (log/receipt parsing + argument validation)
+ *   - src/backends/mineflayer-nav.js (goal planning + mine argument validation)
+ *   - src/backends/headlessmc.js (capability matrix incl. Baritone mine gating)
+ *
+ * These tests never open a socket or launch a client: every bot/client is a
+ * deterministic stub, so they are safe to run next to live servers.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+
+import { NavTaskStore, serializeTask, newTaskId } from '../../src/core/nav-store.js';
+import {
+  NAV_REASONS,
+  DEFAULT_GUARD,
+  evaluateDanger,
+  createStuckTracker,
+  resetStuckTracker,
+  updateStuckTracker,
+  updateDamageWindow,
+  isLavaBlockName,
+  isWaterBlockName,
+} from '../../src/core/nav-guard.js';
+import { parseBaritoneLogLine, HeadlessBaritoneDriver } from '../../src/core/baritone-driver.js';
+import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
+import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
+import { AgentError } from '../../src/core/errors.js';
+
+/* ------------------------------- nav-store -------------------------------- */
+
+test('nav-store: taskId format, lifecycle states and serialization', () => {
+  const store = new NavTaskStore({ historyLimit: 3 });
+  const task = store.create({ type: 'goto', args: { x: 1, z: 2 }, goal: { kind: 'xz', x: 1, z: 2 } });
+  assert.match(task.taskId, /^goto-[a-z0-9]+-[0-9a-f]{8}$/);
+  assert.equal(task.state, 'running');
+  assert.equal(task.type, 'goto');
+  assert.equal(task.goal.kind, 'xz');
+  assert.deepEqual(task.events, []);
+  assert.equal(newTaskId('mine').startsWith('mine-'), true);
+
+  store.activate(task);
+  assert.equal(store.active, task);
+  store.addEvent(task, 'step', 'hello', { n: 1 });
+  assert.equal(task.events.length, 1);
+  assert.equal(task.events[0].message, 'hello');
+
+  const snap = serializeTask(task);
+  assert.equal(snap.taskId, task.taskId);
+  assert.equal(snap._waiters, undefined);
+  assert.equal(typeof snap.elapsedMs, 'number');
+  assert.ok(snap.elapsedMs >= 0);
+
+  store.finish(task, 'completed', { result: { arrived: true } });
+  assert.equal(task.state, 'completed');
+  assert.equal(store.active, null);
+  assert.equal(task.result.arrived, true);
+  assert.equal(store.history.length, 1);
+  assert.equal(store.find(task.taskId), task);
+  assert.equal(store.find('nope'), null);
+  assert.equal(store.find(), null);
+  assert.equal(store.recent(5).length, 1);
+});
+
+test('nav-store: history is bounded and waitFor resolves on finish', async () => {
+  const store = new NavTaskStore({ historyLimit: 2 });
+  const tasks = [];
+  for (let i = 0; i < 4; i++) {
+    const t = store.create({ type: 'mine', args: { i } });
+    store.activate(t);
+    store.finish(t, 'completed', { result: { i } });
+    tasks.push(t);
+  }
+  assert.equal(store.history.length, 2);
+  assert.deepEqual(store.history.map((t) => t.args.i), [2, 3]);
+
+  const running = store.create({ type: 'follow', args: {} });
+  store.activate(running);
+  const waiter = store.waitFor(running, 2000);
+  setTimeout(() => store.finish(running, 'cancelled', { error: { code: 'CANCELLED' } }), 20);
+  const snap = await waiter;
+  assert.equal(snap.state, 'cancelled');
+  assert.equal(snap.error.code, 'CANCELLED');
+});
+
+test('nav-store: waitFor returns immediately for finished tasks and times out for running ones', async () => {
+  const store = new NavTaskStore();
+  const done = store.create({ type: 'goto', args: {} });
+  store.activate(done);
+  store.finish(done, 'failed', { error: { code: 'TIMEOUT' } });
+  const immediate = await store.waitFor(done, 5000);
+  assert.equal(immediate.state, 'failed');
+
+  const running = store.create({ type: 'goto', args: {} });
+  store.activate(running);
+  const t0 = Date.now();
+  const timedOut = await store.waitFor(running, 60);
+  assert.equal(timedOut.state, 'running');
+  assert.ok(Date.now() - t0 >= 40);
+  const zero = await store.waitFor(running, 0);
+  assert.equal(zero.state, 'running');
+});
+
+/* ------------------------------- nav-guard -------------------------------- */
+
+test('nav-guard: danger detection covers death, lava, drowning, low health and damage spikes', () => {
+  assert.equal(evaluateDanger({ health: 20, oxygen: 20 }), null);
+  assert.equal(evaluateDanger({ dead: true }).reason, NAV_REASONS.DEATH);
+  assert.equal(evaluateDanger({ inLava: true }).reason, NAV_REASONS.DANGER_LAVA);
+  assert.equal(evaluateDanger({ feetBlock: 'lava' }).reason, NAV_REASONS.DANGER_LAVA);
+  assert.equal(evaluateDanger({ headBlock: 'flowing_lava' }).reason, NAV_REASONS.DANGER_LAVA);
+  assert.equal(evaluateDanger({ inWater: true, oxygen: 4 }).reason, NAV_REASONS.DANGER_DROWNING);
+  assert.equal(evaluateDanger({ feetBlock: 'water', oxygen: 3 }).reason, NAV_REASONS.DANGER_DROWNING);
+  assert.equal(evaluateDanger({ inWater: true, oxygen: 18 }), null);
+  assert.equal(evaluateDanger({ health: 5 }).reason, NAV_REASONS.DANGER_LOW_HEALTH);
+  assert.equal(evaluateDanger({ health: 7 }), null);
+  assert.equal(evaluateDanger({ health: 12, damageWindow: { lost: 11 } }).reason, NAV_REASONS.DANGER_LOW_HEALTH);
+  assert.equal(evaluateDanger({ health: 12, damageWindow: { lost: 2 } }), null);
+  // Guard overrides are honoured
+  assert.equal(evaluateDanger({ health: 9 }, { dangerHealth: 10 }).reason, NAV_REASONS.DANGER_LOW_HEALTH);
+  assert.equal(isLavaBlockName('minecraft:lava'), false, 'block names are normalized before this call');
+  assert.equal(isLavaBlockName('lava'), true);
+  assert.equal(isWaterBlockName('water'), true);
+  assert.equal(isWaterBlockName('bubble_column'), true);
+  assert.equal(isWaterBlockName('stone'), false);
+  assert.ok(DEFAULT_GUARD.dangerHealth > 0);
+});
+
+test('nav-guard: stuck tracker reports moving / busy / waiting / recover / limit', () => {
+  const tracker = createStuckTracker();
+  let now = 1000;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 0, y: 64, z: 0 }, now }).status, 'moving');
+  now += 500;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now }).status, 'moving');
+  now += 500;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now, busy: true }).status, 'busy');
+  now += 500;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now, atGoal: true }).status, 'at_goal');
+  now += 500;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now }).status, 'waiting');
+  now += DEFAULT_GUARD.stuckMs;
+  const r1 = updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now });
+  assert.equal(r1.status, 'stuck_recover');
+  assert.equal(r1.attempts, 1);
+  now += DEFAULT_GUARD.stuckMs;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now }).status, 'stuck_recover');
+  now += DEFAULT_GUARD.stuckMs;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now }).status, 'stuck_recover');
+  now += DEFAULT_GUARD.stuckMs;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 1, y: 64, z: 0 }, now }).status, 'stuck_limit');
+  // Progress resets the counter
+  now += 100;
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 3, y: 64, z: 0 }, now }).status, 'moving');
+  assert.equal(tracker.attempts, 0);
+  resetStuckTracker(tracker, now);
+  assert.equal(tracker.attempts, 0);
+  assert.equal(tracker.lastPos, null);
+  assert.equal(updateStuckTracker(tracker, { pos: null, now }).status, 'unknown');
+});
+
+test('nav-guard: damage window aggregates recent damage and forgets old samples', () => {
+  let w = updateDamageWindow(null, { health: 20, now: 0 });
+  assert.equal(w.lost, 0);
+  w = updateDamageWindow(w, { health: 17, now: 1000 });
+  assert.equal(w.lost, 3);
+  w = updateDamageWindow(w, { health: 17, now: 1200 });
+  assert.equal(w.lost, 3);
+  w = updateDamageWindow(w, { health: 12, now: 2000 });
+  assert.equal(w.lost, 8);
+  w = updateDamageWindow(w, { health: 20, now: 2600 });
+  assert.equal(w.lost, 8, 'healing does not add damage');
+  w = updateDamageWindow(w, { health: 19, now: 9000 });
+  assert.equal(w.lost, 1, 'samples older than damageWindowMs are dropped');
+  assert.equal(updateDamageWindow(w, { health: undefined, now: 9100 }).lost, 1);
+});
+
+/* --------------------------- baritone log parsing -------------------------- */
+
+test('baritone-driver: parses HeadlessMC instance_log chat/Baritone lines', () => {
+  const baritone = parseBaritoneLogLine('  42 out: [17:41:39] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [CHAT] [Baritone] Going to: GoalXZ{x=170,z=-38}');
+  assert.equal(baritone.isBaritone, true);
+  assert.equal(baritone.text, '[Baritone] Going to: GoalXZ{x=170,z=-38}');
+
+  const serverChat = parseBaritoneLogLine('  7 out: [17:41:42] [Render thread/INFO] [ChatComponent/]: [System] [CHAT] Changed the block at 172, 58, -38');
+  assert.equal(serverChat.isBaritone, false);
+  assert.equal(serverChat.chat, 'Changed the block at 172, 58, -38');
+
+  const bridge = parseBaritoneLogLine('  9 out: [17:41:23] [modloading-worker-0/INFO] [mcagent-baritone-bridge/]: mc-agent Baritone bridge v0.1.0 loaded (client-side Baritone registry warm-up)');
+  assert.equal(bridge.isBridge, true);
+  assert.equal(bridge.isBaritone, false);
+
+  const warm = parseBaritoneLogLine(' 12 out: [INFO] [mcagent-baritone-bridge/]: mc-agent Baritone bridge: Baritone loot/registry warm-up READY (#mine will not deadlock)');
+  assert.equal(warm.isBridge, true);
+
+  const noise = parseBaritoneLogLine(' 14 out: [17:41:39] [Render thread/INFO] [net.minecraft.advancements.AdvancementTree/]: Loaded 48 advancements');
+  assert.equal(noise.isBaritone, false);
+  assert.equal(noise.isBridge, false);
+  assert.equal(noise.chat, null);
+});
+
+test('baritone-driver: Baritone receipts with Minecraft ANSI colour codes are still parsed', () => {
+  // The real client writes Minecraft formatting colours as ANSI escapes into
+  // latest.log (e.g. `[CHAT] \x1b[m\x1b[35m[\x1b[95mBaritone\x1b[35m]\x1b[0m \x1b[97m> stop`).
+  const raw = ' 165 out: [1812月2026 00:30:13.021] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [CHAT] \u001b[m\u001b[35m[\u001b[95mBaritone\u001b[35m]\u001b[0m \u001b[97m> stop\u001b[0m';
+  const parsed = parseBaritoneLogLine(raw);
+  assert.equal(parsed.isBaritone, true);
+  assert.match(parsed.text, /\[Baritone\]\s*>\s*stop/);
+  assert.equal(parsed.text.includes('\u001b'), false, 'ANSI escapes are stripped');
+
+  const going = parseBaritoneLogLine(' 166 out: [1812月2026 00:30:13.021] [Render thread/INFO] [ChatComponent/]: [CHAT] \u001b[m\u001b[35m[\u001b[95mBaritone\u001b[35m]\u001b[0m \u001b[37mGoing to: GoalBlock{x=88,y=74,z=-49}\u001b[0m');
+  assert.equal(going.isBaritone, true);
+  assert.match(going.text, /Going to: GoalBlock\{x=88,y=74,z=-49\}/);
+});
+
+/* ------------------------- headlessmc driver arguments --------------------- */
+
+function bareDriver() {
+  const backend = {
+    instance: '1',
+    baritone: { loaded: true, version: '1.11.3', bridgeLoaded: true, warmupReady: true },
+    capabilities: () => ({ goto: true, mine: true, follow: true, stop: true, path: true }),
+  };
+  return new HeadlessBaritoneDriver({ backend, logger: { warn() {}, info() {} }, config: {} });
+}
+
+test('baritone-driver: #goto argument mapping (xz vs xyz) and arrival detection', () => {
+  const d = bareDriver();
+  const xz = d._parseGotoArgs({ x: 170, z: -38 });
+  assert.equal(xz.command, '#goto 170 -38');
+  assert.equal(xz.hasY, false);
+  assert.deepEqual(xz.goal, { kind: 'xz', x: 170, z: -38 });
+  assert.equal(xz.arrived({ x: 170.4, y: 70, z: -37.6 }), true);
+  assert.equal(xz.arrived({ x: 171.4, y: 70, z: -37.6 }), false);
+  // Coordinates are block coordinates: fractional values are floored (Baritone's GoalXZ semantics).
+  assert.equal(d._parseGotoArgs({ x: 170.7, z: -38.2 }).command, '#goto 170 -39');
+
+  const xyz = d._parseGotoArgs({ x: 192, y: 88, z: 0 });
+  assert.equal(xyz.command, '#goto 192 88 0');
+  assert.equal(xyz.hasY, true);
+  assert.deepEqual(xyz.goal, { kind: 'block', x: 192, y: 88, z: 0 });
+  assert.equal(xyz.arrived({ x: 192.2, y: 88.1, z: 0.4 }), true);
+  assert.equal(xyz.arrived({ x: 192.2, y: 89.1, z: 0.4 }), false);
+
+  assert.throws(() => d._parseGotoArgs({ x: 1 }), (e) => e instanceof AgentError && e.code === 'INVALID_ARGS');
+  assert.throws(() => d._parseGotoArgs({ target: 'Steve' }), (e) => /coordinates only/.test(e.message));
+});
+
+test('baritone-driver: #mine argument mapping rejects coordinates and builds the quantity command', () => {
+  const d = bareDriver();
+  assert.equal(d._parseMineArgs({ block: 'oak_log' }).command, '#mine 1 oak_log');
+  assert.equal(d._parseMineArgs({ block: 'oak_log', count: 3 }).command, '#mine 3 oak_log');
+  assert.equal(d._parseMineArgs({ blocks: ['stone', 'coal_ore'], count: 2 }).command, '#mine 2 stone coal_ore');
+  assert.equal(d._parseMineArgs({ block: 'minecraft:oak_log', count: 5 }).command, '#mine 5 oak_log');
+  assert.equal(d._parseMineArgs({ block: 'oak_log', all: true }).command, '#mine oak_log');
+  assert.equal(d._parseMineArgs({ block: 'oak_log', count: 0 }).command, '#mine oak_log');
+  assert.equal(d._parseMineArgs({ block: 'oak_log', quantity: 7 }).command, '#mine 7 oak_log');
+  // The driver's message is a normal sentence ("Coordinate/region mining is
+  // available in mineflayer mode."), so match case-insensitively; the
+  // implementation is right and this assertion was over-specific.
+  assert.throws(() => d._parseMineArgs({ x: 1, y: 2, z: 3 }), (e) => e.code === 'INVALID_ARGS' && /coordinate\/region mining/i.test(e.message));
+  assert.throws(() => d._parseMineArgs({ block: 'not a block!' }), (e) => e.code === 'INVALID_ARGS');
+  assert.throws(() => d._parseMineArgs({}), (e) => e.code === 'INVALID_ARGS');
+});
+
+test('baritone-driver: #follow argument mapping (player vs entity type)', () => {
+  const d = bareDriver();
+  const player = d._parseFollowArgs({ target: 'Steve', stopDistance: 4 });
+  assert.equal(player.followCommand, '#follow player Steve');
+  assert.equal(player.kind, 'player');
+  assert.equal(player.stopDistance, 4);
+  const entity = d._parseFollowArgs({ type: 'minecraft:cow' });
+  assert.equal(entity.followCommand, '#follow entity cow');
+  assert.equal(entity.stopDistance, 3);
+  assert.throws(() => d._parseFollowArgs({ entityId: 12 }), (e) => e.code === 'INVALID_ARGS');
+  assert.throws(() => d._parseFollowArgs({}), (e) => e.code === 'INVALID_ARGS');
+});
+
+test('baritone-driver: capabilities are reported from the backend and warm-up state is tracked', async () => {
+  const d = bareDriver();
+  assert.equal(typeof d.status, 'function');
+  d._updateWarmupFromText(' 3 out: [INFO] [mcagent-baritone-bridge/]: mc-agent Baritone bridge: Baritone loot/registry warm-up READY (#mine will not deadlock)');
+  assert.equal(d.backend.baritone.warmupReady, true);
+  assert.equal(d.backend.baritone.warmupStatus, 'ready');
+  assert.equal(d.backend.baritone.bridgeLoaded, true);
+  d._updateWarmupFromText(' 4 out: [INFO] [mcagent-baritone-bridge/]: mc-agent Baritone bridge: warm-up skipped');
+  assert.equal(d.backend.baritone.warmupStatus, 'baritone-absent');
+  // Missing Baritone must yield a structured UNSUPPORTED_BY_MODE instead of a crash
+  const noBt = new HeadlessBaritoneDriver({ backend: { instance: '1', baritone: { loaded: false }, capabilities: () => ({}) }, logger: { warn() {} }, config: {} });
+  assert.throws(() => noBt._assertLoaded('goto'), (e) => e instanceof AgentError && e.code === 'UNSUPPORTED_BY_MODE' && e.details.capability === 'goto');
+});
+
+/* -------------------------- mineflayer goal planning ---------------------- */
+
+function stubBot() {
+  const blocks = {
+    dirt: { id: 1, name: 'dirt' },
+    stone: { id: 2, name: 'stone' },
+    oak_log: { id: 3, name: 'oak_log' },
+    oak_planks: { id: 4, name: 'oak_planks' },
+    lava: { id: 5, name: 'lava' },
+    bedrock: { id: 6, name: 'bedrock' },
+  };
+  const items = {
+    dirt: { id: 11, name: 'dirt' },
+    cobblestone: { id: 12, name: 'cobblestone' },
+    stone: { id: 13, name: 'stone' },
+    oak_planks: { id: 14, name: 'oak_planks' },
+    oak_log: { id: 15, name: 'oak_log' },
+  };
+  return {
+    registry: { blocksByName: blocks, itemsByName: items },
+    entity: { position: { x: 10.5, y: 64, z: -3.5 }, height: 1.62 },
+    health: 20,
+    food: 20,
+    players: {},
+    entities: {},
+  };
+}
+
+function bareNavigator() {
+  const nav = Object.create(MineflayerNavigator.prototype);
+  nav.bot = stubBot();
+  nav.logger = { warn() {}, info() {} };
+  nav.config = {};
+  nav.guard = { ...DEFAULT_GUARD };
+  nav.store = new NavTaskStore();
+  return nav;
+}
+
+test('mineflayer-nav: goto plan selects GoalXZ / GoalNear / GoalBlock with range fallback', () => {
+  const nav = bareNavigator();
+  const xz = nav._buildGotoPlan({ x: 192, z: 0 });
+  assert.equal(xz.goalDesc.kind, 'xz');
+  assert.equal(xz.goal.constructor.name, 'GoalXZ');
+  assert.equal(xz.fallbackGoal, null);
+
+  const near = nav._buildGotoPlan({ x: 192, y: 88, z: 0, range: 2 });
+  assert.equal(near.goalDesc.kind, 'near');
+  assert.equal(near.goal.constructor.name, 'GoalNear');
+  assert.equal(near.goalDesc.range, 2);
+  assert.ok(near.fallbackGoal, 'GoalNear gets a widened fallback goal');
+  assert.equal(near.fallbackDesc.range, 5);
+
+  const block = nav._buildGotoPlan({ x: 5, y: 70, z: -8, goal: 'block' });
+  assert.equal(block.goal.constructor.name, 'GoalBlock');
+  assert.equal(block.goalDesc.kind, 'block');
+
+  assert.throws(() => nav._buildGotoPlan({ x: 'abc', z: 1 }), (e) => e.code === 'INVALID_ARGS');
+  const explicitBlock = nav._buildGotoPlan({ x: 1.4, y: 2.6, z: 3.2, goal: 'block' });
+  assert.deepEqual(explicitBlock.goalDesc, { kind: 'block', x: 1, y: 2, z: 3 });
+  assert.equal(explicitBlock.fallbackDesc.kind, 'near');
+  assert.throws(() => nav._buildGotoPlan({ x: 1, z: 2, goal: 'block' }), (e) => e.code === 'INVALID_ARGS' && /requires y/.test(e.message));
+});
+
+test('mineflayer-nav: mine argument validation (blocks / coords / region / counts)', () => {
+  const nav = bareNavigator();
+  const byBlock = nav._parseMineArgs({ block: 'oak_log', count: 4, radius: 16 });
+  assert.deepEqual(byBlock.blocks, ['oak_log']);
+  assert.deepEqual(byBlock.blockIds, [3]);
+  assert.equal(byBlock.want, 4);
+  assert.equal(byBlock.all, false);
+  assert.equal(byBlock.radius, 16);
+  assert.equal(byBlock.collect, true);
+
+  const list = nav._parseMineArgs({ blocks: ['stone', 'minecraft:oak_log'], count: 2 });
+  assert.deepEqual(list.blocks, ['stone', 'oak_log']);
+
+  const coords = nav._parseMineArgs({ x: 1.7, y: 2.2, z: -3.9 });
+  assert.deepEqual(coords.coords, { x: 1, y: 2, z: -4 });
+  assert.equal(coords.want, 1);
+
+  const region = nav._parseMineArgs({ from: { x: 0, y: 60, z: 0 }, to: { x: 3, y: 62, z: 3 }, block: 'stone', max: 20 });
+  assert.deepEqual(region.region, { from: { x: 0, y: 60, z: 0 }, to: { x: 3, y: 62, z: 3 } });
+  assert.equal(region.all, true);
+  assert.equal(region.want, 20);
+
+  const all = nav._parseMineArgs({ block: 'oak_log', all: true, max: 12 });
+  assert.equal(all.all, true);
+  assert.equal(all.want, 12);
+
+  assert.throws(() => nav._parseMineArgs({ block: 'diamond_ore_typo' }), (e) => e.code === 'INVALID_ARGS' && /Unknown block/.test(e.message));
+  assert.throws(() => nav._parseMineArgs({}), (e) => e.code === 'INVALID_ARGS');
+  assert.throws(() => nav._parseMineArgs({ block: 'stone', count: -2 }), (e) => e.code === 'INVALID_ARGS');
+});
+
+test('mineflayer-nav: stop() is a no-op with structured output when nothing is running', async () => {
+  const nav = bareNavigator();
+  nav.bot.pathfinder = { setGoal() {}, isMoving: () => false };
+  nav.bot.clearControlStates = () => {};
+  nav.bot.stopDigging = () => {};
+  const res = await nav.stop({});
+  assert.equal(res.ok, true);
+  assert.equal(res.stopped, false);
+  assert.equal(res.state, 'idle');
+  assert.equal(res.controlsReleased, true);
+  await assert.rejects(() => nav.stop({ taskId: 'missing-task' }), (e) => e.code === 'INVALID_ARGS');
+});
+
+test('mineflayer-nav: status() reports an idle navigator without touching the world', async () => {
+  const nav = bareNavigator();
+  nav.bot.pathfinder = { isMoving: () => false, isMining: () => false };
+  const st = await nav.status({});
+  assert.equal(st.ok, true);
+  assert.equal(st.active, false);
+  assert.equal(st.task, null);
+  assert.equal(st.capabilities.goto, true);
+  assert.equal(st.capabilities.mine, true);
+  assert.equal(st.state.health, 20);
+  await assert.rejects(() => nav.status({ taskId: 'nope' }), (e) => e.code === 'INVALID_ARGS');
+});
+
+/* ----------------------- headlessmc capability matrix --------------------- */
+
+function fakeHmcConfig(root, overrides = {}) {
+  return {
+    root,
+    logsDir: path.join(root, 'logs'),
+    runDir: path.join(root, 'run'),
+    screenshotsDir: path.join(root, 'run', 'screenshots'),
+    stateDir: path.join(root, 'run', 'state'),
+    version: '0.1.0-test',
+    headlessmc: {
+      enabled: true,
+      runtime: 'exe',
+      command: path.join(root, 'missing-hmc.exe'),
+      jar: path.join(root, 'missing-hmc.jar'),
+      java: 'java',
+      javaHome: null,
+      homeDir: path.join(root, 'hmc'),
+      mcDir: path.join(root, 'hmc', 'mc'),
+      env: {},
+      mcVersion: '1.21.1',
+      loader: 'neoforge',
+      profile: 'test-profile',
+      jvmArgs: '-Xmx1G',
+      launchTimeoutSeconds: 10,
+      connectTimeoutSeconds: 10,
+      waitTimeoutSeconds: 10,
+      offline: true,
+      headless: true,
+      keepClientOnDisconnect: false,
+      extraMods: [],
+      logFile: path.join(root, 'run', 'logs', 'hmc.log'),
+      baritone: { enabled: true, install: true, jar: path.join(root, 'baritone.jar'), bridgeJar: path.join(root, 'bridge.jar'), version: '1.11.3' },
+      ...overrides,
+    },
+  };
+}
+
+test('headlessmc capabilities: goto/follow/stop/path require Baritone, mine additionally requires the bridge', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'mcagent-nav-'));
+  try {
+    const cfg = fakeHmcConfig(root);
+    const be = new HeadlessMcBackend({ config: cfg, logger: { warn() {}, info() {} } });
+    // No jar anywhere yet: Baritone navigation is not promised.
+    assert.equal(be.capabilities().goto, false);
+    assert.equal(be.capabilities().mine, false);
+
+    // Configured + present Baritone jar: navigation promised, mine still gated on the bridge.
+    writeFileSync(cfg.headlessmc.baritone.jar, 'jar');
+    assert.equal(be.capabilities().goto, true);
+    assert.equal(be.capabilities().mine, false);
+    writeFileSync(cfg.headlessmc.baritone.bridgeJar, 'jar');
+    assert.equal(be.capabilities().mine, true);
+
+    // A launched-but-not-loaded client must not claim navigation.
+    be.instance = '1';
+    be.connected = true;
+    be.baritone.loaded = false;
+    assert.equal(be.capabilities().goto, false);
+    assert.equal(be.capabilities().mine, false);
+    be.baritone.loaded = true;
+    be.baritone.bridgeLoaded = false;
+    assert.equal(be.capabilities().goto, true);
+    assert.equal(be.capabilities().mine, false);
+    be.baritone.bridgeLoaded = true;
+    assert.equal(be.capabilities().mine, true);
+
+    // Disabled via config wins over everything.
+    const off = new HeadlessMcBackend({ config: fakeHmcConfig(root, { baritone: { enabled: false, jar: cfg.headlessmc.baritone.jar, bridgeJar: cfg.headlessmc.baritone.bridgeJar } }), logger: { warn() {}, info() {} } });
+    assert.equal(off.capabilities().goto, false);
+    assert.equal(off.capabilities().mine, false);
+    assert.equal(off.capabilities().move, true, 'non-navigation capabilities are untouched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('headlessmc capabilities: profile mods folder alone is enough before launch', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'mcagent-nav-profile-'));
+  try {
+    const cfg = fakeHmcConfig(root);
+    const modsDir = path.join(root, 'hmc', 'xdg-data', 'headlessmc', 'client', 'test-profile', 'mods');
+    mkdirSync(modsDir, { recursive: true });
+    writeFileSync(path.join(modsDir, 'baritone-standalone-neoforge-1.11.3.jar'), 'jar');
+    writeFileSync(path.join(modsDir, 'mcagent_baritone_bridge-0.1.0.jar'), 'jar');
+    rmSync(cfg.headlessmc.baritone.jar, { force: true });
+    rmSync(cfg.headlessmc.baritone.bridgeJar, { force: true });
+    const be = new HeadlessMcBackend({ config: cfg, logger: { warn() {}, info() {} } });
+    assert.equal(be.capabilities().goto, true);
+    assert.equal(be.capabilities().mine, true);
+    const desc = be.describe();
+    assert.equal(desc.baritone.installedInProfile, true);
+    assert.equal(desc.baritone.loaded, false);
+    assert.equal(desc.baritone.jarExists, false, 'the configured jar path itself is gone; only the profile copy remains');
+    assert.equal(desc.baritone.bridgeJarExists, false);
+    assert.equal(be._baritoneModJar().endsWith('baritone-standalone-neoforge-1.11.3.jar'), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

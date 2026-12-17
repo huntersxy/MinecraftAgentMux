@@ -6,7 +6,10 @@
   "server": [
     "NetworkRegistryMixin",
     "ServerConfigurationPacketListenerImplMixin",
-    "ServerCommonPacketListenerImplMixin"
+    "ServerCommonPacketListenerImplMixin",
+    "RegistryDataMapNegotiationMixin",
+    "CheckExtensibleEnumsMixin",
+    "CheckFeatureFlagsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

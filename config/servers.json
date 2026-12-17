@@ -21,7 +21,8 @@
     "127.0.0.1:25570": {
       "mode": "auto",
       "username": "AgentBot",
-      "note": "local vanilla 1.21.1 server (servers/vanilla) - expect mineflayer"
+      "headlessmcProfile": "baritone-neoforge",
+      "note": "local vanilla 1.21.1 server (servers/vanilla) - expect mineflayer (auto); forcing mode=headlessmc uses the dedicated baritone-neoforge client profile with official Baritone 1.11.3 + mc-agent Baritone bridge + HMC-Specifics + hmc-mcp-bridge + mchelms for real-client Baritone e2e"
     },
     "127.0.0.1:25571": {
       "mode": "auto",
@@ -54,7 +55,7 @@
       "mode": "auto",
       "username": "AgentBot",
       "headlessmcProfile": "playground-neoforge",
-      "note": "Playground 10-mod NeoForge 1.21.1 server (playground/server, port 25565). Mekanism registers mandatory registry data maps (chemical_attribute_*), which the mcagent-compat mod deliberately does not bypass, so a vanilla-protocol bot is rejected and auto routing selects headlessmc. clientMods gives the real headless NeoForge client the same 20 mods as the GUI client.",
+      "note": "Playground 10-mod NeoForge 1.21.1 server (playground/server, port 25565). mcagent-compat 0.2.0 (playground/downloads/mcagent-compat-0.2.0.jar) skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections, so after replacing the server jar and restarting the server + mc-agent serve, auto routing should select adapted:mcagent-compat (launchesGameClient=false). Until that coordinated restart the live 25565 server still runs 0.1.0 and auto may fall back to headlessmc. clientMods gives the real headless NeoForge client the same 20 mods as the GUI client.",
       "clientMods": [
         "playground/downloads/appliedenergistics2-19.2.20.jar",
         "playground/downloads/ars_nouveau-1.21.1-5.14.0.jar",

@@ -92,15 +92,26 @@ public class AgentCompatMenu extends ChestMenu {
         this.container.setItem(15, named(Items.APPLE, "compat: apples_given=" + stats.get("applesGiven"), 1));
         this.container.setItem(16, named(Items.PLAYER_HEAD, "player: " + this.owner.getGameProfile().getName(), 1));
         this.container.setItem(17, named(Items.MAP, "adapter: " + CompatConfig.adapterId(), 1));
+        // Extra summary row (slots 45-47; 45-52 are free before the close button at 53)
+        this.container.setItem(45, named(Items.ENDER_EYE, "compat: data_map_skips=" + stats.get("mandatoryDataMapsSkipped") + " (checks=" + stats.get("dataMapNegotiationsBypassed") + ")", 1));
+        this.container.setItem(46, named(Items.ENCHANTED_BOOK, "compat: enum_checks_bypassed=" + stats.get("extensibleEnumChecksBypassed"), 1));
+        this.container.setItem(47, named(Items.NAME_TAG, "compat: feature_flag_checks_bypassed=" + stats.get("customFeatureFlagChecksBypassed"), 1));
 
         // Rows 2-3: top skipped payload ids (display only)
         int slot = 18;
         for (Map<String, Object> p : CompatState.skippedSummary()) {
             if (slot >= 36) break;
             String id = shortId(String.valueOf(p.get("id")));
-            String dir = String.valueOf(p.get("direction"));
+            String dir = String.valueOf(p.get("kind") != null ? p.get("kind") : p.get("direction"));
             long count = ((Number) p.get("count")).longValue();
-            Item icon = "outbound".equals(dir) ? Items.PAPER : "inbound".equals(dir) ? Items.FEATHER : Items.STRING;
+            Item icon = switch (dir) {
+                case "outbound" -> Items.PAPER;
+                case "inbound" -> Items.FEATHER;
+                case "data_map" -> Items.ENDER_EYE;
+                case "extensible_enum" -> Items.ENCHANTED_BOOK;
+                case "feature_flag" -> Items.NAME_TAG;
+                default -> Items.STRING;
+            };
             this.container.setItem(slot++, named(icon, dir + ": " + id + " x" + count, 1));
         }
 

@@ -159,7 +159,7 @@ try {
   rec.step('A: mc_probe 25574', { decision: dA, probeSummary: { classification: probeA.payload.probe?.classification, loginProbe: probeA.payload.probe?.loginProbe } });
   rec.check('A: probe auto -> mode=adapted:mcagent-compat, backend=mineflayer, adapter=mcagent-compat', probeA.ok && dA.mode === 'adapted:mcagent-compat' && dA.backend === 'mineflayer' && dA.adapter === 'mcagent-compat', dA.reason || probeA.payload.error);
   rec.check('A: evidence has SLP marker + modded NeoForge + successful Mineflayer login probe', (dA.evidence || []).some((e) => /adapter marker: mcagent-compat/.test(e)) && (dA.evidence || []).some((e) => /status\.isModded=true/.test(e)) && (dA.evidence || []).some((e) => /Mineflayer login probe: joined/.test(e)), dA.evidence);
-  rec.check('A: server log shows mcagent-compat v0.1.0 ready + SLP marker/announcement', !!(await waitForLog(serverLog, /\[mcagent-compat\] v0\.1\.0 ready: adapterId=mcagent-compat marker=\[mc-agent:adapter=mcagent-compat\]/, 4000)));
+  rec.check('A: server log shows mcagent-compat v0.2.0 ready + SLP marker/announcement', !!(await waitForLog(serverLog, /\[mcagent-compat\] v0\.2\.0 ready: adapterId=mcagent-compat marker=\[mc-agent:adapter=mcagent-compat\]/, 4000)));
   rec.check('A: server log records bypassed required channels for the probe vanilla connection', !!(await waitForLog(serverLog, /bypassing required network component mcagent_test:sync/, 4000)));
   rec.check('A: server log shows required payload testmod + rollinggate channels', /bypassing required network component rolling_gate:server_rules_sync/.test(readText(serverLog)) && /bypassing required network component mcagent_test:hello/.test(readText(serverLog)));
 
@@ -191,7 +191,7 @@ try {
   // ---------------- structured /mcagent JSON commands ----------------
   const statusCmd = await commandJson(client, '/mcagent status', (j) => j?.mod === 'mcagent_compat' && j?.stats);
   rec.step('D: /mcagent status', statusCmd.entry?.json);
-  rec.check('D: /mcagent status returns JSON with mod/adapter/config/stats/sessions', !!statusCmd.entry && statusCmd.entry.json.ok === true && statusCmd.entry.json.mod === 'mcagent_compat' && statusCmd.entry.json.adapter === 'mcagent-compat' && statusCmd.entry.json.config?.admitVanillaClients === true && statusCmd.entry.json.stats?.compatJoins >= 1, statusCmd.entry?.json || 'no json');
+  rec.check('D: /mcagent status returns JSON with mod/adapter/config/stats/sessions', !!statusCmd.entry && statusCmd.entry.json.ok === true && statusCmd.entry.json.mod === 'mcagent_compat' && statusCmd.entry.json.version === '0.2.0' && statusCmd.entry.json.adapter === 'mcagent-compat' && statusCmd.entry.json.config?.admitVanillaClients === true && statusCmd.entry.json.config?.ignoreMandatoryRegistryDataMaps === true && statusCmd.entry.json.config?.ignoreExtendedClientboundEnums === true && statusCmd.entry.json.config?.ignoreCustomFeatureFlags === true && statusCmd.entry.json.stats?.compatJoins >= 1, statusCmd.entry?.json || 'no json');
   rec.check('D: status stats show required skips >= 4 and clientbound dropped >= 1', statusCmd.entry.json.stats.requiredComponentSkips >= 4 && statusCmd.entry.json.stats.clientboundPayloadsDropped >= 1, statusCmd.entry.json.stats);
   rec.check('D: status sessions include CompatBot with compatBypass=true', (statusCmd.entry.json.sessions || []).some((s) => s.name === 'CompatBot' && s.compatBypass === true), statusCmd.entry.json.sessions);
 
@@ -200,7 +200,10 @@ try {
   rec.check('D: /mcagent help returns JSON command list incl. status/payloads/menu/nearby', !!helpCmd.entry && (helpCmd.entry.json.commands || []).some((x) => /\/mcagent status/.test(x.usage)) && (helpCmd.entry.json.commands || []).some((x) => /\/mcagent menu/.test(x.usage)) && (helpCmd.entry.json.commands || []).some((x) => /\/mcagent payloads/.test(x.usage)), helpCmd.entry?.json?.commands);
 
   const versionCmd = await commandJson(client, '/mcagent version', (j) => j?.mod === 'mcagent_compat' && j?.version);
-  rec.check('D: /mcagent version returns mod/version/adapter/marker JSON', !!versionCmd.entry && versionCmd.entry.json.version === '0.1.0' && versionCmd.entry.json.adapter === 'mcagent-compat' && versionCmd.entry.json.marker === '[mc-agent:adapter=mcagent-compat]', versionCmd.entry?.json);
+  rec.check('D: /mcagent version returns mod/version/adapter/marker JSON', !!versionCmd.entry && versionCmd.entry.json.version === '0.2.0' && versionCmd.entry.json.adapter === 'mcagent-compat' && versionCmd.entry.json.marker === '[mc-agent:adapter=mcagent-compat]', versionCmd.entry?.json);
+
+  const datamapsCmd = await commandJson(client, '/mcagent datamaps', (j) => j?.config && Array.isArray(j?.skipped));
+  rec.check('D: /mcagent datamaps returns JSON with new config + empty skipped list on this minimal test server', !!datamapsCmd.entry && datamapsCmd.entry.json.ok === true && datamapsCmd.entry.json.config?.ignoreMandatoryRegistryDataMaps === true && (datamapsCmd.entry.json.skipped || []).length === 0 && Array.isArray(datamapsCmd.entry.json.extensibleEnums), datamapsCmd.entry?.json || 'no json');
 
   const whereCmd = await commandJson(client, '/mcagent where', (j) => j?.name === 'CompatBot' && j?.dimension);
   rec.step('D: /mcagent where', whereCmd.entry?.json);

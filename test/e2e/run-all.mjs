@@ -70,7 +70,7 @@ async function main() {
 
   // 2) unit tests
   if (!skipUnit) {
-    const unitFiles = ['test/unit/probe.test.mjs', 'test/unit/router.test.mjs', 'test/unit/cache-compat.test.mjs'];
+    const unitFiles = ['test/unit/probe.test.mjs', 'test/unit/router.test.mjs', 'test/unit/cache-compat.test.mjs', 'test/unit/nav.test.mjs'];
     let unitOk = true;
     let unitOut = '';
     for (const f of unitFiles) {
@@ -90,6 +90,7 @@ async function main() {
   const scenarios = [
     { label: 'e2e-stdio-smoke', args: ['test/e2e/stdio-smoke.mjs'], report: 'e2e-stdio-smoke.json', timeoutMs: 180000 },
     { label: 'e2e-vanilla', args: ['test/e2e/vanilla.mjs'], report: 'e2e-vanilla.json', timeoutMs: 240000 },
+    { label: 'e2e-nav', args: ['test/e2e/nav.mjs'], report: 'e2e-nav.json', timeoutMs: 900000 },
     { label: 'e2e-adapted', args: ['test/e2e/adapted.mjs'], report: 'e2e-adapted.json', timeoutMs: 240000 },
     { label: 'e2e-mcagent-compat', args: ['test/e2e/mcagent-compat.mjs'], report: 'e2e-mcagent-compat.json', timeoutMs: 240000 },
     { label: 'e2e-headlessmc', args: ['test/e2e/headlessmc.mjs'], report: 'e2e-headlessmc.json', timeoutMs: 420000 },

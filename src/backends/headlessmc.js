@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, cop
 import path from 'node:path';
 import { AgentError, CODES } from '../core/errors.js';
 import { sleep, truncate, clampInt, flattenChat } from '../core/util.js';
+import { HeadlessBaritoneDriver } from '../core/baritone-driver.js';
 
 const CAPABILITIES = Object.freeze({
   connect: true,
@@ -129,13 +130,82 @@ export class HeadlessMcBackend {
     this.lastState = null;
     this.lastError = null;
     this.launchInfo = null;
+    this.baritone = {
+      enabled: this.hmc.baritone?.enabled !== false,
+      jar: this.hmc.baritone?.jar || null,
+      bridgeJar: this.hmc.baritone?.bridgeJar || null,
+      installed: false,
+      loaded: false,
+      version: null,
+      bridgeLoaded: false,
+      warmupReady: false,
+      warmupStatus: null,
+      changes: [],
+      lastError: null,
+    };
+    this.driver = null;
   }
 
   capabilities() {
-    return { ...CAPABILITIES };
+    const nav = this._baritoneCapable();
+    const mine = nav && this._baritoneMineCapable();
+    // stop/path are always available in headlessmc mode: stopping is safe even
+    // when Baritone is absent, and mc_path degrades to client state + a note.
+    return { ...CAPABILITIES, goto: nav, mine, follow: nav, stop: true, path: true, baritone: nav };
+  }
+
+  /** True when the Baritone client mod jar is present in the active profile (or configured for install). */
+  _baritoneModJar() {
+    try {
+      const modsDir = path.join(this._profileDir(), 'mods');
+      if (!existsSync(modsDir)) return null;
+      const found = readdirSync(modsDir).filter((f) => /^baritone-.*\.jar$/i.test(f));
+      if (!found.length) return null;
+      return path.join(modsDir, found[0]);
+    } catch {
+      return null;
+    }
+  }
+
+  _baritoneCapable() {
+    if (this.baritone.enabled === false) return false;
+    if (this.instance || this.connected) return !!this.baritone.loaded;
+    // Before a client is launched we can still promise navigation if the jar is
+    // configured and available for auto-install into the profile.
+    if (this.baritone.jar && existsSync(this.baritone.jar)) return true;
+    return !!this._baritoneModJar();
+  }
+
+  _baritoneMineCapable() {
+    if (!this._baritoneCapable()) return false;
+    if (this.instance || this.connected) return !!this.baritone.bridgeLoaded;
+    if (this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) return true;
+    try {
+      return readdirSync(path.join(this._profileDir(), 'mods')).some((f) => /mcagent_baritone_bridge.*\.jar$/i.test(f));
+    } catch {
+      return false;
+    }
   }
 
   describe() {
+    return {
+      ...this._describeBase(),
+      baritone: {
+        enabled: this.baritone.enabled,
+        jar: this.baritone.jar,
+        jarExists: !!this.baritone.jar && existsSync(this.baritone.jar),
+        bridgeJar: this.baritone.bridgeJar,
+        bridgeJarExists: !!this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar),
+        installedInProfile: !!this._baritoneModJar(),
+        loaded: this.baritone.loaded,
+        version: this.baritone.version,
+        bridgeLoaded: this.baritone.bridgeLoaded,
+        warmupReady: this.baritone.warmupReady,
+      },
+    };
+  }
+
+  _describeBase() {
     return {
       backend: 'headlessmc',
       mode: 'headlessmc',
@@ -214,21 +284,36 @@ export class HeadlessMcBackend {
   }
 
   _prepareExtraMods() {
-    if (!this.extraMods?.length) return [];
     const modsDir = path.join(this._profileDir(), 'mods');
     mkdirSync(modsDir, { recursive: true });
+    const specs = [...(this.extraMods || [])];
+    // Auto-install the official Baritone NeoForge mod jar into the client profile.
+    if (this.baritone.enabled !== false && this.baritone.install !== false && this.baritone.jar && existsSync(this.baritone.jar)) {
+      specs.push(this.baritone.jar);
+    }
+    if (this.baritone.enabled !== false && this.baritone.install !== false && this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) {
+      specs.push(this.baritone.bridgeJar);
+    }
     const copied = [];
-    for (const spec of this.extraMods) {
+    for (const spec of specs) {
       const src = path.isAbsolute(spec) ? spec : path.join(this.config.root, spec);
       if (!existsSync(src)) {
         this.logger.warn(`extra client mod not found: ${src}`);
         continue;
       }
       const dest = path.join(modsDir, path.basename(src));
-      copyFileSync(src, dest);
-      copied.push(dest);
+      const already = existsSync(dest) && statSync(dest).size === statSync(src).size;
+      if (!already) {
+        try {
+          copyFileSync(src, dest);
+        } catch (e) {
+          this.logger.warn(`cannot copy client mod ${src} -> ${dest}: ${e.message}`);
+          continue;
+        }
+      }
+      copied.push({ path: dest, copied: !already });
     }
-    this.logger.info(`prepared ${copied.length} extra client mod(s) for profile ${this.profile}`, copied);
+    if (copied.length) this.logger.info(`prepared ${copied.length} client mod(s) for profile ${this.profile}`, copied);
     return copied;
   }
 
@@ -511,6 +596,7 @@ export class HeadlessMcBackend {
     this.host = host;
     this.port = port;
     if (clientMods?.length) this.extraMods.push(...clientMods);
+    this.driver = null;
     const t0 = Date.now();
     const inst = await this._ensureInstance();
     // If the client is already in a world (e.g. previous session), leave it first.
@@ -559,6 +645,9 @@ export class HeadlessMcBackend {
       await sleep(400);
     }
     this.logger.info(`HeadlessMC world load wait: ${loaded ? 'world visible (screen=null)' : 'timeout (still on loading screen)'}`);
+    const respawn = await this._respawnIfDead();
+    const baritone = await this._detectBaritone(inst.id);
+    this.driver = null;
     return {
       backend: 'headlessmc',
       mode: 'headlessmc',
@@ -569,9 +658,100 @@ export class HeadlessMcBackend {
       port,
       connectDurationMs: Date.now() - t0,
       worldLoaded: loaded,
+      respawn,
+      baritone,
       launch: this.launchInfo,
       state: await this.state().catch(() => null),
     };
+  }
+
+  /**
+   * A real client that logged out while dead (or died while loading) comes back on
+   * the death screen. Respawn through HMC-Specifics `respawn now` (falling back to
+   * clicking the Respawn GUI button) so navigation/observation sees a live player.
+   */
+  async _respawnIfDead(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    let actions = [];
+    let last = null;
+    while (Date.now() < deadline) {
+      let raw;
+      try {
+        raw = await this._rawState();
+      } catch {
+        await sleep(400);
+        continue;
+      }
+      last = raw;
+      const screenName = String(raw?.screen || '');
+      const dead = !!raw?.dead || /Death/i.test(screenName);
+      if (!dead) {
+        if (raw?.inWorld && !raw?.screen) {
+          if (actions.length) this.logger.info('HeadlessMC client respawned', actions);
+          return { respawned: actions.length > 0, actions };
+        }
+        await sleep(400);
+        continue;
+      }
+      let action = null;
+      try {
+        const out = await this._tool('game_command', { instance: this.instance, command: 'respawn now', timeoutSeconds: 8 }, { timeoutMs: 12000 });
+        action = { kind: 'respawn now', output: truncate(String(out), 200) };
+      } catch (e) {
+        action = { kind: 'respawn now', error: truncate(e.message, 200) };
+      }
+      actions.push(action);
+      await sleep(1200);
+      if (actions.length >= 2) {
+        try {
+          const scr = await this._screenRaw();
+          const el = (scr?.elements || []).find((x) => x.enabled !== false && /respawn|重生/i.test(String(x.text || x.message || '')));
+          if (el) {
+            await this._tool('click', { instance: this.instance, elementId: el.id, button: 0 }, { timeoutMs: 12000 }).catch(() => {});
+            actions.push({ kind: 'click respawn', elementId: el.id });
+            await sleep(1200);
+          }
+        } catch {
+          /* retry loop */
+        }
+      }
+    }
+    this.logger.warn('HeadlessMC client still dead after respawn attempts', actions);
+    return { respawned: false, actions, dead: !!last?.dead, screen: last?.screen ?? null };
+  }
+
+  /** Detect whether Baritone actually loaded in this client instance from the startup log. */
+  async _detectBaritone(instance = this.instance) {
+    const jar = this._baritoneModJar();
+    this.baritone.installed = !!jar;
+    this.baritone.jar = jar || this.baritone.jar;
+    this.baritone.loaded = false;
+    this.baritone.version = null;
+    this.baritone.bridgeLoaded = false;
+    this.baritone.warmupReady = false;
+    this.baritone.warmupStatus = null;
+    this.baritone.lastError = null;
+    try {
+      const log = await this._tool('instance_log', { instance, lines: 500 }, { timeoutMs: 15000 });
+      const text = String(log);
+      const modLine = text.match(/Baritone\s+([0-9][0-9A-Za-z._+-]*)\s+\(baritoe\)/);
+      const boot = /Loading Baritone|\[Baritone\]|BaritoneMixinConnector|baritone\/Baritone/i.test(text);
+      if (modLine || boot) {
+        this.baritone.loaded = true;
+        this.baritone.version = modLine ? modLine[1] : 'unknown';
+      } else {
+        this.baritone.lastError = 'Baritone mod was not found in the client startup log (missing/incompatible jar?)';
+      }
+      this.baritone.bridgeLoaded = /mc-agent Baritone bridge v|mc-agent-baritone-bridge|mcagent_baritone_bridge/i.test(text);
+      if (/warm-up READY|warm-up skipped|warm-up failed|server level stub initialised/i.test(text)) {
+        this.baritone.warmupReady = /warm-up READY|server level stub initialised/i.test(text);
+        this.baritone.warmupStatus = this.baritone.warmupReady ? 'ready' : /warm-up skipped/i.test(text) ? 'baritone-absent' : 'failed';
+      }
+    } catch (e) {
+      this.baritone.lastError = e.message;
+    }
+    this.logger.info('Baritone detection', { loaded: this.baritone.loaded, version: this.baritone.version, jar: this.baritone.jar, bridgeLoaded: this.baritone.bridgeLoaded, warmupReady: this.baritone.warmupReady, error: this.baritone.lastError });
+    return { loaded: this.baritone.loaded, version: this.baritone.version, jar: this.baritone.jar, bridgeLoaded: this.baritone.bridgeLoaded, warmupReady: this.baritone.warmupReady, error: this.baritone.lastError };
   }
 
   /* ------------------------------ observation ----------------------------- */
@@ -906,6 +1086,34 @@ export class HeadlessMcBackend {
     return res;
   }
 
+  /* ----------------------- high-level navigation ----------------------- */
+
+  _requireDriver() {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running; connect first', { mode: 'headlessmc', backend: 'headlessmc' });
+    if (!this.driver) this.driver = new HeadlessBaritoneDriver({ backend: this, logger: this.logger, config: this.config });
+    return this.driver;
+  }
+
+  async goto(args = {}) {
+    return this._requireDriver().goto(args);
+  }
+
+  async mine(args = {}) {
+    return this._requireDriver().mine(args);
+  }
+
+  async follow(args = {}) {
+    return this._requireDriver().follow(args);
+  }
+
+  async stop(args = {}) {
+    return this._requireDriver().stop(args);
+  }
+
+  async path(args = {}) {
+    return this._requireDriver().status(args);
+  }
+
   async rawTool({ tool, args = {} } = {}) {
     if (typeof tool !== 'string' || !tool.trim()) throw new AgentError(CODES.INVALID_ARGS, 'tool is required (e.g. "game_command", "instance_log", "list_instances", "hmc")');
     const allowed = new Set(['get_state', 'get_screen', 'click', 'set_text', 'press_key', 'chat', 'connect', 'disconnect', 'wait_for', 'game_command', 'instance_log', 'list_instances', 'list_profiles', 'hmc', 'hmc_job', 'stop_instance', 'launch_client', 'start_server', 'server_command']);
@@ -937,6 +1145,17 @@ export class HeadlessMcBackend {
     const wasConnected = this.connected;
     const instance = this.instance;
     const keep = keepClient || this.hmc.keepClientOnDisconnect;
+    try {
+      if (this.driver) {
+        if (this.driver.store.active && this.driver.store.active.state === 'running') {
+          this.driver._cancelActive('Client disconnecting');
+          await this.driver._sendAndConsume('#stop', 350, null).catch(() => {});
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    this.driver = null;
     let stopped = false;
     let forced = false;
     let instanceLogTail = null;

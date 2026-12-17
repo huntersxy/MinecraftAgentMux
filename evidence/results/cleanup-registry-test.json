@@ -1,0 +1,40 @@
+{
+  "at": "2026-12-17T09:02:00.095Z",
+  "ports": {
+    "8767": "open",
+    "8787": "open",
+    "8791": "closed",
+    "8792": "closed",
+    "8793": "closed",
+    "8794": "closed",
+    "25565": "open",
+    "25570": "closed",
+    "25571": "closed",
+    "25572": "closed",
+    "25573": "closed",
+    "25574": "closed",
+    "25575": "closed",
+    "25595": "closed"
+  },
+  "javaPids": [
+    23320
+  ],
+  "headlessmcPids": [],
+  "officialServer": {
+    "pid": 23320,
+    "alive": true,
+    "port25565": "open",
+    "jar01": true,
+    "jar02": false
+  },
+  "copyServer": {
+    "pidFileExists": false,
+    "port25575": "closed",
+    "logsRemoved": true
+  },
+  "testServerPidFiles": [
+    "mcp-server.json"
+  ],
+  "allTestPortsClosed": true,
+  "noHeadlessmc": true
+}

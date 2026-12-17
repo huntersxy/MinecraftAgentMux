@@ -40,7 +40,8 @@ export function createMcpServer(agent) {
         'Every reply includes mode/backend; unsupported capabilities return a structured UNSUPPORTED_BY_MODE error. ' +
         'Manual override: mode="mineflayer" | "adapted:<name>" | "headlessmc". Per-server decisions are cached; mc_cache clears/inspects the cache; mc_adapters lists adapters. ' +
         'Mineflayer capabilities: state/observe(blocks,entities,inventory,chat)/move/look/interact/click(slot)/chat/wait/logs. ' +
-        'HeadlessMC capabilities: state/observe(renderedText)/screen/click(elementId)/set_text/press_key/chat/move(key hold)/game_command/backend_raw/logs; screenshot is attempted but disabled in headless mode.',
+        'Baritone-grade navigation in every mode: mc_goto / mc_mine / mc_follow / mc_stop / mc_path (mineflayer = mineflayer-pathfinder with digging, scaffolding, stuck/danger recovery; headlessmc = official Baritone NeoForge mod driven via #goto/#mine/#follow/#stop/#proc/#eta with chat receipts + get_state; requires the Baritone jar auto-installed into the client profile, mine also requires the mc-agent Baritone bridge warm-up mod). ' +
+        'HeadlessMC capabilities: state/observe(renderedText)/screen/click(elementId)/set_text/press_key/chat/move(key hold)/game_command/backend_raw/logs/goto/mine/follow/stop/path; screenshot is attempted but disabled in headless mode.',
     },
   );
   registerTools(server, agent);
@@ -130,6 +131,12 @@ export async function runHttpServer({ agent, config, logger }) {
         if (p === '/api/probe') return sendJson(res, 200, { ok: true, result: await agent.probe(body) });
         if (p === '/api/connect') return sendJson(res, 200, { ok: true, result: await agent.connect(body) });
         if (p === '/api/disconnect') return sendJson(res, 200, { ok: true, result: await agent.disconnect({ keepClient: !!body.keepClient }) });
+        if (p === '/api/tool') {
+          const name = String(body.tool || body.name || '');
+          const args = body.args && typeof body.args === 'object' ? body.args : {};
+          if (!name) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'tool is required (e.g. "goto", "mine", "follow", "stop", "path", "state")' } });
+          return sendJson(res, 200, { ok: true, result: await agent.dispatch(name, args) });
+        }
         if (p === '/api/shutdown') {
           sendJson(res, 200, { ok: true, result: { shuttingDown: true } });
           setTimeout(() => shutdown('api-shutdown'), 150);

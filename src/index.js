@@ -40,6 +40,15 @@ USAGE
   node src/index.js status | adapters | cache [--clear] | disconnect [--keep-client] | doctor
       Session status, adapters, per-server cache, cleanup, environment check.
 
+  Navigation (unified from mc-agent serve; same semantics as mc_goto/mc_mine/mc_follow/mc_stop/mc_path):
+  node src/index.js goto <x> <y> <z> [--range N] [--goal near|xz|block] [--timeout ms] [--wait ms]
+  node src/index.js goto <x> <z> | goto --target <player|entity>
+  node src/index.js mine <block>[,<block>...] [--count N] [--all] [--radius N] [--max N]
+                              [--x X --y Y --z Z] [--legit] [--timeout ms] [--wait ms]
+  node src/index.js follow <player> [--type <entityType>] [--stop-distance N] [--once] [--timeout ms] [--wait ms]
+  node src/index.js nav-stop [--task-id <id>] [--reason <text>]
+  node src/index.js path [--task-id <id>] [--no-probe]
+
   Global options: --url http://127.0.0.1:8767 (server to delegate to), --json (pretty JSON, default on)
 ENVIRONMENT
   MC_AGENT_PORT (default 8767), MC_AGENT_HOST, MC_AGENT_MODE, MC_AGENT_USERNAME, MC_AGENT_VERSION,
@@ -52,6 +61,8 @@ function parseArgv(argv) {
   const takesValue = new Set([
     'port', 'host', 'url', 'mode', 'username', 'version', 'client-mod', 'timeout', 'probe-timeout',
     'lines', 'filter', 'render-ms', 'hmc-version', 'hmc-profile', 'hmc-jvm-args', 'login-probe',
+    'wait', 'range', 'goal', 'count', 'max', 'radius', 'stop-distance', 'task-id', 'x', 'y', 'z', 'block',
+    'target', 'type', 'reason', 'stuck-ms', 'wait-ms', 'from', 'to',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -353,6 +364,123 @@ async function main() {
     }
     const agent = new McAgent({ config, logger: makeLogger(config) });
     printResult(agent.serverCache());
+    return;
+  }
+
+  /* ----------------------- navigation CLI commands ----------------------- */
+
+  const numFlag = (v) => (v === undefined || v === null || v === '' ? undefined : Number(v));
+  const navTool = async (tool, args, timeoutMs = 1900000) => {
+    const delegated = await api('POST', '/api/tool', { tool, args }, timeoutMs);
+    if (delegated) {
+      if (delegated.ok === false && delegated.error?.code === 'NOT_FOUND') {
+        // An older mc-agent serve (before the navigation tools) is listening.
+        process.stderr.write(
+          `[mc-agent] the running serve at ${baseUrl} does not expose /api/tool (navigation CLI).\n` +
+            'Restart it with the current code (e.g. .\\stop-mcp.ps1; .\\start-mcp.ps1), or run with --url pointing at an up-to-date instance.\n',
+        );
+      }
+      printResult(delegated);
+      return;
+    }
+    const agent = new McAgent({ config, logger: makeLogger(config) });
+    try {
+      printResult(await agent.dispatch(tool, args));
+    } catch (e) {
+      printResult(toAgentError(e).toJSON({}));
+    } finally {
+      await agent.shutdown().catch(() => {});
+      setTimeout(() => process.exit(process.exitCode || 0), 300).unref();
+    }
+  };
+
+  if (command === 'goto') {
+    const pos = parsed._.slice();
+    const args = {};
+    if (pos.length >= 3) {
+      args.x = Number(pos[0]);
+      args.y = Number(pos[1]);
+      args.z = Number(pos[2]);
+    } else if (pos.length === 2) {
+      args.x = Number(pos[0]);
+      args.z = Number(pos[1]);
+    }
+    if (parsed.flags.target) args.target = parsed.flags.target;
+    if (parsed.flags.range !== undefined) args.range = numFlag(parsed.flags.range);
+    if (parsed.flags.goal) args.goal = parsed.flags.goal;
+    if (parsed.flags.timeout !== undefined) args.timeoutMs = numFlag(parsed.flags.timeout);
+    if (parsed.flags.wait !== undefined) args.waitMs = numFlag(parsed.flags.wait);
+    if (parsed.flags['wait-ms'] !== undefined) args.waitMs = numFlag(parsed.flags['wait-ms']);
+    if (parsed.flags['stuck-ms'] !== undefined) args.stuckMs = numFlag(parsed.flags['stuck-ms']);
+    await navTool('goto', args, (args.timeoutMs || 180000) + 30000);
+    return;
+  }
+
+  if (command === 'mine') {
+    const pos = parsed._.slice();
+    const args = {};
+    if (parsed.flags.block) args.block = parsed.flags.block;
+    else if (pos.length) args.block = pos[0];
+    if (pos.length >= 2 && Number.isFinite(Number(pos[1])) && args.count === undefined) args.count = Number(pos[1]);
+    if (parsed.flags.count !== undefined) args.count = numFlag(parsed.flags.count);
+    if (parsed.flags.max !== undefined) args.max = numFlag(parsed.flags.max);
+    if (parsed.flags.radius !== undefined) args.radius = numFlag(parsed.flags.radius);
+    if (parsed.flags.all) args.all = true;
+    if (parsed.flags.legit) args.legitMine = true;
+    if (parsed.flags.x !== undefined) args.x = numFlag(parsed.flags.x);
+    if (parsed.flags.y !== undefined) args.y = numFlag(parsed.flags.y);
+    if (parsed.flags.z !== undefined) args.z = numFlag(parsed.flags.z);
+    const parseVec = (v) => {
+      if (typeof v !== 'string') return null;
+      const parts = v.split(',').map((s) => Number(s.trim()));
+      if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+      return { x: parts[0], y: parts[1], z: parts[2] };
+    };
+    for (const key of ['from', 'to']) {
+      if (parsed.flags[key] === undefined) continue;
+      const vec = parseVec(parsed.flags[key]);
+      if (!vec) {
+        process.stderr.write(`[mc-agent] --${key} expects "x,y,z" (e.g. --${key} 100,60,0)\n`);
+        process.exitCode = 2;
+        return;
+      }
+      args[key] = vec;
+    }
+    if (parsed.flags.collect === false) args.collect = false;
+    if (parsed.flags.timeout !== undefined) args.timeoutMs = numFlag(parsed.flags.timeout);
+    if (parsed.flags.wait !== undefined) args.waitMs = numFlag(parsed.flags.wait);
+    if (parsed.flags['wait-ms'] !== undefined) args.waitMs = numFlag(parsed.flags['wait-ms']);
+    await navTool('mine', args, (args.timeoutMs || 180000) + 30000);
+    return;
+  }
+
+  if (command === 'follow') {
+    const pos = parsed._.slice();
+    const args = {};
+    if (parsed.flags.type) args.type = parsed.flags.type;
+    else if (pos.length) args.target = pos[0];
+    if (parsed.flags['stop-distance'] !== undefined) args.stopDistance = numFlag(parsed.flags['stop-distance']);
+    if (parsed.flags.once) args.once = true;
+    if (parsed.flags.timeout !== undefined) args.timeoutMs = numFlag(parsed.flags.timeout);
+    if (parsed.flags.wait !== undefined) args.waitMs = numFlag(parsed.flags.wait);
+    if (parsed.flags['wait-ms'] !== undefined) args.waitMs = numFlag(parsed.flags['wait-ms']);
+    await navTool('follow', args, (args.timeoutMs || 60000) + 30000);
+    return;
+  }
+
+  if (command === 'nav-stop' || command === 'nav') {
+    const args = {};
+    if (parsed.flags['task-id']) args.taskId = parsed.flags['task-id'];
+    if (parsed.flags.reason) args.cancelReason = parsed.flags.reason;
+    await navTool('stop', args, 60000);
+    return;
+  }
+
+  if (command === 'path' || command === 'nav-path') {
+    const args = {};
+    if (parsed.flags['task-id']) args.taskId = parsed.flags['task-id'];
+    if (parsed.flags.probe === false) args.probe = false;
+    await navTool('path', args, 60000);
     return;
   }
 

@@ -13,6 +13,9 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue ADMIT_VANILLA;
     private static final ModConfigSpec.BooleanValue DROP_CLIENTBOUND;
     private static final ModConfigSpec.BooleanValue IGNORE_SERVERBOUND;
+    private static final ModConfigSpec.BooleanValue IGNORE_MANDATORY_DATA_MAPS;
+    private static final ModConfigSpec.BooleanValue IGNORE_EXTENDED_ENUMS;
+    private static final ModConfigSpec.BooleanValue IGNORE_CUSTOM_FEATURE_FLAGS;
     private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
     private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
     private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
@@ -32,6 +35,15 @@ public final class CompatConfig {
         IGNORE_SERVERBOUND = b
                 .comment("For vanilla-protocol connections, ignore inbound modded payloads (instead of disconnecting) and record them.")
                 .define("ignoreUnsupportedServerboundPayloads", true);
+        IGNORE_MANDATORY_DATA_MAPS = b
+                .comment("For vanilla-protocol connections, skip NeoForge's mandatory registry data map rejection (e.g. Mekanism chemical_attribute_* data maps) and record each skipped data map id/registry. Real NeoForge clients still negotiate data maps. Disable to restore the stock rejection.")
+                .define("ignoreMandatoryRegistryDataMaps", true);
+        IGNORE_EXTENDED_ENUMS = b
+                .comment("For vanilla-protocol connections, skip NeoForge's rejection when clientbound extensible enums are extended on the server and record the affected enum classes. Real NeoForge clients still run the stock enum check. Disable to restore the stock rejection.")
+                .define("ignoreExtendedClientboundEnums", true);
+        IGNORE_CUSTOM_FEATURE_FLAGS = b
+                .comment("For vanilla-protocol connections, skip NeoForge's rejection when custom (modded) feature flags exist and record the flag ids. Real NeoForge clients still run the stock flag check. Disable to restore the stock rejection.")
+                .define("ignoreCustomFeatureFlags", true);
         ANNOUNCE_MARKER = b
                 .comment("Append the [mc-agent:adapter=<adapterId>] marker to the SLP MOTD at server start so mc-agent auto-routing detects this mod.")
                 .define("announceAdapterMarker", true);
@@ -69,6 +81,18 @@ public final class CompatConfig {
 
     public static boolean ignoreUnsupportedServerboundPayloads() {
         return get(IGNORE_SERVERBOUND, true);
+    }
+
+    public static boolean ignoreMandatoryRegistryDataMaps() {
+        return get(IGNORE_MANDATORY_DATA_MAPS, true);
+    }
+
+    public static boolean ignoreExtendedClientboundEnums() {
+        return get(IGNORE_EXTENDED_ENUMS, true);
+    }
+
+    public static boolean ignoreCustomFeatureFlags() {
+        return get(IGNORE_CUSTOM_FEATURE_FLAGS, true);
     }
 
     public static boolean announceAdapterMarker() {
