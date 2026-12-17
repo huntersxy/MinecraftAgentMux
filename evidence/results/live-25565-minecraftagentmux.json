@@ -1,0 +1,869 @@
+{
+  "name": "live-25565-minecraftagentmux",
+  "startedAt": "2026-12-17T17:26:16.447Z",
+  "checks": [
+    {
+      "name": "dedicated live-verify cache cleared",
+      "ok": true
+    },
+    {
+      "name": "mc_adapters lists minecraftagentmux-compat (new adapter id/title)",
+      "ok": true,
+      "detail": "minecraftagentmux-compat"
+    },
+    {
+      "name": "playground server JVM is up and no headlessmc process is running",
+      "ok": true,
+      "detail": {
+        "javaPids": [
+          18632
+        ],
+        "javaCount": 1,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "server log shows MinecraftAgentMux-Compat v0.2.1 ready + new SLP marker",
+      "ok": true,
+      "detail": "[minecraftagentmux-compat] v0.2.1 ready: adapterId=minecraftagentmux-compat marker=[minecraftagentmux:adapter=minecraftagentmux-compat] config=enabled\r"
+    },
+    {
+      "name": "server log registry checks: 23 data maps / 5 mandatory / 6 extended enums / 0 custom flags",
+      "ok": true
+    },
+    {
+      "name": "mc_probe auto -> adapted:minecraftagentmux-compat (mineflayer adapter)",
+      "ok": true,
+      "detail": "server explicitly advertises the self-developed minecraftagentmux-compat (MinecraftAgentMux-Compat) NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client"
+    },
+    {
+      "name": "SLP classification sees NeoForge 1.21.1 + minecraftagentmux-compat marker",
+      "ok": true,
+      "detail": [
+        "minecraftagentmux-compat"
+      ]
+    },
+    {
+      "name": "login probe joined at spawn and pre-probe adapter is minecraftagentmux-compat",
+      "ok": true,
+      "detail": {
+        "login": "joined",
+        "stage": "spawn",
+        "preProbeAdapter": "minecraftagentmux-compat"
+      }
+    },
+    {
+      "name": "probe evidence shows explicit adapter marker: minecraftagentmux-compat",
+      "ok": true,
+      "detail": [
+        "Server List Ping OK in 32ms: version=\"1.21.1\" protocol=767 players=0/8",
+        "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+        "explicit adapter marker: minecraftagentmux-compat",
+        "mcVersion=1.21.1 (protocol 767)",
+        "Mineflayer login probe: joined at stage spawn in 1648ms (username AgentBot_p, version 1.21.1)",
+        "Server List Ping advertises [minecraftagentmux:adapter=minecraftagentmux-compat]",
+        "modded server family=neoforge admitted by the minecraftagentmux_compat mod (MinecraftAgentMux-Compat, vanilla-protocol connection path)",
+        "protocol login probe succeeded (joined at spawn in 1648ms)",
+        "minecraftagentmux_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads"
+      ]
+    },
+    {
+      "name": "mc_connect auto -> adapted:minecraftagentmux-compat",
+      "ok": true,
+      "detail": "adapted:minecraftagentmux-compat"
+    },
+    {
+      "name": "processModel.launchesGameClient=false",
+      "ok": true,
+      "detail": {
+        "launchesGameClient": false,
+        "description": "Pure protocol bot inside the MinecraftAgentMux Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
+        "childGameProcesses": []
+      }
+    },
+    {
+      "name": "protocol bot joined without launching a client JVM (java count unchanged, no headlessmc)",
+      "ok": true,
+      "detail": {
+        "before": [
+          18632
+        ],
+        "after": [
+          18632
+        ]
+      }
+    },
+    {
+      "name": "server log shows LiveBot joined the game",
+      "ok": true
+    },
+    {
+      "name": "mc_state inWorld as LiveBot on the playground server",
+      "ok": true,
+      "detail": {
+        "username": "LiveBot",
+        "pos": {
+          "x": 97.5,
+          "y": 67,
+          "z": -48.5
+        }
+      }
+    },
+    {
+      "name": "modded 1.21.1 declare_recipes frame dropped client-side (recipeBypass enabled)",
+      "ok": true,
+      "detail": {
+        "enabled": true,
+        "skippedPackets": 1
+      }
+    },
+    {
+      "name": "mc_chat /mcagent status sent as command",
+      "ok": true
+    },
+    {
+      "name": "/mcagent status returns JSON with new mod id, version 0.2.1, adapter id and marker",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "mod": "minecraftagentmux_compat",
+        "version": "0.2.1",
+        "adapter": "minecraftagentmux-compat",
+        "marker": "[minecraftagentmux:adapter=minecraftagentmux-compat]",
+        "serverStartedAt": "2026-12-17T17:26:04.178113700Z",
+        "server": {
+          "onlinePlayers": 1,
+          "maxPlayers": 8,
+          "motd": "[MinecraftAgentMux] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: minecraft-agent-mux\n[minecraftagentmux:adapter=minecraftagentmux-compat]"
+        },
+        "config": {
+          "enabled": true,
+          "admitVanillaClients": true,
+          "dropUnsupportedClientboundPayloads": true,
+          "ignoreUnsupportedServerboundPayloads": true,
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true,
+          "announceAdapterMarker": true,
+          "adapterId": "minecraftagentmux-compat",
+          "logSkippedPayloads": true
+        },
+        "stats": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 4,
+          "requiredComponentSkips": 752,
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0,
+          "clientboundPayloadsDropped": 109,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 0,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "sessions": [
+          {
+            "name": "LiveBot",
+            "protocol": "play",
+            "compatBypass": true,
+            "loginAt": "2026-12-17T17:26:21.366771700Z"
+          }
+        ],
+        "topRequiredComponents": [
+          {
+            "id": "ae2:",
+            "direction": "required",
+            "count": 2
+          },
+          {
+            "id": "ae2:assembler_animation",
+            "direction": "required",
+            "count": 2
+          }
+        ],
+        "topClientboundDropped": [
+          {
+            "id": "twilightforest:travellers_wings_state",
+            "direction": "outbound",
+            "count": 53
+          },
+          {
+            "id": "ars_nouveau:update_mana",
+            "direction": "outbound",
+            "count": 13
+          }
+        ],
+        "topServerboundIgnored": [],
+        "topDataMaps": [
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_cooled_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_fuel",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_heated_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_radioactivity",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_solid_tag",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          }
+        ],
+        "topExtensibleEnums": [
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.damagesource.DamageEffects",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.inventory.RecipeBookType",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.ItemDisplayContext",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.Rarity",
+            "networkCheck": "BIDIRECTIONAL",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          }
+        ],
+        "topCustomFeatureFlags": [],
+        "capabilities": {
+          "admitVanillaProtocolClients": true,
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true,
+          "structuredCommands": true,
+          "standardContainerMenu": "minecraft:generic_9x6",
+          "payloadObservability": true,
+          "dataMapObservability": true,
+          "slpMarker": "[minecraftagentmux:adapter=minecraftagentmux-compat]"
+        }
+      }
+    },
+    {
+      "name": "/mcagent status capabilities expose new SLP marker + data map/enum/flag admission",
+      "ok": true,
+      "detail": {
+        "admitVanillaProtocolClients": true,
+        "ignoreMandatoryRegistryDataMaps": true,
+        "ignoreExtendedClientboundEnums": true,
+        "ignoreCustomFeatureFlags": true,
+        "structuredCommands": true,
+        "standardContainerMenu": "minecraft:generic_9x6",
+        "payloadObservability": true,
+        "dataMapObservability": true,
+        "slpMarker": "[minecraftagentmux:adapter=minecraftagentmux-compat]"
+      }
+    },
+    {
+      "name": "/mcagent status records the LiveBot compat session",
+      "ok": true,
+      "detail": [
+        {
+          "name": "LiveBot",
+          "protocol": "play",
+          "compatBypass": true,
+          "loginAt": "2026-12-17T17:26:21.366771700Z"
+        }
+      ]
+    },
+    {
+      "name": "/mcagent status stats show mandatory data maps skipped >= 5",
+      "ok": true,
+      "detail": {
+        "compatJoins": 2,
+        "configNegotiationBypasses": 4,
+        "requiredComponentSkips": 752,
+        "dataMapNegotiationsBypassed": 2,
+        "mandatoryDataMapsSkipped": 10,
+        "extensibleEnumChecksBypassed": 2,
+        "extensibleEnumsSkipped": 12,
+        "customFeatureFlagChecksBypassed": 0,
+        "customFeatureFlagsSkipped": 0,
+        "clientboundPayloadsDropped": 109,
+        "serverboundPayloadsIgnored": 0,
+        "commandsExecuted": 0,
+        "menusOpened": 0,
+        "menuClicks": 0,
+        "applesGiven": 0,
+        "activeCompatSessions": 1
+      }
+    },
+    {
+      "name": "mc_disconnect ok, mode=adapted:minecraftagentmux-compat",
+      "ok": true
+    },
+    {
+      "name": "server log shows LiveBot left the game",
+      "ok": true
+    },
+    {
+      "name": "no new Java/headlessmc processes after disconnect",
+      "ok": true,
+      "detail": {
+        "before": [
+          18632
+        ],
+        "after": [
+          18632
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "name": "process baseline",
+      "at": "2026-12-17T17:26:19.469Z",
+      "data": {
+        "javaPids": [
+          18632
+        ],
+        "javaCount": 1,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "mc_probe 25565",
+      "at": "2026-12-17T17:26:21.196Z",
+      "data": {
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "adapted:minecraftagentmux-compat",
+          "backend": "mineflayer",
+          "adapter": "minecraftagentmux-compat",
+          "reason": "server explicitly advertises the self-developed minecraftagentmux-compat (MinecraftAgentMux-Compat) NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+          "confidence": 0.97,
+          "override": false,
+          "warning": null,
+          "alternatives": [
+            "mineflayer",
+            "headlessmc"
+          ],
+          "evidence": [
+            "Server List Ping OK in 32ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: minecraftagentmux-compat",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe: joined at stage spawn in 1648ms (username AgentBot_p, version 1.21.1)",
+            "Server List Ping advertises [minecraftagentmux:adapter=minecraftagentmux-compat]",
+            "modded server family=neoforge admitted by the minecraftagentmux_compat mod (MinecraftAgentMux-Compat, vanilla-protocol connection path)",
+            "protocol login probe succeeded (joined at spawn in 1648ms)",
+            "minecraftagentmux_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads"
+          ],
+          "probeDigest": {
+            "pingOk": true,
+            "pingLatencyMs": 32,
+            "versionName": "1.21.1",
+            "protocol": 767,
+            "family": "neoforge",
+            "modded": true,
+            "hybrid": false,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "clientVersionSupported": true,
+            "loginOutcome": "joined",
+            "loginStage": "spawn",
+            "loginFailureKind": null,
+            "loginReason": null,
+            "loginDurationMs": 1648,
+            "adapterMarkers": [
+              "minecraftagentmux-compat"
+            ]
+          },
+          "error": null
+        },
+        "classification": {
+          "family": "neoforge",
+          "modded": true,
+          "hybrid": false,
+          "evidence": [
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: minecraftagentmux-compat",
+            "mcVersion=1.21.1 (protocol 767)"
+          ],
+          "mcVersion": "1.21.1",
+          "protocol": 767,
+          "versionName": "1.21.1",
+          "motd": "[MinecraftAgentMux] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: minecraft-agent-mux\n[minecraftagentmux:adapter=minecraftagentmux-compat]",
+          "adapterMarkers": [
+            "minecraftagentmux-compat"
+          ],
+          "serverSoftware": null
+        },
+        "loginProbe": {
+          "outcome": "joined",
+          "stage": "spawn",
+          "failureKind": null,
+          "username": "AgentBot_p",
+          "version": "1.21.1",
+          "protocol": 767,
+          "durationMs": 1648,
+          "events": [
+            "creating bot",
+            "adapter minecraftagentmux-compat installed",
+            "connect",
+            "login",
+            "spawn"
+          ]
+        },
+        "preProbeAdapter": "minecraftagentmux-compat"
+      }
+    },
+    {
+      "name": "mc_connect 25565",
+      "at": "2026-12-17T17:26:22.406Z",
+      "data": {
+        "mode": "adapted:minecraftagentmux-compat",
+        "backend": "mineflayer",
+        "adapter": "minecraftagentmux-compat",
+        "fromCache": true,
+        "connectDurationMs": 1199,
+        "processModel": {
+          "launchesGameClient": false,
+          "description": "Pure protocol bot inside the MinecraftAgentMux Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.",
+          "childGameProcesses": []
+        },
+        "decision": {
+          "requestedMode": "auto",
+          "mode": "adapted:minecraftagentmux-compat",
+          "backend": "mineflayer",
+          "adapter": "minecraftagentmux-compat",
+          "reason": "server explicitly advertises the self-developed minecraftagentmux-compat (MinecraftAgentMux-Compat) NeoForge compat mod (protocol bot admitted directly; no game client needed); protocol login probe succeeded (joined) → protocol bot direct, no game client",
+          "confidence": 0.97,
+          "override": false,
+          "warning": null,
+          "alternatives": [],
+          "evidence": [
+            "Server List Ping OK in 32ms: version=\"1.21.1\" protocol=767 players=0/8",
+            "status.isModded=true (NeoForge/Forge-style modded server marker; no forgeData in ping)",
+            "explicit adapter marker: minecraftagentmux-compat",
+            "mcVersion=1.21.1 (protocol 767)",
+            "Mineflayer login probe: joined at stage spawn in 1648ms (username AgentBot_p, version 1.21.1)",
+            "Server List Ping advertises [minecraftagentmux:adapter=minecraftagentmux-compat]",
+            "modded server family=neoforge admitted by the minecraftagentmux_compat mod (MinecraftAgentMux-Compat, vanilla-protocol connection path)",
+            "protocol login probe succeeded (joined at spawn in 1648ms)",
+            "minecraftagentmux_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads"
+          ],
+          "probeDigest": {
+            "family": "neoforge",
+            "modded": true,
+            "mcVersion": "1.21.1",
+            "clientVersion": "1.21.1",
+            "loginOutcome": "joined",
+            "loginFailureKind": null
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "name": "processes after connect",
+      "at": "2026-12-17T17:26:23.226Z",
+      "data": {
+        "javaPids": [
+          18632
+        ],
+        "javaCount": 1,
+        "headlessmc": [],
+        "headlessmcCount": 0
+      }
+    },
+    {
+      "name": "/mcagent status",
+      "at": "2026-12-17T17:26:23.335Z",
+      "data": {
+        "ok": true,
+        "mod": "minecraftagentmux_compat",
+        "version": "0.2.1",
+        "adapter": "minecraftagentmux-compat",
+        "marker": "[minecraftagentmux:adapter=minecraftagentmux-compat]",
+        "serverStartedAt": "2026-12-17T17:26:04.178113700Z",
+        "server": {
+          "onlinePlayers": 1,
+          "maxPlayers": 8,
+          "motd": "[MinecraftAgentMux] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: minecraft-agent-mux\n[minecraftagentmux:adapter=minecraftagentmux-compat]"
+        },
+        "config": {
+          "enabled": true,
+          "admitVanillaClients": true,
+          "dropUnsupportedClientboundPayloads": true,
+          "ignoreUnsupportedServerboundPayloads": true,
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true,
+          "announceAdapterMarker": true,
+          "adapterId": "minecraftagentmux-compat",
+          "logSkippedPayloads": true
+        },
+        "stats": {
+          "compatJoins": 2,
+          "configNegotiationBypasses": 4,
+          "requiredComponentSkips": 752,
+          "dataMapNegotiationsBypassed": 2,
+          "mandatoryDataMapsSkipped": 10,
+          "extensibleEnumChecksBypassed": 2,
+          "extensibleEnumsSkipped": 12,
+          "customFeatureFlagChecksBypassed": 0,
+          "customFeatureFlagsSkipped": 0,
+          "clientboundPayloadsDropped": 109,
+          "serverboundPayloadsIgnored": 0,
+          "commandsExecuted": 0,
+          "menusOpened": 0,
+          "menuClicks": 0,
+          "applesGiven": 0,
+          "activeCompatSessions": 1
+        },
+        "sessions": [
+          {
+            "name": "LiveBot",
+            "protocol": "play",
+            "compatBypass": true,
+            "loginAt": "2026-12-17T17:26:21.366771700Z"
+          }
+        ],
+        "topRequiredComponents": [
+          {
+            "id": "ae2:",
+            "direction": "required",
+            "count": 2
+          },
+          {
+            "id": "ae2:assembler_animation",
+            "direction": "required",
+            "count": 2
+          }
+        ],
+        "topClientboundDropped": [
+          {
+            "id": "twilightforest:travellers_wings_state",
+            "direction": "outbound",
+            "count": 53
+          },
+          {
+            "id": "ars_nouveau:update_mana",
+            "direction": "outbound",
+            "count": 13
+          }
+        ],
+        "topServerboundIgnored": [],
+        "topDataMaps": [
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_cooled_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_fuel",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_heated_coolant",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_attribute_radioactivity",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          },
+          {
+            "kind": "data_map",
+            "id": "mekanism:chemical_solid_tag",
+            "registry": "mekanism:chemical",
+            "mandatory": true,
+            "count": 2
+          }
+        ],
+        "topExtensibleEnums": [
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.damagesource.DamageEffects",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.inventory.RecipeBookType",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.ItemDisplayContext",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.item.Rarity",
+            "networkCheck": "BIDIRECTIONAL",
+            "count": 2
+          },
+          {
+            "kind": "extensible_enum",
+            "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+            "networkCheck": "CLIENTBOUND",
+            "count": 2
+          }
+        ],
+        "topCustomFeatureFlags": [],
+        "capabilities": {
+          "admitVanillaProtocolClients": true,
+          "ignoreMandatoryRegistryDataMaps": true,
+          "ignoreExtendedClientboundEnums": true,
+          "ignoreCustomFeatureFlags": true,
+          "structuredCommands": true,
+          "standardContainerMenu": "minecraft:generic_9x6",
+          "payloadObservability": true,
+          "dataMapObservability": true,
+          "slpMarker": "[minecraftagentmux:adapter=minecraftagentmux-compat]"
+        }
+      }
+    }
+  ],
+  "notes": [],
+  "finishedAt": "2026-12-17T17:26:24.445Z",
+  "summary": {
+    "total": 23,
+    "passed": 23,
+    "failed": 0,
+    "failedNames": []
+  },
+  "target": "127.0.0.1:25565",
+  "username": "LiveBot",
+  "mcp": {
+    "port": 8793,
+    "log": "D:\\CODE\\mc-agent\\evidence\\logs\\mcp-server-live-25565.log",
+    "cacheFile": "D:\\CODE\\mc-agent\\run\\state\\server-cache-live-25565.json"
+  },
+  "statusSnapshot": {
+    "ok": true,
+    "mod": "minecraftagentmux_compat",
+    "version": "0.2.1",
+    "adapter": "minecraftagentmux-compat",
+    "marker": "[minecraftagentmux:adapter=minecraftagentmux-compat]",
+    "serverStartedAt": "2026-12-17T17:26:04.178113700Z",
+    "server": {
+      "onlinePlayers": 1,
+      "maxPlayers": 8,
+      "motd": "[MinecraftAgentMux] Playground - 10 Mods NeoForge 1.21.1 - /help - bot: minecraft-agent-mux\n[minecraftagentmux:adapter=minecraftagentmux-compat]"
+    },
+    "config": {
+      "enabled": true,
+      "admitVanillaClients": true,
+      "dropUnsupportedClientboundPayloads": true,
+      "ignoreUnsupportedServerboundPayloads": true,
+      "ignoreMandatoryRegistryDataMaps": true,
+      "ignoreExtendedClientboundEnums": true,
+      "ignoreCustomFeatureFlags": true,
+      "announceAdapterMarker": true,
+      "adapterId": "minecraftagentmux-compat",
+      "logSkippedPayloads": true
+    },
+    "stats": {
+      "compatJoins": 2,
+      "configNegotiationBypasses": 4,
+      "requiredComponentSkips": 752,
+      "dataMapNegotiationsBypassed": 2,
+      "mandatoryDataMapsSkipped": 10,
+      "extensibleEnumChecksBypassed": 2,
+      "extensibleEnumsSkipped": 12,
+      "customFeatureFlagChecksBypassed": 0,
+      "customFeatureFlagsSkipped": 0,
+      "clientboundPayloadsDropped": 109,
+      "serverboundPayloadsIgnored": 0,
+      "commandsExecuted": 0,
+      "menusOpened": 0,
+      "menuClicks": 0,
+      "applesGiven": 0,
+      "activeCompatSessions": 1
+    },
+    "sessions": [
+      {
+        "name": "LiveBot",
+        "protocol": "play",
+        "compatBypass": true,
+        "loginAt": "2026-12-17T17:26:21.366771700Z"
+      }
+    ],
+    "topRequiredComponents": [
+      {
+        "id": "ae2:",
+        "direction": "required",
+        "count": 2
+      },
+      {
+        "id": "ae2:assembler_animation",
+        "direction": "required",
+        "count": 2
+      }
+    ],
+    "topClientboundDropped": [
+      {
+        "id": "twilightforest:travellers_wings_state",
+        "direction": "outbound",
+        "count": 53
+      },
+      {
+        "id": "ars_nouveau:update_mana",
+        "direction": "outbound",
+        "count": 13
+      }
+    ],
+    "topServerboundIgnored": [],
+    "topDataMaps": [
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_cooled_coolant",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_fuel",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_heated_coolant",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_attribute_radioactivity",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      },
+      {
+        "kind": "data_map",
+        "id": "mekanism:chemical_solid_tag",
+        "registry": "mekanism:chemical",
+        "mandatory": true,
+        "count": 2
+      }
+    ],
+    "topExtensibleEnums": [
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.damagesource.DamageEffects",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.entity.vehicle.Boat$Type",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.inventory.RecipeBookType",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.item.ItemDisplayContext",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.item.Rarity",
+        "networkCheck": "BIDIRECTIONAL",
+        "count": 2
+      },
+      {
+        "kind": "extensible_enum",
+        "id": "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+        "networkCheck": "CLIENTBOUND",
+        "count": 2
+      }
+    ],
+    "topCustomFeatureFlags": [],
+    "capabilities": {
+      "admitVanillaProtocolClients": true,
+      "ignoreMandatoryRegistryDataMaps": true,
+      "ignoreExtendedClientboundEnums": true,
+      "ignoreCustomFeatureFlags": true,
+      "structuredCommands": true,
+      "standardContainerMenu": "minecraft:generic_9x6",
+      "payloadObservability": true,
+      "dataMapObservability": true,
+      "slpMarker": "[minecraftagentmux:adapter=minecraftagentmux-compat]"
+    }
+  },
+  "serverLogTail": "[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:set_ghost_slot (vimmersiveengineering, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component mekanism:portable_teleport (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:contraption_disassemble (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:configure_stockswitch (v6.0.10, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ae2:assembler_animation (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component waystones:inventory_button (v5, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Waystones\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component mekanism:key (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:request_energy_update (vimmersiveengineering, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component guideme:open_guide (v1.0, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"GuideME\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component farmersdelight:rich_soil_boost_particles (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Farmer's Delight\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component sophisticatedbackpacks:mob_catcher_capture_effect (v3.26.27, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Backpacks\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:linked_storage_contents (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ae2:compass_response (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:sync_rail_graph (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:update_spell_sound_all (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:get_persistent_data (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:sync_empty_slot_icons (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:timed_event (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component mekanism:item_button (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:place_package_port (v6.0.10, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:reactive_spell (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component farmersdelight:flip_skillet (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Farmer's Delight\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component immersiveengineering:no_spam_chat (vimmersiveengineering, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Immersive Engineering\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ae2:config_value (vae2, flow=BOTH, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component sophisticatedcore:mounted_storage_contents (v1.5.49, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Sophisticated Core\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ae2:clear_pattern_access_terminal (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ae2:hotkey (vae2, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:sync_tag (v1, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component mekanism:qio_place (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component mekanism:mode (v10.7.19, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Mekanism\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ae2:network_status (vae2, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Applied Energistics 2\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component ars_nouveau:storage_search_packet (v1, flow=SERVERBOUND, optional=false) - reason: Channel of mod \"Ars Nouveau\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:contraption_actor_toggle (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:remove_train (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Netty Server IO #11/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component create:update_elevator_floors (v6.0.10, flow=CLIENTBOUND, optional=false) - reason: Channel of mod \"Create\" failed to connect: This channel is missing on the client side, but required on the server!\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload mekanism:batch_security for vanilla-protocol connection (phase=configuration): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_cooled_coolant (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_fuel (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_heated_coolant (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_attribute_radioactivity (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping mandatory registry data map mekanism:chemical_solid_tag (registry=mekanism:chemical) - vanilla clients do not have this synced data map\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.damagesource.DamageEffects (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.entity.vehicle.Boat$Type (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.inventory.RecipeBookType (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.item.ItemDisplayContext (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.item.Rarity (networkCheck=BIDIRECTIONAL) - vanilla clients have no extended enum entries\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier (networkCheck=CLIENTBOUND) - vanilla clients have no extended enum entries\n[01:26:20] [Server thread/INFO] [minecraft/PlayerList]: AgentBot_p[/127.0.0.1:51920] logged in with entity id 11 at (85.5, 67.0, -50.5)\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload twilightforest:sync_quests for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload curios:sync_data for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload curios:sync_curios for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload curios:set_icons for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p joined the game\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload neoforge:sync_attachments for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload jade:server_ping_v1 for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol player joined: AgentBot_p uuid=fa9b036f-03ee-3b78-80a0-ce2146d7a21a addr=/127.0.0.1:51920 compatBypass=true skippedRequiredComponents=376 droppedClientboundPayloads=8 skippedDataMaps=5\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload sophisticatedcore:sync_recent_crafted_results for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload twilightforest:sync_uncrafting_config for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload ars_nouveau:update_mana for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload ars_nouveau:init_docs for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload ars_nouveau:sync_player_cap for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload immersiveengineering:multiblock_sync for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload create:sync_edge_group for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Netty Server IO #11/INFO] [immersiveengineering/]: Recipes for potions: minecraft:strong_slowness, minecraft:water_breathing, minecraft:poison, minecraft:strong_leaping, ars_nouveau:spell_damage_potion_long, minecraft:long_strength, minecraft:swiftness, minecraft:water, minecraft:long_leaping, minecraft:strong_poison, minecraft:healing, minecraft:weakness, minecraft:long_poison, ars_nouveau:blasting_potion_strong, minecraft:infested, minecraft:slowness, ars_nouveau:blasting_potion_long, minecraft:leaping, ars_nouveau:blasting_potion, minecraft:long_swiftness, minecraft:slow_falling, minecraft:weaving, ars_nouveau:mana_regen_potion, ars_nouveau:shielding_potion_strong, minecraft:strong_harming, minecraft:night_vision, minecraft:turtle_master, ars_nouveau:mana_regen_potion_long, minecraft:awkward, minecraft:harming, minecraft:strong_turtle_master, ars_nouveau:spell_damage_potion, minecraft:long_slowness, minecraft:regeneration, minecraft:wind_charged, minecraft:long_turtle_master, minecraft:long_fire_resistance, ars_nouveau:freezing_potion_long, minecraft:long_invisibility, minecraft:strong_regeneration, minecraft:strong_strength, minecraft:fire_resistance, ars_nouveau:shielding_potion_long, minecraft:invisibility, minecraft:oozing, ars_nouveau:shielding_potion, minecraft:long_regeneration, minecraft:strength, ars_nouveau:recovery_potion, ars_nouveau:mana_regen_potion_strong, ars_nouveau:recovery_potion_strong, minecraft:strong_swiftness, ars_nouveau:freezing_potion, ars_nouveau:recovery_potion_long, ars_nouveau:freezing_potion_strong, minecraft:long_water_breathing, minecraft:long_slow_falling, minecraft:strong_healing, minecraft:long_night_vision, minecraft:long_weakness, ars_nouveau:spell_damage_potion_strong\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload mekanism:player_radiation for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:20] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload create:clientbound_chain_conveyor for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:21] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload twilightforest:travellers_wings_state for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:21] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: AgentBot_p lost connection: Disconnected\n[01:26:21] [Server thread/INFO] [minecraft/MinecraftServer]: AgentBot_p left the game\n[01:26:21] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol player left: AgentBot_p (compatBypass=true)\n[01:26:21] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload mekanism:reset_client for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:21] [Server thread/INFO] [minecraft/PlayerList]: LiveBot[/127.0.0.1:51923] logged in with entity id 42 at (97.5, 67.0, -48.5)\n[01:26:21] [Server thread/INFO] [minecraft/MinecraftServer]: LiveBot joined the game\n[01:26:21] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol player joined: LiveBot uuid=871aa770-8614-3ab3-8920-b6c244790533 addr=/127.0.0.1:51923 compatBypass=true skippedRequiredComponents=752 droppedClientboundPayloads=35 skippedDataMaps=10\n[01:26:22] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload create:server_speed for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:23] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] dropped unsupported clientbound mod payload ars_nouveau:sync_lit_entities for vanilla-protocol connection (phase=play): vanilla-protocol connection has no negotiated channel for this mod payload\n[01:26:23] [Server thread/INFO] [minecraft/ServerGamePacketListenerImpl]: LiveBot lost connection: Disconnected\n[01:26:23] [Server thread/INFO] [minecraft/MinecraftServer]: LiveBot left the game\n[01:26:23] [Server thread/INFO] [minecraftagentmux-compat/]: [minecraftagentmux-compat] vanilla-protocol player left: LiveBot (compatBypass=true)\n",
+  "mcpServerLogTail": "[2026-12-17T17:26:18.356Z] [minecraft-agent-mux] INFO minecraft-agent-mux MCP Streamable HTTP listening on http://127.0.0.1:8793/mcp (health: http://127.0.0.1:8793/healthz)\n[2026-12-17T17:26:18.527Z] [minecraft-agent-mux] INFO MCP session initialized: d62facb1-fd0f-4952-8e7d-f08f54ef0cea\n[2026-12-17T17:26:21.191Z] [minecraft-agent-mux] INFO probe 127.0.0.1:25565 -> family=neoforge login=joined decision=adapted:minecraftagentmux-compat {\"ms\":1711}\n[2026-12-17T17:26:21.203Z] [minecraft-agent-mux] INFO using cached decision for 127.0.0.1:25565: mode=adapted:minecraftagentmux-compat (checked 2026-12-17T17:26:21.192Z)\n[2026-12-17T17:26:22.392Z] [minecraft-agent-mux] INFO mineflayer bot connected to 127.0.0.1:25565 as LiveBot (1.21.1) {\"events\":[\"adapter minecraftagentmux-compat hooks installed\",\"connect\",\"login\",\"spawn\"],\"ms\":1186}\n[2026-12-17T17:26:23.340Z] [minecraft-agent-mux] INFO mineflayer bot connection ended minecraft-agent-mux disconnect\n"
+}

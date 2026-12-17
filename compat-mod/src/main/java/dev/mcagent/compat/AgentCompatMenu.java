@@ -48,7 +48,7 @@ public class AgentCompatMenu extends ChestMenu {
         SimpleContainer container = new SimpleContainer(MENU_SLOTS);
         SimpleMenuProvider provider = new SimpleMenuProvider(
                 (containerId, inventory, p) -> new AgentCompatMenu(containerId, inventory, player, container),
-                Component.literal("mc-agent compat"));
+                Component.literal(McAgentCompatMod.DISPLAY_NAME));
         int windowId = player.openMenu(provider).orElse(-1);
         CompatState.incrementMenusOpened();
         return windowId;

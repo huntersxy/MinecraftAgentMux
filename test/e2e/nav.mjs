@@ -165,7 +165,7 @@ async function main() {
     tag: 'nav',
     extraEnv: { MC_AGENT_CACHE_FILE: CACHE_FILE, MC_AGENT_PORT: String(PORT) },
   });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-nav');
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-nav');
   const { client } = clientWrap;
 
   /* ------------------------------ A. tools ------------------------------ */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mc-agent CLI / entry point.
+ * MinecraftAgentMux CLI / entry point.
  *
  *   node src/index.js serve [--port 8767] [--host 127.0.0.1]
  *   node src/index.js mcp --stdio
@@ -8,7 +8,7 @@
  *   node src/index.js connect <host:port> [--mode ...] [--username Bot] [--client-mod path]
  *   node src/index.js status | disconnect | adapters | cache [--clear] | doctor
  *
- * When an mc-agent HTTP server is running (serve), CLI commands delegate to it
+ * When a minecraft-agent-mux HTTP server is running (serve), CLI commands delegate to it
  * over the local REST API; otherwise probe/status/... run in-process.
  */
 import { existsSync, statSync } from 'node:fs';
@@ -19,7 +19,8 @@ import { runHttpServer, runStdioServer } from './mcp/server.js';
 import { Logger } from './core/logger.js';
 import { AgentError, toAgentError } from './core/errors.js';
 
-const HELP = `mc-agent ${'0.1.0'} — unified Minecraft agent (Mineflayer / adapted protocol bots / HeadlessMC real client)
+const HELP = `MinecraftAgentMux (minecraft-agent-mux) ${'0.1.0'} — unified Minecraft agent (Mineflayer / adapted protocol bots / HeadlessMC real client)
+CLI binary: minecraft-agent-mux (legacy alias: mc-agent)
 
 USAGE
   node src/index.js serve [--port 8767] [--host 127.0.0.1]
@@ -40,7 +41,7 @@ USAGE
   node src/index.js status | adapters | cache [--clear] | disconnect [--keep-client] | doctor
       Session status, adapters, per-server cache, cleanup, environment check.
 
-  Navigation (unified from mc-agent serve; same semantics as mc_goto/mc_mine/mc_follow/mc_stop/mc_path):
+  Navigation (unified from minecraft-agent-mux serve; same semantics as mc_goto/mc_mine/mc_follow/mc_stop/mc_path):
   node src/index.js goto <x> <y> <z> [--range N] [--goal near|xz|block] [--timeout ms] [--wait ms]
   node src/index.js goto <x> <z> | goto --target <player|entity>
   node src/index.js mine <block>[,<block>...] [--count N] [--all] [--radius N] [--max N]
@@ -50,7 +51,7 @@ USAGE
   node src/index.js path [--task-id <id>] [--no-probe]
 
   Global options: --url http://127.0.0.1:8767 (server to delegate to), --json (pretty JSON, default on)
-ENVIRONMENT
+ENVIRONMENT (MC_AGENT_* names are kept as legacy-compatible environment variables)
   MC_AGENT_PORT (default 8767), MC_AGENT_HOST, MC_AGENT_MODE, MC_AGENT_USERNAME, MC_AGENT_VERSION,
   MC_AGENT_HMC_BIN, MC_AGENT_HMC_JAR, MC_AGENT_HMC_PROFILE, MC_AGENT_HMC_EXTRA_MODS (semicolon-separated),
   MC_AGENT_CACHE_TTL_MS, MC_AGENT_LOG_LEVEL, MC_AGENT_SERVERS_FILE (default config/servers.json)
@@ -153,7 +154,7 @@ function printResult(obj, exitOnError = true) {
   if (exitOnError && obj && obj.ok === false) process.exitCode = 1;
 }
 
-function makeLogger(config, name = 'mc-agent') {
+function makeLogger(config, name = 'minecraft-agent-mux') {
   return new Logger({ name, file: path.join(config.logsDir, `${name}.log`), level: process.env.MC_AGENT_LOG_LEVEL || 'info' });
 }
 
@@ -225,7 +226,7 @@ async function main() {
 
   if (command === 'serve' || command === 'mcp') {
     const stdio = command === 'mcp' && (parsed.flags.stdio || !parsed.flags.http);
-    const logger = makeLogger(config, 'mc-agent');
+    const logger = makeLogger(config, 'minecraft-agent-mux');
     const agent = new McAgent({ config, logger });
     if (stdio) {
       await runStdioServer({ agent, logger });
@@ -292,7 +293,7 @@ async function main() {
       const res = await agent.connect(args);
       printResult(res);
       if (parsed.flags.stay) {
-        process.stderr.write('[mc-agent] session active; press Ctrl+C to disconnect\n');
+        process.stderr.write('[minecraft-agent-mux] session active; press Ctrl+C to disconnect\n');
         await new Promise((resolve) => {
           process.once('SIGINT', resolve);
           process.once('SIGTERM', resolve);
@@ -300,7 +301,7 @@ async function main() {
       }
       const disc = await agent.disconnect({});
       if (!parsed.flags.stay) {
-        process.stderr.write(`[mc-agent] disconnected (mode=${disc.mode}) after one-shot connect; use "serve" for a persistent session\n`);
+        process.stderr.write(`[minecraft-agent-mux] disconnected (mode=${disc.mode}) after one-shot connect; use "serve" for a persistent session\n`);
       }
     } catch (e) {
       printResult(toAgentError(e).toJSON({}));
@@ -374,9 +375,9 @@ async function main() {
     const delegated = await api('POST', '/api/tool', { tool, args }, timeoutMs);
     if (delegated) {
       if (delegated.ok === false && delegated.error?.code === 'NOT_FOUND') {
-        // An older mc-agent serve (before the navigation tools) is listening.
+        // An older minecraft-agent-mux serve (before the navigation tools) is listening.
         process.stderr.write(
-          `[mc-agent] the running serve at ${baseUrl} does not expose /api/tool (navigation CLI).\n` +
+          `[minecraft-agent-mux] the running serve at ${baseUrl} does not expose /api/tool (navigation CLI).\n` +
             'Restart it with the current code (e.g. .\\stop-mcp.ps1; .\\start-mcp.ps1), or run with --url pointing at an up-to-date instance.\n',
         );
       }
@@ -440,7 +441,7 @@ async function main() {
       if (parsed.flags[key] === undefined) continue;
       const vec = parseVec(parsed.flags[key]);
       if (!vec) {
-        process.stderr.write(`[mc-agent] --${key} expects "x,y,z" (e.g. --${key} 100,60,0)\n`);
+        process.stderr.write(`[minecraft-agent-mux] --${key} expects "x,y,z" (e.g. --${key} 100,60,0)\n`);
         process.exitCode = 2;
         return;
       }

@@ -3,7 +3,7 @@ package dev.mcagent.compat;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
- * COMMON config (config/mcagent_compat-common.toml).
+ * COMMON config (config/minecraftagentmux_compat-common.toml).
  * Every accessor falls back to its default when the spec is not loaded yet (the mixins can
  * run before the config thread finishes loading in unusual setups).
  */
@@ -45,7 +45,7 @@ public final class CompatConfig {
                 .comment("For vanilla-protocol connections, skip NeoForge's rejection when custom (modded) feature flags exist and record the flag ids. Real NeoForge clients still run the stock flag check. Disable to restore the stock rejection.")
                 .define("ignoreCustomFeatureFlags", true);
         ANNOUNCE_MARKER = b
-                .comment("Append the [mc-agent:adapter=<adapterId>] marker to the SLP MOTD at server start so mc-agent auto-routing detects this mod.")
+                .comment("Append the [minecraftagentmux:adapter=<adapterId>] marker to the SLP MOTD at server start so MinecraftAgentMux auto-routing detects this mod. MinecraftAgentMux also recognizes the legacy [mc-agent:adapter=<id>] marker.")
                 .define("announceAdapterMarker", true);
         ADAPTER_ID = b
                 .comment("Adapter id announced in the SLP marker and reported by /mcagent status.")
@@ -114,6 +114,6 @@ public final class CompatConfig {
     }
 
     public static String marker() {
-        return "[mc-agent:adapter=" + adapterId() + "]";
+        return "[minecraftagentmux:adapter=" + adapterId() + "]";
     }
 }

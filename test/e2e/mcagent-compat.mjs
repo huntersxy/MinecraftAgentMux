@@ -1,10 +1,12 @@
 /**
- * E2E scenario 4 — self-developed mcagent-compat NeoForge 21.1.248 server mod
+ * E2E scenario 4 — self-developed MinecraftAgentMux-Compat NeoForge 21.1.248 server mod
+ * (this script keeps its historical filename test/e2e/mcagent-compat.mjs; the mod/adapter it
+ *  verifies are now minecraftagentmux_compat / minecraftagentmux-compat 0.2.1)
  * (127.0.0.1:25574 = NeoForge + rollinggate-required + mcagent-testmod required payloads
- *  + mcagent-compat server-side compat mod; SLP advertises [mc-agent:adapter=mcagent-compat]).
+ *  + minecraftagentmux-compat server-side compat mod; SLP advertises [minecraftagentmux:adapter=minecraftagentmux-compat]).
  *
- * Verifies through the unified mc-agent MCP server:
- *  - auto routing -> adapted:mcagent-compat, no game client JVM
+ * Verifies through the unified minecraft-agent-mux MCP server:
+ *  - auto routing -> adapted:minecraftagentmux-compat, no game client JVM
  *  - state / observe / chat / commands / move / look / screenshot unsupported error
  *  - structured /mcagent JSON commands (status/help/version/payloads/sessions/players/where/nearby)
  *  - standard container window (minecraft:generic_9x6) read + click actions + inventory update + close
@@ -23,7 +25,7 @@ const TARGET = '127.0.0.1:25574';
 const UNPATCHED = '127.0.0.1:25571';
 const serverLog = path.join(ROOT, 'run', 'logs', 'neoforge-mcagent-server.log');
 const PREFIX = '[mcagent:json] ';
-const rec = new Recorder('e2e-mcagent-compat');
+const rec = new Recorder('e2e-minecraftagentmux-compat');
 
 let mcp;
 let clientWrap;
@@ -135,9 +137,9 @@ async function sendInboundPayload(username) {
 }
 
 try {
-  console.log('== mcagent-compat e2e ==');
-  mcp = await startMcpServer({ port: PORT, tag: 'mcagent-compat' });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-mcagent-compat');
+  console.log('== minecraftagentmux-compat e2e ==');
+  mcp = await startMcpServer({ port: PORT, tag: 'minecraftagentmux-compat' });
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-minecraftagentmux-compat');
   const { client } = clientWrap;
 
   const cleared = await callTool(client, 'mc_cache', { clear: true });
@@ -145,21 +147,21 @@ try {
 
   const adapters = await callTool(client, 'mc_adapters', {});
   const adapterIds = (adapters.payload.adapters || []).map((a) => a.id);
-  rec.check('mc_adapters lists the registered mcagent-compat adapter (backend=mineflayer)', adapters.ok && adapterIds.includes('mcagent-compat'), adapterIds);
-  rec.check('mcagent-compat adapter description mentions /mcagent + SLP marker', /mcagent/.test(JSON.stringify(adapters.payload.adapters || [])));
+  rec.check('mc_adapters lists the registered minecraftagentmux-compat adapter (backend=mineflayer)', adapters.ok && adapterIds.includes('minecraftagentmux-compat'), adapterIds);
+  rec.check('minecraftagentmux-compat adapter description mentions /mcagent + SLP marker', /mcagent/.test(JSON.stringify(adapters.payload.adapters || [])));
 
   const base = summarizeProcesses(listProcesses());
   rec.step('process baseline', base);
   rec.check('process baseline has no headlessmc process', base.headlessmcCount === 0, base);
-  rec.check('mcagent-compat server process is up (javaCount >= 1)', base.javaCount >= 1, base.javaCount);
+  rec.check('minecraftagentmux-compat server process is up (javaCount >= 1)', base.javaCount >= 1, base.javaCount);
 
-  // ---------------- probe 25574: explicit marker -> adapted:mcagent-compat ----------------
+  // ---------------- probe 25574: explicit marker -> adapted:minecraftagentmux-compat ----------------
   const probeA = await callTool(client, 'mc_probe', { hostPort: TARGET });
   const dA = probeA.payload.decision || {};
   rec.step('A: mc_probe 25574', { decision: dA, probeSummary: { classification: probeA.payload.probe?.classification, loginProbe: probeA.payload.probe?.loginProbe } });
-  rec.check('A: probe auto -> mode=adapted:mcagent-compat, backend=mineflayer, adapter=mcagent-compat', probeA.ok && dA.mode === 'adapted:mcagent-compat' && dA.backend === 'mineflayer' && dA.adapter === 'mcagent-compat', dA.reason || probeA.payload.error);
-  rec.check('A: evidence has SLP marker + modded NeoForge + successful Mineflayer login probe', (dA.evidence || []).some((e) => /adapter marker: mcagent-compat/.test(e)) && (dA.evidence || []).some((e) => /status\.isModded=true/.test(e)) && (dA.evidence || []).some((e) => /Mineflayer login probe: joined/.test(e)), dA.evidence);
-  rec.check('A: server log shows mcagent-compat v0.2.0 ready + SLP marker/announcement', !!(await waitForLog(serverLog, /\[mcagent-compat\] v0\.2\.0 ready: adapterId=mcagent-compat marker=\[mc-agent:adapter=mcagent-compat\]/, 4000)));
+  rec.check('A: probe auto -> mode=adapted:minecraftagentmux-compat, backend=mineflayer, adapter=minecraftagentmux-compat', probeA.ok && dA.mode === 'adapted:minecraftagentmux-compat' && dA.backend === 'mineflayer' && dA.adapter === 'minecraftagentmux-compat', dA.reason || probeA.payload.error);
+  rec.check('A: evidence has SLP marker + modded NeoForge + successful Mineflayer login probe', (dA.evidence || []).some((e) => /adapter marker: minecraftagentmux-compat/.test(e)) && (dA.evidence || []).some((e) => /status\.isModded=true/.test(e)) && (dA.evidence || []).some((e) => /Mineflayer login probe: joined/.test(e)), dA.evidence);
+  rec.check('A: server log shows minecraftagentmux-compat v0.2.1 ready + SLP marker/announcement', !!(await waitForLog(serverLog, /\[minecraftagentmux-compat\] v0\.2\.1 ready: adapterId=minecraftagentmux-compat marker=\[minecraftagentmux:adapter=minecraftagentmux-compat\]/, 4000)));
   rec.check('A: server log records bypassed required channels for the probe vanilla connection', !!(await waitForLog(serverLog, /bypassing required network component mcagent_test:sync/, 4000)));
   rec.check('A: server log shows required payload testmod + rollinggate channels', /bypassing required network component rolling_gate:server_rules_sync/.test(readText(serverLog)) && /bypassing required network component mcagent_test:hello/.test(readText(serverLog)));
 
@@ -167,7 +169,7 @@ try {
   const conn = await callTool(client, 'mc_connect', { hostPort: TARGET, username: 'CompatBot' });
   const c = conn.payload;
   rec.step('A: mc_connect 25574', { mode: c.mode, backend: c.backend, adapter: c.adapter, fromCache: c.fromCache, connectDurationMs: c.connectDurationMs, processModel: c.processModel, decision: c.decision, capabilities: c.capabilities });
-  rec.check('B: mc_connect auto -> adapted:mcagent-compat (backend=mineflayer, adapter=mcagent-compat)', conn.ok && c.mode === 'adapted:mcagent-compat' && c.backend === 'mineflayer' && c.adapter === 'mcagent-compat', c.error || c.mode);
+  rec.check('B: mc_connect auto -> adapted:minecraftagentmux-compat (backend=mineflayer, adapter=minecraftagentmux-compat)', conn.ok && c.mode === 'adapted:minecraftagentmux-compat' && c.backend === 'mineflayer' && c.adapter === 'minecraftagentmux-compat', c.error || c.mode);
   rec.check('B: connect reused cached auto decision (fromCache=true)', c.fromCache === true);
   rec.check('B: processModel.launchesGameClient=false', c.processModel?.launchesGameClient === false);
   const afterConnect = summarizeProcesses(listProcesses());
@@ -184,14 +186,14 @@ try {
   rec.step('C: mc_observe', { state: obs.payload.state, nonAir: obs.payload.nearbyBlocks?.nonAir, blockTypes: Object.keys(obs.payload.nearbyBlocks?.counts || {}).slice(0, 8), entities: obs.payload.nearbyEntities?.total, inventory: obs.payload.inventory?.items?.length, chat: obs.payload.chat });
   rec.check('C: mc_observe has real world data (blocks>0, state inWorld, inventory, chat array)', obs.ok && obs.payload.nearbyBlocks?.nonAir > 0 && obs.payload.state?.inWorld === true && obs.payload.inventory && Array.isArray(obs.payload.chat), { nonAir: obs.payload.nearbyBlocks?.nonAir });
 
-  const chatRes = await callTool(client, 'mc_chat', { message: 'hello from mcagent-compat e2e' });
-  rec.check('C: mc_chat works in adapted:mcagent-compat', chatRes.ok && chatRes.payload.sent === true);
-  rec.check('C: server log shows <CompatBot> hello from mcagent-compat e2e', !!(await waitForLog(serverLog, /<CompatBot> hello from mcagent-compat e2e/, 6000)));
+  const chatRes = await callTool(client, 'mc_chat', { message: 'hello from minecraftagentmux-compat e2e' });
+  rec.check('C: mc_chat works in adapted:minecraftagentmux-compat', chatRes.ok && chatRes.payload.sent === true);
+  rec.check('C: server log shows <CompatBot> hello from minecraftagentmux-compat e2e', !!(await waitForLog(serverLog, /<CompatBot> hello from minecraftagentmux-compat e2e/, 6000)));
 
   // ---------------- structured /mcagent JSON commands ----------------
-  const statusCmd = await commandJson(client, '/mcagent status', (j) => j?.mod === 'mcagent_compat' && j?.stats);
+  const statusCmd = await commandJson(client, '/mcagent status', (j) => j?.mod === 'minecraftagentmux_compat' && j?.stats);
   rec.step('D: /mcagent status', statusCmd.entry?.json);
-  rec.check('D: /mcagent status returns JSON with mod/adapter/config/stats/sessions', !!statusCmd.entry && statusCmd.entry.json.ok === true && statusCmd.entry.json.mod === 'mcagent_compat' && statusCmd.entry.json.version === '0.2.0' && statusCmd.entry.json.adapter === 'mcagent-compat' && statusCmd.entry.json.config?.admitVanillaClients === true && statusCmd.entry.json.config?.ignoreMandatoryRegistryDataMaps === true && statusCmd.entry.json.config?.ignoreExtendedClientboundEnums === true && statusCmd.entry.json.config?.ignoreCustomFeatureFlags === true && statusCmd.entry.json.stats?.compatJoins >= 1, statusCmd.entry?.json || 'no json');
+  rec.check('D: /mcagent status returns JSON with mod/adapter/config/stats/sessions', !!statusCmd.entry && statusCmd.entry.json.ok === true && statusCmd.entry.json.mod === 'minecraftagentmux_compat' && statusCmd.entry.json.version === '0.2.1' && statusCmd.entry.json.adapter === 'minecraftagentmux-compat' && statusCmd.entry.json.config?.admitVanillaClients === true && statusCmd.entry.json.config?.ignoreMandatoryRegistryDataMaps === true && statusCmd.entry.json.config?.ignoreExtendedClientboundEnums === true && statusCmd.entry.json.config?.ignoreCustomFeatureFlags === true && statusCmd.entry.json.stats?.compatJoins >= 1, statusCmd.entry?.json || 'no json');
   rec.check('D: status stats show required skips >= 4 and clientbound dropped >= 1', statusCmd.entry.json.stats.requiredComponentSkips >= 4 && statusCmd.entry.json.stats.clientboundPayloadsDropped >= 1, statusCmd.entry.json.stats);
   rec.check('D: status sessions include CompatBot with compatBypass=true', (statusCmd.entry.json.sessions || []).some((s) => s.name === 'CompatBot' && s.compatBypass === true), statusCmd.entry.json.sessions);
 
@@ -199,8 +201,8 @@ try {
   rec.step('D: /mcagent help', helpCmd.entry?.json);
   rec.check('D: /mcagent help returns JSON command list incl. status/payloads/menu/nearby', !!helpCmd.entry && (helpCmd.entry.json.commands || []).some((x) => /\/mcagent status/.test(x.usage)) && (helpCmd.entry.json.commands || []).some((x) => /\/mcagent menu/.test(x.usage)) && (helpCmd.entry.json.commands || []).some((x) => /\/mcagent payloads/.test(x.usage)), helpCmd.entry?.json?.commands);
 
-  const versionCmd = await commandJson(client, '/mcagent version', (j) => j?.mod === 'mcagent_compat' && j?.version);
-  rec.check('D: /mcagent version returns mod/version/adapter/marker JSON', !!versionCmd.entry && versionCmd.entry.json.version === '0.2.0' && versionCmd.entry.json.adapter === 'mcagent-compat' && versionCmd.entry.json.marker === '[mc-agent:adapter=mcagent-compat]', versionCmd.entry?.json);
+  const versionCmd = await commandJson(client, '/mcagent version', (j) => j?.mod === 'minecraftagentmux_compat' && j?.version);
+  rec.check('D: /mcagent version returns mod/version/adapter/marker JSON', !!versionCmd.entry && versionCmd.entry.json.version === '0.2.1' && versionCmd.entry.json.adapter === 'minecraftagentmux-compat' && versionCmd.entry.json.marker === '[minecraftagentmux:adapter=minecraftagentmux-compat]', versionCmd.entry?.json);
 
   const datamapsCmd = await commandJson(client, '/mcagent datamaps', (j) => j?.config && Array.isArray(j?.skipped));
   rec.check('D: /mcagent datamaps returns JSON with new config + empty skipped list on this minimal test server', !!datamapsCmd.entry && datamapsCmd.entry.json.ok === true && datamapsCmd.entry.json.config?.ignoreMandatoryRegistryDataMaps === true && (datamapsCmd.entry.json.skipped || []).length === 0 && Array.isArray(datamapsCmd.entry.json.extensibleEnums), datamapsCmd.entry?.json || 'no json');
@@ -249,16 +251,16 @@ try {
   rec.step('F: mc_screen menu', winScreen ? { screen: winScreen.payload.screen, windowId: winScreen.payload.windowId, title: winScreen.payload.title, slotCount: winScreen.payload.slots?.length, sample: (winScreen.payload.slots || []).slice(0, 12) } : null);
   if (winScreen) {
     try {
-      writeFileSync(path.join(SCREENSHOTS, 'mcagent-compat-menu-screen.json'), JSON.stringify({ capturedAt: new Date().toISOString(), note: 'mc_screen output for /mcagent menu on 127.0.0.1:25574 (standard minecraft:generic_9x6 chest window)', mc_screen: winScreen.payload }, null, 2));
+      writeFileSync(path.join(SCREENSHOTS, 'minecraftagentmux-compat-menu-screen.json'), JSON.stringify({ capturedAt: new Date().toISOString(), note: 'mc_screen output for /mcagent menu on 127.0.0.1:25574 (standard minecraft:generic_9x6 chest window)', mc_screen: winScreen.payload }, null, 2));
     } catch {
       /* evidence screenshot file is best effort */
     }
   }
-  rec.check('F: mc_screen returns standard container window minecraft:generic_9x6 with 90 slots and title', !!winScreen && String(winScreen.payload.screen) === 'minecraft:generic_9x6' && winScreen.payload.title === 'mc-agent compat' && winScreen.payload.slots?.length === 90, { screen: winScreen?.payload?.screen, title: winScreen?.payload?.title, slots: winScreen?.payload?.slots?.length });
+  rec.check('F: mc_screen returns standard container window minecraft:generic_9x6 with 90 slots and title', !!winScreen && String(winScreen.payload.screen) === 'minecraft:generic_9x6' && winScreen.payload.title === 'MinecraftAgentMux-Compat' && winScreen.payload.slots?.length === 90, { screen: winScreen?.payload?.screen, title: winScreen?.payload?.title, slots: winScreen?.payload?.slots?.length });
   const slotItem = (scr, idx) => scr.payload.slots?.[idx]?.item || null;
   rec.check('F: menu slot 0 = book "action: status" (customName parsed by mc_screen)', slotItem(winScreen, 0)?.name === 'book' && /action: status/.test(String(slotItem(winScreen, 0)?.customName || '')), slotItem(winScreen, 0));
   rec.check('F: menu slot 8 = apple "action: give_apple" and slot 53 = barrier "action: close"', slotItem(winScreen, 8)?.name === 'apple' && /give_apple/.test(String(slotItem(winScreen, 8)?.customName || '')) && slotItem(winScreen, 53)?.name === 'barrier' && /action: close/.test(String(slotItem(winScreen, 53)?.customName || '')), { s8: slotItem(winScreen, 8), s53: slotItem(winScreen, 53) });
-  rec.check('F: menu summary slots include compat stats + adapter id (slot 9/17)', /compat: joins=/.test(String(slotItem(winScreen, 9)?.customName || '')) && /adapter: mcagent-compat/.test(String(slotItem(winScreen, 17)?.customName || '')), { s9: slotItem(winScreen, 9), s17: slotItem(winScreen, 17) });
+  rec.check('F: menu summary slots include compat stats + adapter id (slot 9/17)', /compat: joins=/.test(String(slotItem(winScreen, 9)?.customName || '')) && /adapter: minecraftagentmux-compat/.test(String(slotItem(winScreen, 17)?.customName || '')), { s9: slotItem(winScreen, 9), s17: slotItem(winScreen, 17) });
 
   // display slot is read-only
   const beforeDisplayClick = await callTool(client, 'mc_screen', {});
@@ -275,7 +277,7 @@ try {
   // status action from menu
   const beforeStatusClick = await logsSnapshot(client);
   const statusClick = await callTool(client, 'mc_click', { slot: 0 });
-  const statusAck = await nextJsonFromCount(client, beforeStatusClick.jsonLines.length, (j) => j?.mod === 'mcagent_compat' && j?.stats, 5000);
+  const statusAck = await nextJsonFromCount(client, beforeStatusClick.jsonLines.length, (j) => j?.mod === 'minecraftagentmux_compat' && j?.stats, 5000);
   rec.check('F: mc_click slot 0 (status) delivers full status JSON (with stats/sessions)', statusClick.ok && !!statusAck && statusAck.json.stats?.menuClicks >= 2 && (statusAck.json.sessions || []).some((s) => s.name === 'CompatBot'), statusAck?.json?.stats);
 
   // give apple action updates inventory (window 0 broadcast) and menu stats
@@ -333,7 +335,7 @@ try {
   rec.check('H: mc_interact switch_hotbar works', hotbar.ok && hotbar.payload.heldItem !== undefined, hotbar.payload.action || hotbar.payload.error);
 
   const shot = await callTool(client, 'mc_screenshot', {});
-  rec.check('H: mc_screenshot -> structured UNSUPPORTED_BY_MODE with mode=adapted:mcagent-compat', shot.isError && shot.payload.error?.code === 'UNSUPPORTED_BY_MODE' && shot.payload.error?.mode === 'adapted:mcagent-compat' && shot.payload.error?.backend === 'mineflayer', shot.payload.error?.message);
+  rec.check('H: mc_screenshot -> structured UNSUPPORTED_BY_MODE with mode=adapted:minecraftagentmux-compat', shot.isError && shot.payload.error?.code === 'UNSUPPORTED_BY_MODE' && shot.payload.error?.mode === 'adapted:minecraftagentmux-compat' && shot.payload.error?.backend === 'mineflayer', shot.payload.error?.message);
 
   // server health: no severe exceptions/crash in log
   const fullLog = readText(serverLog);
@@ -343,7 +345,7 @@ try {
 
   // ---------------- disconnect + cleanup ----------------
   const disc = await callTool(client, 'mc_disconnect', {});
-  rec.check('J: mc_disconnect ok, mode=adapted:mcagent-compat', disc.ok && disc.payload.disconnected === true && disc.payload.mode === 'adapted:mcagent-compat');
+  rec.check('J: mc_disconnect ok, mode=adapted:minecraftagentmux-compat', disc.ok && disc.payload.disconnected === true && disc.payload.mode === 'adapted:minecraftagentmux-compat');
   rec.check('J: server log shows CompatBot left the game', !!(await waitForLog(serverLog, /CompatBot left the game/, 6000)));
   const afterDisc = summarizeProcesses(listProcesses());
   rec.step('J: processes after disconnect', afterDisc);
@@ -351,11 +353,11 @@ try {
   const statusIdle = await callTool(client, 'mc_status', {});
   rec.check('J: agent idle after disconnect (connected=false) while MCP server stays responsive', statusIdle.ok && statusIdle.payload.connected === false);
   const probeAfter = await callTool(client, 'mc_probe', { hostPort: TARGET });
-  rec.check('J: server still answers SLP and routes adapted:mcagent-compat after disconnect (server healthy)', probeAfter.ok && probeAfter.payload.mode === 'adapted:mcagent-compat' && probeAfter.payload.decision?.reason?.includes('mcagent-compat'), probeAfter.payload.mode || probeAfter.payload.error);
+  rec.check('J: server still answers SLP and routes adapted:minecraftagentmux-compat after disconnect (server healthy)', probeAfter.ok && probeAfter.payload.mode === 'adapted:minecraftagentmux-compat' && probeAfter.payload.decision?.reason?.includes('minecraftagentmux-compat'), probeAfter.payload.mode || probeAfter.payload.error);
 
   // ---------------- manual overrides, cache, contrast with unpatched server ----------------
-  const ovAdapted = await callTool(client, 'mc_probe', { hostPort: TARGET, mode: 'adapted:mcagent-compat' });
-  rec.check('K: manual override mode=adapted:mcagent-compat -> override=true, registered adapter (no warning)', ovAdapted.ok && ovAdapted.payload.decision.override === true && ovAdapted.payload.mode === 'adapted:mcagent-compat' && !ovAdapted.payload.decision.warning, ovAdapted.payload.decision);
+  const ovAdapted = await callTool(client, 'mc_probe', { hostPort: TARGET, mode: 'adapted:minecraftagentmux-compat' });
+  rec.check('K: manual override mode=adapted:minecraftagentmux-compat -> override=true, registered adapter (no warning)', ovAdapted.ok && ovAdapted.payload.decision.override === true && ovAdapted.payload.mode === 'adapted:minecraftagentmux-compat' && !ovAdapted.payload.decision.warning, ovAdapted.payload.decision);
   const ovPlain = await callTool(client, 'mc_probe', { hostPort: TARGET, mode: 'mineflayer' });
   rec.check('K: manual override mode=mineflayer -> override=true, mode=mineflayer, adapter=null', ovPlain.ok && ovPlain.payload.decision.override === true && ovPlain.payload.mode === 'mineflayer' && ovPlain.payload.decision.adapter === null, ovPlain.payload.decision.reason);
   const ovHmc = await callTool(client, 'mc_probe', { hostPort: TARGET, mode: 'headlessmc' });
@@ -364,9 +366,9 @@ try {
   const cache = await callTool(client, 'mc_cache', {});
   const cacheKeys = (cache.payload.entries || []).map((e) => ({ key: e.key, mode: e.mode, backend: e.backend, adapter: e.adapter }));
   rec.step('K: cache entries', cacheKeys);
-  rec.check('K: cache stores adapted:mcagent-compat for 25574', cacheKeys.some((k) => k.key === TARGET && k.mode === 'adapted:mcagent-compat' && k.adapter === 'mcagent-compat'), cacheKeys);
+  rec.check('K: cache stores adapted:minecraftagentmux-compat for 25574', cacheKeys.some((k) => k.key === TARGET && k.mode === 'adapted:minecraftagentmux-compat' && k.adapter === 'minecraftagentmux-compat'), cacheKeys);
   const cachedProbe = await callTool(client, 'mc_probe', { hostPort: TARGET, useCache: true });
-  rec.check('K: mc_probe useCache=true returns cached adapted:mcagent-compat', cachedProbe.ok && cachedProbe.payload.cached === true && cachedProbe.payload.mode === 'adapted:mcagent-compat', { cached: cachedProbe.payload.cached, mode: cachedProbe.payload.mode });
+  rec.check('K: mc_probe useCache=true returns cached adapted:minecraftagentmux-compat', cachedProbe.ok && cachedProbe.payload.cached === true && cachedProbe.payload.mode === 'adapted:minecraftagentmux-compat', { cached: cachedProbe.payload.cached, mode: cachedProbe.payload.mode });
 
   const probeUnpatched = await callTool(client, 'mc_probe', { hostPort: UNPATCHED });
   const dU = probeUnpatched.payload.decision || {};

@@ -123,7 +123,7 @@ async function main() {
     tag: 'baritone',
     extraEnv: { MC_AGENT_CACHE_FILE: CACHE_FILE, MC_AGENT_PORT: String(PORT) },
   });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-baritone');
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-baritone');
   const { client } = clientWrap;
 
   /* --------------------------- A. connect real client ------------------- */

@@ -24,7 +24,7 @@ let clientWrap;
 try {
   console.log('== headlessmc e2e ==');
   mcp = await startMcpServer({ port: PORT, tag: 'headlessmc' });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-headlessmc');
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-headlessmc');
   const { client } = clientWrap;
 
   await callTool(client, 'mc_cache', { clear: true });
@@ -133,7 +133,7 @@ try {
   rec.check('mc_observe rendered text contains real Minecraft HUD/chat strings', (O.renderedText?.texts || []).some((t) => /Offline|AgentBot|Minecraft|Health|Chat|Hotbar|sprint|slot/i.test(t)), (O.renderedText?.texts || []).slice(0, 8));
 
   // --- chat + logs ---
-  const chatMsg = 'hello from mc-agent headlessmc e2e';
+  const chatMsg = 'hello from minecraft-agent-mux headlessmc e2e';
   const chat = await callTool(client, 'mc_chat', { message: chatMsg });
   rec.check('mc_chat sends chat through the real client (sent=true)', chat.ok && chat.payload.sent === true && chat.payload.asCommand === false, chat.payload.error?.message);
   const chatLogMatch = await waitForLog(serverLog, new RegExp(`<[^>]+> ${chatMsg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), 6000);
@@ -169,7 +169,7 @@ try {
   // --- raw game commands + backend raw ---
   const render = await callTool(client, 'mc_game_command', { command: 'render 400 -t', timeoutSeconds: 10 });
   rec.step('mc_game_command render', { output: String(render.payload.hmcOutput || '').slice(0, 500) });
-  rec.check('mc_game_command "render 400 -t" returns rendered on-screen text lines (HUD/chat)', render.ok && /text=/.test(String(render.payload.hmcOutput || '')) && /<(?:Offline|AgentBot)|hello from mc-agent headlessmc e2e|Chat/.test(String(render.payload.hmcOutput || '')), String(render.payload.hmcOutput || '').slice(0, 300));
+  rec.check('mc_game_command "render 400 -t" returns rendered on-screen text lines (HUD/chat)', render.ok && /text=/.test(String(render.payload.hmcOutput || '')) && /<(?:Offline|AgentBot)|hello from minecraft-agent-mux headlessmc e2e|Chat/.test(String(render.payload.hmcOutput || '')), String(render.payload.hmcOutput || '').slice(0, 300));
   const metrics = await callTool(client, 'mc_game_command', { command: 'metrics tps ping players', timeoutSeconds: 10 });
   rec.check('mc_game_command "metrics tps ping players" returns metric output', metrics.ok && /players\.count|players\.list|server\.ping/.test(String(metrics.payload.hmcOutput || '')), String(metrics.payload.hmcOutput || '').slice(0, 200));
   const rawInst = await callTool(client, 'mc_backend_raw', { tool: 'list_instances', args: {} });
@@ -201,7 +201,7 @@ try {
   const stEnd = await callTool(client, 'mc_status', {});
   rec.check('mc_status after disconnect: idle (connected=false) and MCP server still responsive', stEnd.ok && stEnd.payload.connected === false);
   const latestLog = readFileSync(clientLatestLog, 'utf8');
-  rec.check('client latest.log contains chat + graceful stop ("Stopping!")', /\[CHAT\].*hello from mc-agent headlessmc e2e/.test(latestLog) && /Stopping!/.test(latestLog));
+  rec.check('client latest.log contains chat + graceful stop ("Stopping!")', /\[CHAT\].*hello from minecraft-agent-mux headlessmc e2e/.test(latestLog) && /Stopping!/.test(latestLog));
 
   rec.save({
     target: TARGET,

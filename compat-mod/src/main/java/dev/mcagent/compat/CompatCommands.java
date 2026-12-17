@@ -11,7 +11,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
- * Structured /mcagent commands. Every response is a single-line JSON object prefixed with
+ * Structured /mcagent commands (the /mcagent prefix is kept for backward compatibility;
+ * the mod is MinecraftAgentMux-Compat). Every response is a single-line JSON object prefixed with
  * {@link CompatJson#PREFIX}; the result is an ordinary system/chat message so any
  * Mineflayer/Azalea protocol bot can read it through its chat log.
  */
@@ -85,7 +86,7 @@ public final class CompatCommands {
                 "action", "menu_opened",
                 "windowId", windowId,
                 "menuType", "minecraft:generic_9x6",
-                "title", "mc-agent compat",
+                "title", McAgentCompatMod.DISPLAY_NAME,
                 "adapter", CompatConfig.adapterId());
         payload.put("layout", CompatJson.menuLayout());
         String json = CompatJson.toJson(payload);

@@ -22,7 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Runtime state and observability for mc-agent Compat.
+ * Runtime state and observability for MinecraftAgentMux-Compat.
  *
  * Records:
  *  - required network components bypassed for vanilla-protocol connections,
@@ -34,7 +34,7 @@ import org.slf4j.LoggerFactory;
  * spamming a payload cannot flood the server log.
  */
 public final class CompatState {
-    private static final Logger LOG = LoggerFactory.getLogger("mcagent-compat");
+    private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
 
     public static final class PayloadStat {
         public final String id;
@@ -265,7 +265,7 @@ public final class CompatState {
         stat.hit();
         REQUIRED_BYPASSED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
-            LOG.info("[mcagent-compat] vanilla-protocol connection: bypassing required network component {} (v{}, flow={}, optional={}) - reason: {}", id, version, flow, optional, reason);
+            LOG.info("[minecraftagentmux-compat] vanilla-protocol connection: bypassing required network component {} (v{}, flow={}, optional={}) - reason: {}", id, version, flow, optional, reason);
         }
     }
 
@@ -275,7 +275,7 @@ public final class CompatState {
         stat.hit();
         OUTBOUND_DROPPED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
-            LOG.info("[mcagent-compat] dropped unsupported clientbound mod payload {} for vanilla-protocol connection (phase={}): {}", id, phase, reason);
+            LOG.info("[minecraftagentmux-compat] dropped unsupported clientbound mod payload {} for vanilla-protocol connection (phase={}): {}", id, phase, reason);
         }
     }
 
@@ -285,7 +285,7 @@ public final class CompatState {
         stat.hit();
         INBOUND_IGNORED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
-            LOG.info("[mcagent-compat] ignored unsupported serverbound mod payload {} from vanilla-protocol connection (phase={}): {}", id, phase, reason);
+            LOG.info("[minecraftagentmux-compat] ignored unsupported serverbound mod payload {} from vanilla-protocol connection (phase={}): {}", id, phase, reason);
         }
     }
 
@@ -299,7 +299,7 @@ public final class CompatState {
         stat.hit();
         DATA_MAPS_SKIPPED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
-            LOG.info("[mcagent-compat] vanilla-protocol connection: skipping mandatory registry data map {} (registry={}) - vanilla clients do not have this synced data map", id, registry);
+            LOG.info("[minecraftagentmux-compat] vanilla-protocol connection: skipping mandatory registry data map {} (registry={}) - vanilla clients do not have this synced data map", id, registry);
         }
     }
 
@@ -312,7 +312,7 @@ public final class CompatState {
         stat.hit();
         EXTENSIBLE_ENUMS_SKIPPED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
-            LOG.info("[mcagent-compat] vanilla-protocol connection: skipping extended clientbound enum check for {} (networkCheck={}) - vanilla clients have no extended enum entries", className, networkCheck);
+            LOG.info("[minecraftagentmux-compat] vanilla-protocol connection: skipping extended clientbound enum check for {} (networkCheck={}) - vanilla clients have no extended enum entries", className, networkCheck);
         }
     }
 
@@ -325,7 +325,7 @@ public final class CompatState {
         stat.hit();
         FEATURE_FLAGS_SKIPPED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
-            LOG.info("[mcagent-compat] vanilla-protocol connection: skipping custom feature flag check for {} - vanilla clients do not know this flag", id);
+            LOG.info("[minecraftagentmux-compat] vanilla-protocol connection: skipping custom feature flag check for {} - vanilla clients do not know this flag", id);
         }
     }
 
@@ -361,14 +361,14 @@ public final class CompatState {
                 Integer.toHexString(System.identityHashCode(conn)));
         SESSIONS.put(player.getUUID(), info);
         COMPAT_JOINS.incrementAndGet();
-        LOG.info("[mcagent-compat] vanilla-protocol player joined: {} uuid={} addr={} compatBypass={} skippedRequiredComponents={} droppedClientboundPayloads={} skippedDataMaps={}",
+        LOG.info("[minecraftagentmux-compat] vanilla-protocol player joined: {} uuid={} addr={} compatBypass={} skippedRequiredComponents={} droppedClientboundPayloads={} skippedDataMaps={}",
                 info.name, info.uuid, info.address, marked, REQUIRED_BYPASSED.get(), OUTBOUND_DROPPED.get(), DATA_MAPS_SKIPPED.get());
     }
 
     public static void onLogout(ServerPlayer player) {
         SessionInfo removed = SESSIONS.remove(player.getUUID());
         if (removed != null) {
-            LOG.info("[mcagent-compat] vanilla-protocol player left: {} (compatBypass={})", removed.name, removed.compatMarked);
+            LOG.info("[minecraftagentmux-compat] vanilla-protocol player left: {} (compatBypass={})", removed.name, removed.compatMarked);
         }
     }
 

@@ -30,7 +30,7 @@ import org.slf4j.LoggerFactory;
  * reflective and degrades gracefully (returns an empty list and logs once) if unavailable.
  */
 public final class CompatInspect {
-    private static final Logger LOG = LoggerFactory.getLogger("mcagent-compat");
+    private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
 
     public record DataMapInfo(String id, String registry, boolean mandatory, boolean synced) {}
 
@@ -63,7 +63,7 @@ public final class CompatInspect {
                 }
             }
         } catch (Throwable t) {
-            LOG.warn("[mcagent-compat] failed to inspect registry data maps: {}", t.toString());
+            LOG.warn("[minecraftagentmux-compat] failed to inspect registry data maps: {}", t.toString());
         }
         out.sort(Comparator.comparing(DataMapInfo::id).thenComparing(DataMapInfo::registry));
         return out;
@@ -109,7 +109,7 @@ public final class CompatInspect {
         } catch (Throwable t) {
             if (!enumLookupWarned) {
                 enumLookupWarned = true;
-                LOG.warn("[mcagent-compat] could not inspect extensible enum table (will still skip the OTHER check): {}", t.toString());
+                LOG.warn("[minecraftagentmux-compat] could not inspect extensible enum table (will still skip the OTHER check): {}", t.toString());
             }
             return List.of();
         }
@@ -126,7 +126,7 @@ public final class CompatInspect {
                 }
             }
         } catch (Throwable t) {
-            LOG.warn("[mcagent-compat] failed to inspect custom feature flags: {}", t.toString());
+            LOG.warn("[minecraftagentmux-compat] failed to inspect custom feature flags: {}", t.toString());
         }
         out.sort(Comparator.comparing(ResourceLocation::toString));
         return out;

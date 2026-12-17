@@ -1,5 +1,5 @@
 /**
- * Shared helpers for mc-agent e2e tests: MCP HTTP server process control,
+ * Shared helpers for minecraft-agent-mux e2e tests: MCP HTTP server process control,
  * official MCP SDK Streamable HTTP client, structured checks/evidence and
  * process inspection (to prove whether a game client JVM was started).
  */
@@ -123,7 +123,7 @@ export async function startMcpServer({ port = 8767, tag = 'e2e', extraEnv = {} }
     try {
       proc.kill();
     } catch {}
-    throw new Error(`mc-agent MCP HTTP server did not start on ${baseUrl}. Log:\n${tail(logFile, 40)}`);
+    throw new Error(`minecraft-agent-mux MCP HTTP server did not start on ${baseUrl}. Log:\n${tail(logFile, 40)}`);
   }
   return {
     proc,
@@ -149,7 +149,7 @@ export async function startMcpServer({ port = 8767, tag = 'e2e', extraEnv = {} }
   };
 }
 
-export async function createMcpClient(baseUrl, clientName = 'mc-agent-e2e') {
+export async function createMcpClient(baseUrl, clientName = 'minecraft-agent-mux-e2e') {
   const transport = new StreamableHTTPClientTransport(new URL(baseUrl + '/mcp'));
   const client = new Client({ name: clientName, version: '1.0.0' });
   await client.connect(transport);

@@ -6,7 +6,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 
 /**
- * mc-agent Compat — a self-developed, server-only NeoForge 1.21.1 compatibility mod.
+ * MinecraftAgentMux-Compat — a self-developed, server-only NeoForge 1.21.1 compatibility mod.
  *
  * <p>Lets plain vanilla-protocol clients (Mineflayer / Azalea / protocol bots and even a
  * vanilla client) join a NeoForge 21.1.x dedicated server that would normally reject them
@@ -15,15 +15,17 @@ import net.neoforged.fml.config.ModConfig;
  * stock negotiation behaviour.</p>
  *
  * <p>On top of the admission layer it provides AI-friendly interfaces:
- * a Server List Ping marker, structured /mcagent commands returning JSON, a vanilla
+ * a Server List Ping marker, structured /mcagent commands returning JSON (the /mcagent
+ * command prefix and [mcagent:json] chat prefix are kept for backward compatibility), a vanilla
  * 9x6 chest container menu for Mineflayer window clicks, and observability of every
  * skipped mod payload / required channel.</p>
  */
 @Mod(McAgentCompatMod.MODID)
 public class McAgentCompatMod {
-    public static final String MODID = "mcagent_compat";
-    public static final String VERSION = "0.2.0";
-    public static final String DEFAULT_ADAPTER_ID = "mcagent-compat";
+    public static final String MODID = "minecraftagentmux_compat";
+    public static final String VERSION = "0.2.1";
+    public static final String DEFAULT_ADAPTER_ID = "minecraftagentmux-compat";
+    public static final String DISPLAY_NAME = "MinecraftAgentMux-Compat";
 
     public McAgentCompatMod(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, CompatConfig.SPEC);

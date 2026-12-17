@@ -8,7 +8,7 @@ import { ServerCache } from '../../src/core/cache.js';
 import { installRecipePacketBypass } from '../../src/core/mineflayer-compat.js';
 
 test('ServerCache stores, hits, expires, invalidates and clears per-server decisions', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'mc-agent-cache-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'minecraft-agent-mux-cache-'));
   try {
     const file = path.join(dir, 'server-cache.json');
     const cache = new ServerCache(file, { ttlMs: 60000 });

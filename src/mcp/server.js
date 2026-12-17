@@ -1,5 +1,5 @@
 /**
- * Unified MCP server for mc-agent.
+ * Unified MCP server for MinecraftAgentMux.
  *
  * Transports:
  *   - Streamable HTTP: POST/GET/DELETE http://<host>:<port>/mcp (stateful sessions with Mcp-Session-Id)
@@ -28,10 +28,10 @@ import { toAgentError } from '../core/errors.js';
 export function createMcpServer(agent) {
   const server = new McpServer(
     {
-      name: 'mc-agent',
+      name: 'minecraft-agent-mux',
       version: agent.config.version || '0.1.0',
       description:
-        'Unified Minecraft Agent: one entry for Mineflayer protocol bots (vanilla/Paper/Youer), server-adapted protocol bots, and HeadlessMC real headless clients, with automatic per-server mode routing.',
+        'MinecraftAgentMux: unified Minecraft agent entry for Mineflayer protocol bots (vanilla/Paper/Youer), server-adapted protocol bots, and HeadlessMC real headless clients, with automatic per-server mode routing.',
     },
     {
       instructions:
@@ -40,7 +40,7 @@ export function createMcpServer(agent) {
         'Every reply includes mode/backend; unsupported capabilities return a structured UNSUPPORTED_BY_MODE error. ' +
         'Manual override: mode="mineflayer" | "adapted:<name>" | "headlessmc". Per-server decisions are cached; mc_cache clears/inspects the cache; mc_adapters lists adapters. ' +
         'Mineflayer capabilities: state/observe(blocks,entities,inventory,chat)/move/look/interact/click(slot)/chat/wait/logs. ' +
-        'Baritone-grade navigation in every mode: mc_goto / mc_mine / mc_follow / mc_stop / mc_path (mineflayer = mineflayer-pathfinder with digging, scaffolding, stuck/danger recovery; headlessmc = official Baritone NeoForge mod driven via #goto/#mine/#follow/#stop/#proc/#eta with chat receipts + get_state; requires the Baritone jar auto-installed into the client profile, mine also requires the mc-agent Baritone bridge warm-up mod). ' +
+        'Baritone-grade navigation in every mode: mc_goto / mc_mine / mc_follow / mc_stop / mc_path (mineflayer = mineflayer-pathfinder with digging, scaffolding, stuck/danger recovery; headlessmc = official Baritone NeoForge mod driven via #goto/#mine/#follow/#stop/#proc/#eta with chat receipts + get_state; requires the Baritone jar auto-installed into the client profile, mine also requires the Baritone bridge warm-up mod in client-mods/baritone-bridge). ' +
         'HeadlessMC capabilities: state/observe(renderedText)/screen/click(elementId)/set_text/press_key/chat/move(key hold)/game_command/backend_raw/logs/goto/mine/follow/stop/path; screenshot is attempted but disabled in headless mode.',
     },
   );
@@ -107,7 +107,7 @@ export async function runHttpServer({ agent, config, logger }) {
       if (req.method === 'GET' && p === '/healthz') {
         return sendJson(res, 200, {
           ok: true,
-          name: 'mc-agent',
+          name: 'minecraft-agent-mux',
           version: config.version,
           pid: process.pid,
           uptimeMs: Date.now() - startedAt,
@@ -270,7 +270,7 @@ export async function runHttpServer({ agent, config, logger }) {
       resolve();
     });
   });
-  logger.info(`mc-agent MCP Streamable HTTP listening on http://${host}:${port}/mcp (health: http://${host}:${port}/healthz)`);
+  logger.info(`minecraft-agent-mux MCP Streamable HTTP listening on http://${host}:${port}/mcp (health: http://${host}:${port}/healthz)`);
   return { httpServer, shutdown, sessions };
 }
 
@@ -294,6 +294,6 @@ export async function runStdioServer({ agent, logger }) {
   process.on('SIGTERM', () => close('SIGTERM'));
   process.stdin.on('end', () => close('stdin end'));
   await server.connect(transport);
-  logger.info('mc-agent MCP stdio server ready');
+  logger.info('minecraft-agent-mux MCP stdio server ready');
   return { server, close };
 }

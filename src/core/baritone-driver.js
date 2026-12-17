@@ -33,6 +33,8 @@ function stripLogPrefix(raw) {
 }
 
 function baritoneMessage(raw) {
+  // The client-mods/baritone-bridge mod keeps its legacy "mc-agent Baritone bridge"
+  // log markers (mod id mcagent_baritone_bridge) to stay compatible with existing builds/tests.
   const cleaned = stripLogPrefix(raw);
   const m = cleaned.match(/\[CHAT\]\s*(.*)$/);
   if (m) {
@@ -82,7 +84,7 @@ export class HeadlessBaritoneDriver {
     if (!this._baritone().loaded) {
       throw new AgentError(
         CODES.UNSUPPORTED_BY_MODE,
-        `Baritone is not loaded in this real client, so "${capability}" is unavailable in headlessmc mode. Install the official Baritone NeoForge jar for 1.21.1 into the client profile (mc-agent auto-installs cache/baritone/${'baritone-standalone-neoforge-1.11.3.jar'}).`,
+        `Baritone is not loaded in this real client, so "${capability}" is unavailable in headlessmc mode. Install the official Baritone NeoForge jar for 1.21.1 into the client profile (MinecraftAgentMux auto-installs cache/baritone/${'baritone-standalone-neoforge-1.11.3.jar'}).`,
         { mode: 'headlessmc', backend: 'headlessmc', capability, supported: false, capabilities: this.backend.capabilities(), baritone: this._baritone() },
       );
     }
@@ -491,7 +493,7 @@ export class HeadlessBaritoneDriver {
         const warm = await this._pollWarmup(clampInt(args.warmupTimeoutMs, 5000, 180000, 90000));
         if (!warm.ready) {
           const reason = warm.status === 'bridge_missing' ? NAV_REASONS.WARMUP_REQUIRED : warm.status === 'baritone-absent' ? NAV_REASONS.BARITONE_UNAVAILABLE : NAV_REASONS.WARMUP_REQUIRED;
-          this._fail(task, reason, `Baritone loot/registry warm-up did not complete (${warm.status}); #mine would deadlock the client thread without the mc-agent Baritone bridge`, {
+          this._fail(task, reason, `Baritone loot/registry warm-up did not complete (${warm.status}); #mine would deadlock the client thread without the MinecraftAgentMux Baritone bridge`, {
             details: { warmup: warm, bridgeLoaded: !!this._baritone().bridgeLoaded, bridgeJar: this._baritone().bridgeJar, command: parsed.command },
           });
           return;

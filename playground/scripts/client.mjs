@@ -209,7 +209,7 @@ function buildCommand({ port = 25565, username = 'Boss', heap = '1536M', width =
   const uuid = offlineUuid(username);
   const subs = {
     natives_directory: posix(nativesDir),
-    launcher_name: 'mc-agent-playground',
+    launcher_name: 'minecraft-agent-mux-playground',
     launcher_version: '0.1.0',
     classpath: classpath.join(';'),
     classpath_separator: ';',

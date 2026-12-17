@@ -9,7 +9,7 @@ function readJson(file) {
   try {
     if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8'));
   } catch (e) {
-    process.stderr.write(`[mc-agent] warning: cannot parse ${file}: ${e.message}\n`);
+    process.stderr.write(`[minecraft-agent-mux] warning: cannot parse ${file}: ${e.message}\n`);
   }
   return null;
 }
@@ -66,6 +66,7 @@ export function loadConfig(overrides = {}) {
     },
     mcVersion: process.env.MC_AGENT_HMC_VERSION || '1.21.1',
     loader: process.env.MC_AGENT_HMC_LOADER || 'neoforge',
+    // Legacy on-disk HeadlessMC profile name retained for compatibility with existing .hmc-home state/tests.
     profile: process.env.MC_AGENT_HMC_PROFILE || 'mc-agent-neoforge',
     jvmArgs: process.env.MC_AGENT_HMC_JVM_ARGS || '-Xms256M -Xmx1536M',
     launchTimeoutSeconds: envInt('MC_AGENT_HMC_LAUNCH_TIMEOUT', 600),

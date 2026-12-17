@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export class Logger {
-  constructor({ name = 'mc-agent', file = null, level = 'info', bufferSize = 500, mirrorToConsole = true } = {}) {
+  constructor({ name = 'minecraft-agent-mux', file = null, level = 'info', bufferSize = 500, mirrorToConsole = true } = {}) {
     this.name = name;
     this.file = file;
     this.level = level;

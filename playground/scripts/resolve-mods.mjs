@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DOWNLOADS = path.join(ROOT, 'downloads');
-const UA = { 'User-Agent': 'mc-agent-playground/0.1 (local dev; mod resolver)' };
+const UA = { 'User-Agent': 'minecraft-agent-mux-playground/0.1 (local dev; mod resolver)' };
 const MC_VERSION = '1.21.1';
 const LOADER = 'neoforge';
 

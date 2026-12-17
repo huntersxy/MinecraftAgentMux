@@ -1,11 +1,11 @@
 {
-  "capturedAt": "2026-12-17T09:00:30.516Z",
-  "note": "/mcagent menu mc_screen on 127.0.0.1:25575 (mcagent-compat 0.2.0)",
+  "capturedAt": "2026-12-17T17:23:59.154Z",
+  "note": "/mcagent menu mc_screen on 127.0.0.1:25575 (MinecraftAgentMux-Compat 0.2.1)",
   "mc_screen": {
     "backend": "mineflayer",
     "screen": "minecraft:generic_9x6",
     "windowId": 1,
-    "title": "mc-agent compat",
+    "title": "MinecraftAgentMux-Compat",
     "slots": [
       {
         "index": 0,
@@ -111,7 +111,7 @@
           "slot": 11,
           "name": "gold_ingot",
           "displayName": "Gold Ingot",
-          "customName": "compat: clientbound_dropped=97",
+          "customName": "compat: clientbound_dropped=100",
           "count": 1
         }
       },
@@ -171,7 +171,7 @@
           "slot": 17,
           "name": "map",
           "displayName": "Empty Map",
-          "customName": "adapter: mcagent-compat",
+          "customName": "adapter: minecraftagentmux-compat",
           "count": 1
         }
       },
@@ -181,7 +181,7 @@
           "slot": 18,
           "name": "paper",
           "displayName": "Paper",
-          "customName": "outbound: twilightforest:travelle... x50",
+          "customName": "outbound: twilightforest:travelle... x49",
           "count": 1
         }
       },
@@ -191,7 +191,7 @@
           "slot": 19,
           "name": "paper",
           "displayName": "Paper",
-          "customName": "outbound: ars_nouveau:update_mana x5",
+          "customName": "outbound: ars_nouveau:update_mana x7",
           "count": 1
         }
       },
@@ -201,7 +201,7 @@
           "slot": 20,
           "name": "paper",
           "displayName": "Paper",
-          "customName": "outbound: create:clientbound_chai... x5",
+          "customName": "outbound: create:clientbound_chai... x7",
           "count": 1
         }
       },
@@ -608,7 +608,7 @@
       }
     ],
     "selectedSlot": 0,
-    "mode": "adapted:mcagent-compat",
-    "adapter": "mcagent-compat"
+    "mode": "adapted:minecraftagentmux-compat",
+    "adapter": "minecraftagentmux-compat"
   }
 }

@@ -12,7 +12,7 @@
  *   - Non-modded server where the protocol bot fails                 -> headlessmc fallback (real client), except auth-required
  *   - unreadable / unreachable server                                -> structured error
  */
-import { genericMarkerAdapter, protocolOk } from './adapters.js';
+import { canonicalAdapterId, genericMarkerAdapter, protocolOk } from './adapters.js';
 
 export const VALID_MODES = ['auto', 'mineflayer', 'headlessmc'];
 
@@ -20,7 +20,8 @@ export function parseRequestedMode(mode) {
   const raw = mode === undefined || mode === null || mode === '' ? 'auto' : String(mode).trim();
   if (raw === 'auto' || raw === 'mineflayer' || raw === 'headlessmc') return { kind: raw, raw };
   if (raw.startsWith('adapted:')) {
-    const id = raw.slice('adapted:'.length).trim();
+    // Legacy adapter ids (e.g. mcagent-compat) are alias-mapped to their canonical name.
+    const id = canonicalAdapterId(raw.slice('adapted:'.length).trim());
     if (/^[a-z0-9][a-z0-9_.-]*$/.test(id)) return { kind: 'adapted', adapter: id, raw };
     return { kind: 'invalid', raw, message: `Invalid adapter id in mode "${raw}"` };
   }
@@ -175,7 +176,8 @@ export function decideMode({ probe, registry, requestedMode = 'auto', config = {
     };
   }
 
-  const cl = probe.classification || {};
+  const clRaw = probe.classification || {};
+  const cl = { ...clRaw, adapterMarkers: (clRaw.adapterMarkers || []).map(canonicalAdapterId) };
   const lp = probe.loginProbe;
   const protoOk = protocolOk(lp?.outcome);
   const failureKind = lp?.failureKind || (lp?.outcome === 'skipped' ? 'unsupported-version' : 'unknown');

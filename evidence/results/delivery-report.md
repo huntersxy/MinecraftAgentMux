@@ -1,3 +1,5 @@
+> 历史交付报告（2026-12-17 改名前，旧名 `mc-agent`/`mcagent-compat` 0.2.0）。项目现名 **MinecraftAgentMux**，配套 mod 为 **MinecraftAgentMux-Compat** 0.2.1（mod id `minecraftagentmux_compat`，adapter id `minecraftagentmux-compat`，jar `minecraftagentmux-compat-0.2.1.jar`，SLP 标记 `[minecraftagentmux:adapter=minecraftagentmux-compat]`）；命名映射与本次改名回归结果见根 `README.md` 与 `evidence/README.md`。
+
 # mc-agent compat 0.2.0 强制 registry data maps 支持 — 交付报告
 
 日期：2026-12-17；工作目录：`D:\CODE\mc-agent`。

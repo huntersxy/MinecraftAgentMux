@@ -188,8 +188,8 @@ async function start({ timeoutMs = 240000 } = {}) {
     console.error(`[registry-test-server] port ${PORT} is already in use; refusing to start`);
     return 1;
   }
-  if (!fs.existsSync(path.join(SERVER, 'mods', 'mcagent-compat-0.2.0.jar'))) {
-    console.error('[registry-test-server] copy mods/ does not contain mcagent-compat-0.2.0.jar');
+  if (!fs.existsSync(path.join(SERVER, 'mods', 'minecraftagentmux-compat-0.2.1.jar'))) {
+    console.error('[registry-test-server] copy mods/ does not contain minecraftagentmux-compat-0.2.1.jar');
     return 1;
   }
   const java = resolveJava();

@@ -15,7 +15,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Builds compact, machine-readable JSON payloads shared by the /mcagent commands and the
+ * Builds compact, machine-readable JSON payloads shared by the /mcagent commands (the command
+ * prefix and chat prefix are kept for backward compatibility) and the
  * standard container menu actions. Chat output is prefixed with {@link #PREFIX} so an AI
  * or protocol bot can reliably extract the JSON object from Mineflayer chat/system logs.
  */
@@ -99,7 +100,7 @@ public final class CompatJson {
         return map(
                 "menuType", "minecraft:generic_9x6",
                 "slots", 54,
-                "title", "mc-agent compat",
+                "title", McAgentCompatMod.DISPLAY_NAME,
                 "actions", map(
                         "0", "status",
                         "1", "players",

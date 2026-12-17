@@ -17,7 +17,7 @@ let clientWrap;
 try {
   console.log('== vanilla e2e ==');
   mcp = await startMcpServer({ port: PORT, tag: 'vanilla' });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-vanilla');
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-vanilla');
   const { client } = clientWrap;
 
   // --- tool discovery ---
@@ -79,9 +79,9 @@ try {
   rec.check('mc_observe nearbyBlocks top types look like a real overworld (grass/dirt/stone/log/leaves etc.)', Object.keys(O.nearbyBlocks?.counts || {}).some((k) => /grass|dirt|stone|leaves|log|sand|gravel|water/.test(k)), Object.keys(O.nearbyBlocks?.counts || {}).slice(0, 12));
 
   // --- chat + command ---
-  const chat1 = await callTool(client, 'mc_chat', { message: 'hello from mc-agent vanilla e2e' });
+  const chat1 = await callTool(client, 'mc_chat', { message: 'hello from minecraft-agent-mux vanilla e2e' });
   rec.check('mc_chat sends player chat (sent=true, asCommand=false)', chat1.ok && chat1.payload.sent === true && chat1.payload.asCommand === false);
-  rec.check('vanilla server log shows <MCPBot> hello from mc-agent vanilla e2e', !!(await waitForLog(serverLog, /<MCPBot> hello from mc-agent vanilla e2e/, 6000)));
+  rec.check('vanilla server log shows <MCPBot> hello from minecraft-agent-mux vanilla e2e', !!(await waitForLog(serverLog, /<MCPBot> hello from minecraft-agent-mux vanilla e2e/, 6000)));
   const chat2 = await callTool(client, 'mc_chat', { message: '/list' });
   rec.check('mc_chat with leading / is sent as a command (asCommand=true)', chat2.ok && chat2.payload.asCommand === true);
   await sleep(400);

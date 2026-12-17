@@ -53,7 +53,7 @@ test('classifyPing: NeoForge forgeData channels, Forge, Youer, Paper 1.20.6 and 
   assert.equal(paper.family, 'paper');
   assert.equal(paper.mcVersion, '1.20.6');
 
-  const marked = classifyPing(ping({ version: { name: '1.21.1', protocol: 767 }, description: 'mock adapted [mc-agent:adapter=mock-compat]' }));
+  const marked = classifyPing(ping({ version: { name: '1.21.1', protocol: 767 }, description: 'mock adapted [minecraftagentmux:adapter=mock-compat]' }));
   assert.deepEqual(marked.adapterMarkers, ['mock-compat']);
   assert.ok(marked.evidence.some((e) => /explicit adapter marker: mock-compat/.test(e)));
 
@@ -66,6 +66,22 @@ test('classifyPing: unreachable ping', () => {
   const c = classifyPing({ ok: false, error: { code: 'ECONNREFUSED', message: 'refused' } });
   assert.equal(c.family, 'unreachable');
   assert.equal(c.mcVersion, null);
+});
+
+test('classifyPing: canonical [minecraftagentmux:adapter=...] marker + legacy markers/aliases', () => {
+  const canonical = classifyPing(ping({ version: { name: '1.21.1', protocol: 767 }, description: 'new [minecraftagentmux:adapter=minecraftagentmux-compat]' }));
+  assert.deepEqual(canonical.adapterMarkers, ['minecraftagentmux-compat']);
+  assert.ok(canonical.evidence.some((e) => /explicit adapter marker: minecraftagentmux-compat$/.test(e)));
+
+  const legacyNamespace = classifyPing(ping({ version: { name: '1.21.1', protocol: 767 }, description: 'old namespace [mc-agent:adapter=azalea-bridge]' }));
+  assert.deepEqual(legacyNamespace.adapterMarkers, ['azalea-bridge']);
+
+  const legacyId = classifyPing(ping({ version: { name: '1.21.1', protocol: 767 }, description: 'old jar [mc-agent:adapter=mcagent-compat]' }));
+  assert.deepEqual(legacyId.adapterMarkers, ['minecraftagentmux-compat']);
+  assert.ok(legacyId.evidence.some((e) => /explicit adapter marker: minecraftagentmux-compat \(legacy alias "mcagent-compat"\)/.test(e)));
+
+  const legacyIdInVersionName = classifyPing(ping({ version: { name: '1.21.1 [minecraftagentmux:adapter=mcagent-compat]', protocol: 767 }, description: 'old id' }));
+  assert.deepEqual(legacyIdInVersionName.adapterMarkers, ['minecraftagentmux-compat']);
 });
 
 test('classifyProbeFailure categories', () => {

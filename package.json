@@ -1,7 +1,7 @@
 {
-  "name": "mc-agent",
+  "name": "minecraft-agent-mux",
   "version": "0.1.0",
-  "description": "Unified Minecraft Agent: one MCP/CLI entry that merges Mineflayer protocol bots, server-adapted protocol bots and HeadlessMC real headless clients with smart per-server mode routing.",
+  "description": "MinecraftAgentMux: unified Minecraft agent with one MCP/CLI entry that merges Mineflayer protocol bots, server-adapted protocol bots and HeadlessMC real headless clients with smart per-server mode routing.",
   "type": "module",
   "private": true,
   "engines": {
@@ -9,6 +9,7 @@
   },
   "main": "src/index.js",
   "bin": {
+    "minecraft-agent-mux": "src/index.js",
     "mc-agent": "src/index.js"
   },
   "scripts": {

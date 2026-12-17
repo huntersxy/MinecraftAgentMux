@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 /**
- * Playground bot e2e: drive the REAL mc-agent unified MCP server (HTTP :8767)
+ * HISTORICAL (pre-0.2.0 behavior): this playground script expects auto routing to
+ * fall back to headlessmc when Mekanism mandatory registry data maps are present.
+ * Since minecraftagentmux-compat 0.2.0/0.2.1 those are skipped for OTHER
+ * connections, so the live playground server now routes to
+ * adapted:minecraftagentmux-compat instead (see evidence/results/live-25565-minecraftagentmux.json).
+ *
+ * Playground bot e2e: drive the REAL minecraft-agent-mux unified MCP server (HTTP :8767)
  * against the playground 10-mod NeoForge 1.21.1 server (127.0.0.1:25565).
  *
- * Expected routing: the SLP carries [mc-agent:adapter=mcagent-compat], but the
+ * Expected routing: the SLP carries [minecraftagentmux:adapter=minecraftagentmux-compat], but the
  * vanilla protocol login probe is rejected by NeoForge because Mekanism
  * registers mandatory registry data maps (chemical_attribute_*). The
- * mcagent-compat mod deliberately does not bypass that safety check, so auto
+ * minecraftagentmux-compat mod deliberately does not bypass that safety check, so auto
  * routing falls back to mode=headlessmc (real NeoForge client, headless), with
  * the same 20 mods copied from config/servers.json clientMods.
  *
@@ -194,10 +200,10 @@ try {
   r = await callTool(client, 'mc_probe', { hostPort: `${SERVER_HOST}:${SERVER_PORT}` }, { timeoutMs: 120000 });
   record('mc_probe', r, { trim: true });
   const probe = r.payload || {};
-  check('probe SLP sees NeoForge 1.21.1 + mcagent-compat adapter marker', probe.probe?.classification?.adapterMarkers?.includes('mcagent-compat'), probe.probe?.classification?.adapterMarkers);
+  check('probe SLP sees NeoForge 1.21.1 + minecraftagentmux-compat adapter marker', probe.probe?.classification?.adapterMarkers?.includes('minecraftagentmux-compat'), probe.probe?.classification?.adapterMarkers);
   check('probe login rejected by mandatory registry data maps (Mekanism)', /mandatory registry data maps/i.test(probe.probe?.loginProbe?.reason || '') && /mekanism:chemical/i.test(probe.probe?.loginProbe?.reason || ''), probe.probe?.loginProbe?.reason);
   check('auto routing decision = headlessmc (safe compat policy)', probe.mode === 'headlessmc' && probe.backend === 'headlessmc', { mode: probe.mode, backend: probe.backend, reason: probe.decision?.reason });
-  check('probe warning mentions advertised mcagent-compat marker', /mcagent-compat/.test(probe.decision?.warning || ''), probe.decision?.warning);
+  check('probe warning mentions advertised minecraftagentmux-compat marker', /minecraftagentmux-compat/.test(probe.decision?.warning || ''), probe.decision?.warning);
 
   // connect (auto -> headlessmc; may take minutes on first 20-mod headless launch)
   console.log('[bot-e2e] mc_connect (auto -> headlessmc, first launch of 20-mod headless client may take several minutes)...');
@@ -247,7 +253,7 @@ try {
   check('mc_observe returns state + rendered text', r.ok && renderTexts.length > 0, { renderedLineCount: renderTexts.length });
 
   // chat (Chinese)
-  const cnMsg = '你好，我是 mc-agent 陪玩机器人 AgentBot';
+  const cnMsg = '你好，我是 minecraft-agent-mux 陪玩机器人 AgentBot';
   r = await callTool(client, 'mc_chat', { message: cnMsg }, { timeoutMs: 30000 });
   record('mc_chat_zh', r, { trim: true });
   check('mc_chat Chinese message accepted', r.ok && r.payload?.sent === true, r.payload?.error);
@@ -270,7 +276,7 @@ try {
   const logsRes = await callTool(client, 'mc_logs', { lines: 80 }, { timeoutMs: 30000 });
   record('mc_logs', logsRes, { trim: true });
   const instanceLog = String(logsRes.payload?.instanceLog || '');
-  const compatJsonSeen = /\[mcagent:json\]/.test(texts2) || /\[mcagent:json\]/.test(instanceLog) || /mcagent_compat/.test(texts2);
+  const compatJsonSeen = /\[mcagent:json\]/.test(texts2) || /\[mcagent:json\]/.test(instanceLog) || /minecraftagentmux_compat/.test(texts2);
   report.mcagentCommand = {
     renderedTextsTail: (r.payload?.renderedText?.texts || []).slice(-20),
     instanceLogHasCompatJson: /\[mcagent:json\]/.test(instanceLog),
@@ -344,7 +350,7 @@ try {
 
   const serverLogAfter = fs.readFileSync(serverLog, 'utf8');
   report.botEffectiveName = 'Offline';
-  report.botEffectiveNameNote = 'HeadlessMC launch_client with offline=true uses its fixed offline account "Offline"; mc_connect username=AgentBot is reported by mc-agent, but the real headless client joins as Offline.';
+  report.botEffectiveNameNote = 'HeadlessMC launch_client with offline=true uses its fixed offline account "Offline"; mc_connect username=AgentBot is reported by minecraft-agent-mux, but the real headless client joins as Offline.';
   report.serverLogExcerpt = serverLogAfter.split(/\r?\n/).filter((l) => /Offline|mcagent:json|<Offline>/.test(l)).slice(-25);
   check('server log shows headless bot joined and left', /Offline joined the game/.test(serverLogAfter) && /Offline left the game/.test(serverLogAfter));
 } catch (e) {

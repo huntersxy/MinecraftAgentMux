@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'dev.mcagent'
-version = '0.2.0'
+version = '0.2.1'
 
 java {
     toolchain {
@@ -19,7 +19,7 @@ repositories {
 neoForge {
     version = '21.1.248'
     mods {
-        mcagent_compat {
+        minecraftagentmux_compat {
             sourceSet sourceSets.main
         }
     }
@@ -38,15 +38,15 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 jar {
-    archiveBaseName = 'mcagent-compat'
+    archiveBaseName = 'minecraftagentmux-compat'
     manifest {
         attributes(
-            'Specification-Title': 'mc-agent Compat',
-            'Specification-Vendor': 'mc-agent',
+            'Specification-Title': 'MinecraftAgentMux-Compat',
+            'Specification-Vendor': 'MinecraftAgentMux',
             'Specification-Version': project.version,
-            'Implementation-Title': 'mc-agent Compat',
+            'Implementation-Title': 'MinecraftAgentMux-Compat',
             'Implementation-Version': project.version,
-            'Implementation-Vendor': 'mc-agent'
+            'Implementation-Vendor': 'MinecraftAgentMux'
         )
     }
 }

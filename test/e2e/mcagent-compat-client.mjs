@@ -1,11 +1,11 @@
 /**
  * E2E scenario 5 (optional but executed) — real NeoForge client still works on a
- * mcagent-compat server.
+ * MinecraftAgentMux-Compat server (script keeps its historical filename).
  *
  * Uses the existing HeadlessMC backend (forced mode=headlessmc) to launch a real
  * NeoForge 1.21.1 client with the same required mods (rollinggate-required +
  * mcagent-testmod) and connect to 127.0.0.1:25574 (the server running our
- * mcagent-compat mod). Verifies our compat mod only touches ConnectionType.OTHER
+ * minecraftagentmux-compat mod). Verifies our compat mod only touches ConnectionType.OTHER
  * (vanilla-protocol) connections and leaves the stock NeoForge handshake intact.
  */
 import path from 'node:path';
@@ -16,13 +16,13 @@ const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8767);
 const TARGET = '127.0.0.1:25574';
 const serverLog = path.join(ROOT, 'run', 'logs', 'neoforge-mcagent-server.log');
 const clientLog = path.join(ROOT, '.hmc-home', 'xdg-data', 'headlessmc', 'client', 'mc-agent-neoforge', 'logs', 'latest.log');
-const rec = new Recorder('e2e-mcagent-compat-client');
+const rec = new Recorder('e2e-minecraftagentmux-compat-client');
 let mcp;
 let clientWrap;
 try {
-  console.log('== mcagent-compat real NeoForge client e2e ==');
-  mcp = await startMcpServer({ port: PORT, tag: 'mcagent-compat-client' });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-mcagent-compat-client');
+  console.log('== minecraftagentmux-compat real NeoForge client e2e ==');
+  mcp = await startMcpServer({ port: PORT, tag: 'minecraftagentmux-compat-client' });
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-minecraftagentmux-compat-client');
   const { client } = clientWrap;
 
   const base = summarizeProcesses(listProcesses());
@@ -31,17 +31,17 @@ try {
   const conn = await callTool(client, 'mc_connect', { hostPort: TARGET, mode: 'headlessmc', forceProbe: true });
   const c = conn.payload;
   rec.step('mc_connect mode=headlessmc on 25574', { mode: c.mode, backend: c.backend, processModel: c.processModel, connectDurationMs: c.connectDurationMs, decision: c.decision, error: c.error });
-  rec.check('connect forced headlessmc on mcagent-compat server succeeds', conn.ok && c.mode === 'headlessmc' && c.backend === 'headlessmc', c.error?.message || c.mode);
+  rec.check('connect forced headlessmc on minecraftagentmux-compat server succeeds', conn.ok && c.mode === 'headlessmc' && c.backend === 'headlessmc', c.error?.message || c.mode);
   rec.check('real client JVM launched (processModel.launchesGameClient=true, gamePid present)', c.processModel?.launchesGameClient === true && typeof c.processModel?.gamePid === 'number', c.processModel);
   const after = summarizeProcesses(listProcesses());
   rec.step('processes after headlessmc connect', after);
   rec.check('process table shows +1 java game JVM and headlessmc-mcp process', after.javaCount === base.javaCount + 1 && after.headlessmcCount >= 1, { before: base.javaCount, after: after.javaCount, hmc: after.headlessmcCount });
   rec.check('server log shows real NeoForge client Offline joined the game', !!(await waitForLog(serverLog, /Offline.*joined the game/, 5000)));
-  rec.check('server treated the real NeoForge client as NEOFORGE (not logged as vanilla-protocol compat session)', !/\[mcagent-compat\] vanilla-protocol player joined: Offline/.test(readText(serverLog)));
+  rec.check('server treated the real NeoForge client as NEOFORGE (not logged as vanilla-protocol compat session)', !/\[minecraftagentmux-compat\] vanilla-protocol player joined: Offline/.test(readText(serverLog)));
 
   const st = await callTool(client, 'mc_state', {});
   rec.step('mc_state', st.payload);
-  rec.check('mc_state inWorld as Offline on the mcagent-compat server', st.ok && st.payload.inWorld === true && /Offline/i.test(String(st.payload.username || st.payload.playerName || '')), { username: st.payload.username || st.payload.playerName, pos: st.payload.position });
+  rec.check('mc_state inWorld as Offline on the minecraftagentmux-compat server', st.ok && st.payload.inWorld === true && /Offline/i.test(String(st.payload.username || st.payload.playerName || '')), { username: st.payload.username || st.payload.playerName, pos: st.payload.position });
 
   const chat = await callTool(client, 'mc_chat', { message: 'hello from real neoforge client' });
   rec.check('mc_chat from real NeoForge client reaches server log', chat.ok && !!(await waitForLog(serverLog, /<Offline> hello from real neoforge client/, 6000)));

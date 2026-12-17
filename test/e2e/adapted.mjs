@@ -5,7 +5,7 @@
  *
  *   A) 127.0.0.1:25572 (stock patched server, no marker)
  *        auto -> signature detection -> adapted:neoforge-bot-compat (Mineflayer, no game client)
- *   B) 127.0.0.1:25573 (marker-proxy -> 25572, injects [mc-agent:adapter=azalea-bridge] into SLP)
+ *   B) 127.0.0.1:25573 (marker-proxy -> 25572, injects [minecraftagentmux:adapter=azalea-bridge] into SLP)
  *        auto -> explicit adapter marker -> adapted:azalea-bridge (Mineflayer, no game client)
  *   C) manual overrides, cache, and a forced-wrong-mode failure with clear diagnostics
  */
@@ -22,7 +22,7 @@ let clientWrap;
 try {
   console.log('== adapted e2e ==');
   mcp = await startMcpServer({ port: PORT, tag: 'adapted' });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-adapted');
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-adapted');
   const { client } = clientWrap;
 
   // fresh cache for repeatable runs
@@ -94,9 +94,9 @@ try {
   const probeB = await callTool(client, 'mc_probe', { hostPort: '127.0.0.1:25573' });
   const pB = probeB.payload.decision || {};
   rec.step('B: mc_probe 25573 (marker proxy)', { decision: pB, probe: probeB.payload.probe });
-  rec.check('B: probe through marker proxy -> mode=adapted:azalea-bridge (explicit [mc-agent:adapter=azalea-bridge])', probeB.ok && pB.mode === 'adapted:azalea-bridge' && pB.backend === 'mineflayer' && pB.adapter === 'azalea-bridge', pB.reason || probeB.payload.error);
+  rec.check('B: probe through marker proxy -> mode=adapted:azalea-bridge (explicit [minecraftagentmux:adapter=azalea-bridge])', probeB.ok && pB.mode === 'adapted:azalea-bridge' && pB.backend === 'mineflayer' && pB.adapter === 'azalea-bridge', pB.reason || probeB.payload.error);
   rec.check('B: evidence includes explicit adapter marker + protocol login probe joined', (pB.evidence || []).some((e) => /adapter marker: azalea-bridge/.test(e)) && (pB.evidence || []).some((e) => /Mineflayer login probe: joined/.test(e)), pB.evidence);
-  rec.check('B: marker proxy log confirms injection of [mc-agent:adapter=azalea-bridge]', /injected \[mc-agent:adapter=azalea-bridge\]/.test((await import('node:fs')).readFileSync(proxyLog, 'utf8')));
+  rec.check('B: marker proxy log confirms injection of [minecraftagentmux:adapter=azalea-bridge]', /injected \[minecraftagentmux:adapter=azalea-bridge\]/.test((await import('node:fs')).readFileSync(proxyLog, 'utf8')));
 
   const connB = await callTool(client, 'mc_connect', { hostPort: '127.0.0.1:25573', username: 'MarkerBot' });
   const cB = connB.payload;

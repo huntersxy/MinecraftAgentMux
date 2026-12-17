@@ -23,7 +23,7 @@ let stderrBuf = '';
 transport.stderr?.on('data', (d) => {
   stderrBuf += d.toString();
 });
-const client = new Client({ name: 'mc-agent-e2e-stdio', version: '1.0.0' });
+const client = new Client({ name: 'minecraft-agent-mux-e2e-stdio', version: '1.0.0' });
 const call = async (name, args = {}) => {
   const t0 = Date.now();
   const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 120000 });
@@ -41,7 +41,7 @@ const call = async (name, args = {}) => {
 try {
   console.log('== stdio smoke ==');
   await client.connect(transport);
-  rec.check('stdio initialize succeeded (server name/version reported)', !!client.getServerVersion()?.name, client.getServerVersion());
+  rec.check('stdio initialize succeeded (MCP server self-reports name minecraft-agent-mux)', client.getServerVersion()?.name === 'minecraft-agent-mux', client.getServerVersion());
   const tools = await client.listTools();
   const names = tools.tools.map((t) => t.name);
   rec.step('tools/list (stdio)', { count: names.length, names });

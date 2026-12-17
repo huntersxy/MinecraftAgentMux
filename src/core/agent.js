@@ -41,7 +41,7 @@ export class McAgent extends EventEmitter {
   constructor({ config = loadConfig(), registry = null, logger = null } = {}) {
     super();
     this.config = config;
-    this.logger = logger || new Logger({ file: path.join(config.logsDir, 'mc-agent.log'), level: process.env.MC_AGENT_LOG_LEVEL || 'info' });
+    this.logger = logger || new Logger({ file: path.join(config.logsDir, 'minecraft-agent-mux.log'), level: process.env.MC_AGENT_LOG_LEVEL || 'info' });
     this.registry = registry || new AdapterRegistry();
     this.cache = new ServerCache(config.cacheFile, { ttlMs: config.cacheTtlMs });
     this.backend = null;
@@ -385,7 +385,7 @@ export class McAgent extends EventEmitter {
         backend.name === 'mineflayer'
           ? {
               launchesGameClient: false,
-              description: 'Pure protocol bot inside the mc-agent Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.',
+              description: 'Pure protocol bot inside the MinecraftAgentMux Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.',
               childGameProcesses: [],
             }
           : {
@@ -528,7 +528,7 @@ export class McAgent extends EventEmitter {
 
   async status() {
     const base = {
-      agent: { name: 'mc-agent', version: this.config.version, root: this.config.root, pid: process.pid, time: nowIso() },
+      agent: { name: 'minecraft-agent-mux', version: this.config.version, root: this.config.root, pid: process.pid, time: nowIso() },
       connected: false,
       mode: null,
       backend: null,

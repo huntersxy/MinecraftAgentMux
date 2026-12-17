@@ -2,7 +2,7 @@
 /**
  * Full e2e runner: local test servers -> unit tests -> stdio smoke -> vanilla
  * (Mineflayer) -> adapted (NeoForge + azalea-bridge signature & marker) ->
- * mcagent-compat (self-developed NeoForge compat mod) -> headlessmc (real NeoForge
+ * minecraftagentmux-compat (self-developed NeoForge compat mod) -> headlessmc (real NeoForge
  * client) -> stop servers -> cleanup verification.
  *
  *   node test/e2e/run-all.mjs [--keep-servers] [--skip-unit]
@@ -92,7 +92,7 @@ async function main() {
     { label: 'e2e-vanilla', args: ['test/e2e/vanilla.mjs'], report: 'e2e-vanilla.json', timeoutMs: 240000 },
     { label: 'e2e-nav', args: ['test/e2e/nav.mjs'], report: 'e2e-nav.json', timeoutMs: 900000 },
     { label: 'e2e-adapted', args: ['test/e2e/adapted.mjs'], report: 'e2e-adapted.json', timeoutMs: 240000 },
-    { label: 'e2e-mcagent-compat', args: ['test/e2e/mcagent-compat.mjs'], report: 'e2e-mcagent-compat.json', timeoutMs: 240000 },
+    { label: 'e2e-minecraftagentmux-compat', args: ['test/e2e/mcagent-compat.mjs'], report: 'e2e-minecraftagentmux-compat.json', timeoutMs: 240000 },
     { label: 'e2e-headlessmc', args: ['test/e2e/headlessmc.mjs'], report: 'e2e-headlessmc.json', timeoutMs: 420000 },
   ];
   for (const sc of scenarios) {
@@ -117,7 +117,7 @@ async function main() {
     ['run/logs/vanilla-server.log', 'vanilla-server.log'],
     ['run/logs/neoforge-unpatched-server.log', 'neoforge-unpatched-server.log'],
     ['run/logs/neoforge-patched-server.log', 'neoforge-patched-server.log'],
-    ['run/logs/neoforge-mcagent-server.log', 'neoforge-mcagent-server.log'],
+    ['run/logs/neoforge-mcagent-server.log', 'neoforge-minecraftagentmux-server.log'],
     ['run/logs/marker-proxy.log', 'marker-proxy.log'],
     ['run/logs/headlessmc-mcp.log', 'headlessmc-mcp.log'],
     ['.hmc-home/xdg-data/headlessmc/client/mc-agent-neoforge/logs/latest.log', 'headlessmc-client-latest.log'],
@@ -163,19 +163,19 @@ async function main() {
       const r = readReport('e2e-adapted.json');
       const st = stepsOf(r);
       addEntry('adapted-signature', 'NeoForge 21.1.248 + rollinggate-required + azalea-bridge 2.5.0 coremod (no marker)', 'A: mc_connect 25572', st['A: mc_connect 25572'], r.summary);
-      addEntry('adapted-explicit-marker', 'marker-proxy 25573 -> patched server, SLP advertises [mc-agent:adapter=azalea-bridge]', 'B: mc_connect 25573', st['B: mc_connect 25573'], r.summary);
+      addEntry('adapted-explicit-marker', 'marker-proxy 25573 -> patched server, SLP advertises [minecraftagentmux:adapter=azalea-bridge]', 'B: mc_connect 25573', st['B: mc_connect 25573'], r.summary);
     } catch {}
     try {
-      const r = readReport('e2e-mcagent-compat.json');
+      const r = readReport('e2e-minecraftagentmux-compat.json');
       const st = stepsOf(r);
-      addEntry('adapted-mcagent-compat', 'NeoForge 21.1.248 + rollinggate-required + mcagent-testmod + self-developed mcagent-compat mod (SLP marker [mc-agent:adapter=mcagent-compat])', 'A: mc_connect 25574', st['A: mc_connect 25574'], r.summary);
+      addEntry('adapted-minecraftagentmux-compat', 'NeoForge 21.1.248 + rollinggate-required + mcagent-testmod + self-developed minecraftagentmux-compat mod (SLP marker [minecraftagentmux:adapter=minecraftagentmux-compat])', 'A: mc_connect 25574', st['A: mc_connect 25574'], r.summary);
     } catch {}
     try {
       const r = readReport('e2e-headlessmc.json');
       const st = stepsOf(r);
       addEntry('headlessmc', 'NeoForge 21.1.248 + rollinggate-required (rejects protocol bot; no compat adapter)', 'mc_connect 25571', st['mc_connect 25571'], r.summary);
     } catch {}
-    const targetByScenario = { vanilla: '127.0.0.1:25570', 'adapted-signature': '127.0.0.1:25572', 'adapted-explicit-marker': '127.0.0.1:25573', 'adapted-mcagent-compat': '127.0.0.1:25574', headlessmc: '127.0.0.1:25571' };
+    const targetByScenario = { vanilla: '127.0.0.1:25570', 'adapted-signature': '127.0.0.1:25572', 'adapted-explicit-marker': '127.0.0.1:25573', 'adapted-minecraftagentmux-compat': '127.0.0.1:25574', headlessmc: '127.0.0.1:25571' };
     for (const e of matrix) {
       if (!e.target) e.target = targetByScenario[e.scenario] || null;
     }
@@ -201,7 +201,7 @@ async function main() {
   }
   const procs = summarizeProcesses(listProcesses());
   const ourServerPids = [];
-  // clean leftover mc-agent MCP node processes tied to this project? report only.
+  // clean leftover minecraft-agent-mux MCP node processes tied to this project? report only.
   const cleanup = {
     at: new Date().toISOString(),
     keepServers,

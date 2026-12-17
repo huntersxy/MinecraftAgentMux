@@ -88,16 +88,16 @@ test('auto: NeoForge mandatory registry data map rejection (config off / old mod
   assert.equal(d.backend, 'headlessmc');
 });
 
-test('mcagent-compat adapter: modded 1.21.1 marker installs the modded declare_recipes bypass for probe/connect', () => {
-  const p = mkProbe({ family: 'neoforge', modded: true, markers: ['mcagent-compat'], mcVersion: '1.21.1', protocol: 767 });
+test('minecraftagentmux-compat adapter: modded 1.21.1 marker installs the modded declare_recipes bypass for probe/connect', () => {
+  const p = mkProbe({ family: 'neoforge', modded: true, markers: ['minecraftagentmux-compat'], mcVersion: '1.21.1', protocol: 767 });
   const pre = registry.pickForProbe({ ping: p.ping, classification: p.classification });
-  assert.equal(pre.id, 'mcagent-compat');
+  assert.equal(pre.id, 'minecraftagentmux-compat');
   assert.equal(typeof pre.install, 'function');
-  const adapter = registry.get('mcagent-compat');
+  const adapter = registry.get('minecraftagentmux-compat');
   const prep = adapter.prepare({ classification: p.classification, ping: p.ping, probe: p });
   assert.equal(typeof prep.install, 'function');
   // vanilla server with the same marker must not install modded recipe dropping
-  const vanilla = mkProbe({ family: 'vanilla', modded: false, markers: ['mcagent-compat'] });
+  const vanilla = mkProbe({ family: 'vanilla', modded: false, markers: ['minecraftagentmux-compat'] });
   assert.equal(registry.pickForProbe({ ping: vanilla.ping, classification: vanilla.classification }), null);
   assert.equal(adapter.prepare({ classification: vanilla.classification, ping: vanilla.ping, probe: vanilla }), null);
 });
@@ -140,28 +140,42 @@ test('auto: explicit azalea-bridge marker -> registered azalea-bridge adapter (p
   assert.equal(d.adapter, 'azalea-bridge');
 });
 
-test('auto: explicit mcagent-compat marker -> registered mcagent-compat adapter with marker + probe evidence', () => {
-  const d = decideMode({ probe: mkProbe({ family: 'neoforge', modded: true, markers: ['mcagent-compat'] }), registry, requestedMode: 'auto', config });
-  assert.equal(d.mode, 'adapted:mcagent-compat');
+test('auto: explicit minecraftagentmux-compat marker -> registered minecraftagentmux-compat adapter with marker + probe evidence', () => {
+  const d = decideMode({ probe: mkProbe({ family: 'neoforge', modded: true, markers: ['minecraftagentmux-compat'] }), registry, requestedMode: 'auto', config });
+  assert.equal(d.mode, 'adapted:minecraftagentmux-compat');
   assert.equal(d.backend, 'mineflayer');
-  assert.equal(d.adapter, 'mcagent-compat');
+  assert.equal(d.adapter, 'minecraftagentmux-compat');
   assert.equal(d.override, false);
-  assert.ok(d.evidence.some((e) => /adapterMarkers|adapter=mcagent-compat|mcagent-compat/.test(e)));
+  assert.ok(d.evidence.some((e) => /adapterMarkers|adapter=minecraftagentmux-compat|minecraftagentmux-compat/.test(e)));
   assert.ok(d.evidence.some((e) => /protocol login probe succeeded/.test(e)));
-  assert.match(d.reason, /mcagent-compat/);
-  const reg = registry.get('mcagent-compat');
+  assert.match(d.reason, /minecraftagentmux-compat/);
+  const reg = registry.get('minecraftagentmux-compat');
   assert.ok(reg);
   assert.equal(reg.priority, 90);
   assert.equal(reg.backend, 'mineflayer');
 });
 
-test('manual override mode=adapted:mcagent-compat resolves the registered adapter', () => {
+test('manual override mode=adapted:minecraftagentmux-compat resolves the registered adapter', () => {
   const p = mkProbe({ family: 'neoforge', modded: true });
-  const d = decideMode({ probe: p, registry, requestedMode: 'adapted:mcagent-compat', config });
-  assert.equal(d.mode, 'adapted:mcagent-compat');
+  const d = decideMode({ probe: p, registry, requestedMode: 'adapted:minecraftagentmux-compat', config });
+  assert.equal(d.mode, 'adapted:minecraftagentmux-compat');
   assert.equal(d.backend, 'mineflayer');
   assert.equal(d.override, true);
   assert.equal(d.warning, null);
+});
+
+test('legacy mcagent-compat marker/id aliases still resolve to minecraftagentmux-compat', () => {
+  const p = mkProbe({ family: 'neoforge', modded: true, markers: ['mcagent-compat'] });
+  const pre = registry.pickForProbe({ ping: p.ping, classification: p.classification });
+  assert.equal(pre.id, 'minecraftagentmux-compat');
+  const d = decideMode({ probe: p, registry, requestedMode: 'auto', config });
+  assert.equal(d.mode, 'adapted:minecraftagentmux-compat');
+  assert.equal(d.adapter, 'minecraftagentmux-compat');
+  assert.equal(registry.get('mcagent-compat').id, 'minecraftagentmux-compat');
+  const manual = decideMode({ probe: p, registry, requestedMode: 'adapted:mcagent-compat', config });
+  assert.equal(manual.mode, 'adapted:minecraftagentmux-compat');
+  assert.equal(manual.adapter, 'minecraftagentmux-compat');
+  assert.equal(manual.warning, null);
 });
 
 test('auto: vanilla + whitelist rejection -> mineflayer with warning', () => {

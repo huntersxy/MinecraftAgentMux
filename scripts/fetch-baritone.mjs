@@ -4,7 +4,7 @@
  * cache/baritone/ (cache/ is gitignored, so this script is how a fresh checkout
  * gets the jar). Baritone is LGPL-3.0 and is used here only as a client-side mod
  * jar inside the HeadlessMC client profile — no Baritone code is copied into
- * mc-agent.
+ * minecraft-agent-mux.
  *
  *   node scripts/fetch-baritone.mjs [--version 1.11.3] [--force]
  *
@@ -51,7 +51,7 @@ for (const [file, expected] of Object.entries(pinned)) {
     console.warn(`[baritone] ${file} exists but its SHA-256 differs; re-downloading`);
   }
   console.log(`[baritone] downloading ${base}${file}`);
-  const res = await fetch(base + file, { headers: { 'User-Agent': 'mc-agent' } });
+  const res = await fetch(base + file, { headers: { 'User-Agent': 'minecraft-agent-mux' } });
   if (!res.ok) {
     console.error(`[baritone] download failed: HTTP ${res.status}`);
     failed = true;
@@ -72,7 +72,7 @@ const meta = {
   downloadedAt: new Date().toISOString(),
   release: `v${version}`,
   source: base,
-  license: 'LGPL-3.0 (client-side mod jar only; not vendored into mc-agent source)',
+  license: 'LGPL-3.0 (client-side mod jar only; not vendored into minecraft-agent-mux source)',
   files: results,
 };
 writeFileSync(path.join(DEST, 'downloaded.json'), JSON.stringify(meta, null, 2));

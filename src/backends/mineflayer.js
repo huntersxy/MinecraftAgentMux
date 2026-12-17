@@ -907,7 +907,7 @@ export class MineflayerBackend extends EventEmitter {
       const timer = setTimeout(finish, 4000);
       try {
         bot.once('end', finish);
-        bot.quit('mc-agent disconnect');
+        bot.quit('minecraft-agent-mux disconnect');
       } catch {
         finish();
       }
@@ -915,7 +915,7 @@ export class MineflayerBackend extends EventEmitter {
     try {
       bot.removeAllListeners?.();
       bot._client?.removeAllListeners?.();
-      bot._client?.end?.('mc-agent disconnect');
+      bot._client?.end?.('minecraft-agent-mux disconnect');
       bot._client?.socket?.destroy?.();
     } catch {
       /* ignore */

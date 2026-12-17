@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Stop the background mc-agent MCP HTTP server and verify its port is released. */
+/** Stop the background minecraft-agent-mux MCP HTTP server and verify its port is released. */
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';

@@ -467,7 +467,7 @@ export class HeadlessMcBackend {
         if (this.stderrTail.length > 80) this.stderrTail.shift();
       }
     });
-    const client = new Client({ name: 'mc-agent', version: this.config.version || '0.1.0' });
+    const client = new Client({ name: 'minecraft-agent-mux', version: this.config.version || '0.1.0' });
     try {
       await Promise.race([
         client.connect(transport),

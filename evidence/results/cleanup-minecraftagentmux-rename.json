@@ -1,0 +1,63 @@
+{
+  "at": "2026-12-17T17:38:15.885Z",
+  "ports": {
+    "8755": "closed",
+    "8767": "closed",
+    "8791": "closed",
+    "8792": "closed",
+    "8793": "closed",
+    "25565": "closed",
+    "25570": "closed",
+    "25571": "closed",
+    "25572": "closed",
+    "25573": "closed",
+    "25574": "closed",
+    "25575": "closed",
+    "25585": "closed",
+    "25595": "closed"
+  },
+  "portsAllClosed": true,
+  "processes": {
+    "javaPids": [],
+    "javaCount": 0,
+    "headlessmc": [],
+    "headlessmcCount": 0
+  },
+  "javaLeftover": [],
+  "headlessmcLeftover": [],
+  "serverPidFilesRemaining": [],
+  "legacyCompatJarsFound": [],
+  "newJarCopies": {
+    "compat-mod/build/libs/minecraftagentmux-compat-0.2.1.jar": {
+      "exists": true,
+      "bytes": 57082,
+      "sha256": "701a71883c8a1dea1ac5e3fd28f11c2ba139f857c3d97b90286921b8a374057a"
+    },
+    "playground/downloads/minecraftagentmux-compat-0.2.1.jar": {
+      "exists": true,
+      "bytes": 57082,
+      "sha256": "701a71883c8a1dea1ac5e3fd28f11c2ba139f857c3d97b90286921b8a374057a"
+    },
+    "servers/mods-build/minecraftagentmux-compat-0.2.1.jar": {
+      "exists": true,
+      "bytes": 57082,
+      "sha256": "701a71883c8a1dea1ac5e3fd28f11c2ba139f857c3d97b90286921b8a374057a"
+    },
+    "playground/server/mods/minecraftagentmux-compat-0.2.1.jar": {
+      "exists": true,
+      "bytes": 57082,
+      "sha256": "701a71883c8a1dea1ac5e3fd28f11c2ba139f857c3d97b90286921b8a374057a"
+    },
+    "playground/server-registry-test/mods/minecraftagentmux-compat-0.2.1.jar": {
+      "exists": true,
+      "bytes": 57082,
+      "sha256": "701a71883c8a1dea1ac5e3fd28f11c2ba139f857c3d97b90286921b8a374057a"
+    },
+    "servers/neoforge-1.21.1-mcagent/mods/minecraftagentmux-compat-0.2.1.jar": {
+      "exists": true,
+      "bytes": 57082,
+      "sha256": "701a71883c8a1dea1ac5e3fd28f11c2ba139f857c3d97b90286921b8a374057a"
+    }
+  },
+  "allJarCopiesIdentical": true
+}

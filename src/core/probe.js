@@ -11,6 +11,7 @@ import minecraftData from 'minecraft-data';
 import mineflayer from 'mineflayer';
 import mcproto from 'minecraft-protocol';
 import { flattenChat, truncate, sleep } from './util.js';
+import { canonicalAdapterId } from './adapters.js';
 
 const DEFAULT_PROTOCOL = 767; // 1.21.1
 
@@ -333,9 +334,18 @@ export function classifyPing(ping) {
   }
 
   // --- adapter markers pushed by server-side compatibility mods (custom MOTD tag or channel) ---
-  const marker = motd.match(/\[mc-agent:adapter=([a-z0-9_.-]+)\]/i) || versionName.match(/\[mc-agent:adapter=([a-z0-9_.-]+)\]/i);
-  const adapterMarkers = marker ? [marker[1].toLowerCase()] : [];
-  if (marker) evidence.push(`explicit adapter marker: ${marker[1]}`);
+  // Canonical namespace (MinecraftAgentMux): [minecraftagentmux:adapter=<id>].
+  // The legacy [mc-agent:adapter=<id>] namespace is still parsed for compatibility with
+  // older compat-mod jars/configs, and the legacy adapter id "mcagent-compat" is mapped
+  // to its canonical name "minecraftagentmux-compat" (see ADAPTER_ALIASES in adapters.js).
+  const markerRe = /\[(?:minecraftagentmux|mc-agent):adapter=([a-z0-9_.-]+)\]/i;
+  const marker = motd.match(markerRe) || versionName.match(markerRe);
+  const rawMarkerId = marker ? marker[1].toLowerCase() : null;
+  const markerId = rawMarkerId ? canonicalAdapterId(rawMarkerId) : null;
+  const adapterMarkers = markerId ? [markerId] : [];
+  if (marker) {
+    evidence.push(`explicit adapter marker: ${markerId}${rawMarkerId !== markerId ? ` (legacy alias "${rawMarkerId}")` : ''}`);
+  }
 
   // --- protocol version / MC version ---
   const protocol = raw.version?.protocol ?? null;

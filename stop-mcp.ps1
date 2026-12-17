@@ -1,4 +1,4 @@
-# Stop the background mc-agent MCP server and verify the port is released.
+# Stop the background minecraft-agent-mux MCP server and verify the port is released.
 # Usage: .\stop-mcp.ps1 [-Port 8767]
 param([int]$Port = 0)
 $ErrorActionPreference = 'Stop'

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local test-server lifecycle helper (mc-agent deliverable script).
+ * Local test-server lifecycle helper (minecraft-agent-mux deliverable script).
  *
  *   node scripts/servers.mjs start <vanilla|neoforge-unpatched|neoforge-patched|neoforge-mcagent|marker-proxy|all>
  *   node scripts/servers.mjs stop  <name|all>
@@ -59,7 +59,7 @@ const DEFS = {
     args: ['@user_jvm_args.txt', '@libraries/net/neoforged/neoforge/21.1.248/win_args.txt', 'nogui'],
     log: path.join(LOGS, 'neoforge-mcagent-server.log'),
     ready: /Done \(\d/,
-    description: 'NeoForge 21.1.248 + rollinggate-required + mcagent-compat + mcagent-testmod offline server (25574)',
+    description: 'NeoForge 21.1.248 + rollinggate-required + minecraftagentmux-compat + mcagent-testmod offline server (25574)',
   },
   'marker-proxy': {
     port: 25573,
@@ -68,7 +68,7 @@ const DEFS = {
     args: ['test/e2e/marker-proxy.mjs', '--listen', '25573', '--target', '25572', '--adapter', 'azalea-bridge'],
     log: path.join(LOGS, 'marker-proxy.log'),
     ready: /listening on/,
-    description: 'test TCP proxy 25573 -> 25572 injecting [mc-agent:adapter=azalea-bridge] into SLP responses',
+    description: 'test TCP proxy 25573 -> 25572 injecting [minecraftagentmux:adapter=azalea-bridge] into SLP responses',
   },
 };
 

@@ -6,9 +6,9 @@
  *   client -> :25573 (marker proxy) -> :25572 (NeoForge + azalea-bridge coremod)
  *
  * Login/play connections are proxied byte-for-byte. Status responses get
- * " [mc-agent:adapter=azalea-bridge]" appended to the MOTD, which lets the e2e
+ * " [minecraftagentmux:adapter=azalea-bridge]" appended to the MOTD, which lets the e2e
  * test exercise the explicit-marker adapter routing path without restarting the
- * server. This file is test tooling only; it is not part of the mc-agent runtime.
+ * server. This file is test tooling only; it is not part of the minecraft-agent-mux runtime.
  *
  * Usage: node test/e2e/marker-proxy.mjs [--listen 25573] [--target 25572] [--adapter azalea-bridge]
  */
@@ -135,7 +135,7 @@ export function startMarkerProxy({ listenPort = 25573, targetPort = 25572, targe
         const jsonText = upstreamBuf.subarray(off, off + slen.value).toString('utf8');
         const rest = upstreamBuf.subarray(total);
         const obj = JSON.parse(jsonText);
-        const marker = markerText || `[mc-agent:adapter=${adapter}]`;
+        const marker = markerText || `[minecraftagentmux:adapter=${adapter}]`;
         obj.description = `${typeof obj.description === 'string' ? obj.description : JSON.stringify(obj.description || '')} ${marker}`;
         const newJson = Buffer.from(JSON.stringify(obj), 'utf8');
         const body = Buffer.concat([encodeVarInt(0x00), encodeString(newJson.toString('utf8'))]);

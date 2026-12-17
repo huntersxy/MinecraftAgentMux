@@ -1,8 +1,10 @@
-# client-mods/baritone-bridge — mc-agent Baritone warm-up bridge
+# client-mods/baritone-bridge — MinecraftAgentMux Baritone warm-up bridge
 
 A tiny **client-side NeoForge 1.21.1 mod** (`mod id: mcagent_baritone_bridge`) that
 lets the official Baritone 1.11.x mod run reliably inside a HeadlessMC headless
 client.
+
+> 改名说明（2026-12-17）：项目现名 **MinecraftAgentMux**。本客户端桥 mod 的 mod id `mcagent_baritone_bridge`、jar 名 `mcagent_baritone_bridge-0.1.0.jar`、显示名/日志前缀 `mc-agent Baritone bridge` 为兼容既有构建与 Baritone 能力检测而**保留旧名**（未在本次 compat-mod 改名范围内重建）。
 
 ## Why it exists
 
@@ -39,7 +41,7 @@ and the obfuscated `baritone.api.utils.BlockOptionalMeta$a` fallback), so it doe
 not link against Baritone and is inert when Baritone is absent
 (`status = baritone-absent`).
 
-Log markers used by `mc-agent` capability detection:
+Log markers used by `MinecraftAgentMux` capability detection (legacy bridge name retained):
 
 ```
 mc-agent Baritone bridge v0.1.0 loaded (client-side Baritone registry warm-up)
@@ -58,7 +60,7 @@ node client-mods/baritone-bridge/build.mjs
 # -> client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.1.0.jar
 ```
 
-`build/` is gitignored; rebuild after checkout. `mc-agent` copies the jar into the
+`build/` is gitignored; rebuild after checkout. `MinecraftAgentMux` copies the jar into the
 HeadlessMC client profile automatically (`config.headlessmc.baritone.bridgeJar`,
 `MC_AGENT_BARITONE_BRIDGE_JAR` to override).
 

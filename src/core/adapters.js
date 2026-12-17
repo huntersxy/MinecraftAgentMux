@@ -4,8 +4,9 @@
  * An adapter describes a known server-side compatibility layer that lets a
  * plain protocol bot (Mineflayer) join a server that would otherwise need a
  * real modded client. Adapters can be matched:
- *   - explicitly: the server advertises `[mc-agent:adapter=<id>]` in its MOTD
- *     or version name (Server List Ping);
+ *   - explicitly: the server advertises `[minecraftagentmux:adapter=<id>]` in its MOTD
+ *     or version name (Server List Ping); the legacy `[mc-agent:adapter=<id>]`
+ *     namespace is still parsed for compatibility with older compat-mod jars;
  *   - by signature: adapter.match() inspects the ping classification and the
  *     real protocol login probe result.
  *
@@ -15,6 +16,19 @@
 import { installRecipePacketBypass } from './mineflayer-compat.js';
 
 export const protocolOk = (outcome) => outcome === 'joined' || outcome === 'login-only';
+
+/**
+ * Legacy adapter-id aliases (pre-rename MinecraftAgentMux / mc-agent names).
+ * Kept so old server jars/configs that still advertise the legacy id keep routing
+ * to the same registered adapter; all new markers/docs/tests use the canonical id.
+ */
+export const ADAPTER_ALIASES = Object.freeze({
+  'mcagent-compat': 'minecraftagentmux-compat',
+});
+
+export function canonicalAdapterId(id) {
+  return ADAPTER_ALIASES[id] || id;
+}
 
 function isPaperLike(classification) {
   return classification?.family === 'paper' || classification?.serverSoftware === 'Paper/Purpur/Spigot' || classification?.serverSoftware === 'Youer';
@@ -32,42 +46,44 @@ export function builtinAdapters() {
   const recipeBypass = makeRecipeBypassInstaller();
   return [
     {
-      id: 'mcagent-compat',
-      title: 'mc-agent Compat (self-developed NeoForge 21.1.x server compat mod)',
+      id: 'minecraftagentmux-compat',
+      title: 'MinecraftAgentMux-Compat (self-developed NeoForge 21.1.x server compat mod)',
       description:
-        'NeoForge 21.1.x server running the self-developed compat-mod/ (mcagent_compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation and skipping mandatory registry data maps / extended clientbound enums / custom feature flags only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [mc-agent:adapter=mcagent-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.',
+        'NeoForge 21.1.x server running the self-developed compat-mod/ (mod id minecraftagentmux_compat, display name MinecraftAgentMux-Compat): admits plain vanilla-protocol clients (Mineflayer/Azalea) by tolerating required payload negotiation and skipping mandatory registry data maps / extended clientbound enums / custom feature flags only for non-NeoForge connections, safely drops/records unsupported clientbound mod payloads and ignores inbound mod payloads, announces [minecraftagentmux:adapter=minecraftagentmux-compat] in SLP, and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu. A real client is never started.',
       backend: 'mineflayer',
       priority: 90,
-      detection: 'explicit marker [mc-agent:adapter=mcagent-compat] (SLP MOTD, appended by the mod)',
+      detection: 'explicit marker [minecraftagentmux:adapter=minecraftagentmux-compat] (SLP MOTD, appended by the mod; legacy [mc-agent:adapter=<id>] markers and adapter id "mcagent-compat" are still recognized as aliases)',
       match(ctx) {
         const cl = ctx.classification;
-        if (!cl?.adapterMarkers?.includes('mcagent-compat')) return null;
+        const markers = (cl?.adapterMarkers || []).map(canonicalAdapterId);
+        if (!markers.includes('minecraftagentmux-compat')) return null;
         const p = ctx.probe?.loginProbe;
         const probeOk = protocolOk(p?.outcome);
         const evidence = [
-          'Server List Ping advertises [mc-agent:adapter=mcagent-compat]',
-          ...(cl.modded ? [`modded server family=${cl.family} admitted by the mcagent_compat mod (vanilla-protocol connection path)`] : []),
+          'Server List Ping advertises [minecraftagentmux:adapter=minecraftagentmux-compat]',
+          ...(cl.modded ? [`modded server family=${cl.family} admitted by the minecraftagentmux_compat mod (MinecraftAgentMux-Compat, vanilla-protocol connection path)`] : []),
           ...(probeOk ? [`protocol login probe succeeded (${p.outcome} at ${p.stage} in ${p.durationMs}ms)`] : []),
-          'mcagent_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads',
+          'minecraftagentmux_compat provides /mcagent status|payloads|session|datamaps|menu JSON interfaces and records skipped mod payloads',
         ];
         return {
           matched: true,
           confidence: 0.97,
           evidence,
-          reason: 'server explicitly advertises the self-developed mcagent-compat NeoForge compat mod (protocol bot admitted directly; no game client needed)',
+          reason: 'server explicitly advertises the self-developed minecraftagentmux-compat (MinecraftAgentMux-Compat) NeoForge compat mod (protocol bot admitted directly; no game client needed)',
         };
       },
       prepare(ctx) {
         const cl = ctx.classification;
-        if (!cl?.adapterMarkers?.includes('mcagent-compat')) return null;
+        const markers = (cl?.adapterMarkers || []).map(canonicalAdapterId);
+        if (!markers.includes('minecraftagentmux-compat')) return null;
         if (!cl.modded) return null;
         // Modded recipe serializers are not part of mineflayer's static 1.21.1 ProtoDef
         // schema; dropping the declare_recipes frame (0x77 on 1.20.6/1.21.1) avoids a
         // client-side parse error while keeping the rest of the connection intact.
-        return { id: 'mcagent-compat', install: recipeBypass, botOptions: {} };
+        return { id: 'minecraftagentmux-compat', install: recipeBypass, botOptions: {} };
       },
       notes:
-        'Self-developed mod source in compat-mod/ (NeoForge 21.1.x, server only). The mod skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections (recorded and exposed via /mcagent status|payloads|datamaps), and the adapter drops modded 1.21.1 declare_recipes frames before ProtoDef parses them. Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots).',
+        'Self-developed MinecraftAgentMux-Compat mod source in compat-mod/ (mod id minecraftagentmux_compat, NeoForge 21.1.x, server only). The mod skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections (recorded and exposed via /mcagent status|payloads|datamaps), and the adapter drops modded 1.21.1 declare_recipes frames before ProtoDef parses them. Once connected, the bot/AI can use /mcagent status, /mcagent payloads, /mcagent players|nearby|where and /mcagent menu (standard minecraft:generic_9x6 chest container with clickable action slots; /mcagent and [mcagent:json] are retained compatibility prefixes).',
     },
     {
       id: 'azalea-bridge',
@@ -76,14 +92,14 @@ export function builtinAdapters() {
         'NeoForge server with the azalea-bridge coremod (azalea-lab): ASM-patches NetworkComponentNegotiator, ConfigurationInitialization and NetworkRegistry so non-NeoForge protocol clients can join. Detected explicitly by a ping adapter marker.',
       backend: 'mineflayer',
       priority: 85,
-      detection: 'explicit marker [mc-agent:adapter=azalea-bridge]',
+      detection: 'explicit marker [minecraftagentmux:adapter=azalea-bridge] (legacy [mc-agent:adapter=...] also accepted)',
       match(ctx) {
         if (!ctx.classification?.adapterMarkers?.includes('azalea-bridge')) return null;
         return {
           matched: true,
           confidence: 0.95,
           evidence: [
-            'Server List Ping advertises [mc-agent:adapter=azalea-bridge]',
+            'Server List Ping advertises [minecraftagentmux:adapter=azalea-bridge]',
             ...(protocolOk(ctx.probe?.loginProbe?.outcome) ? [`protocol login probe succeeded (${ctx.probe.loginProbe.outcome} in ${ctx.probe.loginProbe.durationMs}ms)`] : []),
           ],
           reason: 'server explicitly advertises the azalea-bridge NeoForge compat coremod',
@@ -94,7 +110,7 @@ export function builtinAdapters() {
       id: 'neoforge-bot-compat',
       title: 'NeoForge bot compatibility (detected signature / marker)',
       description:
-        'NeoForge-style server that accepts a vanilla-protocol Mineflayer login even though it is modded. Detected by the signature "modded NeoForge ping + successful Mineflayer protocol login" or by the explicit marker [mc-agent:adapter=neoforge-bot-compat]. A real client is not started; the protocol bot connects directly.',
+        'NeoForge-style server that accepts a vanilla-protocol Mineflayer login even though it is modded. Detected by the signature "modded NeoForge ping + successful Mineflayer protocol login" or by the explicit marker [minecraftagentmux:adapter=neoforge-bot-compat]. A real client is not started; the protocol bot connects directly.',
       backend: 'mineflayer',
       priority: 80,
       detection: 'signature: classification.modded && protocolProbe joined/login-only, or explicit marker',
@@ -107,7 +123,7 @@ export function builtinAdapters() {
           return {
             matched: true,
             confidence: 0.95,
-            evidence: ['Server List Ping advertises [mc-agent:adapter=neoforge-bot-compat]', ...(probeOk ? [`protocol login probe succeeded (${ctx.probe.loginProbe.outcome})`] : [])],
+            evidence: ['Server List Ping advertises [minecraftagentmux:adapter=neoforge-bot-compat]', ...(probeOk ? [`protocol login probe succeeded (${ctx.probe.loginProbe.outcome})`] : [])],
             reason: 'server explicitly advertises the neoforge-bot-compat adapter',
           };
         }
@@ -139,7 +155,7 @@ export function builtinAdapters() {
         const byName = cl?.family === 'youer' || cl?.serverSoftware === 'Youer';
         if (!marker && !byName) return null;
         const ev = [];
-        if (marker) ev.push('Server List Ping advertises [mc-agent:adapter=youer]');
+        if (marker) ev.push('Server List Ping advertises [minecraftagentmux:adapter=youer]');
         if (cl.serverSoftware) ev.push(`ping software=${cl.serverSoftware}`);
         if (cl.hybrid) ev.push('hybrid modded+plugins server');
         if (ctx.probe?.loginProbe && protocolOk(ctx.probe.loginProbe.outcome)) ev.push(`protocol login probe succeeded (${ctx.probe.loginProbe.outcome})`);
@@ -176,7 +192,7 @@ export function builtinAdapters() {
           matched: true,
           confidence: 0.8,
           evidence: [
-            ...(marker ? ['Server List Ping advertises [mc-agent:adapter=paper-recipe-compat]'] : []),
+            ...(marker ? ['Server List Ping advertises [minecraftagentmux:adapter=paper-recipe-compat]'] : []),
             `Paper-family 1.20.6 server (family=${cl.family}, software=${cl.serverSoftware || 'Paper-like'})`,
             'client-side recipe bypass is installed synchronously after createBot()',
           ],
@@ -199,10 +215,10 @@ export function genericMarkerAdapter(id) {
   return {
     id,
     title: `Custom protocol-bot adapter (${id})`,
-    description: `Unregistered adapter id "${id}" advertised by the server via [mc-agent:adapter=${id}]. Uses the generic Mineflayer protocol-bot profile (no extra hooks).`,
+    description: `Unregistered adapter id "${id}" advertised by the server via [minecraftagentmux:adapter=${id}] (legacy [mc-agent:adapter=...] also accepted). Uses the generic Mineflayer protocol-bot profile (no extra hooks).`,
     backend: 'mineflayer',
     priority: 50,
-    detection: `explicit marker [mc-agent:adapter=${id}]`,
+    detection: `explicit marker [minecraftagentmux:adapter=${id}]`,
     unregistered: true,
     match(ctx) {
       const markers = ctx.classification?.adapterMarkers || [];
@@ -210,7 +226,7 @@ export function genericMarkerAdapter(id) {
       return {
         matched: true,
         confidence: 0.8,
-        evidence: [`Server List Ping advertises [mc-agent:adapter=${id}]`, ...(protocolOk(ctx.probe?.loginProbe?.outcome) ? [`protocol login probe succeeded (${ctx.probe.loginProbe.outcome})`] : [])],
+        evidence: [`Server List Ping advertises [minecraftagentmux:adapter=${id}]`, ...(protocolOk(ctx.probe?.loginProbe?.outcome) ? [`protocol login probe succeeded (${ctx.probe.loginProbe.outcome})`] : [])],
         reason: `server advertises custom adapter "${id}" (unregistered; generic protocol-bot profile)`,
       };
     },
@@ -233,15 +249,16 @@ export class AdapterRegistry {
   }
 
   get(id) {
-    return this.map.get(id) || null;
+    return this.map.get(canonicalAdapterId(id)) || null;
   }
 
   /** Resolve an adapter for manual `adapted:<id>` selection. */
   resolve(id) {
-    const reg = this.get(id);
+    const canonical = canonicalAdapterId(id);
+    const reg = this.get(canonical);
     if (reg) return reg;
     // Allow manual selection of a custom marker id (generic profile).
-    return genericMarkerAdapter(id);
+    return genericMarkerAdapter(canonical);
   }
 
   list() {
@@ -260,11 +277,16 @@ export class AdapterRegistry {
 
   /** Returns matched adapters sorted by priority + confidence, including explicit custom markers. */
   match(ctx) {
+    // Normalize legacy adapter marker ids (e.g. mcagent-compat) before matching so
+    // old server jars/configs still resolve to the canonical adapter.
+    const rawCl = ctx?.classification;
+    const normMarkers = (rawCl?.adapterMarkers || []).map(canonicalAdapterId);
+    const normCtx = rawCl ? { ...ctx, classification: { ...rawCl, adapterMarkers: normMarkers } } : ctx;
     const matches = [];
     for (const a of this.map.values()) {
       if (typeof a.match !== 'function') continue;
       try {
-        const r = a.match(ctx);
+        const r = a.match(normCtx);
         if (r?.matched) matches.push({ id: a.id, adapter: a, confidence: r.confidence ?? 0.7, evidence: r.evidence || [], reason: r.reason || '', priority: a.priority ?? 50 });
       } catch (e) {
         // A broken adapter must never break routing.
@@ -272,16 +294,16 @@ export class AdapterRegistry {
       }
     }
     // explicit custom markers that are not registered
-    for (const marker of ctx.classification?.adapterMarkers || []) {
+    for (const marker of normMarkers) {
       if (!this.map.has(marker) && !matches.some((m) => m.id === marker)) {
         const a = genericMarkerAdapter(marker);
-        const r = a.match(ctx);
+        const r = a.match(normCtx);
         if (r?.matched) matches.push({ id: marker, adapter: a, confidence: r.confidence ?? 0.8, evidence: r.evidence || [], reason: r.reason || '', priority: a.priority });
       }
     }
     matches.sort((x, y) => (y.priority + (y.confidence || 0) * 10) - (x.priority + (x.confidence || 0) * 10));
     // Explicit server markers win over signature-based matches (an operator-declared adapter id is authoritative).
-    const markerIds = ctx.classification?.adapterMarkers || [];
+    const markerIds = normMarkers;
     if (markerIds.length) {
       const bonus = (m) => (markerIds.includes(m.id) ? 1000 : 0);
       matches.sort((x, y) => bonus(y) + y.priority + (y.confidence || 0) * 10 - (bonus(x) + x.priority + (x.confidence || 0) * 10));
@@ -294,7 +316,10 @@ export class AdapterRegistry {
    * 1.20.6 recipe bypass). Uses only ping/classification information.
    */
   pickForProbe({ ping, classification }) {
-    const ctx = { ping, classification, probe: null, stage: 'pre-probe' };
+    const normalized = classification
+      ? { ...classification, adapterMarkers: (classification.adapterMarkers || []).map(canonicalAdapterId) }
+      : classification;
+    const ctx = { ping, classification: normalized, probe: null, stage: 'pre-probe' };
     for (const a of this.map.values()) {
       if (typeof a.prepare !== 'function') continue;
       try {

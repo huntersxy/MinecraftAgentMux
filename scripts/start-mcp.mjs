@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Start the unified mc-agent MCP HTTP server in the background (project-owned). */
+/** Start the unified minecraft-agent-mux MCP HTTP server in the background (project-owned). */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -66,7 +66,7 @@ while (Date.now() < deadline) {
   if (h) break;
 }
 if (!h) {
-  console.error(`mc-agent MCP server did not become healthy on port ${port}. Log tail:\n` + (() => { try { return readFileSync(logFile, 'utf8').split(/\r?\n/).slice(-25).join('\n'); } catch { return ''; } })());
+  console.error(`minecraft-agent-mux MCP server did not become healthy on port ${port}. Log tail:\n` + (() => { try { return readFileSync(logFile, 'utf8').split(/\r?\n/).slice(-25).join('\n'); } catch { return ''; } })());
   process.exit(1);
 }
 console.log(JSON.stringify({ ok: true, ...info, health: h }, null, 2));

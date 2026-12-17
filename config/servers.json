@@ -22,7 +22,7 @@
       "mode": "auto",
       "username": "AgentBot",
       "headlessmcProfile": "baritone-neoforge",
-      "note": "local vanilla 1.21.1 server (servers/vanilla) - expect mineflayer (auto); forcing mode=headlessmc uses the dedicated baritone-neoforge client profile with official Baritone 1.11.3 + mc-agent Baritone bridge + HMC-Specifics + hmc-mcp-bridge + mchelms for real-client Baritone e2e"
+      "note": "local vanilla 1.21.1 server (servers/vanilla) - expect mineflayer (auto); forcing mode=headlessmc uses the dedicated baritone-neoforge client profile with official Baritone 1.11.3 + MinecraftAgentMux Baritone bridge (retained legacy mod id mcagent_baritone_bridge) + HMC-Specifics + hmc-mcp-bridge + mchelms for real-client Baritone e2e"
     },
     "127.0.0.1:25571": {
       "mode": "auto",
@@ -40,12 +40,12 @@
     "127.0.0.1:25573": {
       "mode": "auto",
       "username": "AgentBot",
-      "note": "marker-proxy 25573 -> 25572 injecting [mc-agent:adapter=azalea-bridge] into SLP (explicit marker routing test) - expect adapted:azalea-bridge"
+      "note": "marker-proxy 25573 -> 25572 injecting [minecraftagentmux:adapter=azalea-bridge] into SLP (explicit marker routing test) - expect adapted:azalea-bridge"
     },
     "127.0.0.1:25574": {
       "mode": "auto",
       "username": "AgentBot",
-      "note": "local NeoForge 21.1.248 + rollinggate-required + mcagent-testmod + self-developed mcagent-compat mod (servers/neoforge-1.21.1-mcagent) - expect adapted:mcagent-compat",
+      "note": "local NeoForge 21.1.248 + rollinggate-required + mcagent-testmod + self-developed minecraftagentmux-compat mod (servers/neoforge-1.21.1-mcagent) - expect adapted:minecraftagentmux-compat",
       "clientMods": [
         "servers/mods-build/rollinggate-required.jar",
         "servers/mods-build/mcagent-testmod-0.1.0.jar"
@@ -55,7 +55,7 @@
       "mode": "auto",
       "username": "AgentBot",
       "headlessmcProfile": "playground-neoforge",
-      "note": "Playground 10-mod NeoForge 1.21.1 server (playground/server, port 25565). mcagent-compat 0.2.0 (playground/downloads/mcagent-compat-0.2.0.jar) skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections, so after replacing the server jar and restarting the server + mc-agent serve, auto routing should select adapted:mcagent-compat (launchesGameClient=false). Until that coordinated restart the live 25565 server still runs 0.1.0 and auto may fall back to headlessmc. clientMods gives the real headless NeoForge client the same 20 mods as the GUI client.",
+      "note": "Playground 19-mod NeoForge 1.21.1 server (playground/server, port 25565). MinecraftAgentMux-Compat 0.2.1 (playground/downloads/minecraftagentmux-compat-0.2.1.jar, mod id minecraftagentmux_compat, adapter id minecraftagentmux-compat) is installed in playground/server/mods/ and skips mandatory registry data maps / extended clientbound enums / custom feature flags only for OTHER protocol-bot connections; with the server running, auto routing selects adapted:minecraftagentmux-compat (launchesGameClient=false). The server is stopped between test runs; start it with node playground/scripts/server.mjs start. clientMods gives the real headless NeoForge client the same mods as the GUI client.",
       "clientMods": [
         "playground/downloads/appliedenergistics2-19.2.20.jar",
         "playground/downloads/ars_nouveau-1.21.1-5.14.0.jar",

@@ -18,7 +18,7 @@ import org.slf4j.LoggerFactory;
  */
 @EventBusSubscriber(modid = McAgentCompatMod.MODID, bus = EventBusSubscriber.Bus.GAME)
 public final class CompatEvents {
-    private static final Logger LOG = LoggerFactory.getLogger("mcagent-compat");
+    private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
 
     private CompatEvents() {}
 
@@ -43,15 +43,15 @@ public final class CompatEvents {
                 }
                 CompatState.setAdapterMarkerAnnounced(marker);
             } catch (Throwable t) {
-                LOG.warn("[mcagent-compat] failed to append SLP MOTD marker: {}", t.toString());
+                LOG.warn("[minecraftagentmux-compat] failed to append SLP MOTD marker: {}", t.toString());
             }
         }
-        LOG.info("[mcagent-compat] v{} ready: adapterId={} marker={} config={}",
+        LOG.info("[minecraftagentmux-compat] v{} ready: adapterId={} marker={} config={}",
                 McAgentCompatMod.VERSION, CompatConfig.adapterId(), marker, CompatConfig.enabled() ? "enabled" : "disabled");
-        LOG.info("[mcagent-compat] vanilla-protocol admission={} dropClientbound={} ignoreServerbound={} announceMarker={}",
+        LOG.info("[minecraftagentmux-compat] vanilla-protocol admission={} dropClientbound={} ignoreServerbound={} announceMarker={}",
                 CompatConfig.admitVanillaClients(), CompatConfig.dropUnsupportedClientboundPayloads(),
                 ConfigSafe.ignoreServerbound(), CompatConfig.announceAdapterMarker());
-        LOG.info("[mcagent-compat] dataMapAdmission={} enumAdmission={} featureFlagAdmission={}",
+        LOG.info("[minecraftagentmux-compat] dataMapAdmission={} enumAdmission={} featureFlagAdmission={}",
                 CompatConfig.ignoreMandatoryRegistryDataMaps(), CompatConfig.ignoreExtendedClientboundEnums(),
                 CompatConfig.ignoreCustomFeatureFlags());
         try {
@@ -59,16 +59,16 @@ public final class CompatEvents {
             int mandatoryMaps = CompatInspect.mandatoryDataMaps().size();
             int extendedEnums = CompatInspect.extendedClientboundEnums().size();
             int moddedFlags = CompatInspect.moddedFeatureFlags().size();
-            LOG.info("[mcagent-compat] registry checks: dataMaps={} mandatoryDataMaps={} extendedClientboundEnums={} customFeatureFlags={}",
+            LOG.info("[minecraftagentmux-compat] registry checks: dataMaps={} mandatoryDataMaps={} extendedClientboundEnums={} customFeatureFlags={}",
                     allMaps, mandatoryMaps, extendedEnums, moddedFlags);
         } catch (Throwable t) {
-            LOG.warn("[mcagent-compat] registry check summary failed: {}", t.toString());
+            LOG.warn("[minecraftagentmux-compat] registry check summary failed: {}", t.toString());
         }
     }
 
     @SubscribeEvent
     public static void onServerStopping(ServerStoppingEvent event) {
-        LOG.info("[mcagent-compat] stopping; summary stats={}", CompatJson.toJson(CompatState.statsMap()));
+        LOG.info("[minecraftagentmux-compat] stopping; summary stats={}", CompatJson.toJson(CompatState.statsMap()));
     }
 
     @SubscribeEvent
@@ -77,7 +77,7 @@ public final class CompatEvents {
             try {
                 CompatState.onLogin(player);
             } catch (Throwable t) {
-                LOG.warn("[mcagent-compat] onLogin tracking failed: {}", t.toString());
+                LOG.warn("[minecraftagentmux-compat] onLogin tracking failed: {}", t.toString());
             }
         }
     }
@@ -88,7 +88,7 @@ public final class CompatEvents {
             try {
                 CompatState.onLogout(player);
             } catch (Throwable t) {
-                LOG.warn("[mcagent-compat] onLogout tracking failed: {}", t.toString());
+                LOG.warn("[minecraftagentmux-compat] onLogout tracking failed: {}", t.toString());
             }
         }
     }

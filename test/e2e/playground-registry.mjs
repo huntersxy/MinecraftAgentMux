@@ -2,17 +2,17 @@
  * E2E — mandatory registry data map support on the isolated playground copy.
  *
  * Target: playground/server-registry-test (copy of the 19-mod playground server,
- * 127.0.0.1:25575, RCON 25595) with mcagent-compat 0.2.0. NEVER touches the live
+ * 127.0.0.1:25575, RCON 25595) with MinecraftAgentMux-Compat 0.2.1. NEVER touches the live
  * 25565 server.
  *
- * Verifies through the unified mc-agent MCP server (dedicated port/cache):
- *  - auto routing -> adapted:mcagent-compat; protocol bot joins/spawns without a client JVM
+ * Verifies through the unified minecraft-agent-mux MCP server (dedicated port/cache):
+ *  - auto routing -> adapted:minecraftagentmux-compat; protocol bot joins/spawns without a client JVM
  *  - server skips mandatory registry data maps (Mekanism chemical_attribute_*),
  *    extended clientbound enums and custom feature flags ONLY for OTHER connections
  *  - /mcagent status|payloads|datamaps|help|version|where|players|nearby JSON + menu
  *  - data map/enum skip logs are deduplicated per id; no severe server errors
  *  - real play actions: move, look, dig, place, hotbar, chat, observe
- *  - official playground server (25565) and its files are untouched
+ *  - official playground server (25565) is not started/touched by this test (isolated copy only)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,7 +28,6 @@ const PREFIX = '[mcagent:json] ';
 const COPY_DIR = path.join(ROOT, 'playground', 'server-registry-test');
 const SERVER_LOG = path.join(ROOT, 'evidence', 'logs', 'playground-registry-test-server.log');
 const COPY_PROPS = path.join(COPY_DIR, 'server.properties');
-const OFFICIAL_PID_FILE = path.join(ROOT, 'playground', 'run', 'pids', 'server.json');
 const OFFICIAL_DIR = path.join(ROOT, 'playground', 'server');
 const rec = new Recorder('e2e-playground-registry');
 
@@ -150,22 +149,25 @@ try {
   rconPassword = copyProps['rcon.password'] || '';
   rconPort = Number(copyProps['rcon.port'] || 25595);
   rec.check('test server port 25575 reachable', await tcpOpen('127.0.0.1', 25575), '127.0.0.1:25575');
-  rec.check('official playground server port 25565 reachable (untouched)', await tcpOpen('127.0.0.1', 25565), '127.0.0.1:25565');
+  const officialPortBefore = await tcpOpen('127.0.0.1', 25565);
+  const officialJarNewBefore = fs.existsSync(path.join(OFFICIAL_DIR, 'mods', 'minecraftagentmux-compat-0.2.1.jar'));
+  const officialJarOldBefore = fs.existsSync(path.join(OFFICIAL_DIR, 'mods')) && fs.readdirSync(path.join(OFFICIAL_DIR, 'mods')).some((f) => /^mcagent-compat-.*\.jar$/.test(f));
+  rec.step('official playground server state before test (not used by this test)', { port25565Open: officialPortBefore, newJar: officialJarNewBefore, legacyJar: officialJarOldBefore });
+  rec.check('test is isolated to port 25575 / RCON 25595 (does not require the live 25565 server)', TARGET === '127.0.0.1:25575' && rconPort === 25595, { target: TARGET, rconPort });
   try {
     copyServerPid = JSON.parse(fs.readFileSync(path.join(ROOT, 'run', 'pids', 'playground-registry-test.json'), 'utf8')).pid;
-    officialPid = JSON.parse(fs.readFileSync(OFFICIAL_PID_FILE, 'utf8')).pid;
   } catch {
     /* handled in checks below */
   }
   rec.check('copy test server pid is running', isAlive(copyServerPid), copyServerPid);
-  rec.check('official playground server pid is running', isAlive(officialPid), officialPid);
+  rec.check('official playground server mods/ has MinecraftAgentMux-Compat 0.2.1 jar and no legacy mcagent-compat jar', officialJarNewBefore && !officialJarOldBefore, { officialJarNewBefore, officialJarOldBefore });
 
   mcp = await startMcpServer({
     port: PORT,
     tag: 'playground-registry',
     extraEnv: { MC_AGENT_CACHE_FILE: path.join(ROOT, 'run', 'state', 'server-cache-playground-registry.json') },
   });
-  clientWrap = await createMcpClient(mcp.baseUrl, 'mc-agent-e2e-playground-registry');
+  clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-playground-registry');
   const { client } = clientWrap;
 
   // ---------- basic MCP + adapter metadata ----------
@@ -176,12 +178,12 @@ try {
   r = await callTool(client, 'mc_cache', { clear: true });
   rec.check('dedicated test cache cleared', r.ok && r.payload?.cleared === true);
   r = await callTool(client, 'mc_adapters', {});
-  const compatAdapter = (r.payload?.adapters || []).find((a) => a.id === 'mcagent-compat');
-  rec.check('mc_adapters lists mcagent-compat with data map / datamaps / recipe notes', r.ok && !!compatAdapter && /data maps/i.test(`${compatAdapter.description} ${compatAdapter.notes}`) && /datamaps/i.test(`${compatAdapter.description} ${compatAdapter.notes}`), compatAdapter);
+  const compatAdapter = (r.payload?.adapters || []).find((a) => a.id === 'minecraftagentmux-compat');
+  rec.check('mc_adapters lists minecraftagentmux-compat with data map / datamaps / recipe notes', r.ok && !!compatAdapter && /data maps/i.test(`${compatAdapter.description} ${compatAdapter.notes}`) && /datamaps/i.test(`${compatAdapter.description} ${compatAdapter.notes}`), compatAdapter);
 
   const baseline = summarizeProcesses(listProcesses());
   rec.step('process baseline', baseline);
-  rec.check('process baseline contains official server + copy server (and any live client) and no headlessmc', baseline.javaCount >= 2 && baseline.headlessmcCount === 0 && baseline.javaPids.includes(copyServerPid) && baseline.javaPids.includes(officialPid), baseline);
+  rec.check('process baseline contains the copy test server and no headlessmc', baseline.javaCount >= 1 && baseline.headlessmcCount === 0 && baseline.javaPids.includes(copyServerPid), baseline);
 
   // ---------- probe ----------
   const probe = await callTool(client, 'mc_probe', { hostPort: TARGET });
@@ -194,16 +196,16 @@ try {
     preProbeAdapter: p.preProbeAdapter,
     probeDurationMs: probe.payload?.probeDurationMs,
   });
-  rec.check('probe auto -> mode=adapted:mcagent-compat, backend=mineflayer, adapter=mcagent-compat', probe.ok && d.mode === 'adapted:mcagent-compat' && d.backend === 'mineflayer' && d.adapter === 'mcagent-compat', d.reason || probe.payload?.error);
-  rec.check('probe SLP sees NeoForge 1.21.1 + mcagent-compat marker', p.classification?.modded === true && p.classification?.family === 'neoforge' && p.classification?.mcVersion === '1.21.1' && (p.classification?.adapterMarkers || []).includes('mcagent-compat'), p.classification?.adapterMarkers);
+  rec.check('probe auto -> mode=adapted:minecraftagentmux-compat, backend=mineflayer, adapter=minecraftagentmux-compat', probe.ok && d.mode === 'adapted:minecraftagentmux-compat' && d.backend === 'mineflayer' && d.adapter === 'minecraftagentmux-compat', d.reason || probe.payload?.error);
+  rec.check('probe SLP sees NeoForge 1.21.1 + minecraftagentmux-compat marker', p.classification?.modded === true && p.classification?.family === 'neoforge' && p.classification?.mcVersion === '1.21.1' && (p.classification?.adapterMarkers || []).includes('minecraftagentmux-compat'), p.classification?.adapterMarkers);
   rec.check('probe login probe joined at spawn (no mandatory-data-map rejection)', p.loginProbe?.outcome === 'joined' && p.loginProbe?.stage === 'spawn' && p.loginProbe?.failureKind === null, p.loginProbe);
-  rec.check('probe pre-probe adapter installed modded recipe bypass (mcagent-compat)', p.preProbeAdapter === 'mcagent-compat', p.preProbeAdapter);
-  rec.check('probe evidence includes marker + modded + successful login probe', (d.evidence || []).some((e) => /adapter marker: mcagent-compat/.test(e)) && (d.evidence || []).some((e) => /status\.isModded=true/.test(e)) && (d.evidence || []).some((e) => /Mineflayer login probe: joined/.test(e)), d.evidence);
-  rec.check('server log shows mcagent-compat v0.2.0 ready + registry checks (5 mandatory data maps, 6 extended enums)', !!(await waitForLog(SERVER_LOG, /\[mcagent-compat\] v0\.2\.0 ready: adapterId=mcagent-compat marker=\[mc-agent:adapter=mcagent-compat\]/, 4000)) && /registry checks: dataMaps=\d+ mandatoryDataMaps=5 extendedClientboundEnums=6 customFeatureFlags=0/.test(readText(SERVER_LOG)), (readText(SERVER_LOG).match(/\[mcagent-compat\] v0\.2\.0 ready[^\n]*/) || [])[0]);
+  rec.check('probe pre-probe adapter installed modded recipe bypass (minecraftagentmux-compat)', p.preProbeAdapter === 'minecraftagentmux-compat', p.preProbeAdapter);
+  rec.check('probe evidence includes marker + modded + successful login probe', (d.evidence || []).some((e) => /adapter marker: minecraftagentmux-compat/.test(e)) && (d.evidence || []).some((e) => /status\.isModded=true/.test(e)) && (d.evidence || []).some((e) => /Mineflayer login probe: joined/.test(e)), d.evidence);
+  rec.check('server log shows minecraftagentmux-compat v0.2.1 ready + registry checks (5 mandatory data maps, 6 extended enums)', !!(await waitForLog(SERVER_LOG, /\[minecraftagentmux-compat\] v0\.2\.1 ready: adapterId=minecraftagentmux-compat marker=\[minecraftagentmux:adapter=minecraftagentmux-compat\]/, 4000)) && /registry checks: dataMaps=\d+ mandatoryDataMaps=5 extendedClientboundEnums=6 customFeatureFlags=0/.test(readText(SERVER_LOG)), (readText(SERVER_LOG).match(/\[minecraftagentmux-compat\] v0\.2\.1 ready[^\n]*/) || [])[0]);
   const bootLog = readText(SERVER_LOG);
   rec.check('server log shows dataMapAdmission/enumAdmission/featureFlagAdmission=true', /dataMapAdmission=true enumAdmission=true featureFlagAdmission=true/.test(bootLog));
 
-  // ---------- connect (auto -> adapted:mcagent-compat) ----------
+  // ---------- connect (auto -> adapted:minecraftagentmux-compat) ----------
   const conn = await callTool(client, 'mc_connect', { hostPort: TARGET, username: USERNAME });
   const c = conn.payload || {};
   rec.step('mc_connect', {
@@ -215,7 +217,7 @@ try {
     processModel: c.processModel,
     decision: c.decision,
   });
-  rec.check('mc_connect auto -> adapted:mcagent-compat (protocol bot, no client)', conn.ok && c.mode === 'adapted:mcagent-compat' && c.backend === 'mineflayer' && c.adapter === 'mcagent-compat', c.error || c.mode);
+  rec.check('mc_connect auto -> adapted:minecraftagentmux-compat (protocol bot, no client)', conn.ok && c.mode === 'adapted:minecraftagentmux-compat' && c.backend === 'mineflayer' && c.adapter === 'minecraftagentmux-compat', c.error || c.mode);
   rec.check('mc_connect reused cached probe decision (fromCache=true)', c.fromCache === true);
   rec.check('mc_connect processModel.launchesGameClient=false', c.processModel?.launchesGameClient === false, c.processModel);
   const afterConnect = summarizeProcesses(listProcesses());
@@ -239,21 +241,21 @@ try {
   });
   rec.check('mc_observe in modded playground world (blocks>0, state inWorld, inventory + chat arrays)', obs.ok && obs.payload?.nearbyBlocks?.nonAir > 0 && obs.payload?.state?.inWorld === true && !!obs.payload?.inventory && Array.isArray(obs.payload?.chat), { nonAir: obs.payload?.nearbyBlocks?.nonAir });
 
-  const chatRes = await callTool(client, 'mc_chat', { message: 'hello from mcagent-compat registry e2e' });
+  const chatRes = await callTool(client, 'mc_chat', { message: 'hello from minecraftagentmux-compat registry e2e' });
   rec.check('mc_chat works on the 19-mod server', chatRes.ok && chatRes.payload?.sent === true);
-  rec.check('server log shows <RegBot> hello from mcagent-compat registry e2e', !!(await waitForLog(SERVER_LOG, /<RegBot> hello from mcagent-compat registry e2e/, 7000)));
+  rec.check('server log shows <RegBot> hello from minecraftagentmux-compat registry e2e', !!(await waitForLog(SERVER_LOG, /<RegBot> hello from minecraftagentmux-compat registry e2e/, 7000)));
 
   // ---------- /mcagent JSON commands ----------
-  const statusCmd = await commandJson(client, '/mcagent status', (j) => j?.mod === 'mcagent_compat' && j?.stats);
+  const statusCmd = await commandJson(client, '/mcagent status', (j) => j?.mod === 'minecraftagentmux_compat' && j?.stats);
   rec.step('/mcagent status', statusCmd.entry?.json);
   const sj = statusCmd.entry?.json || {};
-  rec.check('/mcagent status returns 0.2.0 JSON with new config defaults + stats', !!statusCmd.entry && sj.ok === true && sj.mod === 'mcagent_compat' && sj.version === '0.2.0' && sj.adapter === 'mcagent-compat' && sj.config?.ignoreMandatoryRegistryDataMaps === true && sj.config?.ignoreExtendedClientboundEnums === true && sj.config?.ignoreCustomFeatureFlags === true && sj.config?.admitVanillaClients === true, sj.config);
+  rec.check('/mcagent status returns 0.2.1 JSON with new config defaults + stats', !!statusCmd.entry && sj.ok === true && sj.mod === 'minecraftagentmux_compat' && sj.version === '0.2.1' && sj.adapter === 'minecraftagentmux-compat' && sj.config?.ignoreMandatoryRegistryDataMaps === true && sj.config?.ignoreExtendedClientboundEnums === true && sj.config?.ignoreCustomFeatureFlags === true && sj.config?.admitVanillaClients === true, sj.config);
   rec.check('/mcagent status stats count data map + enum bypasses', sj.stats?.dataMapNegotiationsBypassed >= 1 && sj.stats?.mandatoryDataMapsSkipped >= 5 && sj.stats?.extensibleEnumChecksBypassed >= 1 && sj.stats?.extensibleEnumsSkipped >= 6, sj.stats);
   const topMaps = sj.topDataMaps || [];
   rec.check('/mcagent status topDataMaps lists all 5 Mekanism mandatory data maps (registry mekanism:chemical)', MANDATORY_DATAMAPS.every((id) => topMaps.some((m) => m.id === id && m.registry === 'mekanism:chemical' && m.mandatory === true && m.count >= 1)), topMaps);
   rec.check('/mcagent status topExtensibleEnums lists extended clientbound enums', (sj.topExtensibleEnums || []).length >= 6 && (sj.topExtensibleEnums || []).some((e) => /DamageEffects/.test(e.id || '')), (sj.topExtensibleEnums || []).map((e) => e.id));
   rec.check('/mcagent status sessions include RegBot compatBypass=true', (sj.sessions || []).some((s) => s.name === USERNAME && s.compatBypass === true), sj.sessions);
-  rec.check('/mcagent status capabilities advertise data map admission + observability', sj.capabilities?.ignoreMandatoryRegistryDataMaps === true && sj.capabilities?.dataMapObservability === true && sj.capabilities?.admitVanillaProtocolClients === true, sj.capabilities);
+  rec.check('/mcagent status capabilities advertise data map admission + observability + new SLP marker', sj.capabilities?.ignoreMandatoryRegistryDataMaps === true && sj.capabilities?.dataMapObservability === true && sj.capabilities?.admitVanillaProtocolClients === true && sj.capabilities?.slpMarker === '[minecraftagentmux:adapter=minecraftagentmux-compat]', sj.capabilities);
 
   const payloadsCmd = await commandJson(client, '/mcagent payloads', (j) => Array.isArray(j?.dataMaps) && Array.isArray(j?.requiredComponents));
   rec.step('/mcagent payloads (summary)', {
@@ -278,8 +280,8 @@ try {
   const helpCmd = await commandJson(client, '/mcagent help', (j) => Array.isArray(j?.commands));
   rec.check('/mcagent help lists datamaps + payloads + menu commands', (helpCmd.entry?.json?.commands || []).some((x) => /\/mcagent datamaps/.test(x.usage)) && (helpCmd.entry?.json?.commands || []).some((x) => /\/mcagent payloads/.test(x.usage)) && (helpCmd.entry?.json?.commands || []).some((x) => /\/mcagent menu/.test(x.usage)), (helpCmd.entry?.json?.commands || []).map((x) => x.usage));
 
-  const versionCmd = await commandJson(client, '/mcagent version', (j) => j?.mod === 'mcagent_compat' && j?.version);
-  rec.check('/mcagent version returns 0.2.0 adapter/marker JSON', versionCmd.entry?.json?.version === '0.2.0' && versionCmd.entry?.json?.adapter === 'mcagent-compat' && versionCmd.entry?.json?.marker === '[mc-agent:adapter=mcagent-compat]', versionCmd.entry?.json);
+  const versionCmd = await commandJson(client, '/mcagent version', (j) => j?.mod === 'minecraftagentmux_compat' && j?.version);
+  rec.check('/mcagent version returns 0.2.1 adapter/marker JSON', versionCmd.entry?.json?.version === '0.2.1' && versionCmd.entry?.json?.adapter === 'minecraftagentmux-compat' && versionCmd.entry?.json?.marker === '[minecraftagentmux:adapter=minecraftagentmux-compat]', versionCmd.entry?.json);
 
   const whereCmd = await commandJson(client, '/mcagent where', (j) => j?.name === USERNAME && j?.dimension);
   rec.check('/mcagent where returns RegBot position/dimension/health', whereCmd.entry?.json?.ok === true && whereCmd.entry?.json?.name === USERNAME && /overworld/.test(whereCmd.entry?.json?.dimension || '') && typeof whereCmd.entry?.json?.x === 'number', whereCmd.entry?.json);
@@ -301,10 +303,10 @@ try {
   }, 5000, 200);
   rec.step('menu screen summary', winScreen ? { screen: winScreen.payload.screen, title: winScreen.payload.title, slots: winScreen.payload.slots?.length, s45: winScreen.payload.slots?.[45]?.item, s46: winScreen.payload.slots?.[46]?.item, s47: winScreen.payload.slots?.[47]?.item } : null);
   const slotItem = (scr, idx) => scr?.payload?.slots?.[idx]?.item || null;
-  rec.check('mc_screen returns 90-slot generic_9x6 menu for /mcagent menu', !!winScreen && String(winScreen.payload.screen) === 'minecraft:generic_9x6' && winScreen.payload.title === 'mc-agent compat' && winScreen.payload.slots?.length === 90, { screen: winScreen?.payload?.screen, slots: winScreen?.payload?.slots?.length });
+  rec.check('mc_screen returns 90-slot generic_9x6 menu for /mcagent menu', !!winScreen && String(winScreen.payload.screen) === 'minecraft:generic_9x6' && winScreen.payload.title === 'MinecraftAgentMux-Compat' && winScreen.payload.slots?.length === 90, { screen: winScreen?.payload?.screen, slots: winScreen?.payload?.slots?.length });
   rec.check('menu display slots 45-47 show data_map / enum / feature_flag bypass counters', /data_map_skips=[1-9]/.test(String(slotItem(winScreen, 45)?.customName || '')) && /enum_checks_bypassed=[1-9]/.test(String(slotItem(winScreen, 46)?.customName || '')) && /feature_flag_checks_bypassed=/.test(String(slotItem(winScreen, 47)?.customName || '')), { s45: slotItem(winScreen, 45), s46: slotItem(winScreen, 46), s47: slotItem(winScreen, 47) });
   try {
-    if (winScreen) fs.writeFileSync(path.join(SCREENSHOTS, 'playground-registry-menu-screen.json'), JSON.stringify({ capturedAt: new Date().toISOString(), note: '/mcagent menu mc_screen on 127.0.0.1:25575 (mcagent-compat 0.2.0)', mc_screen: winScreen.payload }, null, 2));
+    if (winScreen) fs.writeFileSync(path.join(SCREENSHOTS, 'playground-registry-menu-screen.json'), JSON.stringify({ capturedAt: new Date().toISOString(), note: '/mcagent menu mc_screen on 127.0.0.1:25575 (MinecraftAgentMux-Compat 0.2.1)', mc_screen: winScreen.payload }, null, 2));
   } catch {}
   const beforeMenuPayloads = await logsSnapshot(client);
   const payloadsClick = await callTool(client, 'mc_click', { slot: 3 });
@@ -380,7 +382,7 @@ try {
   rec.check('mc_interact place_block places dirt on the stone platform', place.ok && place.payload?.placed === true && place.payload?.blockAfter === 'dirt', { action: place.payload?.action, after: place.payload?.blockAfter, error: place.payload?.error });
 
   const shot = await callTool(client, 'mc_screenshot', {});
-  rec.check('mc_screenshot -> structured UNSUPPORTED_BY_MODE for adapted:mcagent-compat', shot.isError && shot.payload?.error?.code === 'UNSUPPORTED_BY_MODE' && shot.payload?.error?.mode === 'adapted:mcagent-compat' && shot.payload?.error?.backend === 'mineflayer', shot.payload?.error?.message);
+  rec.check('mc_screenshot -> structured UNSUPPORTED_BY_MODE for adapted:minecraftagentmux-compat', shot.isError && shot.payload?.error?.code === 'UNSUPPORTED_BY_MODE' && shot.payload?.error?.mode === 'adapted:minecraftagentmux-compat' && shot.payload?.error?.backend === 'mineflayer', shot.payload?.error?.message);
 
   // ---------- stability over several seconds ----------
   const tStable = Date.now();
@@ -392,7 +394,7 @@ try {
   }
   const stableObs = await callTool(client, 'mc_observe', { radius: 4, chatLimit: 5 });
   rec.check('bot remains connected and in-world after ~8s of movement/observe loops', stableObs.ok && stableObs.payload?.state?.inWorld === true, { inWorld: stableObs.payload?.state?.inWorld, pos: stableObs.payload?.state?.position, loopMs: Date.now() - tStable });
-  const statusAfter = await commandJson(client, '/mcagent status', (j) => j?.mod === 'mcagent_compat' && j?.stats);
+  const statusAfter = await commandJson(client, '/mcagent status', (j) => j?.mod === 'minecraftagentmux_compat' && j?.stats);
   rec.check('/mcagent status still lists RegBot session and counters after actions', (statusAfter.entry?.json?.sessions || []).some((s) => s.name === USERNAME && s.compatBypass === true) && statusAfter.entry?.json?.stats?.mandatoryDataMapsSkipped >= 5, { stats: statusAfter.entry?.json?.stats, sessions: (statusAfter.entry?.json?.sessions || []).map((s) => s.name) });
 
   // ---------- server log health + dedupe ----------
@@ -413,32 +415,30 @@ try {
 
   // ---------- disconnect + post-disconnect health ----------
   const disc = await callTool(client, 'mc_disconnect', {});
-  rec.check('mc_disconnect ok, mode=adapted:mcagent-compat', disc.ok && disc.payload?.disconnected === true && disc.payload?.mode === 'adapted:mcagent-compat', disc.payload?.error);
+  rec.check('mc_disconnect ok, mode=adapted:minecraftagentmux-compat', disc.ok && disc.payload?.disconnected === true && disc.payload?.mode === 'adapted:minecraftagentmux-compat', disc.payload?.error);
   rec.check('server log shows RegBot left the game', !!(await waitForLog(SERVER_LOG, /RegBot left the game/, 8000)));
   const afterDisc = summarizeProcesses(listProcesses());
   rec.check('no new Java/headlessmc processes after disconnect', afterDisc.javaCount === baseline.javaCount && afterDisc.headlessmcCount === 0, { before: baseline.javaPids, after: afterDisc.javaPids });
   const idle = await callTool(client, 'mc_status', {});
   rec.check('agent idle after disconnect (connected=false) while MCP server stays responsive', idle.ok && idle.payload?.connected === false);
   const probeAfter = await callTool(client, 'mc_probe', { hostPort: TARGET, forceProbe: true });
-  rec.check('server still healthy after disconnect: probe auto routes adapted:mcagent-compat with joined login probe', probeAfter.ok && probeAfter.payload?.mode === 'adapted:mcagent-compat' && probeAfter.payload?.probe?.loginProbe?.outcome === 'joined', { mode: probeAfter.payload?.mode, login: probeAfter.payload?.probe?.loginProbe?.outcome });
+  rec.check('server still healthy after disconnect: probe auto routes adapted:minecraftagentmux-compat with joined login probe', probeAfter.ok && probeAfter.payload?.mode === 'adapted:minecraftagentmux-compat' && probeAfter.payload?.probe?.loginProbe?.outcome === 'joined', { mode: probeAfter.payload?.mode, login: probeAfter.payload?.probe?.loginProbe?.outcome });
 
-  // ---------- official server untouched ----------
-  const officialStillAlive = isAlive(officialPid);
-  const officialPort = await tcpOpen('127.0.0.1', 25565);
-  rec.check('official playground server pid still alive and port 25565 still open', officialStillAlive && officialPort, { officialPid, officialPort });
-  const officialLogExists = fs.existsSync(path.join(OFFICIAL_DIR, 'logs', 'latest.log'));
-  const officialJar01 = fs.existsSync(path.join(OFFICIAL_DIR, 'mods', 'mcagent-compat-0.1.0.jar'));
-  const officialJar02 = fs.existsSync(path.join(OFFICIAL_DIR, 'mods', 'mcagent-compat-0.2.0.jar'));
-  rec.check('official server mods/ still has only the old 0.1.0 jar (not modified/replaced by this test)', officialLogExists && officialJar01 && !officialJar02, { officialLogExists, officialJar01, officialJar02 });
+  // ---------- official server untouched (isolated copy test) ----------
+  const officialPortAfter = await tcpOpen('127.0.0.1', 25565);
+  const officialJarNewAfter = fs.existsSync(path.join(OFFICIAL_DIR, 'mods', 'minecraftagentmux-compat-0.2.1.jar'));
+  const officialJarOldAfter = fs.readdirSync(path.join(OFFICIAL_DIR, 'mods')).some((f) => /^mcagent-compat-.*\.jar$/.test(f));
+  rec.check('official playground server 25565 state unchanged during this test (not started/stopped/touched by this isolated test)', officialPortAfter === officialPortBefore, { before: officialPortBefore, after: officialPortAfter });
+  rec.check('official playground server mods/ still has MinecraftAgentMux-Compat 0.2.1 jar and no legacy mcagent-compat jar', officialJarNewAfter && !officialJarOldAfter, { officialJarNewAfter, officialJarOldAfter });
   const finalProcs = summarizeProcesses(listProcesses());
-  rec.check('official server + copy server + live client Java PIDs all still present at end', [officialPid, copyServerPid].every((pid) => finalProcs.javaPids.includes(pid)) && baseline.javaPids.every((pid) => finalProcs.javaPids.includes(pid)), { final: finalProcs.javaPids, baseline: baseline.javaPids });
+  rec.check('copy test server Java PID still present at end', finalProcs.javaPids.includes(copyServerPid) && baseline.javaPids.every((pid) => finalProcs.javaPids.includes(pid)), { final: finalProcs.javaPids, baseline: baseline.javaPids });
 
   rec.save({
     target: TARGET,
     username: USERNAME,
     mcp: { port: PORT, log: mcp.logFile, cacheFile: path.join(ROOT, 'run', 'state', 'server-cache-playground-registry.json') },
     serverLog: SERVER_LOG,
-    officialServer: { pid: officialPid, alive: officialStillAlive, port25565Open: officialPort, jar01: officialJar01, jar02: officialJar02 },
+    officialServer: { port: 25565, portOpenBefore: officialPortBefore, portOpenAfter: officialPortAfter, untouchedByTest: officialPortAfter === officialPortBefore, jar021: officialJarNewAfter, legacyJarPresent: officialJarOldAfter },
     copyServer: { pid: copyServerPid, dir: COPY_DIR, port: 25575, rconPort },
     serverLogTail: tail(SERVER_LOG, 120),
     mcpServerLogTail: tail(mcp.logFile, 60),
