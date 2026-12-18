@@ -5,7 +5,7 @@ issueTrackerURL = "https://example.invalid/minecraftagentmux-compat"
 
 [[mods]]
 modId = "minecraftagentmux_compat"
-version = "0.2.1"
+version = "0.3.0"
 displayName = "MinecraftAgentMux-Compat"
 description = '''
 Self-developed NeoForge 1.21.1 server-side compatibility mod for MinecraftAgentMux.

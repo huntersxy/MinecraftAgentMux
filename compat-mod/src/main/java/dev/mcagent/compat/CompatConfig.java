@@ -64,8 +64,8 @@ public final class CompatConfig {
                 .comment("Bind address for the modded registry HTTP bridge (default 0.0.0.0; set 127.0.0.1 for local-only).")
                 .define("registryHttpBind", "0.0.0.0");
         REGISTRY_HTTP_PORT = b
-                .comment("TCP port for the modded registry HTTP bridge (default 25585; set 0 to auto-pick serverPort + 20).")
-                .defineInRange("registryHttpPort", 25585, 0, 65535);
+                .comment("TCP port for the modded registry HTTP bridge (default 25595; set 0 to auto-pick serverPort + 30). Automatically falls back to the next free port (+1..+5) if already in use (e.g. by RCON).")
+                .defineInRange("registryHttpPort", 25595, 0, 65535);
         REGISTRY_WRITE_FILE = b
                 .comment("Also write mcagent-registry-snapshot.json in the server directory at startup as a zero-network local fallback.")
                 .define("registryWriteFile", true);
@@ -140,7 +140,7 @@ public final class CompatConfig {
         } catch (Throwable ignored) {
             /* fallback */
         }
-        return 25585;
+        return 25595;
     }
 
     public static boolean registryWriteFile() {

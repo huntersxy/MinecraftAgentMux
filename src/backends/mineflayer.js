@@ -58,7 +58,7 @@ function posObj(p) {
   return { x: r3(p.x), y: r3(p.y), z: r3(p.z) };
 }
 
-function itemObj(item) {
+function itemObj(item, registry = null) {
   if (!item) return null;
   let customName = null;
   try {
@@ -69,10 +69,13 @@ function itemObj(item) {
   } catch {
     /* best effort: customName is optional */
   }
+  const regDef = (item.name === 'unknown' || !item.name) && registry?.items?.[item.type] ? registry.items[item.type] : null;
+  const name = regDef?.name || item.name;
+  const displayName = regDef?.displayName || item.displayName || name;
   return {
     slot: item.slot,
-    name: item.name,
-    displayName: item.displayName ?? item.name,
+    name,
+    displayName,
     ...(customName ? { customName } : {}),
     count: item.count,
     ...(item.maxDurability !== undefined ? { durabilityUsed: item.durabilityUsed ?? 0, maxDurability: item.maxDurability } : {}),
@@ -651,7 +654,7 @@ export class MineflayerBackend extends EventEmitter {
       const invSlots = (bot.inventory?.slots || []).map((item, index) => ({
         index,
         isPlayerSlot: true,
-        ...(item ? { item: itemObj(item) } : { empty: true }),
+        ...(item ? { item: itemObj(item, bot.registry) } : { empty: true }),
       }));
       return {
         ok: true,
@@ -673,7 +676,7 @@ export class MineflayerBackend extends EventEmitter {
     const slots = (win.slots || []).map((item, index) => ({
       index,
       isPlayerSlot: index >= invStart,
-      ...(item ? { item: itemObj(item) } : { empty: true }),
+      ...(item ? { item: itemObj(item, bot.registry) } : { empty: true }),
     }));
     const rawType = String(win.type || 'container');
     const screenType = rawType.includes(':') ? rawType : `minecraft:${rawType}`;
@@ -689,7 +692,7 @@ export class MineflayerBackend extends EventEmitter {
       containerSlotCount: invStart,
       totalSlots: slots.length,
       slots,
-      carried: itemObj(win.selectedItem || null),
+      carried: itemObj(win.selectedItem || null, bot.registry),
       selectedSlot: bot.quickBarSlot ?? null,
     };
   }

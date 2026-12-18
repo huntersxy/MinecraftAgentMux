@@ -95,9 +95,13 @@ export async function fetchModdedRegistry({
   } else {
     const ports = new Set();
     if (Number.isInteger(Number(registryPort)) && Number(registryPort) > 0) ports.add(Number(registryPort));
+    ports.add(25595);
+    ports.add(25596);
+    const derived30 = Number(serverPort) + 30;
+    if (Number.isInteger(derived30) && derived30 > 0 && derived30 <= 65535) ports.add(derived30);
     ports.add(25585);
-    const derived = Number(serverPort) + 20;
-    if (Number.isInteger(derived) && derived > 0 && derived <= 65535) ports.add(derived);
+    const derived20 = Number(serverPort) + 20;
+    if (Number.isInteger(derived20) && derived20 > 0 && derived20 <= 65535) ports.add(derived20);
     for (const p of ports) baseUrls.push(`http://${host}:${p}`);
   }
 

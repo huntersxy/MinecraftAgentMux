@@ -73,12 +73,31 @@ public final class CompatRegistryHttpServer {
         int targetPort = CompatConfig.registryHttpPort();
         if (targetPort <= 0) {
             int mcPort = mcServer != null ? mcServer.getPort() : 25565;
-            targetPort = (mcPort > 0 ? mcPort : 25565) + 20;
+            targetPort = (mcPort > 0 ? mcPort : 25565) + 30;
         }
         String bindHost = CompatConfig.registryHttpBind();
 
+        HttpServer http = null;
+        Throwable lastErr = null;
+        for (int offset = 0; offset < 6; offset++) {
+            int tryPort = targetPort + offset;
+            if (tryPort > 65535) break;
+            try {
+                http = HttpServer.create(new InetSocketAddress(bindHost, tryPort), 16);
+                break;
+            } catch (Throwable t) {
+                lastErr = t;
+                http = null;
+            }
+        }
+        if (http == null) {
+            LOG.warn("[minecraftagentmux-compat] failed to bind registry HTTP bridge on {}:{}-{}: {}",
+                    bindHost, targetPort, targetPort + 5, lastErr != null ? lastErr.toString() : "unknown");
+            serverInstance = null;
+            boundPort = -1;
+            return;
+        }
         try {
-            HttpServer http = HttpServer.create(new InetSocketAddress(bindHost, targetPort), 16);
             http.createContext("/health", CompatRegistryHttpServer::handleHealth);
             http.createContext("/registry/summary", CompatRegistryHttpServer::handleSummary);
             http.createContext("/registry/snapshot", CompatRegistryHttpServer::handleSnapshot);
@@ -95,7 +114,8 @@ public final class CompatRegistryHttpServer {
                     bindHost, boundPort, snap.utf8Bytes().length,
                     gzippedSnapshot != null ? gzippedSnapshot.length : 0, snap.hash());
         } catch (Throwable t) {
-            LOG.warn("[minecraftagentmux-compat] failed to bind registry HTTP bridge on {}:{}: {}", bindHost, targetPort, t.toString());
+            LOG.warn("[minecraftagentmux-compat] failed to start registry HTTP bridge: {}", t.toString());
+            try { http.stop(0); } catch (Throwable ignored) {}
             serverInstance = null;
             boundPort = -1;
         }
