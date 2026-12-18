@@ -49,6 +49,7 @@ const BLOCK_MIN_PICKAXE = {
 /** Raw item -> mineable block sources. */
 const MINE_SOURCES = {
   cobblestone: ['stone', 'cobblestone'],
+  cobbled_deepslate: ['deepslate', 'cobbled_deepslate'],
   stone: ['stone'],
   coal: ['coal_ore', 'deepslate_coal_ore'],
   raw_iron: ['iron_ore', 'deepslate_iron_ore'],
@@ -60,7 +61,14 @@ const MINE_SOURCES = {
   sand: ['sand', 'red_sand'],
   dirt: ['dirt', 'grass_block'],
   gravel: ['gravel'],
-  oak_log: LOG_TYPES,
+  oak_log: ['oak_log'],
+  spruce_log: ['spruce_log'],
+  birch_log: ['birch_log'],
+  jungle_log: ['jungle_log'],
+  acacia_log: ['acacia_log'],
+  dark_oak_log: ['dark_oak_log'],
+  mangrove_log: ['mangrove_log'],
+  cherry_log: ['cherry_log'],
   any_log: LOG_TYPES,
   apple: ['oak_leaves', 'dark_oak_leaves'],
 };
@@ -70,6 +78,11 @@ const BUILTIN_RECIPES = {
   oak_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['oak_log'], count: 1 }] },
   spruce_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['spruce_log'], count: 1 }] },
   birch_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['birch_log'], count: 1 }] },
+  jungle_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['jungle_log'], count: 1 }] },
+  acacia_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['acacia_log'], count: 1 }] },
+  dark_oak_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['dark_oak_log'], count: 1 }] },
+  mangrove_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['mangrove_log'], count: 1 }] },
+  cherry_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['cherry_log'], count: 1 }] },
   any_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: LOG_TYPES, count: 1 }] },
   stick: { resultCount: 4, requiresTable: false, ingredients: [{ choices: PLANK_TYPES, count: 2 }] },
   crafting_table: { resultCount: 1, requiresTable: false, ingredients: [{ choices: PLANK_TYPES, count: 4 }] },
@@ -87,6 +100,10 @@ const BUILTIN_RECIPES = {
   stone_axe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobblestone', 'cobbled_deepslate'], count: 3 }, { choices: ['stick'], count: 2 }] },
   iron_axe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 3 }, { choices: ['stick'], count: 2 }] },
   golden_apple: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['apple'], count: 1 }, { choices: ['gold_ingot'], count: 8 }] },
+  iron_helmet: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 5 }] },
+  iron_chestplate: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 8 }] },
+  iron_leggings: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 7 }] },
+  iron_boots: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 4 }] },
   bucket: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 3 }] },
   shield: { resultCount: 1, requiresTable: true, ingredients: [{ choices: PLANK_TYPES, count: 6 }, { choices: ['iron_ingot'], count: 1 }] },
   bread: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['wheat'], count: 3 }] },
@@ -338,35 +355,74 @@ export async function buildObtainPlan({
       return true;
     }
 
-    // 2) Try crafting recipes
+    // 2) Try crafting recipes (score by existing inventory/chest match first, try alternatives with rollback)
     const rec = await lookupRecipe(name);
     if (rec.crafting?.length) {
-      // Pick simplest recipe (prefer fewer ingredients / doesn't need table)
-      const chosenRecipe = [...rec.crafting].sort((a, b) => Number(!!a.requiresTable) - Number(!!b.requiresTable) || (a.ingredients?.length || 0) - (b.ingredients?.length || 0))[0];
-      const resultCount = Math.max(1, Number(chosenRecipe.resultCount) || 1);
-      const ops = Math.ceil(remaining / resultCount);
+      const scoreRecipe = (r) => {
+        let sc = (r.requiresTable ? 10 : 0) + (r.ingredients?.length || 0);
+        for (const ing of r.ingredients || []) {
+          const choices = (ing.choices || []).map(normalizeItemName);
+          const inInv = choices.some((c) => (inv[c] || 0) > 0);
+          const inChest = choices.some((c) => containers.some((ct) => (ct.counts[c] || 0) > 0));
+          const isCommon = choices.some((c) => c === 'cobblestone' || c === 'oak_planks' || c === 'stick' || c === 'iron_ingot' || c === 'gold_ingot');
+          const isRare = choices.some((c) => c === 'blackstone' || c === 'cobbled_deepslate' || c.startsWith('warped_') || c.startsWith('crimson_'));
+          if (inInv) sc -= 20;
+          else if (inChest) sc -= 10;
+          if (isCommon) sc -= 5;
+          if (isRare) sc += 25;
+        }
+        return sc;
+      };
+      const ranked = [...rec.crafting].sort((a, b) => scoreRecipe(a) - scoreRecipe(b));
 
-      if (chosenRecipe.requiresTable) {
-        const tblOk = await ensureCraftingTable(nextVisiting, depth + 1);
-        if (!tblOk) return false;
+      for (const chosenRecipe of ranked) {
+        // Snapshot simulation state so we can rollback cleanly if this recipe variant fails
+        const snapInv = { ...inv };
+        const snapContainers = containers.map((c) => ({ ...c, counts: { ...c.counts } }));
+        const snapStepsLen = steps.length;
+        const snapStepSeq = stepSeq;
+        const snapBlockersLen = blockers.length;
+        const snapTable = hasTableNearby;
+        const snapFurnace = hasFurnaceNearby;
+
+        const resultCount = Math.max(1, Number(chosenRecipe.resultCount) || 1);
+        const ops = Math.ceil(remaining / resultCount);
+        let ok = true;
+
+        if (chosenRecipe.requiresTable) {
+          ok = await ensureCraftingTable(nextVisiting, depth + 1);
+        }
+        if (ok) {
+          for (const ing of chosenRecipe.ingredients || []) {
+            const choices = (ing.choices || []).map(normalizeItemName).filter(Boolean);
+            const ingNeed = (Number(ing.count) || 1) * ops;
+            if (!(await acquireChoice(choices, ingNeed, nextVisiting, depth + 1))) {
+              ok = false;
+              break;
+            }
+          }
+        }
+        if (ok) {
+          pushStep(`Craft ${ops * resultCount}x ${name}`, 'craft', {
+            item: name,
+            count: ops * resultCount,
+            mode: 'execute',
+            strategy: 'craft_direct',
+            allowPlaceCraftingTable: true,
+          });
+          inv[name] = (inv[name] || 0) + ops * resultCount;
+          return true;
+        }
+        // Rollback and try next recipe variant
+        for (const k of Object.keys(inv)) delete inv[k];
+        Object.assign(inv, snapInv);
+        for (let i = 0; i < containers.length; i++) containers[i] = snapContainers[i];
+        steps.length = snapStepsLen;
+        stepSeq = snapStepSeq;
+        blockers.length = snapBlockersLen;
+        hasTableNearby = snapTable;
+        hasFurnaceNearby = snapFurnace;
       }
-
-      for (const ing of chosenRecipe.ingredients || []) {
-        const choices = (ing.choices || []).map(normalizeItemName).filter(Boolean);
-        const ingNeed = (Number(ing.count) || 1) * ops;
-        const ok = await acquireChoice(choices, ingNeed, nextVisiting, depth + 1);
-        if (!ok) return false;
-      }
-
-      pushStep(`Craft ${ops * resultCount}x ${name}`, 'craft', {
-        item: name,
-        count: ops * resultCount,
-        mode: 'execute',
-        strategy: 'craft_direct',
-        allowPlaceCraftingTable: true,
-      });
-      inv[name] = (inv[name] || 0) + ops * resultCount;
-      return true;
     }
 
     // 3) Try smelting recipes (e.g. iron_ingot, gold_ingot, glass, charcoal)

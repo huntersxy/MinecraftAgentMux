@@ -21,7 +21,8 @@ import { ChestMemory } from '../../src/core/skills/chest-memory.js';
 import { buildAcquirePlan } from '../../src/core/skills/craft-planner.js';
 import { buildObtainPlan } from '../../src/core/skills/obtain-planner.js';
 import { EventHub } from '../../src/core/event-hub.js';
-import { installRecipePacketBypass, unlockRecipesPacketId } from '../../src/core/mineflayer-compat.js';
+import { installModdedBlockCompat, installRecipePacketBypass, unlockRecipesPacketId } from '../../src/core/mineflayer-compat.js';
+import { createStuckTracker, updateStuckTracker } from '../../src/core/nav-guard.js';
 import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
 import { EventEmitter } from 'node:events';
 import Vec3 from 'vec3';
@@ -764,6 +765,119 @@ test('idle-controller: configures follow/autoEat/autoRespawn and yields cleanly'
     const stopped = agent.idle.handle({ action: 'stop' });
     assert.equal(stopped.active, false);
     assert.equal(stopped.config.mode, 'off');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ------------------- Live-Gameplay Real-World Bug Fixes ------------------ */
+
+test('modded-block compat: unknown non-air modded blocks become solid non-diggable', () => {
+  const blocks = new Map([
+    ['0,64,0', { stateId: 82374, type: undefined, name: '', boundingBox: 'empty', shapes: [], diggable: true }],
+    ['1,64,0', { stateId: 0, type: 0, name: 'air', boundingBox: 'empty', shapes: [], diggable: false }],
+    ['2,64,0', { stateId: 1, type: 1, name: 'stone', boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]], diggable: true }],
+  ]);
+  const bot = {
+    blockAt(pos) {
+      return blocks.get(`${pos.x},${pos.y},${pos.z}`) || null;
+    },
+  };
+  installModdedBlockCompat(bot);
+  const modded = bot.blockAt({ x: 0, y: 64, z: 0 });
+  assert.equal(modded.boundingBox, 'block');
+  assert.equal(modded.diggable, false);
+  assert.equal(modded.name, 'modded_block_82374');
+  assert.deepEqual(modded.shapes, [[0, 0, 0, 1, 1, 1]]);
+  // Air and vanilla blocks remain untouched
+  assert.equal(bot.blockAt({ x: 1, y: 64, z: 0 }).boundingBox, 'empty');
+  assert.equal(bot.blockAt({ x: 2, y: 64, z: 0 }).name, 'stone');
+});
+
+test('nav-guard stuck tracker: jumping in place triggers stuck_recover instead of resetting', () => {
+  const tracker = createStuckTracker();
+  const guard = { stuckMs: 3000, maxStuckRecoveries: 2, progressEpsilon: 0.4 };
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 138.5, y: 56.0, z: -103.5 }, now: 0, guard }).status, 'moving');
+  // Simulate repeated 1.2-block jumps in place over 3.5s
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 138.5, y: 57.2, z: -103.5 }, now: 1000, guard }).status, 'waiting');
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 138.5, y: 56.0, z: -103.5 }, now: 2000, guard }).status, 'waiting');
+  const r = updateStuckTracker(tracker, { pos: { x: 138.5, y: 57.1, z: -103.5 }, now: 3500, guard });
+  assert.equal(r.status, 'stuck_recover');
+  // Genuine horizontal movement resets stuck
+  assert.equal(updateStuckTracker(tracker, { pos: { x: 139.5, y: 56.0, z: -103.5 }, now: 4000, guard }).status, 'moving');
+});
+
+test('obtain-planner: prefers cobblestone variant over cobbled_deepslate and enforces log species consistency', async () => {
+  const recipeProvider = async (item) => {
+    if (item === 'stone_pickaxe') {
+      return {
+        crafting: [
+          { result: 'stone_pickaxe', resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobbled_deepslate'], count: 3 }, { choices: ['stick'], count: 2 }] },
+          { result: 'stone_pickaxe', resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobblestone'], count: 3 }, { choices: ['stick'], count: 2 }] },
+        ],
+        smelting: [],
+      };
+    }
+    return null;
+  };
+  const plan = await buildObtainPlan({
+    item: 'stone_pickaxe',
+    count: 1,
+    inventoryCounts: { cobblestone: 3, stick: 2 },
+    nearbyWorkstations: { craftingTable: { x: 1, y: 64, z: 1 } },
+    recipeProvider,
+  });
+  assert.equal(plan.feasible, true);
+  assert.equal(plan.steps.length, 1);
+  assert.equal(plan.steps[0].tool, 'craft');
+
+  const logPlan = await buildObtainPlan({ item: 'oak_planks', count: 4, inventoryCounts: {} });
+  assert.equal(logPlan.feasible, true);
+  const mineStep = logPlan.steps.find((s) => s.tool === 'mine');
+  assert.equal(mineStep.args.block, 'oak_log');
+});
+
+test('navigator mining safety: prevents digging under own feet into deep drop and respects falling blocks + vein clustering', () => {
+  const world = new Map();
+  const setBlk = (x, y, z, name, boundingBox = 'block') => world.set(`${x},${y},${z}`, { name, boundingBox });
+  // Standing on (10, 51, 10) over a 10-block ravine (y=50..41 air, y=40 stone)
+  setBlk(10, 51, 10, 'iron_ore', 'block');
+  for (let y = 41; y <= 50; y++) setBlk(10, y, 10, 'air', 'empty');
+  setBlk(10, 40, 10, 'stone', 'block');
+  // Safe block with solid stone directly beneath
+  setBlk(12, 51, 10, 'iron_ore', 'block');
+  setBlk(12, 50, 10, 'stone', 'block');
+  // Gravel above (14, 51, 10)
+  setBlk(14, 51, 10, 'iron_ore', 'block');
+  setBlk(14, 52, 10, 'gravel', 'block');
+  setBlk(14, 50, 10, 'stone', 'block');
+
+  const bot = Object.assign(new EventEmitter(), {
+    entity: { position: new Vec3(10.5, 52, 10.5), height: 1.62 },
+    blockAt: (p) => world.get(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`) || { name: 'air', boundingBox: 'empty' },
+    inventory: { items: () => [] },
+  });
+  const nav = new MineflayerNavigator({ bot, config: {} });
+  assert.equal(nav._isUnsafeDigUnderFeet(new Vec3(10, 51, 10)), true);
+  assert.equal(nav._isUnsafeDigUnderFeet(new Vec3(12, 51, 10)), false);
+  assert.equal(nav._isSafeToBreak(new Vec3(14, 51, 10)), false);
+  assert.equal(nav._isSafeToBreak(new Vec3(12, 51, 10)), true);
+
+  // Vein clustering bonus makes clustered block score better than identical-distance lone block
+  const clusterSet = new Set(['20,52,10', '21,52,10', '20,53,10', '20,52,11']);
+  const loneSet = new Set(['0,52,10']);
+  const clusterScore = nav._scoreMineCandidate(new Vec3(20, 52, 10), bot.entity.position, clusterSet);
+  const loneScore = nav._scoreMineCandidate(new Vec3(0, 52, 10), bot.entity.position, loneSet);
+  assert.ok(clusterScore < loneScore, `expected cluster score (${clusterScore}) < lone score (${loneScore})`);
+});
+
+test('agent.dispatch accepts mc_ prefixed tool names and status alias', async () => {
+  const { agent, dir } = createMockAgent('mineflayer');
+  try {
+    const inv = await agent.dispatch('mc_inventory', { action: 'summary' });
+    assert.equal(inv.ok, true);
+    const st = await agent.dispatch('mc_status');
+    assert.equal(st.connected, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

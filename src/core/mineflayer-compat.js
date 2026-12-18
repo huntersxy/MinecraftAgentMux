@@ -135,3 +135,46 @@ export function installRecipePacketBypass(client, { enabled = true, dropUnlockRe
   attach();
   return control;
 }
+
+/**
+ * Modded-server block physics & pathfinder compatibility for Mineflayer.
+ *
+ * On modded NeoForge/Forge servers, chunk sections contain custom block stateIds
+ * beyond vanilla minecraft-data's palette. prismarine-block maps unknown stateIds
+ * to `{ type: undefined, name: '', boundingBox: 'empty', shapes: [] }`, causing
+ * prismarine-physics to fall through modded ground blocks every tick while the
+ * server rubberbands the bot back (`onGround: false` forever, breaking pathing/jumping).
+ *
+ * Wrapping `bot.blockAt` to treat unknown non-zero stateIds as solid non-diggable
+ * blocks fixes ground collisions, jumping, and pathfinder obstacle avoidance on
+ * modded servers without touching vanilla blocks (air has stateId === 0).
+ */
+export function installModdedBlockCompat(bot) {
+  if (!bot || typeof bot.blockAt !== 'function' || bot._mcAgentModdedBlockCompat) return null;
+  const origBlockAt = bot.blockAt.bind(bot);
+  let patchedReads = 0;
+  bot.blockAt = (point, extraInfos = true) => {
+    const b = origBlockAt(point, extraInfos);
+    if (b && b.stateId > 0 && (!b.name || b.type === undefined)) {
+      patchedReads++;
+      b.type = -1;
+      b.name = `modded_block_${b.stateId}`;
+      b.displayName = `Modded Block #${b.stateId}`;
+      b.boundingBox = 'block';
+      b.shapes = [[0, 0, 0, 1, 1, 1]];
+      b.diggable = false;
+    }
+    return b;
+  };
+  const handle = {
+    get patchedReads() {
+      return patchedReads;
+    },
+    dispose() {
+      bot.blockAt = origBlockAt;
+      delete bot._mcAgentModdedBlockCompat;
+    },
+  };
+  bot._mcAgentModdedBlockCompat = handle;
+  return handle;
+}

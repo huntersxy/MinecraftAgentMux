@@ -755,7 +755,8 @@ export function registerTools(rawServer, agent) {
         item: z.string().optional().describe('Desired smelted output item, e.g. "gold_ingot", "iron_ingot"'),
         input: z.string().optional().describe('Explicit raw input item, e.g. "raw_gold"'),
         fuel: z.string().optional().describe('Explicit fuel item, e.g. "coal"'),
-        count: z.number().int().min(1).max(64).optional(),
+        count: z.number().int().min(1).max(64).optional().describe('Optional max input items to load into this furnace'),
+        fuelCount: z.number().int().min(1).max(64).optional().describe('Optional max fuel items to load into this furnace'),
         x: z.number().optional(),
         y: z.number().optional(),
         z: z.number().optional(),
@@ -773,9 +774,10 @@ export function registerTools(rawServer, agent) {
       description:
         'Unified world utility shortcuts across all modes. Actions: find_blocks (sorted coordinates), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + auto-select solid face + place), combat_engage (equip weapon + approach + attack/kill with low-health guard).',
       inputSchema: {
-        action: z.enum(['find_blocks', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
+        action: z.enum(['find_blocks', 'blocks_at', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
         block: z.union([z.string(), z.array(z.string())]).optional(),
         blocks: z.union([z.string(), z.array(z.string())]).optional(),
+        positions: z.array(z.object({ x: z.number(), y: z.number(), z: z.number() })).optional().describe('For blocks_at: list of block coordinates to inspect'),
         item: z.string().optional().describe('For place_block: block item to equip & place'),
         x: z.number().optional(),
         y: z.number().optional(),

@@ -11,6 +11,7 @@ import Vec3 from 'vec3';
 import { AgentError, CODES } from '../core/errors.js';
 import { flattenChat, truncate, sleep, clampInt } from '../core/util.js';
 import { MineflayerNavigator } from './mineflayer-nav.js';
+import { installModdedBlockCompat } from '../core/mineflayer-compat.js';
 import { normalizeItemName, smeltingRecipesFor } from '../core/smelting-data.js';
 
 const CHAT_LOG_LIMIT = 300;
@@ -277,6 +278,7 @@ export class MineflayerBackend extends EventEmitter {
       this.connectedAt = new Date().toISOString();
       this.lastError = null;
       this.recipeBypass = this.bot._mcAgentRecipeBypass || null;
+      installModdedBlockCompat(this.bot);
       // Give the client a moment to receive the spawn chunks so that an immediate
       // mc_observe sees real blocks instead of an empty world.
       try {
@@ -679,14 +681,23 @@ export class MineflayerBackend extends EventEmitter {
     if (!ids.length) {
       return { ok: true, backend: 'mineflayer', origin: { x: origin.x, y: origin.y, z: origin.z }, radius: radLim, total: 0, blocks: [] };
     }
-    const positions = bot.findBlocks({ matching: ids, maxDistance: radLim, count: Math.min(256, Math.max(lim * 2, 64)) }) || [];
-    const found = positions
-      .map((pos) => {
+    // Query per block type when multiple types are requested so common blocks (e.g. stone)
+    // never drown out rarer targets (e.g. iron_ore, crafting_table).
+    const perTypeLimit = names.length > 1 ? Math.max(8, Math.ceil((lim * 2) / names.length)) : Math.min(256, Math.max(lim * 2, 64));
+    const seen = new Set();
+    const found = [];
+    for (const id of ids) {
+      const positions = bot.findBlocks({ matching: id, maxDistance: radLim, count: perTypeLimit }) || [];
+      for (const pos of positions) {
+        const key = `${pos.x},${pos.y},${pos.z}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
         const b = bot.blockAt(pos);
         const dist = Math.round(pos.distanceTo(bot.entity.position) * 100) / 100;
-        return { x: pos.x, y: pos.y, z: pos.z, name: b?.name || 'unknown', distance: dist };
-      })
-      .sort((a, b) => a.distance - b.distance);
+        found.push({ x: pos.x, y: pos.y, z: pos.z, name: b?.name || 'unknown', distance: dist });
+      }
+    }
+    found.sort((a, b) => a.distance - b.distance);
     return {
       ok: true,
       backend: 'mineflayer',

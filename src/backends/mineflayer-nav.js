@@ -1185,19 +1185,55 @@ export class MineflayerNavigator {
     return out;
   }
 
-  _isSafeToBreak(pos) {
-    if (!this.navConfig?.avoidHazards) return true;
+  _dropDepthBelow(pos, maxCheck = 8) {
     const bot = this.bot;
-    const neighbors = [
-      pos.offset(1, 0, 0), pos.offset(-1, 0, 0),
-      pos.offset(0, 1, 0), pos.offset(0, -1, 0),
-      pos.offset(0, 0, 1), pos.offset(0, 0, -1),
-    ];
-    for (const np of neighbors) {
-      const nb = bot.blockAt?.(np);
-      if (nb && (nb.name === 'lava' || nb.name === 'flowing_lava')) return false;
+    let depth = 0;
+    for (let dy = 1; dy <= maxCheck; dy++) {
+      const below = bot.blockAt?.(pos.offset(0, -dy, 0));
+      if (!below) return maxCheck + 1;
+      const n = String(below.name || '');
+      if (n === 'lava' || n === 'flowing_lava') return maxCheck + 1;
+      if (below.boundingBox === 'block' && n !== 'air' && n !== 'cave_air' && n !== 'void_air') {
+        return depth;
+      }
+      depth++;
+    }
+    return depth;
+  }
+
+  _isStandingOn(pos) {
+    const p = this.bot?.entity?.position;
+    if (!p) return false;
+    return Math.abs(p.x - (pos.x + 0.5)) < 0.85 && Math.abs(p.z - (pos.z + 0.5)) < 0.85 && pos.y === Math.floor(p.y) - 1;
+  }
+
+  _isSafeToBreak(pos) {
+    const bot = this.bot;
+    if (this.navConfig?.avoidHazards) {
+      const neighbors = [
+        pos.offset(1, 0, 0), pos.offset(-1, 0, 0),
+        pos.offset(0, 1, 0), pos.offset(0, -1, 0),
+        pos.offset(0, 0, 1), pos.offset(0, 0, -1),
+      ];
+      for (const np of neighbors) {
+        const nb = bot.blockAt?.(np);
+        if (nb && (nb.name === 'lava' || nb.name === 'flowing_lava')) return false;
+      }
+    }
+    if (this.navConfig?.dontMineUnderFallingBlock) {
+      const above = bot.blockAt?.(pos.offset(0, 1, 0));
+      if (above && /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|anvil|chipped_anvil|damaged_anvil)$/.test(String(above.name || ''))) {
+        return false;
+      }
     }
     return true;
+  }
+
+  _isUnsafeDigUnderFeet(pos) {
+    if (!this._isStandingOn(pos)) return false;
+    const maxFall = clampInt(this.navConfig?.maxFallHeight, 1, 8, 3);
+    // Never dig the block directly beneath our feet if it opens into a drop deeper than maxFall (or lava/void)
+    return this._dropDepthBelow(pos, maxFall + 2) >= maxFall;
   }
 
   _isExposedBlock(pos) {
@@ -1222,7 +1258,7 @@ export class MineflayerNavigator {
     return true;
   }
 
-  _scoreMineCandidate(pos, playerPos) {
+  _scoreMineCandidate(pos, playerPos, candidateSet = null) {
     const dx = pos.x + 0.5 - playerPos.x;
     const dy = pos.y + 0.5 - playerPos.y;
     const dz = pos.z + 0.5 - playerPos.z;
@@ -1232,12 +1268,29 @@ export class MineflayerNavigator {
     // Strongly prefer exposed surface/wall blocks over buried underground blocks
     if (exposed) score -= 6;
     else score += 8;
+    // Prefer dense ore/log veins over isolated 1-block strays
+    if (candidateSet && candidateSet.size > 1) {
+      let neighbors = 0;
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let oz = -1; oz <= 1; oz++) {
+            if (ox === 0 && oy === 0 && oz === 0) continue;
+            if (candidateSet.has(`${pos.x + ox},${pos.y + oy},${pos.z + oz}`)) neighbors++;
+          }
+        }
+      }
+      score -= Math.min(10, neighbors * 2.2);
+    }
     // Prefer same/nearby elevation; penalize buried or cliff-drop blocks
     score += Math.abs(dy) * 1.8;
     if (dy < -1.5) score += 3;
-    // Avoid directly under feet unless no choice
+    // Avoid directly under feet unless no choice, and strongly penalize ceilings/floors over deep drops
     if (Math.floor(playerPos.x) === pos.x && Math.floor(playerPos.z) === pos.z && pos.y < Math.floor(playerPos.y)) {
       score += 12;
+    }
+    const maxFall = clampInt(this.navConfig?.maxFallHeight, 1, 8, 3);
+    if (this._dropDepthBelow(pos, maxFall + 1) >= maxFall) {
+      score += 14;
     }
     return score;
   }
@@ -1283,7 +1336,8 @@ export class MineflayerNavigator {
         this.logger?.warn?.('findBlocks failed', e.message);
       }
     }
-    out.sort((a, b) => this._scoreMineCandidate(a, p) - this._scoreMineCandidate(b, p));
+    const candSet = new Set(out.map((v) => `${v.x},${v.y},${v.z}`));
+    out.sort((a, b) => this._scoreMineCandidate(a, p, candSet) - this._scoreMineCandidate(b, p, candSet));
     return out;
   }
 
@@ -1307,11 +1361,13 @@ export class MineflayerNavigator {
     if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) {
       throw new Error(`cannot dig ${block.name} at ${pos}`);
     }
-    let toolName = null;
+    let toolName = bot.heldItem?.name ?? null;
     try {
       const tool = this._bestTool(block);
-      if (tool && bot.heldItem?.type !== tool.type) {
-        await bot.equip(tool, 'hand');
+      if (tool) {
+        if (bot.heldItem?.type !== tool.type) {
+          await bot.equip(tool, 'hand');
+        }
         toolName = tool.name;
       }
     } catch {
@@ -1356,31 +1412,45 @@ export class MineflayerNavigator {
 
   async _collectDrops(task, pos) {
     if (task.state !== 'running') return;
-    await sleep(220);
+    await sleep(180);
     const bot = this.bot;
-    for (let round = 0; round < 3 && task.state === 'running'; round++) {
-      const drops = this._findDroppedItems(8).slice(0, 4);
-      if (!drops.length) break;
-      for (const drop of drops) {
-        if (task.state !== 'running' || !bot.entities?.[drop.id]) continue;
-        task._busy = false;
-        const target = drop.position.clone();
-        const goal = new goals.GoalNear(target.x, target.y, target.z, 0.6);
-        task._currentGoal = goal;
-        resetStuckTracker(task._stuck, Date.now());
-        await this._internalDrive(task, goal, 2400);
-        if (task.state !== 'running') return;
-        const waitUntil = Date.now() + 1200;
+    const anchor = pos ? pos.offset(0.5, 0.5, 0.5) : bot.entity.position;
+    const maxFall = clampInt(this.navConfig?.maxFallHeight, 1, 8, 3);
+    const drops = this._findDroppedItems(5)
+      .filter((e) => {
+        if (!e?.position) return false;
+        // Only collect drops near the just-mined block and never walk off cliffs/ravines for fallen items
+        if (e.position.distanceTo(anchor) > 3.8) return false;
+        if (bot.entity.position.y - e.position.y > Math.min(2.2, maxFall)) return false;
+        return true;
+      })
+      .slice(0, 2);
+    if (!drops.length) return;
+    for (const drop of drops) {
+      if (task.state !== 'running' || !bot.entities?.[drop.id]) continue;
+      // Already close enough to auto-pick up
+      if (bot.entity.position.distanceTo(drop.position) <= 1.2) {
+        await sleep(220);
+        continue;
+      }
+      task._busy = false;
+      const target = drop.position.clone();
+      const goal = new goals.GoalNear(target.x, target.y, target.z, 0.8);
+      task._currentGoal = goal;
+      resetStuckTracker(task._stuck, Date.now());
+      await this._internalDrive(task, goal, 1600, { fastFailPartialMs: 900 });
+      if (task.state !== 'running') return;
+      if (bot.entities?.[drop.id] && bot.entity.position.distanceTo(bot.entities[drop.id].position) <= 1.6) {
+        const waitUntil = Date.now() + 450;
         while (Date.now() < waitUntil && task.state === 'running') {
           if (!bot.entities?.[drop.id]) break;
-          await sleep(120);
+          await sleep(90);
         }
-        try {
-          bot.pathfinder.setGoal(null);
-        } catch {}
-        task._currentGoal = null;
-        await sleep(80);
       }
+      try {
+        bot.pathfinder.setGoal(null);
+      } catch {}
+      task._currentGoal = null;
     }
   }
 
@@ -1460,13 +1530,14 @@ export class MineflayerNavigator {
           lastTarget: task.progress.currentTarget || null,
         });
 
+        const poolSet = new Set(pool.map(posKey));
         while (pool.length > 0 && task.state === 'running' && mined < want) {
-          // Dynamically pick the highest-scoring (nearest exposed) candidate from current position
+          // Dynamically pick the highest-scoring (nearest exposed / vein-clustered) candidate from current position
           const curPos = this.bot.entity.position;
           let bestIdx = 0;
           let bestScore = Infinity;
           for (let i = 0; i < pool.length; i++) {
-            const sc = this._scoreMineCandidate(pool[i], curPos);
+            const sc = this._scoreMineCandidate(pool[i], curPos, poolSet);
             if (sc < bestScore) {
               bestScore = sc;
               bestIdx = i;
@@ -1474,6 +1545,7 @@ export class MineflayerNavigator {
           }
           const pos = pool.splice(bestIdx, 1)[0];
           const k = posKey(pos);
+          poolSet.delete(k);
           if (task._blacklist.has(k)) continue;
           const block = this.bot.blockAt(pos);
           if (!block || !this._blockMatches(block, spec)) continue;
@@ -1486,12 +1558,14 @@ export class MineflayerNavigator {
           task.progress.resumeState = buildResumeState();
           task._busy = false;
           if (!this._withinReach(pos)) {
+            const distToTarget = this.bot.entity.position.distanceTo(pos.offset(0.5, 0.5, 0.5));
+            const dynamicTimeout = Math.min(30000, Math.max(perBlockTimeoutMs, Math.round(distToTarget * 900 + 8000)));
             const goal = new goals.GoalLookAtBlock(pos, this.bot.world, { reach: 4.5 });
             task._currentGoal = goal;
             const res = await this._internalDrive(
               task,
               goal,
-              Math.min(perBlockTimeoutMs, this._remainingMs(task)),
+              Math.min(dynamicTimeout, this._remainingMs(task)),
               { fastFailPartialMs, thinkTimeoutMs: 1800 },
             );
             if (task.state !== 'running') break;
@@ -1505,6 +1579,33 @@ export class MineflayerNavigator {
                 this.bot.pathfinder.setGoal(null);
               } catch {}
               if (consecutiveUnreachable >= 10 && mined === 0) break;
+              continue;
+            }
+          }
+          // Safety guard: never break a block directly beneath our feet if it opens into a deep drop / ravine
+          if (this._isUnsafeDigUnderFeet(pos)) {
+            let steppedOff = false;
+            const offsets = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+            for (const [ox, oz] of offsets) {
+              const standFloor = pos.offset(ox, 0, oz);
+              const floorBlk = this.bot.blockAt?.(standFloor);
+              const head1 = this.bot.blockAt?.(standFloor.offset(0, 1, 0));
+              const head2 = this.bot.blockAt?.(standFloor.offset(0, 2, 0));
+              const floorSolid = floorBlk && floorBlk.boundingBox === 'block';
+              const clear1 = !head1 || head1.boundingBox !== 'block';
+              const clear2 = !head2 || head2.boundingBox !== 'block';
+              if (floorSolid && clear1 && clear2) {
+                const stepGoal = new goals.GoalBlock(standFloor.x, standFloor.y + 1, standFloor.z);
+                const sr = await this._internalDrive(task, stepGoal, 2500, { fastFailPartialMs: 1000 });
+                if (sr.ok && !this._isStandingOn(pos) && this._withinReach(pos)) {
+                  steppedOff = true;
+                  break;
+                }
+              }
+            }
+            if (!steppedOff && this._isUnsafeDigUnderFeet(pos)) {
+              task._blacklist.add(k);
+              this._addEvent(task, 'hazard_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) to avoid digging under own feet into deep drop`, { pos: posObj(pos) });
               continue;
             }
           }

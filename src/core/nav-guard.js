@@ -110,12 +110,19 @@ export function updateStuckTracker(tracker, { pos, now = Date.now(), busy = fals
     tracker.lastProgressAt = now;
     return { status: 'busy' };
   }
-  const moved = Math.hypot(p.x - tracker.lastPos.x, p.y - tracker.lastPos.y, p.z - tracker.lastPos.z);
-  if (moved >= g.progressEpsilon) {
+  const dx = p.x - tracker.lastPos.x;
+  const dy = p.y - tracker.lastPos.y;
+  const dz = p.z - tracker.lastPos.z;
+  const horiz = Math.hypot(dx, dz);
+  const moved = Math.hypot(dx, dy, dz);
+  // A normal Minecraft jump reaches ~1.25 blocks vertically; jumping in place without
+  // horizontal movement must not reset the stuck tracker (require >= 1.5 blocks vertical climb).
+  const verticalProgress = Math.abs(dy) >= (g.verticalProgressEpsilon ?? 1.5);
+  if (horiz >= g.progressEpsilon || verticalProgress) {
     tracker.lastPos = p;
     tracker.lastProgressAt = now;
     tracker.attempts = 0;
-    return { status: 'moving', moved };
+    return { status: 'moving', moved, horiz, dy };
   }
   const idleMs = now - tracker.lastProgressAt;
   if (idleMs < g.stuckMs) return { status: 'waiting', idleMs };

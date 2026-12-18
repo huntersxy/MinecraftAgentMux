@@ -440,7 +440,18 @@ export class AgentSkills {
       if (target?.isAir && below?.solid) {
         await backend.equip({ item: 'crafting_table', destination: 'hand' });
         const placed = await backend.interact({ action: 'place_block', x: target.x, y: target.y, z: target.z, face: 'up' });
-        if (placed?.placed) return { x: target.x, y: target.y, z: target.z, name: 'crafting_table' };
+        if (placed?.placed) {
+          // Wait briefly for server blockUpdate and resolve the actual placed crafting_table coordinates
+          for (let attempt = 0; attempt < 8; attempt++) {
+            const found = await backend.findBlocks({ blocks: ['crafting_table'], radius: 6, maxCount: 2 }).catch(() => ({ blocks: [] }));
+            if (found?.blocks?.[0]) {
+              return { x: found.blocks[0].x, y: found.blocks[0].y, z: found.blocks[0].z, name: 'crafting_table' };
+            }
+            await sleep(100);
+          }
+          const pos = placed.placedPosition || placed.target || target;
+          return { x: pos.x, y: pos.y, z: pos.z, name: 'crafting_table' };
+        }
       }
     }
     throw new AgentError(CODES.ACTION_FAILED, 'Could not find a free adjacent spot to place crafting_table');
@@ -791,9 +802,9 @@ export class AgentSkills {
       let visited = 0;
       for (const drop of drops.slice(0, clampInt(args.max, 1, 16, 8))) {
         if (!drop.position) continue;
-        await backend.goto({ x: drop.position.x, y: drop.position.y, z: drop.position.z, range: 1, timeoutMs: 12000 }).catch(() => {});
+        await backend.goto({ x: drop.position.x, y: drop.position.y, z: drop.position.z, range: 1, timeoutMs: 3500, stuckMs: 2500 }).catch(() => {});
         visited++;
-        await sleep(200);
+        await sleep(150);
       }
       const invAfter = await backend.inventory();
       const collected = {};
@@ -881,34 +892,72 @@ export class AgentSkills {
         inputItem = candidates.find((c) => (inv.counts?.[c] || 0) > 0) || candidates[0] || null;
       }
       if (!inputItem) throw new AgentError(CODES.INVALID_ARGS, 'start requires input (e.g. "raw_gold") or item (e.g. "gold_ingot")');
+      const requestedCount = args.count !== undefined ? clampInt(args.count, 1, 64, 64) : null;
+      const requestedFuelCount = args.fuelCount !== undefined ? clampInt(args.fuelCount, 1, 64, 64) : null;
       const fuelItem = args.fuel ? normalizeItemName(args.fuel) : Object.keys(FUEL_ITEMS).find((f) => (inv.counts?.[f] || 0) > 0) || null;
       if ((inv.counts?.[inputItem] || 0) <= 0) throw new AgentError(CODES.ACTION_FAILED, `Input "${inputItem}" not found in inventory`);
-      if (!fuelItem) throw new AgentError(CODES.ACTION_FAILED, 'No fuel item (coal/charcoal/planks/logs/lava_bucket) found in inventory');
 
       await this._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
       let loadedInput = false;
       let loadedFuel = false;
+      let finalState = null;
+      const placeIntoSlot = async (sourceSlotIdx, targetSlotIdx, countLimit) => {
+        const beforeCont = await backend.container();
+        const existingTarget = beforeCont.slots?.[targetSlotIdx]?.item || null;
+        const srcItem = beforeCont.slots?.[sourceSlotIdx]?.item || null;
+        if (!srcItem) return false;
+        if (existingTarget && normalizeItemName(existingTarget.name) !== normalizeItemName(srcItem.name)) {
+          return false;
+        }
+        await backend.click({ slot: sourceSlotIdx, button: 0, mode: 'left' });
+        if (countLimit && countLimit < srcItem.count) {
+          for (let i = 0; i < countLimit; i++) {
+            await backend.click({ slot: targetSlotIdx, button: 1, mode: 'right' });
+          }
+          // Return remaining cursor stack back to original slot
+          await backend.click({ slot: sourceSlotIdx, button: 0, mode: 'left' });
+        } else {
+          await backend.click({ slot: targetSlotIdx, button: 0, mode: 'left' });
+          // If target was full and left remainder on cursor, put it back
+          const after = await backend.container();
+          if (after.carried) {
+            await backend.click({ slot: sourceSlotIdx, button: 0, mode: 'left' }).catch(() => {});
+          }
+        }
+        return true;
+      };
       try {
         // Put input into furnace slot 0
         let cont = await backend.container();
         const inSlot = (cont.slots || []).find((s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === inputItem);
         if (inSlot) {
-          await backend.click({ slot: inSlot.index, button: 0, mode: 'left' });
-          await backend.click({ slot: 0, button: 0, mode: 'left' });
-          loadedInput = true;
+          loadedInput = await placeIntoSlot(inSlot.index, 0, requestedCount);
         }
-        // Put fuel into furnace slot 1
+        // Put fuel into furnace slot 1 (or accept already-loaded fuel)
         cont = await backend.container();
-        const fSlot = (cont.slots || []).find((s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === fuelItem);
-        if (fSlot) {
-          await backend.click({ slot: fSlot.index, button: 0, mode: 'left' });
-          await backend.click({ slot: 1, button: 0, mode: 'left' });
+        if (cont.slots?.[1]?.item) {
           loadedFuel = true;
         }
+        if (fuelItem && (!loadedFuel || requestedFuelCount !== null || args.fuel)) {
+          const fSlot = (cont.slots || []).find((s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === fuelItem);
+          if (fSlot) {
+            const placedFuel = await placeIntoSlot(fSlot.index, 1, requestedFuelCount);
+            if (placedFuel) loadedFuel = true;
+          }
+        }
+        cont = await backend.container();
+        finalState = {
+          input: cont.slots?.[0]?.item || null,
+          fuel: cont.slots?.[1]?.item || null,
+          output: cont.slots?.[2]?.item || null,
+        };
       } finally {
         await backend.closeContainer().catch(() => {});
       }
-      return { ok: loadedInput && loadedFuel, action: 'start', pos: furnacePos, inputItem, fuelItem, loadedInput, loadedFuel };
+      if (!loadedFuel && !fuelItem) {
+        throw new AgentError(CODES.ACTION_FAILED, 'No fuel item (coal/charcoal/planks/logs/lava_bucket) found in inventory or furnace');
+      }
+      return { ok: loadedInput && loadedFuel, action: 'start', pos: furnacePos, inputItem, fuelItem, loadedInput, loadedFuel, furnace: finalState };
     }
 
     throw new AgentError(CODES.INVALID_ARGS, `Unknown smelt action "${args.action}". Supported: plan, start, status, collect`);
@@ -922,6 +971,10 @@ export class AgentSkills {
 
     if (action === 'find_blocks') {
       return await backend.findBlocks({ blocks: args.blocks ?? args.block, radius: args.radius ?? 24, maxCount: args.maxCount ?? 32 });
+    }
+
+    if (action === 'blocks_at') {
+      return await backend.blocksAt({ positions: args.positions, x: args.x, y: args.y, z: args.z });
     }
 
     if (action === 'find_entities') {

@@ -328,7 +328,7 @@ export class McAgent extends EventEmitter {
         fromCache: !!this.session.fromCache,
         connectDurationMs: 0,
         session: this.session,
-        decision: describeDecision(this.session.decision),
+        decision: this.session.decision ? describeDecision(this.session.decision) : null,
         capabilities: this.backend.capabilities(),
         state,
         note: 'Already connected to this server; reused the active in-world session without rejoining. Pass reconnect=true to force a fresh connection.',
@@ -593,6 +593,7 @@ export class McAgent extends EventEmitter {
   }
 
   async dispatch(tool, args = {}) {
+    tool = String(tool || '').trim().replace(/^mc_/, '');
     const attachCtx = (result) => {
       if (result && typeof result === 'object' && !Array.isArray(result)) {
         if (result.mode === undefined && this.session?.mode !== undefined) result.mode = this.session.mode;
@@ -601,6 +602,9 @@ export class McAgent extends EventEmitter {
       }
       return result;
     };
+
+    if (tool === 'status') return attachCtx(await this.status(args));
+    if (tool === 'get_state') tool = 'state';
 
     // High-level unified shortcut & orchestration tools (mode-agnostic)
     if (tool === 'events') return attachCtx(await this.events.handle(args));
@@ -705,7 +709,7 @@ export class McAgent extends EventEmitter {
       backend: this.session.backend,
       adapter: this.session.adapter,
       session: this.session,
-      decision: describeDecision(this.session.decision),
+      decision: this.session.decision ? describeDecision(this.session.decision) : null,
       capabilities: this.backend.capabilities(),
       lastProbeDigest: this.lastDecision?.probeDigest || null,
     };
