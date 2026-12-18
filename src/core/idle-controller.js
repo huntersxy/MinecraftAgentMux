@@ -52,6 +52,7 @@ export const IDLE_PRESETS = Object.freeze({
       autoRespawn: true,
       autoEquip: true,
       autoSleep: true,
+      preferSurface: true,
       activities: ['self_defense', 'collect_drops', 'collect_furnace', 'auto_sleep', 'gather_nearby', 'look_around', 'wander'],
     },
   }),
@@ -85,6 +86,7 @@ export const IDLE_PRESETS = Object.freeze({
       autoRespawn: true,
       autoEquip: true,
       autoSleep: true,
+      preferSurface: true,
       activities: ['self_defense', 'collect_drops', 'collect_furnace', 'inspect_chest', 'auto_sleep', 'look_around', 'wander'],
     },
   }),
@@ -134,6 +136,7 @@ export const IDLE_PRESETS = Object.freeze({
       autoRespawn: true,
       autoEquip: true,
       autoSleep: false,
+      preferSurface: true,
       activities: ['self_defense', 'collect_drops', 'inspect_chest', 'wander', 'look_around'],
     },
   }),
@@ -183,6 +186,7 @@ export class IdleController {
       autoRespawn: false,
       autoEquip: false,
       autoSleep: false,
+      preferSurface: false,
       intervalMs: 2500,
       actionCooldownMs: 6500,
       gatherBlocks: [...DEFAULT_GATHER_BLOCKS],
@@ -366,6 +370,30 @@ export class IdleController {
         if (didFollow) return;
       }
 
+      // 4.5) Anti-caveman surface preference: if idle underground and preferSurface is on,
+      // head back to a surface home (if set) or climb up to open-sky surface instead of living in caves!
+      if (this.config.preferSurface && pos && !acts.includes('follow_player') && !this._onCooldown('auto_surface', 25000)) {
+        const underground = await this._isUnderground(st);
+        if (underground) {
+          this._markActivity('auto_surface');
+          if (this.config.homeWaypoint && anchor && anchor.y > pos.y + 4) {
+            const res = await this.agent.backend.goto({ x: anchor.x, y: anchor.y, z: anchor.z, range: 3, timeoutMs: 25000, waitMs: 0 }).catch(() => null);
+            this._idleTaskId = res?.taskId || null;
+            this._record('idle_return_surface_home', { home: this.config.homeWaypoint, anchor });
+            return;
+          }
+          if (typeof this.agent.backend.navAction === 'function') {
+            const res = await this.agent.backend.navAction({ action: 'surface', radius: 24, timeoutMs: 30000, waitMs: 0 }).catch(() => null);
+            if (res?.taskId) {
+              this._idleTaskId = res.taskId;
+              this.config.anchorPos = null; // re-anchor once we reach the surface
+              this._record('idle_go_surface', { fromY: Math.round(pos.y), taskId: res.taskId });
+              return;
+            }
+          }
+        }
+      }
+
       // 5) Gentle leash back to anchor/home if drifted far outside radius
       if (anchor && pos && this.config.mode !== 'follow' && !acts.includes('follow_player')) {
         const distHome = Math.hypot(pos.x - anchor.x, pos.z - anchor.z);
@@ -430,6 +458,21 @@ export class IdleController {
     } finally {
       this._ticking = false;
     }
+  }
+
+  async _isUnderground(st) {
+    const pos = st?.blockPosition || (st?.position ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) } : null);
+    if (!pos || typeof this.agent.backend?.blocksAt !== 'function') return false;
+    const checks = [];
+    for (let dy = 2; dy <= 28; dy += 2) {
+      checks.push({ x: pos.x, y: pos.y + dy, z: pos.z });
+    }
+    const res = await Promise.resolve().then(() => this.agent.backend.blocksAt({ positions: checks })).catch(() => null);
+    const list = res?.blocks || [];
+    if (!list.length) return false;
+    // Solid non-leaf ceiling blocks overhead => underground / in a cave
+    const solidOverhead = list.filter((b) => b && b.solid && !/leaves|log|planks|slab|stairs|fence|glass/.test(String(b.name || '')));
+    return solidOverhead.length >= 2;
   }
 
   async _trySelfDefense(st) {
@@ -589,7 +632,7 @@ export class IdleController {
     this.agent.events?.emitEvent?.('idle_action', { action, ...data });
   }
 
-  handle(args = {}) {
+  async handle(args = {}) {
     const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
     if (args.action === 'presets' || args.action === 'list_presets') {
       return {
@@ -597,6 +640,16 @@ export class IdleController {
         action: 'presets',
         activePreset: this.config.preset,
         presets: this.listPresets(),
+      };
+    }
+    if (args.action === 'set_home') {
+      const saved = await this.agent.skills.waypoint({ action: 'set_home', x: args.x, y: args.y, z: args.z, note: args.note });
+      return {
+        ok: true,
+        action: 'set_home',
+        waypoint: saved.waypoint,
+        config: { ...this.config },
+        active: this._isActive(),
       };
     }
     if (!keys.length || args.action === 'status') {
@@ -634,11 +687,24 @@ export class IdleController {
       this.config.autoRespawn = preset.config.autoRespawn;
       this.config.autoEquip = preset.config.autoEquip;
       this.config.autoSleep = preset.config.autoSleep;
+      this.config.preferSurface = Boolean(preset.config.preferSurface);
       this.config.activities = [...preset.config.activities];
       if (preset.config.stopDistance !== undefined) this.config.stopDistance = preset.config.stopDistance;
       this.config.anchorPos = null; // re-anchor to current position on next tick
       this._equippedOnce = false;
       this._activityCooldowns.clear();
+      // Auto-bind saved "home" waypoint if the user/AI set one and didn't override homeWaypoint
+      if (args.homeWaypoint === undefined && !this.config.homeWaypoint && preset.config.mode === 'free') {
+        try {
+          const wp = await this.agent.skills.waypoint({ action: 'get', name: 'home' });
+          if (wp?.waypoint) {
+            this.config.homeWaypoint = 'home';
+            this.config.anchorPos = { x: wp.waypoint.x, y: wp.waypoint.y, z: wp.waypoint.z };
+          }
+        } catch {
+          /* no home waypoint saved yet */
+        }
+      }
     }
 
     if (args.mode !== undefined) {
@@ -657,6 +723,7 @@ export class IdleController {
     if (args.autoRespawn !== undefined) this.config.autoRespawn = Boolean(args.autoRespawn);
     if (args.autoEquip !== undefined) this.config.autoEquip = Boolean(args.autoEquip);
     if (args.autoSleep !== undefined) this.config.autoSleep = Boolean(args.autoSleep);
+    if (args.preferSurface !== undefined) this.config.preferSurface = Boolean(args.preferSurface);
     if (args.intervalMs !== undefined) this.config.intervalMs = clampInt(args.intervalMs, 1000, 30000, 2500);
     if (args.actionCooldownMs !== undefined) this.config.actionCooldownMs = clampInt(args.actionCooldownMs, 1000, 120000, 6500);
     if (Array.isArray(args.activities)) {

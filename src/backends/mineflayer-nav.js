@@ -155,7 +155,9 @@ export class MineflayerNavigator {
     const nc = this.navConfig || createNavConfig();
     // Baritone-modeled survival traversal controlled by unified navConfig.
     mv.canDig = !!nc.allowBreak;
-    mv.allow1by1towers = !!nc.allowPlace;
+    // Disabled by default because mineflayer-pathfinder places 1x1 tower blocks before centering on the column,
+    // walling itself off; prefer walking/staircase digging unless explicitly opted in via allow1by1towers=true.
+    mv.allow1by1towers = !!nc.allow1by1towers;
     mv.allowParkour = !!nc.allowParkour;
     mv.allowSprinting = !!nc.allowSprint;
     mv.allowFreeMotion = false;
@@ -543,6 +545,15 @@ export class MineflayerNavigator {
         try {
           bot.clearControlStates();
         } catch {}
+        // If pathfinder got stuck trying to pillar vertically (`toPlace > 0`), disable scaffolding
+        // on this movement plan so replanning switches to walking/digging stairs instead of jumping in place.
+        if (task._lastPath?.next?.some((n) => n.toPlace > 0) && this.movements?.scafoldingBlocks?.length) {
+          this.movements.scafoldingBlocks = [];
+          try {
+            bot.pathfinder.setMovements(this.movements);
+          } catch {}
+          this._addEvent(task, 'stuck_disable_pillar', 'disabled scaffolding after stuck vertical pillar; switching to dig/walk path');
+        }
         // Baritone-inspired unstuck: if breaking is allowed, try clearing a breakable block directly ahead at head/feet level.
         let brokeObstacle = false;
         if (this.navConfig?.allowBreak && bot.entity?.position) {
@@ -1967,43 +1978,7 @@ export class MineflayerNavigator {
         return await this.goto({ x: fx, y: fy, z: fz, goal: 'invert', distance: args.distance ?? 16, timeoutMs: args.timeoutMs ?? 60000, waitMs: args.waitMs });
       }
       case 'surface': {
-        const bot = this.bot;
-        const base = bot.entity.position.floored();
-        const rad = clampInt(args.radius, 2, 32, 16);
-        let best = null;
-        for (let r = 0; r <= rad && !best; r += 2) {
-          for (let dx = -r; dx <= r; dx += 2) {
-            for (let dz = -r; dz <= r; dz += 2) {
-              if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-              for (let y = Math.min(315, Math.max(base.y + 1, 60)); y >= Math.max(-60, base.y - 4); y--) {
-                const ground = bot.blockAt(new Vec3(base.x + dx, y, base.z + dz));
-                const above1 = bot.blockAt(new Vec3(base.x + dx, y + 1, base.z + dz));
-                const above2 = bot.blockAt(new Vec3(base.x + dx, y + 2, base.z + dz));
-                if (!ground || !above1 || !above2) continue;
-                if (ground.boundingBox === 'block' && !['lava', 'flowing_lava', 'water', 'flowing_water', 'fire'].includes(ground.name) && above1.name === 'air' && above2.name === 'air') {
-                  // Check sky exposure above above2
-                  let skyOpen = true;
-                  for (let sy = y + 3; sy <= Math.min(319, y + 40); sy++) {
-                    const sb = bot.blockAt(new Vec3(base.x + dx, sy, base.z + dz));
-                    if (sb && sb.boundingBox === 'block' && !/leaves/.test(sb.name)) {
-                      skyOpen = false;
-                      break;
-                    }
-                  }
-                  if (skyOpen) {
-                    best = { x: base.x + dx, y: y + 1, z: base.z + dz };
-                    break;
-                  }
-                }
-              }
-              if (best) break;
-            }
-          }
-        }
-        if (!best) {
-          return await this.goto({ y: Math.max(base.y + 16, 68), goal: 'y', timeoutMs: args.timeoutMs ?? 120000, waitMs: args.waitMs });
-        }
-        return await this.goto({ x: best.x, y: best.y, z: best.z, range: 2, timeoutMs: args.timeoutMs ?? 120000, waitMs: args.waitMs });
+        return await this._goToSurface(args);
       }
       case 'explore': {
         const bot = this.bot;
@@ -2089,6 +2064,185 @@ export class MineflayerNavigator {
       default:
         throw new AgentError(CODES.INVALID_ARGS, `Unknown navAction "${args.action}". Supported: explore, surface, tunnel, farm, flee, clear_area, pause, resume`);
     }
+  }
+
+  _isSkyOpen(pos) {
+    const bot = this.bot;
+    if (!bot || !pos) return false;
+    for (let sy = pos.y + 2; sy <= Math.min(319, pos.y + 64); sy++) {
+      const sb = bot.blockAt(new Vec3(pos.x, sy, pos.z));
+      if (sb && sb.boundingBox === 'block' && !/leaves/.test(String(sb.name || ''))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async _goToSurface(args = {}) {
+    const bot = this.bot;
+    const startBase = bot.entity.position.floored();
+    if (this._isSkyOpen(startBase)) {
+      return { ok: true, action: 'surface', alreadyOnSurface: true, position: posObj(bot.entity.position) };
+    }
+
+    const timeoutMs = clampInt(args.timeoutMs, 5000, 180000, 75000);
+    const deadline = Date.now() + timeoutMs;
+    const rad = clampInt(args.radius, 4, 32, 20);
+    const scanTop = Math.min(315, Math.max(startBase.y + 48, 128));
+    const scanBottom = Math.max(-60, startBase.y - 6);
+
+    // 1) Find best reachable sky-open spot (prefer horizontal offset >= climb height so stairs work without pillaring)
+    let best = null;
+    let bestScore = Infinity;
+    for (let dx = -rad; dx <= rad; dx += 2) {
+      for (let dz = -rad; dz <= rad; dz += 2) {
+        const horiz = Math.hypot(dx, dz);
+        if (horiz > rad) continue;
+        for (let y = scanTop; y >= scanBottom; y--) {
+          const ground = bot.blockAt(new Vec3(startBase.x + dx, y, startBase.z + dz));
+          const above1 = bot.blockAt(new Vec3(startBase.x + dx, y + 1, startBase.z + dz));
+          const above2 = bot.blockAt(new Vec3(startBase.x + dx, y + 2, startBase.z + dz));
+          if (!ground || !above1 || !above2) continue;
+          const solidGround = ground.boundingBox === 'block' && !['lava', 'flowing_lava', 'water', 'flowing_water', 'fire'].includes(ground.name);
+          const clearHead = above1.boundingBox !== 'block' && above2.boundingBox !== 'block';
+          if (solidGround && clearHead && this._isSkyOpen(new Vec3(startBase.x + dx, y + 1, startBase.z + dz))) {
+            const climb = Math.max(0, y + 1 - startBase.y);
+            // Penalize spots directly overhead that force vertical pillaring
+            const steepPenalty = horiz < climb ? (climb - horiz) * 4 : 0;
+            const score = horiz + climb * 1.4 + steepPenalty;
+            if (score < bestScore) {
+              bestScore = score;
+              best = { x: startBase.x + dx, y: y + 1, z: startBase.z + dz };
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // 2) Try pathfinder without vertical pillaring first (walks out natural cave exits fast!)
+    const prevAllowPlace = this.navConfig.allowPlace;
+    if (best) {
+      try {
+        this.setConfig({ allowPlace: false });
+        const go = await this.goto({
+          x: best.x,
+          y: best.y,
+          z: best.z,
+          range: 2,
+          timeoutMs: Math.min(20000, Math.max(6000, deadline - Date.now())),
+          waitMs: args.waitMs,
+        }).catch(() => null);
+        if (go?.ok || this._isSkyOpen(bot.entity.position.floored())) {
+          return { ok: true, action: 'surface', method: 'pathfinder', target: best, position: posObj(bot.entity.position), nav: go };
+        }
+      } finally {
+        this.setConfig({ allowPlace: prevAllowPlace });
+      }
+    }
+
+    // 3) Deterministic 45-degree staircase ascent out of enclosed caves (never needs vertical pillaring!)
+    const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    const isHazard = (b) => b && ['lava', 'flowing_lava', 'water', 'flowing_water', 'bedrock', 'obsidian'].includes(String(b.name || ''));
+    const canStepDir = (base, dx, dz) => {
+      const floor = bot.blockAt(base.offset(dx, 0, dz));
+      if (!floor || floor.boundingBox !== 'block' || isHazard(floor)) return false;
+      for (const dy of [1, 2, 3]) {
+        const b = bot.blockAt(base.offset(dx, dy, dz));
+        if (isHazard(b)) return false;
+        if (b && b.boundingBox === 'block' && (!b.diggable || MINING_SKIP_BLOCKS.has(b.name))) return false;
+      }
+      return true;
+    };
+
+    let curDirIdx = 0;
+    let stepsClimbed = 0;
+    const maxSteps = clampInt(args.maxSteps, 4, 80, 48);
+    const digOne = async (p) => {
+      const b = bot.blockAt(p);
+      if (!b || b.boundingBox !== 'block' || MINING_SKIP_BLOCKS.has(b.name)) return true;
+      if (!b.diggable || isHazard(b)) return false;
+      const tool = this._bestTool(b);
+      if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
+      await Promise.race([bot.dig(b, true), sleep(4500)]).catch(() => {});
+      await sleep(60);
+      const after = bot.blockAt(p);
+      return !after || after.boundingBox !== 'block';
+    };
+
+    while (stepsClimbed < maxSteps && Date.now() < deadline) {
+      const base = bot.entity.position.floored();
+      if (this._isSkyOpen(base)) {
+        return { ok: true, action: 'surface', method: 'staircase', stepsClimbed, position: posObj(bot.entity.position) };
+      }
+      // Pick current direction if safe, otherwise rotate to a safe cardinal direction
+      let chosen = null;
+      for (let i = 0; i < 4; i++) {
+        const idx = (curDirIdx + i) % 4;
+        const [dx, dz] = dirs[idx];
+        if (canStepDir(base, dx, dz)) {
+          curDirIdx = idx;
+          chosen = [dx, dz];
+          break;
+        }
+      }
+      if (!chosen) break;
+      const [dx, dz] = chosen;
+      // Clear headroom directly above current feet + 3-tall staircase slice ahead
+      const toClear = [
+        base.offset(0, 2, 0),
+        base.offset(dx, 1, dz),
+        base.offset(dx, 2, dz),
+        base.offset(dx, 3, dz),
+      ];
+      let cleared = true;
+      for (const p of toClear) {
+        if (!(await digOne(p))) {
+          cleared = false;
+          break;
+        }
+      }
+      if (!cleared) {
+        curDirIdx = (curDirIdx + 1) % 4;
+        continue;
+      }
+      // Step up 1 block onto (base.x + dx, base.y + 1, base.z + dz)
+      const targetCenter = new Vec3(base.x + dx + 0.5, base.y + 1, base.z + dz + 0.5);
+      await bot.lookAt(new Vec3(targetCenter.x, targetCenter.y + 1.0, targetCenter.z), true).catch(() => {});
+      try {
+        bot.setControlState('forward', true);
+        bot.setControlState('jump', true);
+      } catch {}
+      const stepUntil = Date.now() + 1400;
+      let stepped = false;
+      while (Date.now() < stepUntil) {
+        await sleep(80);
+        const cur = bot.entity.position;
+        if (Math.floor(cur.x) === base.x + dx && Math.floor(cur.z) === base.z + dz && cur.y >= base.y + 0.8) {
+          stepped = true;
+          break;
+        }
+      }
+      try {
+        bot.clearControlStates();
+      } catch {}
+      if (stepped) {
+        stepsClimbed++;
+      } else {
+        curDirIdx = (curDirIdx + 1) % 4;
+      }
+    }
+
+    const endBase = bot.entity.position.floored();
+    const onSurface = this._isSkyOpen(endBase);
+    return {
+      ok: onSurface,
+      action: 'surface',
+      method: 'staircase',
+      stepsClimbed,
+      onSurface,
+      position: posObj(bot.entity.position),
+    };
   }
 }
 

@@ -1106,6 +1106,31 @@ export class AgentSkills {
       const list = this.waypoints.list({ serverKey, dimension: args.allDimensions ? null : dimension, tag: args.tag });
       return { ok: true, action: 'list', serverKey, dimension, count: list.length, waypoints: list };
     }
+    if (action === 'set_home') {
+      const pos = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))
+        ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
+        : state.blockPosition || state.position;
+      if (!pos) throw new AgentError(CODES.ACTION_FAILED, 'Cannot determine coordinates to set home');
+      const wp = this.waypoints.save({ serverKey, dimension, name: 'home', x: pos.x, y: pos.y, z: pos.z, tag: 'home', note: args.note || 'Home base' });
+      if (this.agent?.idle) {
+        this.agent.idle.config.homeWaypoint = 'home';
+        this.agent.idle.config.anchorPos = { x: wp.x, y: wp.y, z: wp.z };
+      }
+      return { ok: true, action: 'set_home', waypoint: wp };
+    }
+    if (action === 'home') {
+      const wp = this.waypoints.get({ serverKey, dimension, name: 'home' });
+      if (!wp) throw new AgentError(CODES.ACTION_FAILED, 'No "home" waypoint set yet. Call mc_waypoint({ action: "set_home" }) first.');
+      const navRes = await backend.goto({
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        range: args.range ?? 2,
+        timeoutMs: args.timeoutMs,
+        waitMs: args.waitMs,
+      });
+      return { ok: navRes?.ok !== false, action: 'home', waypoint: wp, nav: navRes };
+    }
     if (action === 'save') {
       if (!args.name) throw new AgentError(CODES.INVALID_ARGS, 'save requires name');
       const pos = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))

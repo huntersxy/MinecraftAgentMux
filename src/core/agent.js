@@ -614,7 +614,7 @@ export class McAgent extends EventEmitter {
 
     // High-level unified shortcut & orchestration tools (mode-agnostic)
     if (tool === 'events') return attachCtx(await this.events.handle(args));
-    if (tool === 'idle') return attachCtx(this.idle.handle(args));
+    if (tool === 'idle') return attachCtx(await this.idle.handle(args));
     if (tool === 'queue') return attachCtx(await this.queue.handle(args));
     if (tool === 'craft') return attachCtx(await this.skills.craft(args));
     if (tool === 'obtain') return attachCtx(await this.skills.obtain(args));

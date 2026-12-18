@@ -10,6 +10,7 @@
 export const DEFAULT_NAV_CONFIG = Object.freeze({
   allowBreak: true,
   allowPlace: true,
+  allow1by1towers: false, // mineflayer-pathfinder 1x1 tower placement often places before centering, blocking itself
   allowParkour: true,
   allowSprint: true,
   canOpenDoors: true,
@@ -32,6 +33,7 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
 const BOOL_KEYS = new Set([
   'allowBreak',
   'allowPlace',
+  'allow1by1towers',
   'allowParkour',
   'allowSprint',
   'canOpenDoors',

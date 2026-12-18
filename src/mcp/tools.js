@@ -656,9 +656,9 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Manage named waypoints (unified)',
       description:
-        'Persistent per-server/dimension named waypoints (modeled after Baritone #wp). Actions: save (defaults to current player position), list, get, delete, goto.',
+        'Persistent per-server/dimension named waypoints (modeled after Baritone #wp). Actions: set_home (save/update "home" waypoint & link idle home), home (walk to "home"), save (defaults to current player position), list, get, delete, goto.',
       inputSchema: {
-        action: z.enum(['save', 'list', 'get', 'delete', 'goto']),
+        action: z.enum(['set_home', 'home', 'save', 'list', 'get', 'delete', 'goto']),
         name: z.string().optional().describe('Waypoint name (e.g. "home", "mine", "chest_room")'),
         x: z.number().optional(),
         y: z.number().optional(),
@@ -887,17 +887,21 @@ export function registerTools(rawServer, agent) {
         '"statue_safe" (stay put with autoEat/autoRespawn/look_around/self_defense). ' +
         'Immediately preempts and yields whenever any explicit tool or queue runs.',
       inputSchema: {
-        action: z.enum(['status', 'stop', 'presets', 'list_presets']).optional(),
+        action: z.enum(['status', 'stop', 'presets', 'list_presets', 'set_home']).optional(),
         preset: z.enum(['survival_chill', 'companion', 'camp_caretaker', 'gatherer', 'bodyguard', 'explorer', 'statue_safe', 'off']).optional().describe('One-click curated idle preset'),
         mode: z.enum(['off', 'follow', 'guard', 'wander', 'free']).optional(),
         target: z.string().optional().describe('Player name to follow in follow/companion/bodyguard (optional in presets: auto-picks nearest player)'),
-        homeWaypoint: z.string().optional().describe('Saved waypoint name to anchor idle area (defaults to current position)'),
+        homeWaypoint: z.string().optional().describe('Saved waypoint name to anchor idle area (auto-uses saved "home" waypoint if present)'),
+        x: z.number().optional().describe('Optional X coordinate for action="set_home"'),
+        y: z.number().optional().describe('Optional Y coordinate for action="set_home"'),
+        z: z.number().optional().describe('Optional Z coordinate for action="set_home"'),
         stopDistance: z.number().int().min(1).max(24).optional().describe('Follow stop distance (default 4)'),
         radius: z.number().int().min(2).max(48).optional().describe('Activity/leash radius around home/anchor (default 12)'),
         autoEat: z.boolean().optional().describe('Auto-eat food when hungry/injured while idle'),
         autoRespawn: z.boolean().optional().describe('Auto-respawn on death'),
         autoEquip: z.boolean().optional().describe('Auto-equip best armor when idle'),
         autoSleep: z.boolean().optional().describe('Auto-sleep in nearby bed at night while idle'),
+        preferSurface: z.boolean().optional().describe('Climb out to open-sky surface (or surface home) instead of idling underground in caves'),
         intervalMs: z.number().int().min(1000).max(30000).optional(),
         actionCooldownMs: z.number().int().min(1000).max(120000).optional().describe('Minimum interval between ambient idle actions'),
         activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'auto_sleep', 'gather_nearby', 'look_around', 'wander'])).optional().describe('Custom activity whitelist overriding preset defaults'),

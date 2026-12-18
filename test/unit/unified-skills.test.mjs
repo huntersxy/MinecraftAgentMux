@@ -762,57 +762,81 @@ test('event-hub: poll, long-poll wait wakes on matching chat, and SSE listener r
   assert.equal(polled.count, 2);
 });
 
-test('idle-controller: presets, overrides, ambient tick execution, and immediate preemption', async () => {
+test('idle-controller: presets, set_home, anti-caveman preferSurface, overrides, and immediate preemption', async () => {
   const { agent, mockBackend, dir } = createMockAgent('mineflayer');
   mockBackend.connected = true;
   let lookCalls = 0;
   let stopCalls = 0;
+  let surfaceCalls = 0;
   mockBackend.look = async () => { lookCalls++; return { ok: true }; };
   mockBackend.stop = async () => { stopCalls++; return { ok: true }; };
+  mockBackend.navAction = async ({ action }) => {
+    if (action === 'surface') surfaceCalls++;
+    return { ok: true, taskId: 'surface-idle-1' };
+  };
   mockBackend.nav = { store: { active: null } };
   try {
     // 1) List all curated presets
-    const listed = agent.idle.handle({ action: 'presets' });
+    const listed = await agent.idle.handle({ action: 'presets' });
     assert.equal(listed.ok, true);
     assert.ok(listed.presets.length >= 7);
     assert.ok(listed.presets.some((p) => p.id === 'survival_chill'));
     assert.ok(listed.presets.some((p) => p.id === 'companion'));
     assert.ok(listed.presets.some((p) => p.id === 'camp_caretaker'));
 
-    // 2) Apply survival_chill preset with custom radius override
-    const chill = agent.idle.handle({ preset: 'survival_chill', radius: 18, activities: ['look_around'] });
+    // 2) Apply survival_chill preset with custom radius override (open-sky default in mock)
+    const chill = await agent.idle.handle({ preset: 'survival_chill', radius: 18, activities: ['look_around'] });
     assert.equal(chill.ok, true);
     assert.equal(chill.active, true);
     assert.equal(chill.config.preset, 'survival_chill');
     assert.equal(chill.config.radius, 18);
     assert.equal(chill.config.autoEat, true);
     assert.equal(chill.config.autoSleep, true);
+    assert.equal(chill.config.preferSurface, true);
 
     // 3) Run idle ticks: tick 1 triggers auto_eat (mock food=12), tick 2 triggers look_around
     agent.idle._lastBusyAt = 0;
     agent.idle._lastActionAt = 0;
     await agent.idle._tick();
-    assert.equal(agent.idle.handle({ action: 'status' }).lastAction?.action, 'auto_eat');
+    assert.equal((await agent.idle.handle({ action: 'status' })).lastAction?.action, 'auto_eat');
     agent.idle._lastActionAt = 0;
     await agent.idle._tick();
     assert.ok(lookCalls >= 1, 'second idle tick should execute look_around');
-    assert.ok(agent.idle.handle({ action: 'status' }).recentActions.length >= 2);
+    assert.ok((await agent.idle.handle({ action: 'status' })).recentActions.length >= 2);
 
-    // 4) Preempt active idle micro-task when explicit command runs
+    // 4) Underground detection + preferSurface triggers auto_surface instead of caveman wandering
+    mockBackend.blocksAt = async ({ positions }) => ({
+      ok: true,
+      blocks: positions.map((p) => ({ ...p, name: 'stone', isAir: false, solid: true })),
+    });
+    agent.idle._activityCooldowns.clear();
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(surfaceCalls, 1, 'underground bot with preferSurface=true should climb to surface');
+    assert.equal((await agent.idle.handle({ action: 'status' })).lastAction?.action, 'idle_go_surface');
+
+    // 5) set_home saves "home" waypoint and auto-links idle homeWaypoint
+    const homed = await agent.idle.handle({ action: 'set_home', x: 101, y: 68, z: -69 });
+    assert.equal(homed.ok, true);
+    assert.equal(homed.waypoint.name, 'home');
+    assert.equal(homed.waypoint.y, 68);
+    assert.equal(agent.idle.config.homeWaypoint, 'home');
+
+    // 6) Preempt active idle micro-task when explicit command runs
     agent.idle._idleTaskId = 'goto-idle-123';
     mockBackend.nav.store.active = { taskId: 'goto-idle-123', state: 'running' };
     agent.idle.notifyBusy({ preempt: true });
     assert.equal(stopCalls, 1);
     assert.equal(agent.idle._idleTaskId, null);
 
-    // 5) Companion preset works without explicit target (auto-follows nearest player)
-    const comp = agent.idle.handle({ preset: 'companion' });
+    // 7) Companion preset works without explicit target (auto-follows nearest player)
+    const comp = await agent.idle.handle({ preset: 'companion' });
     assert.equal(comp.ok, true);
     assert.equal(comp.config.preset, 'companion');
     assert.equal(comp.config.target, null);
 
-    // 6) Stop cleanly
-    const stopped = agent.idle.handle({ action: 'stop' });
+    // 8) Stop cleanly
+    const stopped = await agent.idle.handle({ action: 'stop' });
     assert.equal(stopped.active, false);
     assert.equal(stopped.config.mode, 'off');
     assert.equal(stopped.config.preset, null);
