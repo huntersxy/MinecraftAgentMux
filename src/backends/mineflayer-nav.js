@@ -450,7 +450,8 @@ export class MineflayerNavigator {
       const headName = headBlock?.name;
       const inLava = !!(bot.entity.isInLava || feetName === 'lava' || headName === 'lava' || feetName === 'flowing_lava' || headName === 'flowing_lava');
       const inWater = !!(bot.entity.isInWater || isWaterBlockName(feetName) || isWaterBlockName(headName));
-      const danger = evaluateDanger({ dead: false, health: bot.health, oxygen: bot.oxygenLevel, inLava, inWater, feetBlock: feetName, headBlock: headName, damageWindow: task._damageWindow }, this.guard);
+      const effectiveGuard = task._guardOverrides ? { ...this.guard, ...task._guardOverrides } : this.guard;
+      const danger = evaluateDanger({ dead: false, health: bot.health, oxygen: bot.oxygenLevel, inLava, inWater, feetBlock: feetName, headBlock: headName, damageWindow: task._damageWindow }, effectiveGuard);
       if (danger) {
         this._handleDanger(task, danger, { pos, feetName, headName, inLava, inWater });
         if (task.state !== 'running') return;
@@ -1055,6 +1056,10 @@ export class MineflayerNavigator {
     const plan = this._buildGotoPlan(args);
     const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
     const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
+    const isFlee = plan.goalDesc?.kind === 'invert';
+    const guardOverrides = isFlee
+      ? { dangerHealth: 0, damageWindowMax: 999 }
+      : (args.dangerHealth !== undefined ? { dangerHealth: Number(args.dangerHealth) } : null);
     const task = this._startTask('goto', { ...args, goal: plan.goalDesc }, {
       timeoutMs,
       goal: plan.goalDesc,
@@ -1064,14 +1069,17 @@ export class MineflayerNavigator {
         _fallbackGoal: plan.fallbackGoal,
         _fallbackDesc: plan.fallbackDesc,
         _fallbackTried: false,
+        _guardOverrides: guardOverrides,
         _startPos: posObj(this.bot.entity.position),
         entity: plan.entity ? { id: plan.entity.id ?? null, username: plan.entity.username ?? plan.entity.name ?? null } : null,
       },
     });
-    const scaffold = await this._ensureScaffolding(task, {
-      min: clampInt(args.scaffoldMin ?? this.config?.navigation?.scaffolding?.min, 0, 128, 8),
-      budgetMs: clampInt(args.scaffoldBudgetMs ?? this.config?.navigation?.scaffolding?.budgetMs, 0, 30000, 2200),
-    }).catch(() => ({ scaffoldBlocks: 0, gathered: 0, crafted: 0 }));
+    const scaffold = isFlee
+      ? { scaffoldBlocks: this._scaffoldCount(), gathered: 0, crafted: 0, blocksDug: 0 }
+      : await this._ensureScaffolding(task, {
+          min: clampInt(args.scaffoldMin ?? this.config?.navigation?.scaffolding?.min, 0, 128, 8),
+          budgetMs: clampInt(args.scaffoldBudgetMs ?? this.config?.navigation?.scaffolding?.budgetMs, 0, 30000, 2200),
+        }).catch(() => ({ scaffoldBlocks: 0, gathered: 0, crafted: 0 }));
     task.scaffold = scaffold;
     task._runPromise = (async () => {
       try {

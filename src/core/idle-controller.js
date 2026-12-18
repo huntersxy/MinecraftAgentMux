@@ -482,10 +482,26 @@ export class IdleController {
 
   async _trySelfDefense(st) {
     const obs = await this.agent.backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.min(12, this.config.radius), chatLimit: 0 }).catch(() => null);
-    const hostile = (obs?.nearbyEntities?.entities || []).find((e) => isHostileEntityName(e.name) && e.distance <= Math.min(7, this.config.radius));
+    const botPos = st?.position || null;
+    const candidates = (obs?.nearbyEntities?.entities || []).filter((e) => isHostileEntityName(e.name) && e.distance <= Math.min(7, this.config.radius));
+    let hostile = null;
+    for (const c of candidates) {
+      // Ignore underground/overhead hostiles separated by a solid floor/ceiling (e.g. skeleton in a cave below feet)
+      if (botPos && c.position && Math.abs(c.position.y - botPos.y) > 2.2 && typeof this.agent.backend?.blocksAt === 'function') {
+        const midY = Math.floor((c.position.y + botPos.y) / 2);
+        const between = await Promise.resolve()
+          .then(() => this.agent.backend.blocksAt({ positions: [{ x: Math.floor(c.position.x), y: midY, z: Math.floor(c.position.z) }, { x: Math.floor(botPos.x), y: Math.floor(botPos.y) - 1, z: Math.floor(botPos.z) }] }))
+          .catch(() => null);
+        if ((between?.blocks || []).some((b) => b && b.solid)) continue;
+      }
+      hostile = c;
+      break;
+    }
     if (!hostile) return false;
     if (typeof st.health === 'number' && st.health <= 8) {
-      const res = await this.agent.backend.navAction({ action: 'flee', distance: 12, waitMs: 0 }).catch(() => null);
+      if (this._onCooldown('idle_flee', 6000)) return false;
+      this._markActivity('idle_flee');
+      const res = await this.agent.backend.navAction({ action: 'flee', x: hostile.position?.x, y: hostile.position?.y, z: hostile.position?.z, distance: 12, waitMs: 0 }).catch(() => null);
       this._idleTaskId = res?.taskId || null;
       this._record('idle_flee', { threat: hostile.name, health: st.health });
       return true;

@@ -835,7 +835,24 @@ test('idle-controller: presets, set_home, anti-caveman preferSurface, overrides,
     assert.equal(comp.config.preset, 'companion');
     assert.equal(comp.config.target, null);
 
-    // 8) Stop cleanly
+    // 8) Self-defense ignores underground hostile separated by solid floor
+    let fleeCalls = 0;
+    mockBackend.navAction = async ({ action }) => {
+      if (action === 'flee') fleeCalls++;
+      return { ok: true, taskId: 'flee-1' };
+    };
+    mockBackend.observe = async () => ({
+      nearbyEntities: { entities: [{ id: 77, name: 'skeleton', position: { x: 1, y: 60, z: 1 }, distance: 4.0 }] },
+    });
+    mockBackend.blocksAt = async ({ positions }) => ({
+      ok: true,
+      blocks: positions.map((p) => ({ ...p, name: 'stone', isAir: false, solid: true })),
+    });
+    const defended = await agent.idle._trySelfDefense({ position: { x: 1, y: 64, z: 1 }, health: 5 });
+    assert.equal(defended, false, 'skeleton buried beneath solid floor should not trigger panic flee');
+    assert.equal(fleeCalls, 0);
+
+    // 9) Stop cleanly
     const stopped = await agent.idle.handle({ action: 'stop' });
     assert.equal(stopped.active, false);
     assert.equal(stopped.config.mode, 'off');
