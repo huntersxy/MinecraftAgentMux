@@ -314,7 +314,7 @@ export class IdleController {
     if (this._ticking || !this._isActive() || this._isAgentBusy()) return;
     this._ticking = true;
     try {
-      const st = await this.agent.backend.state().catch(() => null);
+      const st = await Promise.resolve().then(() => this.agent.backend.state()).catch(() => null);
       if (!st) return;
 
       // 1) Auto-respawn reflex

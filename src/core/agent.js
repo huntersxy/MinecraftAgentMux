@@ -314,7 +314,7 @@ export class McAgent extends EventEmitter {
     // Idempotent connect: reuse the live in-world session if already connected to the same server/user/mode.
     if (this._canReuseActiveSession({ host, port, req, args })) {
       this.logger.info(`reusing active session for ${host}:${port} (mode=${this.session.mode}, username=${this.session.username})`);
-      const state = await this.backend.state().catch(() => null);
+      const state = await Promise.resolve().then(() => this.backend.state()).catch(() => null);
       return {
         ok: true,
         connected: true,
