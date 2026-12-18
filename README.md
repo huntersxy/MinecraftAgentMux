@@ -1,12 +1,35 @@
 # MinecraftAgentMux
 
-通过 **MCP 或命令行**让 Agent 进入 Minecraft Java 版服务器，读取周围环境、聊天、移动、挖掘和跟随玩家。可以直接使用 Mineflayer 协议机器人，也可以在需要客户端模组时启动 HeadlessMC。
+> 一个面向 AI Agent 的**统一 Minecraft Java 版控制中枢**（MCP / HTTP API / CLI）。
+> 将 **Mineflayer 协议端**、**服务端兼容适配协议端（支持 Mod 服动态注册表）** 与 **HeadlessMC 真实客户端（含 Baritone）** 统一在同一套工具接口下，让 Agent 无需关心底层连接方式即可稳定生存、挖矿、合成、烧炼、协作与自主闲置。
 
-主要测试环境为 Windows、Minecraft 1.21.1 和本地离线测试服。连接前请确认服务器允许机器人和自动化操作。
+主要验证环境：Windows / Node.js 22+ / Minecraft 1.21.1（原版服、Paper/Youer 及 19-Mod NeoForge 1.21.1 模组服）。连接任何服务器前请确认服务器允许机器人与自动化操作。
 
-## 快速开始
+---
 
-在项目根目录运行以下命令。只需 **Node.js 22+ 和 npm** 即可启动 MCP 并检查工具，无需 Java、游戏文件或配置文件。
+## 核心能力一览
+
+- **双模式完全统一**：协议端（`mineflayer` / `adapted:*`）与真实客户端（`headlessmc` + `AgentBridgeServer`）共用同一套 `mc_*` 工具、参数与返回格式，AI 不必为不同模式写分支逻辑。
+- **Baritone 级生存导航与安全防护**：
+  - 支持坐标/Y 层/最近方块/路标/玩家/实体/反方向逃跑、区域清理、隧道挖掘、地表攀升（45° 阶梯防堵死）、自动耕作。
+  - 内置**防挖脚下坠落深坑**、**沙砾防塌**、**防拆玩家房子与木屋立柱（`protectBuilds: true`）**、**防树顶误判**、**原地起跳卡死识别**、**残血逃跑不自断**、**砍树不浪费镐子耐久**。
+- **高阶分阶段生存技能（极大减少思考回合）**：
+  - `mc_obtain`：全依赖树递归规划与后台执行（例如要一个熔炉，自动串联砍树→木板→工作台→木镐→圆石→熔炉，已有的自动跳过）。
+  - `mc_craft`：分阶段智能决策（先查背包+箱子记忆→返回现成可取/取料合成/烧炼/缺料采集/取消等选项→按策略执行）。
+  - `mc_smelt` / `mc_container` / `mc_inventory` / `mc_world`：多炉并行分量装填、持久化箱子记忆（`ChestMemory`）、一键最优护甲/武器/进食/捡掉落。
+- **零思考真空（后台并发 + 事件驱动 + 闲置预设）**：
+  - `mc_queue`：非阻塞后台任务队列，支持**运行中热编辑后续步骤**（`append` / `prepend` / `replace_pending`）以及 `parallel[]` / `lookahead[]` 边跑边规划。
+  - `mc_events`：内置实时游戏事件总线（聊天/死亡/残血/队列进度），支持 `wait` 长轮询、SSE 流（`/api/events/stream`）与 Webhook 推送。
+  - `mc_idle`：内置 **7 套一键闲置预设**（`survival_chill` / `companion` / `camp_caretaker` / `gatherer` / `bodyguard` / `explorer` / `statue_safe`）与 `set_home` / `preferSurface`，无指令时自己干活不呆站，来新指令瞬间让位。
+- **协议端也能玩内容 Mod（Dynamic Modded Registry Bridge）**：
+  - 配合 [MinecraftAgentMux-Compat v0.3.0](compat-mod/README.md)，服务端启动时自动导出全部模组方块（含网络 stateId/碰撞箱/硬度/挖掘等级）、物品（含食物/护甲/工具属性）、实体、工作台与熔炉配方；协议端连入自动热注入并缓存，可直接识别、挖掘、烧炼、合成与穿戴模组内容（已在 19-Mod NeoForge 1.21.1 服实测通过）。
+- **保留完全可编程能力**：`mc_script` 提供沙盒化异步 JS 环境与统一 `mc` SDK，可编写任意自定义循环与条件逻辑。
+
+---
+
+## 快速开始（30 秒启动）
+
+只需 **Node.js 22+ 与 npm**，无需安装 Java 或 Minecraft 客户端即可启动协议端 MCP 服务：
 
 ```sh
 npm ci
@@ -14,47 +37,324 @@ npm run doctor
 npm start
 ```
 
-默认在 `http://127.0.0.1:8767/mcp` 提供 Streamable HTTP。浏览器打开 [健康检查](http://127.0.0.1:8767/healthz)，看到 `"ok": true` 表示服务已启动。`doctor` 中可选客户端或测试服显示缺失不影响协议机器人。
+默认监听 `http://127.0.0.1:8767/mcp`（Streamable HTTP），健康检查地址：`http://127.0.0.1:8767/healthz`（返回 `"ok": true` 即就绪）。
 
-**接入 MCP** 时，把上面的 `/mcp` 地址填入支持 Streamable HTTP 的客户端，先调用 `mc_status`。如果客户端只支持 stdio，见[启动配置示例](docs/configuration.md#stdio)。
+### 接入 MCP 客户端
 
-**使用 CLI** 时，保留第一个终端，再开一个终端。前两条命令无需游戏服。其余命令假设你已有一个允许离线登录的本地原版服，请按实际情况替换地址。
+- **Streamable HTTP（推荐，多会话共享同一游戏连接）**：
+  ```json
+  {
+    "mcpServers": {
+      "minecraft-agent-mux": {
+        "type": "http",
+        "url": "http://127.0.0.1:8767/mcp"
+      }
+    }
+  }
+  ```
+- **stdio 模式**（仅支持 stdio 的 MCP 客户端）：
+  ```json
+  {
+    "mcpServers": {
+      "minecraft-agent-mux": {
+        "command": "node",
+        "args": ["src/index.js", "mcp", "--stdio"],
+        "cwd": "D:/CODE/mc-agent"
+      }
+    }
+  }
+  ```
+
+---
+
+## Agent 上手黄金法则（给 AI 的核心操作手册）
+
+> 如果你是正在使用本工具游玩 Minecraft 的 AI Agent，请优先遵循以下 6 条规则，可避免 90% 的卡顿、断连与低效操作：
+
+1. **会话长驻，绝不反复退出重进**
+   - 开局先调 `mc_status` 检查是否已在线；如果 `connected: true && inWorld: true`，**直接开始操作，不要再调 `mc_connect`**。
+   - 即使误调 `mc_connect`（同服同账号同模式），系统也会自动幂等复用当前在线会话，不会重登。
+   - **回合结束或阶段任务完成时不要调用 `mc_disconnect`**，保持角色在线；仅在用户明确要求退出游戏时才断开。
+2. **优先用高阶工具，不要退回底层微操或另写临时脚本**
+   - 做东西先用 `mc_obtain`（多步科技树）或 `mc_craft`（查箱+单步/子合成）；
+   - 吃东西/换装/捡掉落直接用 `mc_inventory`（`eat` / `equip best_armor` / `equip best_pickaxe` / `collect`）；
+   - 烧矿用 `mc_smelt`；查箱存取用 `mc_container`；需要自定义循环逻辑用 `mc_script`。
+3. **长任务走异步队列，做到“边走边想”零真空**
+   - `mc_obtain({ mode: "execute", waitMs: 0 })`、`mc_queue({ action: "enqueue", waitMs: 0 })`、`mc_mine({ waitMs: 0 })` 都会**立即返回 `taskId`/`jobId`**，机器人在后台持续干活。
+   - 机器人执行第 1 步期间，你可以随时调用只读工具（`mc_observe` / `mc_world` / `mc_craft(plan)` / `mc_container(scan)`），并用 `mc_queue({ action: "replace_pending" | "append" | "prepend" })` 动态改写后续计划，**不会打断当前正在执行的动作**。
+4. **挖矿超时不要从零重来**
+   - `mc_mine` 返回 `TIMEOUT` 时会附带 `resumeState`（已挖数量与不可达方块黑名单），下次直接传 `resumeTaskId` 即可无缝续挖。
+5. **无指令时设好地表家并开启闲置预设**
+   - 在安全露天地面调用 `mc_idle({ action: "set_home" })`，然后开启 `mc_idle({ preset: "survival_chill" })`（或跟着主人用 `companion`）。机器人空闲时会自动保命和干活，收到任何新工具调用时**自动瞬间让位**。
+6. **避免把玩家房子当树砍 / 避免地下乱逛**
+   - 默认已开启 `protectBuilds: true`（保护含木板/玻璃/门/箱子/火把等周边区域以及无树叶原木柱）与 `allow1by1towers: false`（防止提前垫块堵死自己），一般无需修改。
+
+---
+
+## 高频实战示例（Copy-Paste）
+
+### 1. 连接与探查（1 次搞定）
+```json
+// 1) 先看是否已在线
+{ "tool": "mc_status", "args": {} }
+
+// 2) 未在线时连接（mode 省略即 auto 自动选型，支持原版/模组服）
+{ "tool": "mc_connect", "args": { "host": "127.0.0.1", "port": 25565, "username": "Offline" } }
+
+// 3) 综合观测当前状态、背包、周围方块与实体
+{ "tool": "mc_observe", "args": { "blockRadius": 16, "entityRadius": 24 } }
+```
+
+### 2. 一键全依赖树获取物品（如从零做熔炉 / 石镐）
+```json
+// 先预览完整依赖链计划（砍树→木板→工作台→木镐→圆石→熔炉）
+{ "tool": "mc_obtain", "args": { "item": "furnace", "count": 1, "mode": "plan" } }
+
+// 确认无误后直接后台执行（waitMs=0 立即返回，不阻塞思考）
+{ "tool": "mc_obtain", "args": { "item": "furnace", "count": 1, "mode": "execute", "waitMs": 0 } }
+```
+
+### 3. 智能分阶段合成（如金苹果：先查箱，再选策略）
+```json
+// 第一步：规划（顺便检查附近未记录的箱子）
+{ "tool": "mc_craft", "args": { "item": "golden_apple", "count": 1, "mode": "plan", "inspectChests": true } }
+// 返回 options: take_ready / craft_direct / withdraw_and_craft / smelt / gather_missing / cancel
+
+// 第二步：按返回的策略直接执行
+{ "tool": "mc_craft", "args": { "item": "golden_apple", "count": 1, "mode": "execute", "strategy": "withdraw_and_craft" } }
+```
+
+### 4. 多炉并行烧铁 + 合成并一键穿全套铁甲
+```json
+// 将 24 块粗铁分批装入两台/三台熔炉（支持 count / fuelCount 分堆装填）
+{ "tool": "mc_smelt", "args": { "action": "start", "input": "raw_iron", "count": 8, "fuel": "coal", "fuelCount": 1, "x": 137, "y": 56, "z": -104 } }
+
+// 烧好后取出
+{ "tool": "mc_smelt", "args": { "action": "collect", "x": 137, "y": 56, "z": -104 } }
+
+// 合成好 4 件铁甲后一键自动穿戴最优护甲
+{ "tool": "mc_inventory", "args": { "action": "equip", "item": "best_armor" } }
+```
+
+### 5. 边走边规划 + 运行中热改后续队列（并发流水线）
+```json
+// 入队：走路的同时用 lookahead 并行扫箱子和查状态，结果存入 $steps.scan
+{
+  "tool": "mc_queue",
+  "args": {
+    "action": "enqueue",
+    "waitMs": 0,
+    "steps": [
+      {
+        "id": "go_home",
+        "tool": "goto",
+        "args": { "waypoint": "home", "range": 3 },
+        "lookahead": [
+          { "id": "inv", "tool": "inventory", "args": { "action": "summary" } },
+          { "id": "scan", "tool": "container", "args": { "action": "scan", "radius": 20 } }
+        ]
+      },
+      { "id": "mine_iron", "tool": "mine", "args": { "blocks": ["iron_ore", "deepslate_iron_ore"], "count": 12 } }
+    ]
+  }
+}
+
+// 走路途中临时改主意：热替换后续待执行步骤，不打断正在走的 go_home！
+{
+  "tool": "mc_queue",
+  "args": {
+    "action": "replace_pending",
+    "steps": [
+      { "id": "craft_pick", "tool": "craft", "args": { "item": "iron_pickaxe", "mode": "execute" } }
+    ]
+  }
+}
+```
+
+### 6. 在模组服检索与使用模组物品 / 方块 / 配方
+```json
+// 按模组名或关键词查询已自动同步的模组内容
+{ "tool": "mc_world", "args": { "action": "modded_registry", "mod": "farmersdelight", "query": "knife" } }
+
+// 直接挖掘模组矿石、烧炼模组锭、合成模组物品（与原版写法完全一致）
+{ "tool": "mc_mine", "args": { "blocks": ["create:zinc_ore", "mekanism:tin_ore"], "count": 6 } }
+{ "tool": "mc_smelt", "args": { "action": "start", "item": "mekanism:ingot_tin", "count": 4 } }
+{ "tool": "mc_craft", "args": { "item": "farmersdelight:iron_knife", "mode": "execute" } }
+```
+
+### 7. 设家、爬出洞穴与开启闲置预设
+```json
+// 在洞穴里时一键 45° 阶梯安全爬回露天地面
+{ "tool": "mc_nav_action", "args": { "action": "surface", "radius": 24 } }
+
+// 设为家（同时持久化 "home" 路标并绑定为闲置锚点）
+{ "tool": "mc_idle", "args": { "action": "set_home" } }
+
+// 开启悠闲生存预设（无指令时自己捡掉落/收炉/顺手采资源/防怪/天黑睡觉）
+{ "tool": "mc_idle", "args": { "preset": "survival_chill" } }
+```
+
+### 8. 长轮询等待游戏内聊天事件（免外部盯日志）
+```json
+{ "tool": "mc_events", "args": { "action": "wait", "types": ["chat", "health_low", "queue_idle"], "timeoutMs": 30000 } }
+```
+
+### 9. 沙盒 JS 脚本（自定义复杂逻辑）
+```json
+{
+  "tool": "mc_script",
+  "args": {
+    "code": "const st = await mc.state(); if (st.food < 16) await mc.inventory({ action: 'eat' }); return await mc.craft({ item: 'iron_pickaxe', mode: 'plan' });",
+    "timeoutMs": 30000
+  }
+}
+```
+
+---
+
+## 全部 MCP 工具速查表（39 个统一工具）
+
+### 连接与会话管理
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `mc_status` | 查看当前连接状态、模式、能力与模组注册表摘要 | — |
+| `mc_probe` | 探测服务器类型/版本/适配器与推荐连接模式（不进服） | `host`, `port`, `mode`, `loginProbe` |
+| `mc_connect` | 连接服务器（同服同账号幂等复用在线会话） | `host`, `port`, `username`, `mode`, `reconnect` |
+| `mc_disconnect` | 断开游戏连接（仅用户要求离开时调用） | `keepClient` |
+| `mc_adapters` | 列出已注册协议适配器 | — |
+| `mc_cache` | 查看/清除按服务器缓存的路由决策 | `action: list\|clear` |
+
+### 感知与观测
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `mc_state` | 读取位置、血量、饱食度、朝向、时间、在线玩家等 | — |
+| `mc_observe` | 综合观测（状态 + 周围方块统计 + 实体 + 背包 + 最近聊天） | `blockRadius`, `entityRadius`, `chatLimit` |
+| `mc_screen` | 查看当前打开的容器槽位（熔炉/箱子/工作台）或客户端 GUI | — |
+| `mc_screenshot` | 客户端截图（仅 `headlessmc` 尝试；协议端返回结构化提示） | `save`, `name` |
+| `mc_logs` | 读取会话/客户端日志 | `lines`, `filter` |
+| `mc_wait` | 等待时间、聊天匹配或界面变化 | `ms`, `forChat`, `forScreen` |
+
+### Baritone 级导航、挖掘与路标
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `mc_goto` | 寻路到坐标 / Y 层 / 最近方块 / 路标 / 玩家 / 实体 / 远离目标 | `x,y,z`, `waypoint`, `block`, `target`, `goal`, `range`, `waitMs` |
+| `mc_mine` | 智能挖掘（优先露头与集中矿脉、自动切工具、防坠落、防拆家、支持续跑） | `blocks`, `count`, `radius`, `resumeTaskId`, `legitMine`, `collect`, `waitMs` |
+| `mc_follow` | 持续跟随玩家或实体 | `target`, `type`, `stopDistance`, `waitMs` |
+| `mc_stop` | 立即停止当前导航/挖掘/脚本任务 | `taskId`, `reason` |
+| `mc_path` | 查询当前导航任务进度、路径预览与最近任务历史 | `taskId` |
+| `mc_nav_config` | 读取或调整寻路安全参数（双模式统一） | `allowBreak`, `allowPlace`, `allow1by1towers`, `protectBuilds`, `digCost`, `placeCost`, `maxFallHeight`, `dangerHealth`, `legitMine` |
+| `mc_nav_action` | Baritone 风格高级动作 | `action: surface\|explore\|tunnel\|farm\|flee\|clear_area\|pause\|resume` |
+| `mc_waypoint` | 持久化路标与一键设家/回家 | `action: set_home\|home\|save\|list\|get\|delete\|goto`, `name`, `x,y,z` |
+
+### 高阶生存快捷技能
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `mc_obtain` | 全科技树递归规划与后台执行 | `item`, `count`, `mode: plan\|execute`, `waitMs` |
+| `mc_craft` | 分阶段智能合成（查背包+箱子+子合成+烧炼） | `item`, `count`, `mode: plan\|execute`, `strategy`, `inspectChests` |
+| `mc_container` | 箱子扫描、盘点（持久化 `ChestMemory`）、检索、存取 | `action: scan\|inspect\|search\|withdraw\|deposit`, `item`, `items`, `x,y,z` |
+| `mc_inventory` | 背包摘要、智能换装、自动进食、丢弃、捡掉落 | `action: summary\|equip\|eat\|drop\|collect`, `item`（支持 `best_armor`/`best_pickaxe`/`best_sword`/`shield`/`food`） |
+| `mc_smelt` | 熔炉规划、分量装填开烧、查进度、收成品 | `action: plan\|start\|status\|collect`, `item`, `input`, `fuel`, `count`, `fuelCount`, `x,y,z` |
+| `mc_world` | 方块/实体搜索、指定坐标查块、查模组注册表、睡觉、交互、放置、战斗 | `action: find_blocks\|blocks_at\|modded_registry\|find_entities\|sleep\|use_block\|place_block\|combat_engage` |
+
+### 异步编排、事件、闲置与可编程接口
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `mc_queue` | 热编辑后台动作队列（支持 `parallel[]` 与 `lookahead[]`） | `action: enqueue\|append\|prepend\|insert\|replace_pending\|status\|pause\|resume\|cancel\|clear\|wait`, `steps`, `waitMs` |
+| `mc_sequence` | 可组合多步流水线（支持 `$steps.<id>.*` 插值、条件分支、并行、后台运行） | `steps`, `background`, `waitMs`, `dryRun`, `dangerHealth` |
+| `mc_events` | 游戏实时事件轮询、长轮询等待与 Webhook 推送 | `action: poll\|wait\|subscribe_webhook\|unsubscribe_webhook\|list_webhooks`, `sinceId`, `types`, `filter` |
+| `mc_idle` | 7 套闲置预设、自定义闲置活动与一键设家 | `action: status\|stop\|presets\|set_home`, `preset`, `homeWaypoint`, `preferSurface`, `radius`, `activities`, `gatherBlocks` |
+| `mc_script` | 沙盒异步 JS 脚本（访问完整 `mc.*` SDK） | `code`, `params`, `timeoutMs`, `maxCalls` |
+
+### 底层交互与聊天（必要时微操）
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `mc_chat` | 发聊天或 `/命令`（内置乱码问号拦截与 `messageBase64` 无损传输） | `message`, `messageBase64`, `force` |
+| `mc_move` / `mc_look` | 基础移动（前后左右跳蹲疾跑）与视角转向 | `forward`, `strafe`, `jump`, `ticks` / `yaw`, `pitch`, `x,y,z` |
+| `mc_interact` | 底层世界交互（使用物品/右键方块/挖块/放块/攻击/切栏/装备/重生/丢弃） | `action`, `x,y,z`, `face`, `entityId`, `slot`, `item` |
+| `mc_click` | 点击容器槽位（双模式统一）或原生 GUI 按钮 | `slot`, `mode`, `button`, `elementId` |
+| `mc_set_text` / `mc_press_key` / `mc_game_command` / `mc_backend_raw` | `headlessmc` 真实客户端专用 GUI 输入、按键、客户端命令与底层透传 | 见 [docs/tools.md](docs/tools.md) |
+
+---
+
+## 7 套闲置预设速查（`mc_idle`）
+
+调用 `mc_idle({ preset: "<预设名>" })` 即可一键启用，也可以叠加覆盖任意参数（如 `homeWaypoint`、`radius`、`gatherBlocks`、`preferSurface`）：
+
+| 预设名 | 定位 | 闲置时自动做的事 |
+| --- | --- | --- |
+| `survival_chill` | **悠闲生存（默认推荐）** | 围绕 `home`/锚点地表轮换：捡掉落、收熔炉、顺手砍树/挖露头煤铁矿（保护房子）、天黑睡觉、遇怪自卫、偶尔溜达张望 |
+| `companion` | **贴身搭子** | 跟随 `target`（未指定则自动跟最近在线玩家）、护主清怪、捡掉落、自然看人张望 |
+| `camp_caretaker` | **营地管家** | 守在营地附近：收熔炉成品、捡掉落、顺手盘点未记录箱子写入 `ChestMemory`、防怪、天黑睡觉 |
+| `gatherer` | **勤劳采集** | 安全半径内采原木/露头矿（支持模组矿如 `create:zinc_ore`），背包空位 `<= 3` 自动停采 |
+| `bodyguard` | **专职保镖** | 自动穿最优护甲武器、贴身护主、主动迎击靠近的敌对怪（含模组怪）、残血拉扯 |
+| `explorer` | **好奇漫游** | 较大半径（28 格）地表安全漫步、观察实体/玩家、捡掉落与顺路记箱子 |
+| `statue_safe` | **原地保命** | 不乱走动，但保持自动进食、自动重生、残血逃跑和偶尔自然张望 |
+
+---
+
+## 连接模式与 Mod 服支持
+
+省略 `mode` 时默认 `auto` 自动路由（结果会按服务器缓存在 `cache/`）：
+
+| 模式 | 适用场景 | 特点与前置条件 |
+| --- | --- | --- |
+| `mineflayer` | 原版 / Paper / Purpur / Spigot 服 | 纯协议轻量直连，秒进服，无需 Java/游戏本体 |
+| `adapted:minecraftagentmux-compat` | 装有本仓库服务端兼容模组的 NeoForge 1.21.1 模组服 | 仍走轻量协议端，**自动跳过协议校验并同步全部模组方块/物品/食物/护甲/工具/配方** |
+| `headlessmc` | 强依赖客户端逻辑/自定义 GUI 的重度 Mod（如 Create 列车、AE2 终端等）或强制客户端校验服 | 启动真实无头 MC 客户端 + Baritone + `AgentBridgeServer`，见 [docs/headlessmc.md](docs/headlessmc.md) |
+
+### 在 NeoForge 1.21.1 模组服启用动态注册表桥（`compat-mod` v0.3.0）
+
+1. 构建服务端兼容模组（需 JDK 21，仅需装在服务端 `mods/`，玩家客户端无需安装）：
+   ```cmd
+   cd compat-mod
+   build.cmd jar
+   ```
+   产物：`compat-mod/build/libs/minecraftagentmux-compat-0.3.0.jar`。
+2. 放入 NeoForge 1.21.1 服务端 `mods/` 目录并重启服务端。
+3. 服务端启动后会自动导出模组注册表并在 **`25595` 端口**（若被占用自动顺延至 `25596..25600`，可在 `config/minecraftagentmux_compat-common.toml` 配置）提供只读 Gzip HTTP 接口（`/registry/summary`、`/registry/snapshot`）与游戏内 `/mcagent registry` 指令。
+4. 协议端连入时自动拉取并按 SHA-256 缓存在 `cache/registries/`，之后即可用 `mc_mine` / `mc_craft` / `mc_smelt` / `mc_inventory` / `mc_world({ action: "modded_registry" })` 直接游玩模组内容。
+
+---
+
+## 本地 HTTP API 与命令行（CLI）
+
+除了 MCP 协议外，`npm start` 同时暴露本地 REST API（无鉴权，请保持仅监听 `127.0.0.1`）：
+
+- `GET  /healthz` — 服务健康检查与当前会话摘要
+- `GET  /api/status` — 详细会话状态
+- `POST /api/probe` / `POST /api/connect` / `POST /api/disconnect` — 探测、连接与断开
+- `POST /api/tool` — 调用任意统一工具：`{ "tool": "mc_craft", "args": { ... } }`（`tool` 带或不带 `mc_` 前缀均可）
+- `GET  /api/events?since=0&waitMs=30000` & `GET /api/events/stream` — 实时事件轮询与 SSE 推送
+
+CLI 常用命令（保持 `npm start` 在一个终端运行）：
 
 ```sh
 node src/index.js status
-node src/index.js adapters
-
-node src/index.js probe 127.0.0.1:25565
-node src/index.js connect 127.0.0.1:25565 --mode mineflayer --username AgentBot
-node src/index.js status
+node src/index.js connect 127.0.0.1:25565 --username Offline
+node src/index.js goto 150 70 -116
+node src/index.js mine iron_ore --count 12 --radius 40
+node src/index.js tool craft '{"item":"golden_apple","mode":"plan"}'
+node src/index.js tool idle '{"preset":"survival_chill"}'
 node src/index.js disconnect
 ```
 
-- `probe` 默认会短暂登录一次。只查服务器状态时加 `--no-login-probe`，此时自动选型可能不准。
-- 连接后检查 `connected` 和 `inWorld`。每个服务进程只维护一个游戏连接，再次连接会断开上一个。结束后用 Ctrl+C 停止前台服务。
-- HTTP 接口没有登录验证，能控制游戏、读取日志和关闭服务。保持默认回环地址，仅供可信本地客户端使用。
+---
 
-## 选择连接方式
+## 常见排错提示
 
-省略 `--mode` 时默认使用 `auto`。先看 `probe` 返回的 `decision.mode` 和 `decision.reason`，再决定是否覆盖。探测本身不会启动游戏客户端。
+- **Windows 客户端连本地服提示 `Connection refused: getsockopt`**：如果服务端 `server.properties` 设置了 `server-ip=127.0.0.1`，客户端请填 **`127.0.0.1:25565`**，不要填 `localhost:25565`（Windows 可能解析到 IPv6 `::1`）。
+- **Windows PowerShell 5.1 调 `/api/tool` 发中文变 `???`**：PowerShell 5.1 的 `Invoke-RestMethod -Body "<字符串>"` 默认按 Latin-1 编码。服务端已做三重兜底（自动识别 GBK/CP936、拦截 `???` 乱码防刷屏、支持 `mc_chat` 的 `messageBase64` 参数），在 PowerShell 5.1 里建议传 `[System.Text.Encoding]::UTF8.GetBytes($json)` 并加 `Content-Type: application/json; charset=utf-8`，或直接走 MCP / `node src/index.js tool`。
+- **运行单元测试**：`npm test`（当前覆盖探针、路由、导航安全、防拆家、模组注册表桥、并发队列、编码兜底、闲置预设等 83 项单测）。
 
-| 模式 | 适用场景 | 额外准备 |
-| --- | --- | --- |
-| `mineflayer` | 能接受普通协议登录的服务器 | 无需游戏客户端 |
-| `adapted:<id>` | 需要协议适配，如装有 [MinecraftAgentMux-Compat](compat-mod/README.md) 的 NeoForge 服 | 按服务器选择适配器，仍使用 Mineflayer |
-| `headlessmc` | 需要真实客户端模组或 GUI 操作 | [Java、HeadlessMC 及匹配的模组](docs/headlessmc.md) |
+---
 
-默认账号为离线 `AgentBot`。自动路由可能选择未安装的 HeadlessMC。只想使用协议机器人时请指定模式。在线认证、任意整合包和所有游戏版本均未全面验证。
+## 延伸文档
 
-## 继续阅读
-
-| 想做什么 | 从这里开始 |
+| 想了解 | 文档入口 |
 | --- | --- |
-| 接入 MCP、改端口、配置不同服务器、排查连接问题 | [配置与排错](docs/configuration.md) · [配置示例](config/servers.example.json) |
-| 查看工具参数和返回值、让机器人挖矿或跟随 | [MCP 工具](docs/tools.md) · [导航示例](docs/navigation.md) |
-| 理解选型、缓存和兼容限制 | [架构与路由](docs/architecture.md) |
-| 配置 NeoForge 服务器或真实客户端 | [服务端兼容模组](compat-mod/README.md) · [HeadlessMC](docs/headlessmc.md) · [Baritone 桥](client-mods/baritone-bridge/README.md) |
-| 搭建本地环境 | [测试服与端到端测试](servers/README.md) · [多模组 Playground](playground/README.md) |
-| 参与开发、查看目录分工和提交前检查 | [维护指南](CONTRIBUTING.md) |
-
-仓库提供源代码、构建脚本和配置模板。游戏本体、服务器实例、模组下载、个人配置及运行报告由本地准备或生成。
+| MCP 配置、端口修改、多服务器配置与排错 | [docs/configuration.md](docs/configuration.md) · [config/servers.example.json](config/servers.example.json) |
+| 工具详细参数与导航示例 | [docs/tools.md](docs/tools.md) · [docs/navigation.md](docs/navigation.md) |
+| 自动路由架构与协议兼容机制 | [docs/architecture.md](docs/architecture.md) |
+| NeoForge 兼容模组 / HeadlessMC / Baritone 桥 | [compat-mod/README.md](compat-mod/README.md) · [docs/headlessmc.md](docs/headlessmc.md) · [client-mods/baritone-bridge/README.md](client-mods/baritone-bridge/README.md) |
+| 本地测试服、19-Mod Playground 与端到端测试 | [servers/README.md](servers/README.md) · [playground/README.md](playground/README.md) |
+| 参与开发与代码结构 | [CONTRIBUTING.md](CONTRIBUTING.md) |
