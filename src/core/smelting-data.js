@@ -200,17 +200,50 @@ export const GATHER_HINTS = Object.freeze({
   obsidian: { mineBlocks: ['obsidian'], note: 'Mine obsidian with diamond+ pickaxe' },
 });
 
+/** Runtime overlay populated by `modded-registry.js` when connected to a modded server. */
+const DYNAMIC_MODDED = {
+  foods: {},
+  armor: {},
+  tools: {},
+  hostiles: new Set(),
+  smeltingByOutput: {},
+};
+
+export function setDynamicModdedMetadata({ foods = {}, armor = {}, tools = {}, hostiles = null, smeltingByOutput = {} } = {}) {
+  DYNAMIC_MODDED.foods = { ...foods };
+  DYNAMIC_MODDED.armor = { ...armor };
+  DYNAMIC_MODDED.tools = { ...tools };
+  DYNAMIC_MODDED.hostiles = hostiles instanceof Set ? new Set(hostiles) : new Set(Array.isArray(hostiles) ? hostiles : []);
+  DYNAMIC_MODDED.smeltingByOutput = { ...smeltingByOutput };
+}
+
+export function clearDynamicModdedMetadata() {
+  DYNAMIC_MODDED.foods = {};
+  DYNAMIC_MODDED.armor = {};
+  DYNAMIC_MODDED.tools = {};
+  DYNAMIC_MODDED.hostiles = new Set();
+  DYNAMIC_MODDED.smeltingByOutput = {};
+}
+
 export function normalizeItemName(name) {
   return String(name || '').trim().toLowerCase().replace(/^minecraft:/, '');
 }
 
+export function foodScore(itemName) {
+  const key = normalizeItemName(itemName);
+  return FOOD_SCORES[key] ?? DYNAMIC_MODDED.foods[key] ?? 0;
+}
+
 export function isHostileEntityName(name) {
-  return HOSTILE_MOBS.has(normalizeItemName(name));
+  const key = normalizeItemName(name);
+  return HOSTILE_MOBS.has(key) || DYNAMIC_MODDED.hostiles.has(key);
 }
 
 export function smeltingRecipesFor(item) {
   const key = normalizeItemName(item);
-  return (SMELTING_BY_OUTPUT[key] || []).map((r) => ({
+  const base = SMELTING_BY_OUTPUT[key] || [];
+  const modded = DYNAMIC_MODDED.smeltingByOutput[key] || [];
+  return [...base, ...modded].map((r) => ({
     result: key,
     resultCount: 1,
     station: r.station,
@@ -231,9 +264,23 @@ export function gatherHintFor(item) {
 
 export function scoreEquipmentItem(itemName, category) {
   const name = normalizeItemName(itemName);
-  if (category === 'food') return FOOD_SCORES[name] ?? 0;
-  if (category === 'shield') return name === 'shield' ? 100 : 0;
+  if (category === 'food') return foodScore(name);
+  if (category === 'shield') {
+    if (name === 'shield') return 100;
+    const modTool = DYNAMIC_MODDED.tools[name];
+    return modTool?.kind === 'shield' ? modTool.score : 0;
+  }
   if (category === 'torch') return name === 'torch' ? 100 : name === 'soul_torch' ? 90 : 0;
+
+  // Check dynamically synced modded tools & armor metadata first
+  const armorSlotMap = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet' };
+  if (armorSlotMap[category]) {
+    const modArm = DYNAMIC_MODDED.armor[name];
+    if (modArm && modArm.slot === armorSlotMap[category]) return modArm.score;
+  }
+  const modTool = DYNAMIC_MODDED.tools[name];
+  if (modTool && modTool.kind === category) return modTool.score;
+
   const suffixMap = {
     pickaxe: '_pickaxe',
     axe: '_axe',

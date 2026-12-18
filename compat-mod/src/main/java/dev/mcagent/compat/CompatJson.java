@@ -55,7 +55,24 @@ public final class CompatJson {
                 "standardContainerMenu", "minecraft:generic_9x6",
                 "payloadObservability", true,
                 "dataMapObservability", true,
+                "moddedRegistryBridge", CompatRegistryHttpServer.isRunning(),
                 "slpMarker", CompatConfig.marker()));
+        m.put("registryBridge", CompatRegistryHttpServer.statusInfo());
+        return m;
+    }
+
+    public static Map<String, Object> registry() {
+        CompatRegistryExporter.Snapshot snap = CompatRegistryExporter.current();
+        Map<String, Object> m = map(
+                "ok", snap != null,
+                "adapter", CompatConfig.adapterId(),
+                "bridge", CompatRegistryHttpServer.statusInfo());
+        if (snap != null) {
+            m.put("hash", snap.hash());
+            m.put("mods", snap.summary().get("mods"));
+            m.put("counts", snap.summary().get("counts"));
+            m.put("generatedAt", snap.generatedAt());
+        }
         return m;
     }
 
@@ -76,6 +93,7 @@ public final class CompatJson {
         commands.add(map("usage", "/mcagent status", "description", "JSON status: server, config, stats, sessions, top skipped payloads"));
         commands.add(map("usage", "/mcagent payloads", "description", "JSON list of skipped required channels / dropped clientbound / ignored inbound mod payloads"));
         commands.add(map("usage", "/mcagent datamaps", "description", "JSON list of mandatory registry data maps / extended clientbound enums / custom feature flags skipped for vanilla-protocol connections"));
+        commands.add(map("usage", "/mcagent registry", "description", "JSON summary of exported modded registries (blocks/items/entities/recipes) and HTTP bridge port/hash"));
         commands.add(map("usage", "/mcagent sessions", "description", "JSON list of active vanilla-protocol (compat) player sessions"));
         commands.add(map("usage", "/mcagent players", "description", "JSON list of online players with position/health/compat flag"));
         commands.add(map("usage", "/mcagent where", "description", "JSON position/dimension/health of the executing player"));

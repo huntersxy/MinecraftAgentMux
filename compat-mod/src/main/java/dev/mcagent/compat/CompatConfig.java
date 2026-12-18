@@ -19,6 +19,10 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
     private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
     private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
+    private static final ModConfigSpec.BooleanValue REGISTRY_HTTP_ENABLED;
+    private static final ModConfigSpec.ConfigValue<String> REGISTRY_HTTP_BIND;
+    private static final ModConfigSpec.IntValue REGISTRY_HTTP_PORT;
+    private static final ModConfigSpec.BooleanValue REGISTRY_WRITE_FILE;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -53,6 +57,18 @@ public final class CompatConfig {
         LOG_SKIPPED = b
                 .comment("Log the first time each skipped payload / required channel is observed (subsequent hits are counted silently to avoid log spam).")
                 .define("logSkippedPayloads", true);
+        REGISTRY_HTTP_ENABLED = b
+                .comment("Expose a lightweight read-only HTTP bridge (/registry/snapshot, /registry/summary) so protocol bots (Mineflayer) can dynamically load all modded blocks, items, entities, foods, armor, tools and recipes.")
+                .define("registryHttpEnabled", true);
+        REGISTRY_HTTP_BIND = b
+                .comment("Bind address for the modded registry HTTP bridge (default 0.0.0.0; set 127.0.0.1 for local-only).")
+                .define("registryHttpBind", "0.0.0.0");
+        REGISTRY_HTTP_PORT = b
+                .comment("TCP port for the modded registry HTTP bridge (default 25585; set 0 to auto-pick serverPort + 20).")
+                .defineInRange("registryHttpPort", 25585, 0, 65535);
+        REGISTRY_WRITE_FILE = b
+                .comment("Also write mcagent-registry-snapshot.json in the server directory at startup as a zero-network local fallback.")
+                .define("registryWriteFile", true);
         b.pop();
         SPEC = b.build();
     }
@@ -101,6 +117,34 @@ public final class CompatConfig {
 
     public static boolean logSkippedPayloads() {
         return get(LOG_SKIPPED, true);
+    }
+
+    public static boolean registryHttpEnabled() {
+        return get(REGISTRY_HTTP_ENABLED, true);
+    }
+
+    public static String registryHttpBind() {
+        try {
+            String s = REGISTRY_HTTP_BIND.get();
+            if (s != null && !s.isBlank()) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return "0.0.0.0";
+    }
+
+    public static int registryHttpPort() {
+        try {
+            Integer v = REGISTRY_HTTP_PORT.get();
+            if (v != null && v >= 0 && v <= 65535) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 25585;
+    }
+
+    public static boolean registryWriteFile() {
+        return get(REGISTRY_WRITE_FILE, true);
     }
 
     public static String adapterId() {

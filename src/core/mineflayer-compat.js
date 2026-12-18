@@ -155,7 +155,8 @@ export function installModdedBlockCompat(bot) {
   let patchedReads = 0;
   bot.blockAt = (point, extraInfos = true) => {
     const b = origBlockAt(point, extraInfos);
-    if (b && b.stateId > 0 && (!b.name || b.type === undefined)) {
+    if (!b) return b;
+    if (b.stateId > 0 && (!b.name || b.type === undefined)) {
       patchedReads++;
       b.type = -1;
       b.name = `modded_block_${b.stateId}`;
@@ -163,6 +164,9 @@ export function installModdedBlockCompat(bot) {
       b.boundingBox = 'block';
       b.shapes = [[0, 0, 0, 1, 1, 1]];
       b.diggable = false;
+    } else if (b.boundingBox === 'block' && (!Array.isArray(b.shapes) || b.shapes.length === 0)) {
+      // Ensure dynamically registered solid modded blocks always expose a full-cube collision shape
+      b.shapes = [[0, 0, 0, 1, 1, 1]];
     }
     return b;
   };

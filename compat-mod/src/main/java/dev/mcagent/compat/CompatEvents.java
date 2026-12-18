@@ -64,10 +64,16 @@ public final class CompatEvents {
         } catch (Throwable t) {
             LOG.warn("[minecraftagentmux-compat] registry check summary failed: {}", t.toString());
         }
+        try {
+            CompatRegistryHttpServer.start(server);
+        } catch (Throwable t) {
+            LOG.warn("[minecraftagentmux-compat] failed to start modded registry bridge: {}", t.toString());
+        }
     }
 
     @SubscribeEvent
     public static void onServerStopping(ServerStoppingEvent event) {
+        CompatRegistryHttpServer.stop();
         LOG.info("[minecraftagentmux-compat] stopping; summary stats={}", CompatJson.toJson(CompatState.statsMap()));
     }
 

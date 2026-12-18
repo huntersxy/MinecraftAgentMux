@@ -24,6 +24,12 @@ import { EventHub } from '../../src/core/event-hub.js';
 import { installModdedBlockCompat, installRecipePacketBypass, unlockRecipesPacketId } from '../../src/core/mineflayer-compat.js';
 import { createStuckTracker, updateStuckTracker } from '../../src/core/nav-guard.js';
 import { decodeJsonBody, detectGarbledChat, normalizeChatArgs } from '../../src/core/text-encoding.js';
+import { applyModdedRegistry, fetchModdedRegistry } from '../../src/core/modded-registry.js';
+import { clearDynamicModdedMetadata, foodScore, isHostileEntityName, scoreEquipmentItem, setDynamicModdedMetadata, smeltingRecipesFor } from '../../src/core/smelting-data.js';
+import { gzipSync } from 'node:zlib';
+import prismarineRegistry from 'prismarine-registry';
+import prismarineBlock from 'prismarine-block';
+import prismarineItem from 'prismarine-item';
 import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
 import { EventEmitter } from 'node:events';
 import Vec3 from 'vec3';
@@ -934,5 +940,163 @@ test('garbled-chat safeguard: blocks ???/U+FFFD corruption, allows normal questi
     assert.deepEqual(sent, ['铁套全部穿戴完成！']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('modded-registry bridge: gzip HTTP fetch + SHA-256 disk cache + isolated prismarine injection', async () => {
+  const snapshot = {
+    ok: true,
+    schemaVersion: 1,
+    minecraft: '1.21.1',
+    hash: 'deadbeef12345678',
+    mods: ['farmersdelight', 'twilightforest'],
+    counts: { mods: 2, blocks: 2, blockStates: 3, items: 4, entities: 1, craftingRecipes: 1, smeltingRecipes: 1 },
+    blocks: [
+      {
+        id: 9001,
+        name: 'farmersdelight:tomato_crate',
+        displayName: 'Tomato Crate',
+        minStateId: 82374,
+        maxStateId: 82375,
+        defaultState: 82374,
+        hardness: 2.0,
+        diggable: true,
+        boundingBox: 'block',
+        transparent: false,
+        material: 'mineable/axe',
+        dropItemId: 9502,
+      },
+      {
+        id: 9002,
+        name: 'twilightforest:glowflower',
+        displayName: 'Glowflower',
+        minStateId: 82400,
+        maxStateId: 82400,
+        defaultState: 82400,
+        hardness: 0.0,
+        diggable: true,
+        boundingBox: 'empty',
+        transparent: true,
+      },
+    ],
+    items: [
+      { id: 9501, name: 'farmersdelight:beef_stew', displayName: 'Beef Stew', stackSize: 16, food: { nutrition: 12, saturation: 14.4 } },
+      { id: 9502, name: 'farmersdelight:tomato_crate', displayName: 'Tomato Crate', stackSize: 64 },
+      { id: 9503, name: 'farmersdelight:tomato', displayName: 'Tomato', stackSize: 64, food: { nutrition: 2, saturation: 1.2 } },
+      { id: 9504, name: 'twilightforest:fiery_helmet', displayName: 'Fiery Helmet', stackSize: 1, maxDurability: 300, armor: { slot: 'head', defense: 4, toughness: 1.5 } },
+      { id: 9505, name: 'twilightforest:fiery_pickaxe', displayName: 'Fiery Pickaxe', stackSize: 1, maxDurability: 1024, tool: { kind: 'pickaxe', speed: 9.0, attackBonus: 4.0 } },
+    ],
+    entities: [
+      { id: 9801, name: 'twilightforest:lich', displayName: 'Twilight Lich', category: 'monster', hostile: true, width: 1.1, height: 2.5 },
+    ],
+    craftingRecipes: [
+      {
+        id: 'farmersdelight:tomato_crate',
+        type: 'shaped',
+        resultId: 9502,
+        result: 'farmersdelight:tomato_crate',
+        count: 1,
+        width: 3,
+        height: 3,
+        inShape: [
+          [[9503], [9503], [9503]],
+          [[9503], [9503], [9503]],
+          [[9503], [9503], [9503]],
+        ],
+      },
+    ],
+    smeltingRecipes: [
+      { id: 'twilightforest:fiery_ingot', station: 'furnace', inputs: ['twilightforest:raw_fiery'], output: 'twilightforest:fiery_ingot', outputId: 9599, cookingTime: 200 },
+    ],
+  };
+
+  let snapshotHits = 0;
+  const gzBytes = gzipSync(Buffer.from(JSON.stringify(snapshot), 'utf8'));
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/registry/summary') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hash: snapshot.hash, counts: snapshot.counts, mods: snapshot.mods }));
+      return;
+    }
+    if (req.url === '/registry/snapshot') {
+      snapshotHits++;
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' });
+      res.end(gzBytes);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const cacheDir = mkdtempSync(path.join(os.tmpdir(), 'mc-modreg-'));
+  try {
+    // 1) First fetch downloads gzipped snapshot and saves cache
+    const first = await fetchModdedRegistry({ host: '127.0.0.1', registryPort: port, cacheDir });
+    assert.equal(first.source, 'http');
+    assert.equal(first.fromCache, false);
+    assert.equal(snapshotHits, 1);
+
+    // 2) Second fetch with same hash hits disk cache (no /registry/snapshot download)
+    const second = await fetchModdedRegistry({ host: '127.0.0.1', registryPort: port, cacheDir });
+    assert.equal(second.source, 'cache');
+    assert.equal(second.fromCache, true);
+    assert.equal(snapshotHits, 1);
+
+    // 3) Inject into a real prismarine-registry 1.21.1 instance BEFORE prismarine-block/item init
+    const reg = prismarineRegistry('1.21.1');
+    const bot = { registry: reg };
+    const handle = applyModdedRegistry(bot, second.snapshot, { source: second.source, fromCache: true });
+    assert.equal(handle.summary.loaded, true);
+    assert.equal(handle.summary.counts.blocks, 2);
+    assert.equal(handle.summary.counts.items, 5);
+    assert.equal(handle.summary.counts.craftingRecipes, 1);
+    assert.equal(handle.summary.counts.smeltingRecipes, 1);
+
+    // Verify prismarine-block decodes solid & non-solid modded blocks with exact shapes
+    const Block = prismarineBlock(reg);
+    const crate = Block.fromStateId(82374, 0);
+    assert.equal(crate.name, 'farmersdelight:tomato_crate');
+    assert.equal(crate.boundingBox, 'block');
+    assert.equal(crate.diggable, true);
+    assert.deepEqual(crate.shapes, [[0, 0, 0, 1, 1, 1]]);
+    const flower = Block.fromStateId(82400, 0);
+    assert.equal(flower.name, 'twilightforest:glowflower');
+    assert.equal(flower.boundingBox, 'empty');
+    assert.deepEqual(flower.shapes, []);
+
+    // Verify prismarine-item decodes modded items instead of "unknown"
+    const Item = prismarineItem(reg);
+    const stew = new Item(9501, 2);
+    assert.equal(stew.name, 'farmersdelight:beef_stew');
+    assert.equal(stew.displayName, 'Beef Stew');
+
+    // Verify modded recipes injected into reg.recipes
+    assert.ok(Array.isArray(reg.recipes[9502]) && reg.recipes[9502].length >= 1);
+
+    // Verify dynamic metadata overlay feeds foods, armor, tools, hostiles, and smelting
+    setDynamicModdedMetadata(handle);
+    assert.ok(foodScore('farmersdelight:beef_stew') > 20);
+    assert.ok(scoreEquipmentItem('twilightforest:fiery_helmet', 'helmet') >= 40);
+    assert.ok(scoreEquipmentItem('twilightforest:fiery_pickaxe', 'pickaxe') >= 60);
+    assert.equal(isHostileEntityName('twilightforest:lich'), true);
+    const smRecs = smeltingRecipesFor('twilightforest:fiery_ingot');
+    assert.equal(smRecs.length, 1);
+    assert.deepEqual(smRecs[0].inputs, ['twilightforest:raw_fiery']);
+
+    // Verify search helper
+    const sr = handle.search({ mod: 'farmersdelight', query: 'tomato' });
+    assert.equal(sr.blocks.length, 1);
+    assert.equal(sr.items.length, 2);
+    assert.equal(sr.craftingRecipes.length, 1);
+
+    // Verify global prismarine-registry isolation (vanilla sessions stay clean!)
+    const freshVanilla = prismarineRegistry('1.21.1');
+    assert.equal(freshVanilla.blocksByStateId[82374], undefined);
+    assert.equal(freshVanilla.items[9501], undefined);
+  } finally {
+    clearDynamicModdedMetadata();
+    srv.close();
+    rmSync(cacheDir, { recursive: true, force: true });
   }
 });

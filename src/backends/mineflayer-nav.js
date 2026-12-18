@@ -801,8 +801,10 @@ export class MineflayerNavigator {
       return null;
     }
     let best = null;
+    const modTools = bot._moddedRegistry?.tools || null;
     for (const item of bot.inventory?.items?.() || []) {
-      if (!/_(pickaxe|axe|shovel|hoe|sword)$/.test(item.name) && item.name !== 'shears') continue;
+      const isModTool = Boolean(modTools && modTools[item.name]);
+      if (!isModTool && !/_(pickaxe|axe|shovel|hoe|sword)$/.test(item.name) && item.name !== 'shears') continue;
       let t;
       try {
         t = block.digTime(item.type, false, false, false, [], bot.entity?.effects || {});

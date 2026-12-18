@@ -12,7 +12,8 @@ import { AgentError, CODES } from '../core/errors.js';
 import { flattenChat, truncate, sleep, clampInt } from '../core/util.js';
 import { MineflayerNavigator } from './mineflayer-nav.js';
 import { installModdedBlockCompat } from '../core/mineflayer-compat.js';
-import { normalizeItemName, smeltingRecipesFor } from '../core/smelting-data.js';
+import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
+import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata, smeltingRecipesFor } from '../core/smelting-data.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -103,6 +104,7 @@ export class MineflayerBackend extends EventEmitter {
     this.lastKick = null;
     this.spawnCount = 0;
     this.recipeBypass = null;
+    this.moddedRegistry = null;
     this.nav = null;
   }
 
@@ -129,6 +131,7 @@ export class MineflayerBackend extends EventEmitter {
       recipeBypass: this.recipeBypass
         ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
         : null,
+      moddedRegistry: this.moddedRegistry?.summary || null,
       navigation: {
         engine: 'mineflayer-pathfinder',
         activeTaskId: this.nav?.store?.active?.taskId || null,
@@ -148,6 +151,31 @@ export class MineflayerBackend extends EventEmitter {
     this.lastError = null;
     this.lastKick = null;
     this.spawnCount = 0;
+    this.moddedRegistry = null;
+
+    // Pre-fetch modded registry snapshot BEFORE createBot() so bot.registry can be patched
+    // before prismarine-block / prismarine-item / prismarine-recipe initialize on inject_allowed.
+    let fetchedModReg = null;
+    const shouldFetchModReg =
+      this.mode.startsWith('adapted:') ||
+      Boolean(this.adapter) ||
+      Boolean(this.config?.moddedRegistry?.url) ||
+      Boolean(this.config?.moddedRegistry?.snapshotFile);
+    if (shouldFetchModReg) {
+      try {
+        fetchedModReg = await fetchModdedRegistry({
+          host,
+          serverPort: port,
+          registryPort: this.config?.moddedRegistry?.port ?? null,
+          registryUrl: this.config?.moddedRegistry?.url ?? null,
+          snapshotFile: this.config?.moddedRegistry?.snapshotFile ?? null,
+          cacheDir: this.config?.cacheDir || null,
+          logger: this.logger,
+        });
+      } catch (e) {
+        this.logger?.warn?.('modded registry fetch failed (continuing without it)', e.message);
+      }
+    }
 
     const t0 = Date.now();
     try {
@@ -186,6 +214,37 @@ export class MineflayerBackend extends EventEmitter {
           return;
         }
         this.bot = bot;
+
+        // Inject modded registry synchronously right after createBot() (before inject_allowed
+        // runs prismarine-block / prismarine-item / prismarine-recipe initialization!).
+        if (fetchedModReg?.snapshot) {
+          const injectNow = () => {
+            if (!bot.registry || bot._moddedRegistry) return;
+            try {
+              const handle = applyModdedRegistry(bot, fetchedModReg.snapshot, {
+                source: fetchedModReg.source,
+                url: fetchedModReg.url,
+                fromCache: fetchedModReg.fromCache,
+              });
+              if (handle) {
+                this.moddedRegistry = handle;
+                setDynamicModdedMetadata({
+                  foods: handle.foods,
+                  armor: handle.armor,
+                  tools: handle.tools,
+                  hostiles: handle.hostiles,
+                  smeltingByOutput: handle.smeltingByOutput,
+                });
+                events.push(`modded registry injected (${handle.summary.counts.blocks} blocks, ${handle.summary.counts.items} items, ${handle.summary.counts.craftingRecipes} recipes)`);
+              }
+            } catch (e) {
+              events.push(`modded registry inject failed: ${e.message}`);
+              this.logger?.warn?.('modded registry inject failed', e.message);
+            }
+          };
+          if (bot.registry) injectNow();
+          else bot.prependOnceListener('inject_allowed', injectNow);
+        }
 
         // adapter hooks must run synchronously right after createBot()
         if (this.adapter?.install) {
@@ -306,6 +365,7 @@ export class MineflayerBackend extends EventEmitter {
         username,
         version: this.bot.version,
         protocolVersion: this.bot.protocolVersion,
+        moddedRegistry: this.moddedRegistry?.summary || null,
         spawnEvents: result.events,
         connectDurationMs: Date.now() - t0,
       };
@@ -1203,6 +1263,8 @@ export class MineflayerBackend extends EventEmitter {
     }
     this.bot = null;
     this.recipeBypass = null;
+    this.moddedRegistry = null;
+    clearDynamicModdedMetadata();
     return { disconnected: true, wasConnected, username: this.username };
   }
 }

@@ -777,10 +777,13 @@ export function registerTools(rawServer, agent) {
       description:
         'Unified world utility shortcuts across all modes. Actions: find_blocks (sorted coordinates), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + auto-select solid face + place), combat_engage (equip weapon + approach + attack/kill with low-health guard).',
       inputSchema: {
-        action: z.enum(['find_blocks', 'blocks_at', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
+        action: z.enum(['find_blocks', 'blocks_at', 'modded_registry', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
         block: z.union([z.string(), z.array(z.string())]).optional(),
         blocks: z.union([z.string(), z.array(z.string())]).optional(),
         positions: z.array(z.object({ x: z.number(), y: z.number(), z: z.number() })).optional().describe('For blocks_at: list of block coordinates to inspect'),
+        query: z.string().optional().describe('For modded_registry: substring search over modded block/item/entity/recipe names'),
+        kind: z.enum(['all', 'blocks', 'items', 'entities', 'recipes']).optional().describe('For modded_registry: filter category'),
+        mod: z.string().optional().describe('For modded_registry: filter by mod namespace, e.g. "farmersdelight"'),
         item: z.string().optional().describe('For place_block: block item to equip & place'),
         x: z.number().optional(),
         y: z.number().optional(),

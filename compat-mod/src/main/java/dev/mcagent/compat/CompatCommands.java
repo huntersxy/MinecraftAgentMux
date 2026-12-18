@@ -27,6 +27,7 @@ public final class CompatCommands {
                 .then(Commands.literal("status").executes(ctx -> run(ctx.getSource(), CompatJson.status(ctx.getSource().getServer()))))
                 .then(Commands.literal("payloads").executes(ctx -> run(ctx.getSource(), CompatJson.payloads())))
                 .then(Commands.literal("datamaps").executes(ctx -> run(ctx.getSource(), CompatJson.dataMaps())))
+                .then(Commands.literal("registry").executes(ctx -> run(ctx.getSource(), CompatJson.registry())))
                 .then(Commands.literal("sessions").executes(ctx -> run(ctx.getSource(), CompatJson.sessions())))
                 .then(Commands.literal("players").executes(ctx -> run(ctx.getSource(), CompatJson.players(ctx.getSource().getServer()))))
                 .then(Commands.literal("where").executes(ctx -> {

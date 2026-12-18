@@ -24,6 +24,7 @@ import {
   FOOD_SCORES,
   FUEL_ITEMS,
   FURNACE_BLOCKS,
+  foodScore,
   isHostileEntityName,
   normalizeItemName,
   scoreEquipmentItem,
@@ -694,8 +695,8 @@ export class AgentSkills {
         if (best) tools[cat] = best.name;
       }
       const foods = (inv.items || [])
-        .filter((it) => (FOOD_SCORES[normalizeItemName(it.name)] || 0) > 0)
-        .map((it) => ({ name: it.name, count: it.count, score: FOOD_SCORES[normalizeItemName(it.name)] }))
+        .filter((it) => foodScore(it.name) > 0)
+        .map((it) => ({ name: it.name, count: it.count, score: foodScore(it.name) }))
         .sort((a, b) => b.score - a.score);
       return { ok: true, action: 'summary', ...inv, bestTools: tools, foods };
     }
@@ -759,8 +760,8 @@ export class AgentSkills {
       let foodItem = args.item ? normalizeItemName(args.item) : null;
       if (!foodItem) {
         const foods = (inv.items || [])
-          .filter((it) => (FOOD_SCORES[normalizeItemName(it.name)] || 0) > 0)
-          .sort((a, b) => (FOOD_SCORES[normalizeItemName(b.name)] || 0) - (FOOD_SCORES[normalizeItemName(a.name)] || 0));
+          .filter((it) => foodScore(it.name) > 0)
+          .sort((a, b) => foodScore(b.name) - foodScore(a.name));
         if (!foods.length) throw new AgentError(CODES.ACTION_FAILED, 'No food items found in inventory');
         // Prefer normal food over golden_apple unless health is low or only golden_apple exists
         const nonGap = foods.find((f) => f.name !== 'golden_apple' && f.name !== 'enchanted_golden_apple');
@@ -975,6 +976,22 @@ export class AgentSkills {
 
     if (action === 'blocks_at') {
       return await backend.blocksAt({ positions: args.positions, x: args.x, y: args.y, z: args.z });
+    }
+
+    if (action === 'modded_registry') {
+      const reg = backend.moddedRegistry || backend.bot?._moddedRegistry || null;
+      if (!reg) {
+        return {
+          ok: true,
+          action: 'modded_registry',
+          loaded: false,
+          note: 'No modded registry snapshot loaded for this session (either vanilla server or compat-mod < 0.3.0 without registry bridge).',
+        };
+      }
+      return {
+        action: 'modded_registry',
+        ...reg.search({ query: args.query, kind: args.kind || 'all', mod: args.mod, limit: args.maxCount ?? args.limit ?? 30 }),
+      };
     }
 
     if (action === 'find_entities') {
