@@ -607,6 +607,11 @@ export class McAgent extends EventEmitter {
     if (tool === 'status') return attachCtx(await this.status(args));
     if (tool === 'get_state') tool = 'state';
 
+    // Mark busy & preempt any background idle micro-task before running explicit physical/skill tools
+    if (['goto', 'mine', 'follow', 'move', 'interact', 'nav_action', 'craft', 'obtain', 'container', 'smelt', 'queue', 'sequence'].includes(tool)) {
+      this.idle?.notifyBusy?.({ preempt: true });
+    }
+
     // High-level unified shortcut & orchestration tools (mode-agnostic)
     if (tool === 'events') return attachCtx(await this.events.handle(args));
     if (tool === 'idle') return attachCtx(this.idle.handle(args));
@@ -620,11 +625,6 @@ export class McAgent extends EventEmitter {
     if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
     if (tool === 'sequence') return attachCtx(await runSequence(this, args));
     if (tool === 'script') return attachCtx(await runScript(this, args));
-
-    // Mark busy for physical tools so IdleController yields immediately
-    if (['goto', 'mine', 'follow', 'move', 'interact', 'nav_action'].includes(tool)) {
-      this.idle?.notifyBusy?.();
-    }
 
     // Resolve named waypoint in goto transparently across all backends
     let effectiveArgs = args;

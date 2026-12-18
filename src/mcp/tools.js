@@ -875,18 +875,33 @@ export function registerTools(rawServer, agent) {
   server.registerTool(
     'mc_idle',
     {
-      title: 'Autonomous idle behavior & survival reflexes (unified)',
+      title: 'Autonomous idle behavior presets & survival reflexes (unified)',
       description:
-        'Eliminates frozen-bot vacuum between turns: configure background behavior whenever no task/queue is active. mode="off" | "follow" (auto-follow target player while idle) | "guard" (defend nearby hostiles / flee if hurt) | "wander". Also supports autoEat and autoRespawn reflexes. Automatically yields immediately when any command or queue runs.',
+        'Eliminates frozen-bot vacuum when no command is running. Pick a curated one-click preset (action="presets" to list all): ' +
+        '"survival_chill" (casual survival around camp: collect drops, harvest furnaces, lightly gather wood/coal/iron, sleep at night, look around, wander, self-defense), ' +
+        '"companion" (auto-follow target or nearest player, guard, collect drops, look around), ' +
+        '"camp_caretaker" (stay near camp, harvest furnaces, collect drops, index chests, guard, sleep), ' +
+        '"gatherer" (casually harvest nearby logs/coal/iron/ores while bag has space), ' +
+        '"bodyguard" (auto-equip best armor/weapon, stick to owner/nearest player, clear hostiles), ' +
+        '"explorer" (safely roam wider radius, observe entities, index chests), ' +
+        '"statue_safe" (stay put with autoEat/autoRespawn/look_around/self_defense). ' +
+        'Immediately preempts and yields whenever any explicit tool or queue runs.',
       inputSchema: {
-        action: z.enum(['status', 'stop']).optional(),
-        mode: z.enum(['off', 'follow', 'guard', 'wander']).optional(),
-        target: z.string().optional().describe('For mode="follow": player name to follow when idle'),
+        action: z.enum(['status', 'stop', 'presets', 'list_presets']).optional(),
+        preset: z.enum(['survival_chill', 'companion', 'camp_caretaker', 'gatherer', 'bodyguard', 'explorer', 'statue_safe', 'off']).optional().describe('One-click curated idle preset'),
+        mode: z.enum(['off', 'follow', 'guard', 'wander', 'free']).optional(),
+        target: z.string().optional().describe('Player name to follow in follow/companion/bodyguard (optional in presets: auto-picks nearest player)'),
+        homeWaypoint: z.string().optional().describe('Saved waypoint name to anchor idle area (defaults to current position)'),
         stopDistance: z.number().int().min(1).max(24).optional().describe('Follow stop distance (default 4)'),
-        radius: z.number().int().min(2).max(32).optional().describe('Guard/wander radius (default 8)'),
+        radius: z.number().int().min(2).max(48).optional().describe('Activity/leash radius around home/anchor (default 12)'),
         autoEat: z.boolean().optional().describe('Auto-eat food when hungry/injured while idle'),
         autoRespawn: z.boolean().optional().describe('Auto-respawn on death'),
+        autoEquip: z.boolean().optional().describe('Auto-equip best armor when idle'),
+        autoSleep: z.boolean().optional().describe('Auto-sleep in nearby bed at night while idle'),
         intervalMs: z.number().int().min(1000).max(30000).optional(),
+        actionCooldownMs: z.number().int().min(1000).max(120000).optional().describe('Minimum interval between ambient idle actions'),
+        activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'auto_sleep', 'gather_nearby', 'look_around', 'wander'])).optional().describe('Custom activity whitelist overriding preset defaults'),
+        gatherBlocks: z.array(z.string()).optional().describe('Custom block names for gather_nearby (e.g. ["oak_log","iron_ore","create:zinc_ore"])'),
       },
       annotations: ACTION,
     },
