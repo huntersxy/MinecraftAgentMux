@@ -9,7 +9,7 @@
  */
 import path from 'node:path';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, ROOT, SCREENSHOTS } from './lib.mjs';
+import { Recorder, checkServerBaseline, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, ROOT, SCREENSHOTS } from './lib.mjs';
 import { sleep } from '../../src/core/util.js';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8767);
@@ -32,7 +32,7 @@ try {
   // --- process baseline ---
   const before = summarizeProcesses(listProcesses());
   rec.step('process baseline before connect', before);
-  rec.check('process baseline: local java test servers present (>= 3) and no HeadlessMC process running', before.javaCount >= 3 && before.headlessmcCount === 0, before);
+  checkServerBaseline(rec, before, 'neoforge-unpatched');
 
   // --- probe: NeoForge rejection -> headlessmc ---
   const probe = await callTool(client, 'mc_probe', { hostPort: TARGET });

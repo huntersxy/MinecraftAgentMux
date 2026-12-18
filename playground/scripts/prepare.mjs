@@ -5,12 +5,12 @@
  * - server/mods/: every manifest jar whose target != "client" (10 content mods,
  *   8 dependencies, Jade) + MinecraftAgentMux-Compat 0.2.1 (minecraftagentmux-compat-0.2.1.jar)
  * - client/.minecraft/mods/: every manifest jar (including client-only JEI)
- * - server configuration: eula, server.properties (port 25565, offline, RCON),
+ * - server configuration: server.properties (port 25565, offline, RCON),
  *   user_jvm_args.txt, ops.json, config/minecraftagentmux_compat-common.toml
  * - client/.minecraft/: junctions to the cached .hmc-home/mc/{assets,libraries,versions},
  *   options.txt, servers.dat, config
  *
- * Re-runnable / idempotent. Never touches D:\Game\Minecraft\.minecraft.
+ * Run only on stopped, disposable installations. Use --server-only to skip the GUI client.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(PLAY, 'mod-manifest.json')
 
 export const SERVER_PORT = 25565;
 export const RCON_PORT = 25585;
-export const RCON_PASSWORD = 'mcagent-playground-rcon';
+const RCON_PASSWORD = crypto.randomBytes(24).toString('hex');
 export const PLAYER_NAME = 'Boss';
 export const BOT_NAME = 'AgentBot';
 
@@ -55,14 +55,19 @@ function syncDir(dir, files, extra = []) {
 
 // ---------------- server ----------------
 const SERVER = path.join(PLAY, 'server');
+const serverOnly = process.argv.includes('--server-only');
 const serverMods = path.join(SERVER, 'mods');
 const compatJar = path.join(ROOT, 'compat-mod', 'build', 'libs', 'minecraftagentmux-compat-0.2.1.jar');
 if (!fs.existsSync(compatJar)) throw new Error(`minecraftagentmux-compat jar missing: ${compatJar} (run compat-mod build first)`);
 
 const serverJars = manifest.mods.filter((m) => m.target !== 'client').map((m) => ({ filename: m.file.filename }));
+for (const mod of manifest.mods) {
+  if (serverOnly && mod.target === 'client') continue;
+  const src = path.join(PLAY, 'downloads', mod.file.filename);
+  if (!fs.existsSync(src)) throw new Error('Missing mod: ' + src + ' (run resolve-mods.mjs --locked first)');
+}
 syncDir(serverMods, serverJars, [{ filename: 'minecraftagentmux-compat-0.2.1.jar', src: compatJar }]);
 
-fs.writeFileSync(path.join(SERVER, 'eula.txt'), 'eula=true\n');
 fs.writeFileSync(
   path.join(SERVER, 'user_jvm_args.txt'),
   ['-Xms512M', '-Xmx2304M', '-XX:+UseG1GC', '-Dfile.encoding=UTF-8', ''].join('\n'),
@@ -84,7 +89,6 @@ enable-status=true
 enforce-secure-profile=false
 enforce-whitelist=false
 entity-broadcast-range-percentage=80
-eula=true
 force-gamemode=false
 function-permission-level=2
 gamemode=survival
@@ -168,6 +172,9 @@ const compatConfig = `[compat]
 \tlogSkippedPayloads = true
 `;
 fs.writeFileSync(path.join(SERVER, 'config', 'minecraftagentmux_compat-common.toml'), compatConfig);
+
+console.log('[prepare] server ready for local setup (see playground/README.md for eula.txt and NeoForge)');
+if (serverOnly) process.exit(0);
 
 // ---------------- client ----------------
 const CLIENT_DIR = path.join(PLAY, 'client');

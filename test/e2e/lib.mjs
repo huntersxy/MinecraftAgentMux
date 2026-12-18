@@ -17,6 +17,13 @@ export const RESULTS = path.join(EVIDENCE, 'results');
 export const LOGS = path.join(EVIDENCE, 'logs');
 export const SCREENSHOTS = path.join(EVIDENCE, 'screenshots');
 
+// Keep test profiles and route-cache clears separate from normal CLI sessions.
+export const testEnv = {
+  MC_AGENT_SERVERS_FILE: path.join(ROOT, 'test', 'e2e', 'servers.json'),
+  MC_AGENT_CACHE_FILE: path.join(ROOT, 'run', 'state', 'server-cache-e2e.json'),
+  ...process.env,
+};
+
 export function ensureEvidenceDirs() {
   for (const d of [EVIDENCE, RESULTS, LOGS, SCREENSHOTS]) mkdirSync(d, { recursive: true });
 }
@@ -102,7 +109,7 @@ export async function startMcpServer({ port = 8767, tag = 'e2e', extraEnv = {} }
   const fd = openSync(logFile, 'w');
   const proc = spawn(process.execPath, ['src/index.js', 'serve', '--port', String(port)], {
     cwd: ROOT,
-    env: { ...process.env, MC_AGENT_PORT: String(port), ...extraEnv },
+    env: { ...testEnv, MC_AGENT_PORT: String(port), ...extraEnv },
     stdio: ['ignore', fd, fd],
     windowsHide: true,
   });
@@ -114,7 +121,7 @@ export async function startMcpServer({ port = 8767, tag = 'e2e', extraEnv = {} }
       const r = await fetch(baseUrl + '/healthz', { signal: AbortSignal.timeout(1500) });
       if (!r.ok) return null;
       const j = await r.json();
-      return j?.ok ? j : null;
+      return j?.ok && j.pid === proc.pid ? j : null;
     } catch {
       return null;
     }
@@ -280,6 +287,17 @@ export function listProcesses() {
   const ps = listProcessesViaPowerShell();
   if (ps.length && !ps[0].error) return ps;
   return [{ error: `tasklist failed (${tasklistError}); powershell failed (${ps[0]?.error || 'empty'})` }];
+}
+
+// A standalone scenario needs its own server, not an arbitrary number of Java processes.
+export function checkServerBaseline(rec, baseline, ...names) {
+  const expected = names.map((name) => {
+    const file = path.join(ROOT, 'run', 'pids', name + '.json');
+    return { name, pid: JSON.parse(readText(file) || '{}').pid };
+  });
+  rec.check('required test server JVMs are running and no HeadlessMC process is present',
+    expected.every(({ pid }) => baseline.javaPids.includes(pid)) && baseline.headlessmcCount === 0,
+    { expected, ...baseline });
 }
 
 export function summarizeProcesses(procs) {

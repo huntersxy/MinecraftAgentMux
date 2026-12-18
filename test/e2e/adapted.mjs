@@ -10,7 +10,7 @@
  *   C) manual overrides, cache, and a forced-wrong-mode failure with clear diagnostics
  */
 import path from 'node:path';
-import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, ROOT } from './lib.mjs';
+import { Recorder, checkServerBaseline, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, ROOT } from './lib.mjs';
 import { sleep } from '../../src/core/util.js';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8767);
@@ -31,7 +31,7 @@ try {
 
   const base = summarizeProcesses(listProcesses());
   rec.step('process baseline', base);
-  rec.check('process baseline lists local java servers (>= 3) and no headlessmc process', base.javaCount >= 3 && base.headlessmcCount === 0, base);
+  checkServerBaseline(rec, base, 'neoforge-patched', 'neoforge-unpatched');
 
   // ================= A) signature-detected adapted mode on 25572 =================
   const probeA = await callTool(client, 'mc_probe', { hostPort: '127.0.0.1:25572' });

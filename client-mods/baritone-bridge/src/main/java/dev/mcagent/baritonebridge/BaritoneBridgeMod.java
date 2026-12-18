@@ -3,6 +3,7 @@ package dev.mcagent.baritonebridge;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.slf4j.Logger;
@@ -15,35 +16,34 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Small client-side NeoForge compatibility bridge for headless clients running
- * Baritone 1.11.x (Minecraft 1.21.1).
+ * Client-side NeoForge bridge for headless clients running Baritone 1.11.x
+ * (Minecraft 1.21.1).
  *
- * Baritone's BlockOptionalMeta lazily builds a reloadable server-registry stack
- * (for block drop tables) on first use of commands like "#mine" or "#goto <block>".
- * That loader hands its main-thread barrier work to Minecraft's client thread and
- * joins the resulting future. When the first use happens on the client thread
- * (which is exactly where Baritone's chat command handler runs), the client
- * deadlocks: the thread waits for a future whose barrier tasks are queued on that
- * same thread.
- *
- * This bridge forces the registry load to start on a background thread as soon as
- * the player is in a world. The client thread stays free to pump the barrier tasks,
- * the future completes, and subsequent "#mine" commands join an already completed
- * future immediately. It is purely a workaround for the Baritone 1.11.x ordering
- * issue; it does not modify Baritone's jar or code.
+ * Responsibilities:
+ * 1. Pre-warms Baritone's lazy BlockOptionalMeta ServerLevelStub on a background
+ *    thread as soon as the player enters a world, preventing Baritone 1.11.x's
+ *    client-thread deadlock on first "#mine" / "#goto <block>".
+ * 2. Runs a local loopback HTTP JSON API (AgentBridgeServer) so MinecraftAgentMux
+ *    gives HeadlessMC real clients 100% unified capability parity with Mineflayer
+ *    protocol bots (rich state, nearby blocks/entities, inventory, containers,
+ *    slot clicks, look, world interaction, live recipes & crafting, chat capture).
  */
 @Mod(value = BaritoneBridgeMod.MOD_ID, dist = { Dist.CLIENT })
 public class BaritoneBridgeMod {
     public static final String MOD_ID = "mcagent_baritone_bridge";
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.2.0";
     private static final Logger LOG = LoggerFactory.getLogger("mcagent-baritone-bridge");
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
     private static volatile String status = "idle";
     private static volatile String error = null;
+    private final AgentBridgeServer bridgeServer;
 
     public BaritoneBridgeMod(IEventBus modEventBus) {
+        this.bridgeServer = new AgentBridgeServer();
         NeoForge.EVENT_BUS.addListener(this::onClientTickPost);
-        LOG.info("mc-agent Baritone bridge v{} loaded (client-side Baritone registry warm-up)", VERSION);
+        NeoForge.EVENT_BUS.addListener(this::onClientChatReceived);
+        this.bridgeServer.start();
+        LOG.info("mc-agent Baritone bridge v{} loaded (client-side Baritone registry warm-up + unified agent API)", VERSION);
     }
 
     public static String getStatus() {
@@ -54,7 +54,20 @@ public class BaritoneBridgeMod {
         return error;
     }
 
+    private void onClientChatReceived(ClientChatReceivedEvent event) {
+        try {
+            String msg = event.getMessage() != null ? event.getMessage().getString() : null;
+            String sender = event.getSender() != null ? event.getSender().toString() : null;
+            bridgeServer.recordChat(msg, event.isSystem(), sender);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void onClientTickPost(ClientTickEvent.Post event) {
+        try {
+            bridgeServer.onClientTick();
+        } catch (Throwable ignored) {
+        }
         if (STARTED.get()) return;
         try {
             Class<?> mcClass = Class.forName("net.minecraft.client.Minecraft");

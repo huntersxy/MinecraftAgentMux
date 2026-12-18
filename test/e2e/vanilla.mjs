@@ -5,7 +5,7 @@
  *   Minecraft client JVM was started.
  */
 import path from 'node:path';
-import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, LOGS, ROOT } from './lib.mjs';
+import { Recorder, checkServerBaseline, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, LOGS, ROOT } from './lib.mjs';
 import { sleep } from '../../src/core/util.js';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8767);
@@ -45,7 +45,7 @@ try {
   // --- process baseline ---
   const before = summarizeProcesses(listProcesses());
   rec.step('process baseline before connect', before);
-  rec.check('process table baseline lists the local java test servers (>= 3) and no headlessmc process', before.javaCount >= 3 && before.headlessmcCount === 0, before);
+  checkServerBaseline(rec, before, 'vanilla');
 
   // --- connect (auto, cache hit from probe) ---
   const conn = await callTool(client, 'mc_connect', { hostPort: TARGET, username: 'MCPBot' });

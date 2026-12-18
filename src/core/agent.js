@@ -18,6 +18,11 @@ import { MineflayerBackend } from '../backends/mineflayer.js';
 import { HeadlessMcBackend } from '../backends/headlessmc.js';
 import { AgentError, CODES, toAgentError } from './errors.js';
 import { parseHostPort, nowIso, truncate } from './util.js';
+import { AgentSkills } from './skills/shortcuts.js';
+import { runSequence, runScript } from './skills/pipeline.js';
+import { ActionQueue } from './skills/queue.js';
+import { EventHub } from './event-hub.js';
+import { IdleController } from './idle-controller.js';
 
 function normalizeTarget(args = {}) {
   let host = args.host;
@@ -50,6 +55,60 @@ export class McAgent extends EventEmitter {
     this.lastDecision = null;
     this.lastConnectError = null;
     this.history = [];
+    this.skills = new AgentSkills(this);
+    this.events = new EventHub({ logger: this.logger });
+    this.queue = new ActionQueue(this);
+    this.idle = new IdleController(this);
+    this._activeScriptCancel = null;
+    this._hmcEventPoller = null;
+    this._hmcLastChatAt = null;
+  }
+
+  _bindBackendEvents(backend) {
+    this._unbindBackendEvents();
+    if (!backend) return;
+    if (typeof backend.on === 'function') {
+      const onGameEvent = ({ type, data }) => this.events.emitEvent(type, data);
+      const onDisc = (info) => this.events.emitEvent('disconnected', info || {});
+      backend.on('gameEvent', onGameEvent);
+      backend.on('disconnected', onDisc);
+      this._boundBackendCleanup = () => {
+        backend.off?.('gameEvent', onGameEvent);
+        backend.off?.('disconnected', onDisc);
+      };
+    }
+    if (backend.name === 'headlessmc') {
+      this._hmcLastChatAt = null;
+      this._hmcEventPoller = setInterval(async () => {
+        if (!this.backend || this.backend !== backend || !backend.bridge?.available) return;
+        try {
+          const ch = await backend.bridge.chat({ lines: 15 });
+          for (const entry of ch?.chatLog || []) {
+            if (!entry?.at) continue;
+            if (!this._hmcLastChatAt || entry.at > this._hmcLastChatAt) {
+              this._hmcLastChatAt = entry.at;
+              this.events.emitEvent('chat', entry);
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 1500);
+      this._hmcEventPoller.unref?.();
+    }
+  }
+
+  _unbindBackendEvents() {
+    if (this._boundBackendCleanup) {
+      try {
+        this._boundBackendCleanup();
+      } catch {}
+      this._boundBackendCleanup = null;
+    }
+    if (this._hmcEventPoller) {
+      clearInterval(this._hmcEventPoller);
+      this._hmcEventPoller = null;
+    }
   }
 
   _serverCfg(host, port) {
@@ -233,13 +292,53 @@ export class McAgent extends EventEmitter {
     throw new AgentError(CODES.MODE_UNSUPPORTED, `Unsupported backend ${backend.name}`);
   }
 
+  _canReuseActiveSession({ host, port, req, args }) {
+    if (!this.backend || !this.session) return false;
+    if (args.reconnect === true || args.forceReconnect === true || args.forceProbe === true) return false;
+    if (Array.isArray(args.clientMods) && args.clientMods.length > 0) return false;
+    if (String(this.session.host || '').toLowerCase() !== String(host).toLowerCase()) return false;
+    if (Number(this.session.port) !== Number(port)) return false;
+    if (req.parsedMode.kind !== 'auto' && req.requestedMode !== this.session.mode) return false;
+    if (args.username && String(args.username) !== String(this.session.username)) return false;
+    if (!this.backend.connected || !this.backend.inWorld) return false;
+    if (this.backend.name === 'mineflayer' && !this.backend.bot?.entity) return false;
+    if (this.backend.name === 'headlessmc' && !this.backend.instance) return false;
+    return true;
+  }
+
   async connect(args = {}) {
     const { host, port } = normalizeTarget(args);
+    const req = this._requested({ mode: args.mode, host, port, username: args.username, version: args.version, args });
+
+    // Idempotent connect: reuse the live in-world session if already connected to the same server/user/mode.
+    if (this._canReuseActiveSession({ host, port, req, args })) {
+      this.logger.info(`reusing active session for ${host}:${port} (mode=${this.session.mode}, username=${this.session.username})`);
+      const state = await this.backend.state().catch(() => null);
+      return {
+        ok: true,
+        connected: true,
+        reused: true,
+        mode: this.session.mode,
+        backend: this.session.backend,
+        adapter: this.session.adapter || null,
+        host,
+        port,
+        username: this.session.username,
+        version: this.session.version,
+        fromCache: !!this.session.fromCache,
+        connectDurationMs: 0,
+        session: this.session,
+        decision: describeDecision(this.session.decision),
+        capabilities: this.backend.capabilities(),
+        state,
+        note: 'Already connected to this server; reused the active in-world session without rejoining. Pass reconnect=true to force a fresh connection.',
+      };
+    }
+
     if (this.backend) {
       this.logger.info('disconnecting previous session before reconnect');
       await this.disconnect({ silent: true }).catch((e) => this.logger.warn('previous disconnect failed', e.message));
     }
-    const req = this._requested({ mode: args.mode, host, port, username: args.username, version: args.version, args });
     const auto = req.parsedMode.kind === 'auto';
     const cacheEnabled = auto && args.forceProbe !== true && args.useCache !== false;
     let usedCache = false;
@@ -353,6 +452,8 @@ export class McAgent extends EventEmitter {
     }
 
     this.backend = backend;
+    this._bindBackendEvents(backend);
+    this.events.emitEvent('connected', { host, port, mode: decision.mode, backend: decision.backend, username: req.username });
     this.session = {
       mode: decision.mode,
       backend: decision.backend,
@@ -437,6 +538,11 @@ export class McAgent extends EventEmitter {
   async disconnect({ keepClient = false, silent = false } = {}) {
     const backend = this.backend;
     const session = this.session;
+    this.idle?.stop?.();
+    this._unbindBackendEvents();
+    if (this.queue?.running) {
+      await this.queue.handle({ action: 'cancel', reason: 'Session disconnecting' }).catch(() => {});
+    }
     if (!backend) {
       return { ok: true, disconnected: true, wasConnected: false, mode: null, backend: null };
     }
@@ -487,6 +593,48 @@ export class McAgent extends EventEmitter {
   }
 
   async dispatch(tool, args = {}) {
+    const attachCtx = (result) => {
+      if (result && typeof result === 'object' && !Array.isArray(result)) {
+        if (result.mode === undefined && this.session?.mode !== undefined) result.mode = this.session.mode;
+        if (result.backend === undefined && this.backend?.name) result.backend = this.backend.name;
+        if (result.adapter === undefined && this.session?.adapter !== undefined) result.adapter = this.session.adapter;
+      }
+      return result;
+    };
+
+    // High-level unified shortcut & orchestration tools (mode-agnostic)
+    if (tool === 'events') return attachCtx(await this.events.handle(args));
+    if (tool === 'idle') return attachCtx(this.idle.handle(args));
+    if (tool === 'queue') return attachCtx(await this.queue.handle(args));
+    if (tool === 'craft') return attachCtx(await this.skills.craft(args));
+    if (tool === 'obtain') return attachCtx(await this.skills.obtain(args));
+    if (tool === 'container') return attachCtx(await this.skills.container(args));
+    if (tool === 'inventory') return attachCtx(await this.skills.inventory(args));
+    if (tool === 'smelt') return attachCtx(await this.skills.smelt(args));
+    if (tool === 'world') return attachCtx(await this.skills.world(args));
+    if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
+    if (tool === 'sequence') return attachCtx(await runSequence(this, args));
+    if (tool === 'script') return attachCtx(await runScript(this, args));
+
+    // Mark busy for physical tools so IdleController yields immediately
+    if (['goto', 'mine', 'follow', 'move', 'interact', 'nav_action'].includes(tool)) {
+      this.idle?.notifyBusy?.();
+    }
+
+    // Resolve named waypoint in goto transparently across all backends
+    let effectiveArgs = args;
+    if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
+      const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
+      effectiveArgs = { ...args, x: wpRes.waypoint.x, y: wpRes.waypoint.y, z: wpRes.waypoint.z };
+    }
+    if (tool === 'stop' && typeof this._activeScriptCancel === 'function') {
+      try {
+        this._activeScriptCancel(args?.cancelReason || 'Cancelled by mc_stop');
+      } catch {
+        /* ignore */
+      }
+    }
+
     const map = {
       state: ['state', 'state'],
       observe: ['observe', 'observe'],
@@ -508,6 +656,8 @@ export class McAgent extends EventEmitter {
       follow: ['follow', 'follow'],
       stop: ['stop', 'stop'],
       path: ['path', 'path'],
+      nav_config: ['navConfig', 'navConfig'],
+      nav_action: ['navAction', 'navAction'],
     };
     const entry = map[tool];
     if (!entry) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
@@ -516,14 +666,8 @@ export class McAgent extends EventEmitter {
     if (typeof backend[method] !== 'function') {
       throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
     }
-    const result = await backend[method](args);
-    // Attach session/mode context consistently to every reply.
-    if (result && typeof result === 'object' && !Array.isArray(result)) {
-      if (result.mode === undefined) result.mode = this.session?.mode;
-      if (result.backend === undefined) result.backend = backend.name;
-      if (result.adapter === undefined && this.session?.adapter !== undefined) result.adapter = this.session.adapter;
-    }
-    return result;
+    const result = await backend[method](effectiveArgs);
+    return attachCtx(result);
   }
 
   async status() {

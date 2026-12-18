@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * Minimal RCON client (Source RCON, TCP) used by the playground server scripts.
- * Local 127.0.0.1 only; default password matches playground/scripts/prepare.mjs
- * and playground/server/server.properties.
+ * Read the generated password from the local playground server.
  */
 import net from 'node:net';
 import path from 'node:path';
@@ -10,7 +9,6 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_RCON_PORT = 25585;
-export const DEFAULT_RCON_PASSWORD = 'mcagent-playground-rcon';
 
 function readServerProperties() {
   try {
@@ -32,7 +30,8 @@ export async function rconExec(command, opts = {}) {
   const props = readServerProperties();
   const host = opts.host || '127.0.0.1';
   const port = Number(opts.port || props['rcon.port'] || DEFAULT_RCON_PORT);
-  const password = opts.password || props['rcon.password'] || DEFAULT_RCON_PASSWORD;
+  const password = opts.password ?? props['rcon.password'];
+  if (!password) throw new Error('Missing RCON password for this server. See playground/README.md.');
   const timeoutMs = opts.timeoutMs || 6000;
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host, port });

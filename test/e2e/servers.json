@@ -1,0 +1,45 @@
+{
+  "servers": {
+    "127.0.0.1:25570": {
+      "headlessmcProfile": "baritone-neoforge"
+    },
+    "127.0.0.1:25571": {
+      "clientMods": [
+        "servers/mods-build/rollinggate-required.jar"
+      ]
+    },
+    "127.0.0.1:25574": {
+      "clientMods": [
+        "servers/mods-build/rollinggate-required.jar",
+        "servers/mods-build/mcagent-testmod-0.1.0.jar"
+      ]
+    },
+    "127.0.0.1:25565": {
+      "headlessmcProfile": "playground-neoforge",
+      "clientMods": [
+        "playground/downloads/appliedenergistics2-19.2.20.jar",
+        "playground/downloads/ars_nouveau-1.21.1-5.14.0.jar",
+        "playground/downloads/BiomesOPlenty-neoforge-1.21.1-21.1.0.14.jar",
+        "playground/downloads/create-1.21.1-6.0.10.jar",
+        "playground/downloads/FarmersDelight-1.21.1-1.3.4.jar",
+        "playground/downloads/ImmersiveEngineering-1.21.1-12.4.2-194.jar",
+        "playground/downloads/Mekanism-1.21.1-10.7.19.85.jar",
+        "playground/downloads/sophisticatedbackpacks-1.21.1-3.26.27.2292.jar",
+        "playground/downloads/twilightforest-1.21.1-4.8.3345-universal.jar",
+        "playground/downloads/waystones-neoforge-1.21.1-21.1.48.jar",
+        "playground/downloads/Jade-1.21.1-NeoForge-15.10.6.jar",
+        "playground/downloads/jei-1.21.1-neoforge-19.76.1.484.jar",
+        "playground/downloads/balm-neoforge-1.21.1-21.0.68.jar",
+        "playground/downloads/curios-neoforge-9.6.1+1.21.1.jar",
+        "playground/downloads/geckolib-neoforge-1.21.1-4.9.6.jar",
+        "playground/downloads/GlitchCore-neoforge-1.21.1-2.1.0.2.jar",
+        "playground/downloads/guideme-21.1.22.jar",
+        "playground/downloads/mezz_config-1.21.1-neoforge-0.7.4-standalone.jar",
+        "playground/downloads/sophisticatedcore-1.21.1-1.5.49.2524.jar",
+        "playground/downloads/TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+        "playground/downloads/mchelms-0.1.0.jar"
+      ],
+      "jvmArgs": "-Xms256M -Xmx1280M -XX:MaxMetaspaceSize=640M -XX:ReservedCodeCacheSize=128M -Xss512K"
+    }
+  }
+}

@@ -4,7 +4,7 @@
  * fall back to headlessmc when Mekanism mandatory registry data maps are present.
  * Since minecraftagentmux-compat 0.2.0/0.2.1 those are skipped for OTHER
  * connections, so the live playground server now routes to
- * adapted:minecraftagentmux-compat instead (see evidence/results/live-25565-minecraftagentmux.json).
+ * adapted:minecraftagentmux-compat instead (see test/e2e/live-25565-verify.mjs).
  *
  * Playground bot e2e: drive the REAL minecraft-agent-mux unified MCP server (HTTP :8767)
  * against the playground 10-mod NeoForge 1.21.1 server (127.0.0.1:25565).
@@ -14,7 +14,7 @@
  * registers mandatory registry data maps (chemical_attribute_*). The
  * minecraftagentmux-compat mod deliberately does not bypass that safety check, so auto
  * routing falls back to mode=headlessmc (real NeoForge client, headless), with
- * the same 20 mods copied from config/servers.json clientMods.
+ * the same 20 mods copied from test/e2e/servers.json clientMods.
  *
  * Evidence: playground/evidence/results/bot-playground.json
  *           playground/evidence/logs/mcp-server-bot.log
@@ -152,7 +152,7 @@ try {
 const fd = fs.openSync(mcpLog, 'w');
 mcpProc = spawn(process.execPath, ['src/index.js', 'serve', '--port', String(PORT)], {
   cwd: ROOT,
-  env: { ...process.env, MC_AGENT_PORT: String(PORT), MC_AGENT_LOG_LEVEL: 'info' },
+  env: { MC_AGENT_SERVERS_FILE: path.join(ROOT, 'test', 'e2e', 'servers.json'), ...process.env, MC_AGENT_PORT: String(PORT), MC_AGENT_LOG_LEVEL: 'info' },
   stdio: ['ignore', fd, fd],
   windowsHide: true,
 });

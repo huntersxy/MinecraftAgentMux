@@ -19,6 +19,8 @@ import path from 'node:path';
 import { AgentError, CODES } from '../core/errors.js';
 import { sleep, truncate, clampInt, flattenChat } from '../core/util.js';
 import { HeadlessBaritoneDriver } from '../core/baritone-driver.js';
+import { ClientBridgeClient } from '../core/client-bridge.js';
+import { normalizeItemName, smeltingRecipesFor } from '../core/smelting-data.js';
 
 const CAPABILITIES = Object.freeze({
   connect: true,
@@ -144,14 +146,45 @@ export class HeadlessMcBackend {
       lastError: null,
     };
     this.driver = null;
+    this.bridge = new ClientBridgeClient({ profileDir: this._profileDir(), logger: this.logger });
+  }
+
+  _bridgeCapable() {
+    if (this.bridge?.available) return true;
+    if (this.instance || this.connected) return !!this.baritone.bridgeLoaded;
+    if (this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) return true;
+    try {
+      return readdirSync(path.join(this._profileDir(), 'mods')).some((f) => /mcagent_baritone_bridge.*\.jar$/i.test(f));
+    } catch {
+      return false;
+    }
   }
 
   capabilities() {
     const nav = this._baritoneCapable();
     const mine = nav && this._baritoneMineCapable();
+    const br = this._bridgeCapable();
     // stop/path are always available in headlessmc mode: stopping is safe even
     // when Baritone is absent, and mc_path degrades to client state + a note.
-    return { ...CAPABILITIES, goto: nav, mine, follow: nav, stop: true, path: true, baritone: nav };
+    return {
+      ...CAPABILITIES,
+      look: br,
+      interact: br,
+      inventory: br,
+      container: br,
+      findBlocks: br,
+      recipes: br,
+      craft: br,
+      goto: nav,
+      mine,
+      follow: nav,
+      stop: true,
+      path: true,
+      navConfig: nav,
+      navAction: nav,
+      baritone: nav,
+      clientBridge: br,
+    };
   }
 
   /** True when the Baritone client mod jar is present in the active profile (or configured for install). */
@@ -201,6 +234,11 @@ export class HeadlessMcBackend {
         version: this.baritone.version,
         bridgeLoaded: this.baritone.bridgeLoaded,
         warmupReady: this.baritone.warmupReady,
+        bridgeApi: {
+          available: !!this.bridge?.available,
+          port: this.bridge?.port ?? null,
+          version: this.bridge?.version ?? null,
+        },
       },
     };
   }
@@ -544,7 +582,7 @@ export class HeadlessMcBackend {
 
   async _ensureInstance() {
     if (!existsSync(this.hmc.command) && !existsSync(this.hmc.jar)) {
-      throw new AgentError(CODES.HEADLESSMC_UNAVAILABLE, 'HeadlessMC MCP binary is missing; see README for download instructions.', { expectedExe: this.hmc.command, expectedJar: this.hmc.jar });
+      throw new AgentError(CODES.HEADLESSMC_UNAVAILABLE, 'HeadlessMC MCP binary is missing; see docs/headlessmc.md for download instructions.', { expectedExe: this.hmc.command, expectedJar: this.hmc.jar });
     }
     await this._ensureClient();
     const existing = await this._listInstances();
@@ -647,6 +685,11 @@ export class HeadlessMcBackend {
     this.logger.info(`HeadlessMC world load wait: ${loaded ? 'world visible (screen=null)' : 'timeout (still on loading screen)'}`);
     const respawn = await this._respawnIfDead();
     const baritone = await this._detectBaritone(inst.id);
+    const bridge = await this.bridge.discover({ expectedPid: this.gamePid }).catch((e) => ({ available: false, reason: e.message }));
+    if (bridge.available) {
+      this.baritone.bridgeLoaded = true;
+      this.logger.info(`Client bridge API connected on 127.0.0.1:${bridge.port} (v${bridge.version})`);
+    }
     this.driver = null;
     return {
       backend: 'headlessmc',
@@ -660,6 +703,7 @@ export class HeadlessMcBackend {
       worldLoaded: loaded,
       respawn,
       baritone,
+      clientBridge: bridge,
       launch: this.launchInfo,
       state: await this.state().catch(() => null),
     };
@@ -768,33 +812,63 @@ export class HeadlessMcBackend {
     let position = parsePosition(m['player.position']);
     if (!position && m['player.position'] !== undefined) position = m['player.position'];
     const serverAddress = m['server.address'] ?? null;
+    const blockPosition = position && typeof position.x === 'number'
+      ? { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) }
+      : null;
+    const yawDeg = typeof position?.yaw === 'number' ? Math.round(position.yaw * 100) / 100 : null;
+    const pitchDeg = typeof position?.pitch === 'number' ? Math.round(position.pitch * 100) / 100 : null;
+    const dim = m['world.dimension'] ?? null;
+    const gameMode = m['player.gamemode'] ?? null;
+    const difficulty = m['world.difficulty'] ?? null;
+    const serverBrand = m['server.brand'] ?? null;
     return {
       inWorld: !!raw?.inWorld,
       dead: !!raw?.dead,
       screen: raw?.screen ?? null,
-      dimension: m['world.dimension'] ?? null,
+      dimension: dim,
       serverAddress,
-      serverBrand: m['server.brand'] ?? null,
+      serverBrand,
       ping: m['server.ping'] ?? null,
       tps: m['server.tps'] ?? null,
       playersCount: m['players.count'] ?? null,
+      playerCount: m['players.count'] ?? null,
       players: m['players.list'] ?? null,
       playerName: m['player.name'] ?? null,
+      username: m['player.name'] ?? null,
       position,
+      blockPosition,
+      yawDeg,
+      pitchDeg,
       health: m['player.health'] ?? null,
       food: m['player.food'] ?? null,
       xp: m['player.xp'] ?? null,
-      gameMode: m['player.gamemode'] ?? null,
+      experience: m['player.xp'] !== undefined && m['player.xp'] !== null ? { level: m['player.xp'], points: null, progress: null } : null,
+      gameMode,
+      game: { gameMode, dimension: dim, difficulty, serverBrand },
       deadMetric: m['player.dead'] ?? null,
       worldTime: m['world.time'] ?? null,
       weather: m['world.weather'] ?? null,
-      difficulty: m['world.difficulty'] ?? null,
+      difficulty,
       chunks: m['world.chunks'] ?? null,
       entities: m['world.entities'] ?? null,
+      entityCount: m['world.entities'] ?? null,
       clientVersion: m['client.version'] ?? null,
       clientFps: m['client.fps'] ?? null,
       sessionSeconds: m['server.session'] ?? null,
     };
+  }
+
+  async _requireBridge(capability) {
+    if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    const ok = await this.bridge.ensureAvailable();
+    if (!ok) {
+      throw new AgentError(
+        CODES.UNSUPPORTED_BY_MODE,
+        `Capability "${capability}" in headlessmc mode requires the MinecraftAgentMux client bridge mod (mcagent_baritone_bridge >= 0.2.0). Rebuild with "npm run build:baritone-bridge" and reconnect.`,
+        { mode: 'headlessmc', backend: 'headlessmc', capability, supported: false, bridgeError: this.bridge.lastError },
+      );
+    }
+    return this.bridge;
   }
 
   async status() {
@@ -804,9 +878,7 @@ export class HeadlessMcBackend {
     }
     let st = null;
     try {
-      const raw = await this._rawState();
-      this.lastState = raw;
-      st = this._normalizeState(raw);
+      st = await this.state();
     } catch (e) {
       d.error = e.message;
     }
@@ -817,6 +889,31 @@ export class HeadlessMcBackend {
     if (!this.instance) {
       return { backend: 'headlessmc', mode: 'headlessmc', inWorld: false, connected: false, capabilities: this.capabilities() };
     }
+    if (await this.bridge.ensureAvailable().catch(() => false)) {
+      try {
+        const bState = await this.bridge.state();
+        this.inWorld = !!bState.inWorld;
+        return {
+          backend: 'headlessmc',
+          mode: 'headlessmc',
+          adapter: null,
+          instance: this.instance,
+          pid: this.gamePid,
+          profile: this.profile,
+          host: this.host,
+          port: this.port,
+          connected: this.connected,
+          connectedAt: this.connectedAt,
+          ...bState,
+          dimension: bState.game?.dimension ?? null,
+          gameMode: bState.game?.gameMode ?? null,
+          playerName: bState.username ?? null,
+          capabilities: this.capabilities(),
+        };
+      } catch (e) {
+        this.logger.warn('bridge /state failed, falling back to HMC get_state', e.message);
+      }
+    }
     const raw = await this._rawState();
     this.lastState = raw;
     this.inWorld = !!raw?.inWorld;
@@ -824,12 +921,15 @@ export class HeadlessMcBackend {
     return {
       backend: 'headlessmc',
       mode: 'headlessmc',
+      adapter: null,
       instance: this.instance,
       pid: this.gamePid,
       profile: this.profile,
+      host: this.host,
+      port: this.port,
       connected: this.connected,
+      connectedAt: this.connectedAt,
       ...normalized,
-      // expose the raw metrics for advanced consumers
       metrics: raw?.metrics || {},
       capabilities: this.capabilities(),
     };
@@ -837,18 +937,31 @@ export class HeadlessMcBackend {
 
   async screen() {
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
-    const { text, json } = await this._jsonTool('get_screen', { instance: this.instance }, { timeoutMs: 15000 });
-    if (!json) {
-      return { backend: 'headlessmc', mode: 'headlessmc', screen: null, rawText: truncate(text, 2000), note: 'get_screen returned non-JSON output' };
-    }
-    return {
+    const [hmcRes, containerRes] = await Promise.all([
+      this._jsonTool('get_screen', { instance: this.instance }, { timeoutMs: 15000 }).catch(() => ({ text: '', json: null })),
+      this.bridge.ensureAvailable().then((ok) => (ok ? this.bridge.container().catch(() => null) : null)).catch(() => null),
+    ]);
+    const json = hmcRes?.json;
+    const out = {
       backend: 'headlessmc',
       mode: 'headlessmc',
-      screen: json.screen ?? null,
-      class: json.class ?? null,
-      elements: json.elements || [],
-      note: json.screen === null ? 'no screen open: the client is in the world (no GUI)' : undefined,
+      screen: containerRes?.open ? containerRes.screen : (json?.screen ?? null),
+      open: !!containerRes?.open,
+      class: json?.class ?? null,
+      elements: json?.elements || [],
     };
+    if (containerRes) {
+      out.menuType = containerRes.menuType;
+      out.windowId = containerRes.windowId;
+      out.title = containerRes.title;
+      out.containerSlotCount = containerRes.containerSlotCount;
+      out.totalSlots = containerRes.totalSlots;
+      out.slots = containerRes.slots;
+      out.carried = containerRes.carried;
+      out.selectedSlot = containerRes.selectedSlot;
+    }
+    if (!out.screen && !out.open) out.note = 'no screen open: the client is in the world (no GUI)';
+    return out;
   }
 
   async _renderText(ms = 250) {
@@ -866,6 +979,46 @@ export class HeadlessMcBackend {
   }
 
   async observe(args = {}) {
+    if (await this.bridge.ensureAvailable().catch(() => false)) {
+      try {
+        const bObs = await this.bridge.observe({
+          radius: clampInt(args.radius, 2, 16, 8),
+          entityRadius: clampInt(args.entityRadius, 1, 64, 16),
+          includeBlocks: args.includeBlocks !== false,
+          includeEntities: args.includeEntities !== false,
+          includeInventory: args.includeInventory !== false,
+          chatLimit: clampInt(args.chatLimit, 0, 50, 5),
+        });
+        const includeRender = args.includeRender === true;
+        const rendered = includeRender ? await this._renderText(clampInt(args.renderMs, 50, 2000, 250)) : null;
+        const renderedText = rendered ? rendered.lines.map((l) => l.text) : [];
+        return {
+          backend: 'headlessmc',
+          mode: 'headlessmc',
+          adapter: null,
+          observedAt: bObs.observedAt || new Date().toISOString(),
+          state: {
+            backend: 'headlessmc',
+            mode: 'headlessmc',
+            instance: this.instance,
+            pid: this.gamePid,
+            profile: this.profile,
+            host: this.host,
+            port: this.port,
+            connected: this.connected,
+            ...bObs.state,
+            capabilities: this.capabilities(),
+          },
+          ...(bObs.nearbyBlocks ? { nearbyBlocks: bObs.nearbyBlocks } : {}),
+          ...(bObs.nearbyEntities ? { nearbyEntities: bObs.nearbyEntities } : {}),
+          ...(bObs.inventory ? { inventory: bObs.inventory } : {}),
+          ...(bObs.chat ? { chat: bObs.chat } : {}),
+          ...(rendered ? { renderedText: { capturedMs: rendered.capturedMs, lines: rendered.lines, texts: renderedText, raw: truncate(rendered.raw, 6000) } } : {}),
+        };
+      } catch (e) {
+        this.logger.warn('bridge /observe failed, falling back to HMC observe', e.message);
+      }
+    }
     const state = await this.state();
     const screen = await this.screen();
     const includeRender = args.includeRender !== false;
@@ -883,10 +1036,64 @@ export class HeadlessMcBackend {
         : null,
       chatFromRender: chatCandidates.slice(-20),
       notes: [
-        'HeadlessMC runs a real NeoForge client with LWJGL rendering patched out; "screen" is the GUI element tree and "renderedText" is the text Minecraft drew on screen (HUD/chat/menus) during the capture window.',
-        'Mineflayer-only fields (nearbyBlocks, nearbyEntities, inventory snapshot) are not available in headlessmc mode; use mc_screen / mc_observe renderedText / mc_game_command instead.',
+        'Client bridge API is not active; falling back to HMC-Specifics screen/renderedText observation.',
       ],
     };
+  }
+
+  async inventory() {
+    const br = await this._requireBridge('inventory');
+    const res = await br.inventory();
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
+  async container() {
+    const br = await this._requireBridge('container');
+    const res = await br.container();
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
+  async closeContainer() {
+    const br = await this._requireBridge('container');
+    const res = await br.containerClose();
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
+  async findBlocks(args = {}) {
+    const br = await this._requireBridge('findBlocks');
+    const raw = args.blocks !== undefined ? args.blocks : args.block;
+    const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[,\s]+/);
+    const blocks = [...new Set(arr.map(normalizeItemName).filter(Boolean))];
+    if (!blocks.length) throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
+    const res = await br.findBlocks({ blocks, radius: clampInt(args.radius, 1, 64, 24), maxCount: clampInt(args.maxCount, 1, 256, 32) });
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
+  async blocksAt(args = {}) {
+    const br = await this._requireBridge('findBlocks');
+    const res = await br.blocksAt(args);
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
+  async equip(args = {}) {
+    const br = await this._requireBridge('interact');
+    const res = await br.interact({ action: 'equip', item: args.item, slot: args.slot, destination: args.destination || 'hand' });
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
+  async recipes({ item } = {}) {
+    const br = await this._requireBridge('recipes');
+    const wanted = normalizeItemName(item);
+    if (!wanted) throw new AgentError(CODES.INVALID_ARGS, 'item is required');
+    const res = await br.recipes({ item: wanted });
+    const smelting = res.smelting?.length ? res.smelting : smeltingRecipesFor(wanted);
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', item: wanted, crafting: res.crafting || [], smelting };
+  }
+
+  async craftAtMenu({ item, count = 1, recipeId = null } = {}) {
+    const br = await this._requireBridge('craft');
+    const res = await br.craft({ item: normalizeItemName(item), count: clampInt(count, 1, 64, 1), ...(recipeId ? { recipeId } : {}) });
+    return { backend: 'headlessmc', mode: 'headlessmc', ...res };
   }
 
   async screenshot(args = {}) {
@@ -939,10 +1146,15 @@ export class HeadlessMcBackend {
     return { backend: 'headlessmc', mode: 'headlessmc', sent: true, asCommand: message.startsWith('/'), message, hmcOutput: truncate(out, 1000), state: await this.state().catch(() => null) };
   }
 
-  async click({ elementId, id, button = 0 } = {}) {
+  async click({ slot, elementId, id, button = 0, mode = 'left' } = {}) {
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
+    if (Number.isInteger(slot) && slot >= 0) {
+      const br = await this._requireBridge('click');
+      const res = await br.containerClick({ slot, button: clampInt(button, 0, 1, 0), mode: mode || (button === 1 ? 'right' : 'left') });
+      return { backend: 'headlessmc', mode: 'headlessmc', ...res, screen: res.container };
+    }
     const eid = elementId ?? id;
-    if (!Number.isInteger(eid)) throw new AgentError(CODES.INVALID_ARGS, 'elementId (integer id from mc_screen elements[].id) is required in headlessmc mode; for Mineflayer use slot');
+    if (!Number.isInteger(eid)) throw new AgentError(CODES.INVALID_ARGS, 'Provide slot (inventory/container slot index) or elementId (GUI widget id from mc_screen)');
     const out = await this._tool('click', { instance: this.instance, elementId: eid, button: clampInt(button, 0, 1, 0) }, { timeoutMs: 20000 });
     let newScreen = null;
     const idx = out.lastIndexOf('Screen now:');
@@ -978,21 +1190,16 @@ export class HeadlessMcBackend {
     return { backend: 'headlessmc', mode: 'headlessmc', waitedMs: waitMs, state: await this.state().catch(() => null) };
   }
 
-  async look() {
-    throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'HMC-Specifics has no mouse-look command, so mc_look is not available in headlessmc mode. Use mc_press_key/mc_game_command or drive orientation through game commands.', {
-      mode: 'headlessmc',
-      backend: 'headlessmc',
-      capability: 'look',
-      supported: false,
-    });
+  async look(args = {}) {
+    const br = await this._requireBridge('look');
+    const res = await br.look(args);
+    return { backend: 'headlessmc', mode: 'headlessmc', ...res };
   }
 
   async interact(args = {}) {
-    throw new AgentError(
-      CODES.UNSUPPORTED_BY_MODE,
-      `mc_interact(action="${args.action || ''}") is not implemented for headlessmc mode. HMC-Specifics exposes GUI clicks (mc_click/mc_set_text/mc_press_key), keyboard keys (mc_press_key/mc_move), chat & commands (mc_chat) and raw in-game commands (mc_game_command).`,
-      { mode: 'headlessmc', backend: 'headlessmc', capability: 'interact', supported: false, action: args.action || null },
-    );
+    const br = await this._requireBridge('interact');
+    const res = await br.interact(args);
+    return { backend: 'headlessmc', mode: 'headlessmc', ...res };
   }
 
   /**
@@ -1017,6 +1224,9 @@ export class HeadlessMcBackend {
     if (sprint) keys.push('left.control');
     if (sneak) keys.push('left.shift');
     if (!keys.length) throw new AgentError(CODES.INVALID_ARGS, 'At least one of forward, strafe, jump, sprint or sneak must be non-zero/true');
+    if ((Number.isFinite(args.yaw) || Number.isFinite(args.pitch)) && await this.bridge.ensureAvailable().catch(() => false)) {
+      await this.bridge.look({ yaw: args.yaw, pitch: args.pitch }).catch(() => {});
+    }
     const before = (await this.state().catch(() => ({}))).position || null;
     const keyCmd = async (cmd) => {
       const out = await this._tool('game_command', { instance: this.instance, command: cmd, timeoutSeconds: 8 }, { timeoutMs: 15000 });
@@ -1082,6 +1292,14 @@ export class HeadlessMcBackend {
         res.instanceLogError = e.message;
       }
     }
+    if (this.instance && await this.bridge.ensureAvailable().catch(() => false)) {
+      try {
+        const ch = await this.bridge.chat({ lines: n });
+        res.chatLog = ch.chatLog || [];
+      } catch {
+        /* best effort */
+      }
+    }
     res.mcpStderrTail = this.stderrTail.slice(-n);
     return res;
   }
@@ -1112,6 +1330,17 @@ export class HeadlessMcBackend {
 
   async path(args = {}) {
     return this._requireDriver().status(args);
+  }
+
+  async navConfig(args = {}) {
+    const drv = this._requireDriver();
+    const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
+    if (!keys.length) return drv.getConfig();
+    return await drv.setConfig(args);
+  }
+
+  async navAction(args = {}) {
+    return this._requireDriver().navAction(args);
   }
 
   async rawTool({ tool, args = {} } = {}) {
@@ -1220,6 +1449,7 @@ export class HeadlessMcBackend {
     this.lastState = null;
     const out = { backend: 'headlessmc', disconnected: true, wasConnected, instance, pid: this.gamePid, stopped, forcedKill: forced, clientKeptRunning: keep, instanceLogTail };
     if (!keep) {
+      this.bridge?.reset?.();
       this.instance = null;
       this.gamePid = null;
       this.host = null;

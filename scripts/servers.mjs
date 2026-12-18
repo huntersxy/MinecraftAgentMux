@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local test-server lifecycle helper (minecraft-agent-mux deliverable script).
+ * Local test-server lifecycle helper.
  *
  *   node scripts/servers.mjs start <vanilla|neoforge-unpatched|neoforge-patched|neoforge-mcagent|marker-proxy|all>
  *   node scripts/servers.mjs stop  <name|all>
@@ -9,7 +9,7 @@
  *
  * Servers live under servers/ inside this project and use dedicated offline
  * ports 25570-25574 (never 25565 / 8765 / 8766). All state (PIDs, logs) stays
- * in run/. Nothing outside D:\CODE\mc-agent is modified.
+ * in run/. See servers/README.md for setup.
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
@@ -110,7 +110,7 @@ async function start(name, { timeoutMs = 120000, force = false } = {}) {
   ensureDirs();
   const def = DEFS[name];
   if (!def) throw new Error(`unknown server "${name}". Known: ${Object.keys(DEFS).join(', ')}`);
-  if (!existsSync(def.cwd)) throw new Error(`server directory missing: ${def.cwd}`);
+  if (!existsSync(def.cwd)) throw new Error(`server directory missing: ${def.cwd} (see servers/README.md)`);
   const existing = readPid(name);
   if (existing && isAlive(existing.pid)) {
     if (!force) {

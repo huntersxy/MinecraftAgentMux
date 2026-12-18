@@ -1,133 +1,59 @@
-# MinecraftAgentMux-Compat (`compat-mod/`)
+# MinecraftAgentMux-Compat
 
-Self-developed, server-only NeoForge 1.21.1 compatibility mod for **MinecraftAgentMux**.
+[返回首页](../README.md) · [路由原理](../docs/architecture.md) · [测试环境](../servers/README.md)
 
-- Display name: **MinecraftAgentMux-Compat**
-- Mod id: `minecraftagentmux_compat`, version `0.2.1` (rename build; functionality identical to 0.2.0)
-- Adapter id / SLP marker: `minecraftagentmux-compat` / `[minecraftagentmux:adapter=minecraftagentmux-compat]`
-- Artifact: `build/libs/minecraftagentmux-compat-0.2.1.jar` (single server-only jar; copies are in `playground/downloads/`, `servers/mods-build/`, `servers/neoforge-1.21.1-mcagent/mods/`, `playground/server-registry-test/mods/` and `playground/server/mods/`)
-- Config file: `config/minecraftagentmux_compat-common.toml` (`[compat]` section)
-- Mixins config: `minecraftagentmux_compat.mixins.json`
-- Test-only helper mod: `testmod/` → `testmod/build/libs/mcagent-testmod-0.1.0.jar` (kept as `mcagent_testmod` / `mcagent_test:*`; test-only, not needed on real servers)
+供 Minecraft 1.21.1 NeoForge **服务端**安装的可选模组。它放宽部分原版协议连接的握手检查，提供状态查询、统计和标准箱子菜单。协议机器人可以据此选择 `adapted:minecraftagentmux-compat`，无需启动游戏客户端。
 
-Retained compatibility identifiers (intentionally unchanged so existing features/tests keep working):
+> **先在隔离测试服使用。** 兼容逻辑作用于所有 `ConnectionType.OTHER` 连接，不鉴别是否为机器人。当前菜单允许普通玩家重复领取苹果，部分诊断命令也对普通玩家开放。部署到多人环境前请评估这些权限和玩法影响。
 
-- Java package `dev.mcagent.compat` / `dev.mcagent.testmod` and class names `McAgentCompatMod` etc.
-- `/mcagent` command prefix and `[mcagent:json] ` chat JSON prefix
-- `minecraftagentmux-compat` (MinecraftAgentMux) still recognizes the legacy `[mc-agent:adapter=<id>]` SLP namespace and maps the legacy adapter id `mcagent-compat` to `minecraftagentmux-compat`
-- Config key names (`[compat] ...`), test-only mod id `mcagent_testmod`
+## 构建与安装
 
-## Build (project-local Gradle home)
+在仓库根目录打开 PowerShell，准备 JDK 21。首次构建需要联网下载 Gradle 和 Maven 依赖。
 
 ```powershell
-cd D:\CODE\mc-agent\compat-mod
-.\build.ps1 build --no-daemon      # or .\build.cmd build --no-daemon
+Push-Location compat-mod
+try { .\build.ps1 clean build --no-daemon } finally { Pop-Location }
 ```
 
-`build.ps1`/`build.cmd` set `GRADLE_USER_HOME=compat-mod\.gradle-home`, so the Gradle 8.10.2
-distribution (copied into `.gradle-home/wrapper/dists`) and all Maven/NeoForm caches stay inside
-this project and do not touch the global `~/.gradle`. The build uses Gradle 8.10.2,
-ModDevGradle 2.0.150 and NeoForge 21.1.248; `neoFormRuntime { useEclipseCompiler = true }` is
-required on this machine because JDK 21.0.12's javac fails NeoFormRuntime's Minecraft source
-recompile (`Line: 1 ..net.minecraft.ticks.package-info..: null`), while ECJ compiles it cleanly.
-The resulting jar was also verified on NeoForge 21.1.268 (the playground server version).
-(Tip: run `.\build.ps1 clean build --no-daemon` after renaming resources so the old
-`mcagent_compat.mixins.json` is not left in `build/resources`.)
+也可以在 `compat-mod/` 运行 `build.cmd clean build --no-daemon`。包装脚本把 `GRADLE_USER_HOME` 指向本目录的 `.gradle-home/`。项目使用 Gradle 8.10.2、ModDevGradle 2.0.150 和 NeoForge 21.1.248。NeoFormRuntime 配置了 ECJ，避免部分 JDK 21 环境下重编译游戏源码失败。
 
-## Install / deploy
+1. 停止测试服，将 `compat-mod/build/libs/minecraftagentmux-compat-0.2.1.jar` 复制到服务端 `mods/`。先移出旧的 `mcagent-compat-*.jar` 和重复版本。无需修改游戏 JAR。
+2. 启动服务端，确认生成 `config/minecraftagentmux_compat-common.toml`，并在 MOTD 中看到 `[minecraftagentmux:adapter=minecraftagentmux-compat]`。
+3. 调用 `mc_probe`，检查 `decision.mode` 及登录探测结果。连接时传 `forceProbe:true` 可避免沿用旧路由。进服后发送 `/mcagent status` 验证。
 
-Copy `build/libs/minecraftagentmux-compat-0.2.1.jar` (or `playground/downloads/minecraftagentmux-compat-0.2.1.jar`)
-into `<neoforge-21.1.x-server>/mods/`, removing any legacy `mcagent-compat-*.jar` so there are
-no duplicate modid jars, then restart the server.
+`testmod/build/libs/mcagent-testmod-0.1.0.jar` 仅用于测试必需网络通道和定时同步，不是安装依赖。兼容模组本身不要复制到客户端。
 
-- No server jar modification, no external binary patch/coremod.
-- The mod appends `[minecraftagentmux:adapter=<adapterId>]` to the server MOTD at startup (configurable),
-  so MinecraftAgentMux `mc_probe`/`mc_connect(auto)` routes to `adapted:minecraftagentmux-compat`.
-- Config file: `config/minecraftagentmux_compat-common.toml` (`[compat]` section). The 0.2.0 keys default to
-  `true` and are added automatically when an older config file is loaded:
+## 配置
 
-| Key | Default | Meaning |
-|---|---|---|
-| `enabled` | `true` | Master switch (off = NeoForge stock behaviour) |
-| `admitVanillaClients` | `true` | Tolerate required payload channels for OTHER connections |
-| `dropUnsupportedClientboundPayloads` | `true` | Drop/record un-negotiated clientbound mod payloads for OTHER connections |
-| `ignoreUnsupportedServerboundPayloads` | `true` | Ignore/record inbound modded payloads from OTHER connections |
-| `ignoreMandatoryRegistryDataMaps` | `true` | Skip mandatory registry data map rejection for OTHER connections and record skipped ids/registries (e.g. Mekanism `chemical_attribute_*`) |
-| `ignoreExtendedClientboundEnums` | `true` | Skip extended clientbound extensible-enum rejection for OTHER connections and record affected enum classes |
-| `ignoreCustomFeatureFlags` | `true` | Skip custom feature flag rejection for OTHER connections and record flag ids |
-| `announceAdapterMarker` | `true` | Append `[minecraftagentmux:adapter=<adapterId>]` to the SLP MOTD |
-| `adapterId` | `minecraftagentmux-compat` | Adapter id in the SLP marker and `/mcagent status` |
-| `logSkippedPayloads` | `true` | Log the first occurrence of each skipped payload/channel/data map/enum/flag id; later hits are counted silently |
+[CompatConfig.java](src/main/java/dev/mcagent/compat/CompatConfig.java) 定义 `[compat]` 下的选项。布尔项默认全部为 `true`。修改后重启测试服并重新探测。
 
-- **After deploying, restart MinecraftAgentMux's MCP server too** (the probe
-  login probe / protocol-bot client must load the updated `src/core/mineflayer-compat.js` etc.)
-  and clear the server cache (`mc_cache {clear:true}`) so an old `headlessmc` decision is not
-  reused. On a live server nothing is hot-reloaded.
+| 字段 | 含义 |
+| --- | --- |
+| `enabled` | 兼容准入总开关。关闭后使用 NeoForge 原有检查。 |
+| `admitVanillaClients` | 允许缺少必需模组通道的普通协议连接 |
+| `dropUnsupportedClientboundPayloads` | 丢弃并记录客户端未协商的下行模组消息 |
+| `ignoreUnsupportedServerboundPayloads` | 忽略并记录不支持的上行模组消息 |
+| `ignoreMandatoryRegistryDataMaps` | 跳过强制注册表数据映射检查，记录映射和注册表 ID |
+| `ignoreExtendedClientboundEnums` | 跳过客户端扩展枚举匹配，记录涉及的类型 |
+| `ignoreCustomFeatureFlags` | 跳过自定义功能标志检查并记录 ID |
+| `announceAdapterMarker` | 在服务器状态描述中附加路由标记 |
+| `adapterId` | 标记和状态接口使用的适配器 ID，默认 `minecraftagentmux-compat` |
+| `logSkippedPayloads` | 首次跳过时记录日志，后续累计次数 |
 
-### Current deployment in this repo (2026-12-17 rename)
+[Mixin](src/main/java/dev/mcagent/compat/mixin/) 按连接类型与对应开关决定是否放宽检查。真正的 NeoForge 客户端仍走正常协商。跳过检查不会补齐客户端缺少的数据。例如 Mekanism 的强制数据映射和扩展枚举不会因此在协议端可用。需要完整模组交互时使用[真实客户端](../docs/headlessmc.md)。
 
-- `playground/server/mods/` has `minecraftagentmux-compat-0.2.1.jar` (old `mcagent-compat-0.2.0.jar` removed);
-  `playground/server/config/minecraftagentmux_compat-common.toml` has `adapterId="minecraftagentmux-compat"`;
-  the server was briefly started for live verification and then stopped.
-- `servers/neoforge-1.21.1-mcagent/mods/` (25574) and `playground/server-registry-test/mods/` (25575)
-  also use the new jar and new config file name.
-- Live verification report: `evidence/results/live-25565-minecraftagentmux.json` (23/23);
-  cleanup/jar hash check: `evidence/results/cleanup-minecraftagentmux-rename.json`;
-  isolated-copy e2e: `evidence/results/e2e-playground-registry.json` (71/71);
-  25574 e2e: `evidence/results/e2e-minecraftagentmux-compat.json` (69/69).
+## 命令与菜单
 
-## What it does
+[命令](src/main/java/dev/mcagent/compat/CompatCommands.java)沿用 `/mcagent` 前缀，聊天回执用 `[mcagent:json] ` 标识。长列表会压缩以适应聊天长度，统计总数见 `stats` 或 `totals`。
 
-Only vanilla-protocol connections (`ConnectionType.OTHER`) are affected; real NeoForge clients keep
-the stock handshake, negotiation and configuration validation.
+| 命令 | 作用 |
+| --- | --- |
+| `/mcagent help`、`version`、`status` | 查看帮助、版本、适配器和统计 |
+| `/mcagent payloads`、`datamaps` | 检查跳过的通道、数据映射、枚举、功能标志 |
+| `/mcagent sessions`、`players`、`where`、`nearby [radius]` | 查看会话、玩家、位置或附近情况 |
+| `/mcagent menu` 或 `/mcagent open` | 打开 `minecraft:generic_9x6` 菜单 |
+| `/mcagent reset` | 重置统计，需要权限等级 2 |
 
-1. Tolerates required server payload channels during `NetworkRegistry.initializeOtherConnection` and
-   records every skipped required channel (optional channels absent from the client are ignored).
-2. Skips the second strict negotiation for OTHER connections when configuration finishes.
-3. Drops clientbound mod payloads the vanilla connection did not negotiate (before
-   `NetworkRegistry.checkPacket` can throw) and records them; first occurrence per id is logged at
-   INFO, later hits are counted silently.
-4. Ignores inbound modded payloads from vanilla-protocol connections and records them instead of
-   disconnecting.
-5. **0.2.0 — mandatory registry data maps**: `RegistryDataMapNegotiation.run` would disconnect any
-   client without the `neoforge:known_registry_data_maps` channel when mods register
-   `mandatorySync()` data maps (Mekanism registers 5 `mekanism:chemical_attribute_*` /
-   `chemical_solid_tag` maps). For OTHER connections with `ignoreMandatoryRegistryDataMaps=true` the
-   mod records each mandatory id + registry and finishes the configuration task without rejecting
-   the client; real NeoForge clients keep the stock negotiation.
-6. **0.2.0 — extended clientbound enums**: `CheckExtensibleEnums.start` disconnects OTHER
-   connections when a networked enum is extended clientbound (playground shipped 6 such classes:
-   `DamageEffects`, `Boat$Type`, `RecipeBookType`, `ItemDisplayContext`, `Rarity`,
-   `GrassColorModifier`). For OTHER connections (when enabled) the mod records the classes and
-   finishes the task; real clients keep the enum comparison.
-7. **0.2.0 — custom feature flags**: `CheckFeatureFlags.start` disconnects OTHER connections when
-   modded feature flags exist. For OTHER connections (when enabled) the mod records the flag ids and
-   finishes the task; real clients keep the flag comparison. The playground server registered 0
-   custom flags, so this path is implemented/tested at the task level but not triggered there.
-8. Adds AI-friendly interfaces: SLP marker, `/mcagent status|help|version|payloads|datamaps|sessions|players|where|nearby|menu|reset`
-   JSON commands (`[mcagent:json] ` prefix) and a standard `minecraft:generic_9x6` 9x6 chest menu
-   (`/mcagent menu`; action slots 0–5/8/53, read-only display slots; title `MinecraftAgentMux-Compat`;
-   Mineflayer can read slots via `mc_screen` and click via `mc_click`). `/mcagent status`, `/mcagent payloads` and
-   `/mcagent datamaps` include the skipped data map / enum / feature-flag records; menu slots 45–47
-   show the corresponding counters and slots 18–35 list top skipped entries.
+通过 `mc_screen` 读取[菜单](src/main/java/dev/mcagent/compat/AgentCompatMenu.java)后，用 `mc_click` 传入 `slot`。0–5 依次为状态、玩家、附近、通道、刷新、会话。8 发放一个苹果，53 关闭。45–47 展示数据映射、枚举和功能标志计数。
 
-## Safety boundary / cost
-
-- Every bypass is gated on `ConnectionType.OTHER` **and** the mod master switch **and** its own
-  config key; with a key set to `false` NeoForge's stock rejection is restored.
-- Real NeoForge clients never hit these branches (verified with the 0.1.0 real-client test; 0.2.x
-  keeps the same `type.isOther()` guards).
-- The protocol bot does **not** receive synced registry data maps, extended enum entries or custom
-  feature flag definitions. Any mod gameplay that depends on client-side data-map/enum/flag
-  knowledge is therefore approximate or unavailable on a protocol bot (server-side logic and
-  vanilla protocol features remain intact).
-- Chat JSON responses are deliberately compact and bounded (top-N lists without timestamps/reasons
-  in `/mcagent status|payloads|datamaps`) to stay below Mineflayer/prismarine-chat's 4096-character
-  flatten limit; full counters are still present in `stats`/`totals`.
-- On modded 1.21.1 servers with modded recipe serializers, the `minecraft-agent-mux` adapter drops the
-  `declare_recipes` frame (play packet 0x77) before ProtoDef parses it, so server recipe
-  synchronization is lost on that connection (same trade-off as the existing Paper 1.20.6 recipe
-  bypass; local static recipes remain available).
-
-See the root `README.md` section 4/11 for the full design, comparison table with azalea-bridge /
-neoforge-bot-compat / HeadlessMC / Qiandengji, evidence and limitations.
+维护时留意不同标识。NeoForge 模组 ID 是 `minecraftagentmux_compat`，路由 ID 是 `minecraftagentmux-compat`，Java 包名保留 `dev.mcagent.compat`。测试模组仍用 `mcagent_testmod` 和 `mcagent_test:*`。

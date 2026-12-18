@@ -7,7 +7,7 @@
  *
  *   node test/e2e/run-all.mjs [--keep-servers] [--skip-unit]
  *
- * Assumes the local test servers are prepared under servers/ (see README).
+ * Assumes the local test servers are prepared under servers/ (see servers/README.md).
  * Services are managed via scripts/servers.mjs (ports 25570-25574) and the MCP
  * HTTP server uses port 8767. Everything is stopped and verified at the end.
  */

@@ -18,7 +18,7 @@
     "mcp:stdio": "node src/index.js mcp --stdio",
     "cli": "node src/index.js",
     "doctor": "node src/index.js doctor",
-    "test": "node --test test/unit/probe.test.mjs test/unit/router.test.mjs test/unit/cache-compat.test.mjs test/unit/nav.test.mjs",
+    "test": "node --test test/unit/probe.test.mjs test/unit/router.test.mjs test/unit/cache-compat.test.mjs test/unit/nav.test.mjs test/unit/unified-skills.test.mjs",
     "test:nav": "node --test test/unit/nav.test.mjs",
     "test:e2e:nav": "node test/e2e/nav.mjs",
     "test:e2e:baritone": "node test/e2e/baritone-client.mjs",

@@ -35,13 +35,12 @@ export function createMcpServer(agent) {
     },
     {
       instructions:
-        'Unified Minecraft agent with three bodies merged into one entry. Start with mc_status, then mc_probe or directly mc_connect (mode=auto) with host/port. ' +
-        'Auto routing: vanilla/Paper/Youer or any server that accepts a protocol login -> mineflayer / adapted:<id> (no game client); modded NeoForge/Forge servers that reject the protocol bot -> headlessmc (real headless client launched by HeadlessMC, controlled through headlessmc-mcp/HMC-Specifics). ' +
-        'Every reply includes mode/backend; unsupported capabilities return a structured UNSUPPORTED_BY_MODE error. ' +
-        'Manual override: mode="mineflayer" | "adapted:<name>" | "headlessmc". Per-server decisions are cached; mc_cache clears/inspects the cache; mc_adapters lists adapters. ' +
-        'Mineflayer capabilities: state/observe(blocks,entities,inventory,chat)/move/look/interact/click(slot)/chat/wait/logs. ' +
-        'Baritone-grade navigation in every mode: mc_goto / mc_mine / mc_follow / mc_stop / mc_path (mineflayer = mineflayer-pathfinder with digging, scaffolding, stuck/danger recovery; headlessmc = official Baritone NeoForge mod driven via #goto/#mine/#follow/#stop/#proc/#eta with chat receipts + get_state; requires the Baritone jar auto-installed into the client profile, mine also requires the Baritone bridge warm-up mod in client-mods/baritone-bridge). ' +
-        'HeadlessMC capabilities: state/observe(renderedText)/screen/click(elementId)/set_text/press_key/chat/move(key hold)/game_command/backend_raw/logs/goto/mine/follow/stop/path; screenshot is attempted but disabled in headless mode.',
+        'Unified Minecraft agent with protocol bots (mineflayer / adapted:<id>) and real headless NeoForge clients (headlessmc + client bridge) merged behind ONE identical tool surface — you do NOT need to write different logic for different connection modes. ' +
+        'SESSION PERSISTENCE: Start with mc_status to see if a session is already active; if connected, continue directly without calling mc_connect again (calling mc_connect on the same server/user/mode reuses the active session unless reconnect=true). NEVER call mc_disconnect at the end of a turn or task — keep the bot online in-world! Only call mc_disconnect when the user explicitly asks to leave the server or finish playing. ' +
+        'Unified world & interaction tools (identical in both modes): mc_state, mc_observe (blocks/entities/inventory/chat), mc_screen (open container slots + GUI), mc_look, mc_move, mc_interact (use_item/use_block/dig_block/place_block/attack_entity/switch_hotbar/equip/drop_item/respawn), mc_click (slot in all modes; elementId in GUI), mc_chat, mc_wait, mc_logs. ' +
+        'Baritone-grade unified navigation: mc_goto (coords / y-level / nearest block / waypoint / player / entity / invert flee), mc_mine (blocks / coords / region with unified delta count), mc_follow, mc_stop, mc_path, mc_nav_config (Baritone-style allowBreak/allowPlace/allowParkour/allowSprint/avoidHazards/avoidHostileMobs/legitMine/autoTool), mc_nav_action (explore/surface/tunnel/farm/flee/clear_area/pause/resume), mc_waypoint (save/list/goto/delete). ' +
+        'Smart staged & composable shortcuts (save thinking turns): mc_craft (plan -> choose -> execute), mc_obtain (recursive full tech-tree planner & async executor, e.g. furnace -> logs->planks->table->pickaxe->cobblestone->furnace), mc_container (scan/inspect/search/withdraw/deposit with Chest Memory), mc_inventory (summary/equip/eat/drop/collect), mc_smelt, mc_world. ' +
+        'Parallelism, background queue, live events & idle autonomy (zero thinking vacuum): mc_queue (background hot-editable queue: enqueue/append/prepend/replace_pending/status/pause/resume/cancel; keep moving while planning steps 2..N!), mc_sequence (supports parallel:[] fan-out, per-step lookahead:[] pre-planning during movement, and background/waitMs async launch), mc_events (poll/wait long-poll chat & game events or subscribe_webhook), mc_idle (auto-follow owner / guard / autoEat / autoRespawn while idle), and mc_script (sandboxed async JS against unified mc SDK).',
     },
   );
   registerTools(server, agent);
@@ -117,6 +116,41 @@ export async function runHttpServer({ agent, config, logger }) {
       if (req.method === 'GET' && p === '/api/status') return sendJson(res, 200, { ok: true, result: await agent.status() });
       if (req.method === 'GET' && p === '/api/adapters') return sendJson(res, 200, { ok: true, result: agent.listAdapters() });
       if (req.method === 'GET' && p === '/api/cache') return sendJson(res, 200, { ok: true, result: agent.serverCache() });
+      if (req.method === 'GET' && p === '/api/events') {
+        const sinceId = Number(url.searchParams.get('since') || 0);
+        const waitMs = Number(url.searchParams.get('waitMs') || 0);
+        const typesParam = url.searchParams.get('types');
+        const types = typesParam ? typesParam.split(',').map((s) => s.trim()).filter(Boolean) : null;
+        const filter = url.searchParams.get('filter') || null;
+        const result = waitMs > 0
+          ? await agent.events.wait({ sinceId, types, filter, timeoutMs: waitMs })
+          : agent.events.poll({ sinceId, types, filter });
+        return sendJson(res, 200, { ok: true, result });
+      }
+      if (req.method === 'GET' && p === '/api/events/stream') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+        res.write(': connected\n\n');
+        const listener = (ev) => {
+          try {
+            res.write(`id: ${ev.id}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+          } catch {
+            /* ignore */
+          }
+        };
+        agent.events.addSseListener(listener);
+        const keepalive = setInterval(() => {
+          try { res.write(': ping\n\n'); } catch {}
+        }, 15000);
+        req.on('close', () => {
+          clearInterval(keepalive);
+          agent.events.removeSseListener(listener);
+        });
+        return;
+      }
       if (req.method === 'POST' && p === '/api/cache/clear') return sendJson(res, 200, { ok: true, result: agent.clearServerCache() });
       if (req.method === 'POST') {
         const raw = await readBody(req);
@@ -129,12 +163,19 @@ export async function runHttpServer({ agent, config, logger }) {
           }
         }
         if (p === '/api/probe') return sendJson(res, 200, { ok: true, result: await agent.probe(body) });
-        if (p === '/api/connect') return sendJson(res, 200, { ok: true, result: await agent.connect(body) });
-        if (p === '/api/disconnect') return sendJson(res, 200, { ok: true, result: await agent.disconnect({ keepClient: !!body.keepClient }) });
+        if (p === '/api/connect') {
+          logger.info('http api /api/connect', { host: body.host, port: body.port, hostPort: body.hostPort, mode: body.mode, username: body.username, reconnect: body.reconnect });
+          return sendJson(res, 200, { ok: true, result: await agent.connect(body) });
+        }
+        if (p === '/api/disconnect') {
+          logger.info('http api /api/disconnect', { keepClient: !!body.keepClient });
+          return sendJson(res, 200, { ok: true, result: await agent.disconnect({ keepClient: !!body.keepClient }) });
+        }
         if (p === '/api/tool') {
           const name = String(body.tool || body.name || '');
           const args = body.args && typeof body.args === 'object' ? body.args : {};
           if (!name) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'tool is required (e.g. "goto", "mine", "follow", "stop", "path", "state")' } });
+          logger.info(`http api /api/tool ${name}`);
           return sendJson(res, 200, { ok: true, result: await agent.dispatch(name, args) });
         }
         if (p === '/api/shutdown') {

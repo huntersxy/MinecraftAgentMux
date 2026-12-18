@@ -18,17 +18,17 @@ import minecraftData from 'minecraft-data';
 
 const installs = new WeakMap();
 const recipePacketIds = new Map();
+const unlockPacketIds = new Map();
 
-/** Resolve the play clientbound `declare_recipes` packet id for a version (or null). */
-export function declareRecipesPacketId(version) {
-  if (recipePacketIds.has(version)) return recipePacketIds.get(version);
+function lookupPlayClientPacketId(version, packetName, cache) {
+  if (cache.has(version)) return cache.get(version);
   let id = null;
   try {
     const data = minecraftData(version);
     const mappings = data?.protocol?.play?.toClient?.types?.packet?.[1]?.[0]?.type?.[1]?.mappings;
     if (mappings && typeof mappings === 'object') {
       for (const [key, name] of Object.entries(mappings)) {
-        if (name === 'declare_recipes') {
+        if (name === packetName) {
           const n = Number(key);
           if (Number.isInteger(n) && n >= 0 && n < 128) id = n;
           break;
@@ -38,11 +38,21 @@ export function declareRecipesPacketId(version) {
   } catch {
     id = null;
   }
-  recipePacketIds.set(version, id);
+  cache.set(version, id);
   return id;
 }
 
-export function installRecipePacketBypass(client, { enabled = true } = {}) {
+/** Resolve the play clientbound `declare_recipes` packet id for a version (or null). */
+export function declareRecipesPacketId(version) {
+  return lookupPlayClientPacketId(version, 'declare_recipes', recipePacketIds);
+}
+
+/** Resolve the play clientbound `unlock_recipes` packet id for a version (or null). */
+export function unlockRecipesPacketId(version) {
+  return lookupPlayClientPacketId(version, 'unlock_recipes', unlockPacketIds);
+}
+
+export function installRecipePacketBypass(client, { enabled = true, dropUnlockRecipes = true } = {}) {
   if (installs.has(client)) {
     const current = installs.get(client);
     current.setEnabled(enabled);
@@ -52,19 +62,31 @@ export function installRecipePacketBypass(client, { enabled = true } = {}) {
   let active = Boolean(enabled);
   let disposed = false;
   let skippedPackets = 0;
+  const skippedByName = { declare_recipes: 0, unlock_recipes: 0 };
   const attach = () => {
     if (disposed || client.state !== 'play') return;
-    if (declareRecipesPacketId(client.version) === null) return;
+    const decId = declareRecipesPacketId(client.version);
+    const unlId = dropUnlockRecipes ? unlockRecipesPacketId(client.version) : null;
+    if (decId === null && unlId === null) return;
     const parser = client.deserializer;
     if (!parser || typeof parser._transform !== 'function') throw new Error('Unsupported Minecraft packet parser');
     if (parsers.has(parser)) return;
     const original = parser._transform;
     function transform(chunk, encoding, callback) {
-      const packetId = declareRecipesPacketId(client.version);
-      if (active && client.state === 'play' && packetId !== null && Buffer.isBuffer(chunk) && chunk.length > 0 && chunk[0] === packetId) {
-        skippedPackets++;
-        callback();
-        return;
+      if (active && client.state === 'play' && Buffer.isBuffer(chunk) && chunk.length > 0) {
+        const firstByte = chunk[0];
+        if (decId !== null && firstByte === decId) {
+          skippedPackets++;
+          skippedByName.declare_recipes++;
+          callback();
+          return;
+        }
+        if (unlId !== null && firstByte === unlId) {
+          skippedPackets++;
+          skippedByName.unlock_recipes++;
+          callback();
+          return;
+        }
       }
       return original.call(this, chunk, encoding, callback);
     }
@@ -81,8 +103,19 @@ export function installRecipePacketBypass(client, { enabled = true } = {}) {
     get skippedPackets() {
       return skippedPackets;
     },
+    get skippedByName() {
+      return { ...skippedByName };
+    },
     get packetId() {
       return declareRecipesPacketId(client.version);
+    },
+    get packetIds() {
+      const out = [];
+      const d = declareRecipesPacketId(client.version);
+      const u = dropUnlockRecipes ? unlockRecipesPacketId(client.version) : null;
+      if (d !== null) out.push(d);
+      if (u !== null) out.push(u);
+      return out;
     },
     dispose() {
       if (disposed) return;

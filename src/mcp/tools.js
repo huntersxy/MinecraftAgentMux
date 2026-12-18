@@ -70,7 +70,41 @@ function wrap(agent, fn) {
   };
 }
 
-export function registerTools(server, agent) {
+function summarizeToolArgs(name, args) {
+  if (!args || typeof args !== 'object') return undefined;
+  const keys = Object.keys(args);
+  if (!keys.length) return undefined;
+  const out = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (k === 'code' && typeof v === 'string') {
+      out.codeLength = v.length;
+    } else if (k === 'steps' && Array.isArray(v)) {
+      out.stepsCount = v.length;
+      out.stepTools = v.slice(0, 8).map((s) => s?.tool).filter(Boolean);
+    } else if (typeof v === 'string' && v.length > 120) {
+      out[k] = `${v.slice(0, 120)}...`;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function registerTools(rawServer, agent) {
+  const server = {
+    registerTool(name, meta, handler) {
+      return rawServer.registerTool(name, meta, async (args) => {
+        const t0 = Date.now();
+        const summary = summarizeToolArgs(name, args);
+        agent.logger.info(`mcp tool call ${name}`, summary);
+        const res = await handler(args);
+        const ms = Date.now() - t0;
+        const status = res?.isError ? `error:${res?.structuredContent?.error?.code || 'ERR'}` : 'ok';
+        agent.logger.info(`mcp tool done ${name} -> ${status} (${ms}ms)`);
+        return res;
+      });
+    },
+  };
   /* ----------------------------- lifecycle ------------------------------ */
 
   server.registerTool(
@@ -112,7 +146,7 @@ export function registerTools(server, agent) {
     {
       title: 'Connect to a Minecraft server (smart mode routing)',
       description:
-        'Connects to host:port. mode=auto (default) probes the server and routes: vanilla/Paper/Youer or modded server accepting a protocol bot -> mineflayer or adapted:<id> (no game client); modded NeoForge/Forge server that rejects the protocol bot -> headlessmc (real headless client via HeadlessMC + hmc-mcp bridge). Manual override: mode="mineflayer" | "adapted:<name>" | "headlessmc". Per-server results are cached and cached decisions are re-probed automatically if connecting fails. Returns mode, backend, adapter, decision (reason + evidence) and capabilities.',
+        'Connects to host:port and keeps the session alive across turns. If already connected in-world to the same server/username/mode, reuses the existing live session (reused:true) without kicking or rejoining unless reconnect=true. mode=auto (default) probes the server and routes automatically between mineflayer, adapted:<id>, and headlessmc. Do NOT call mc_disconnect after every task — stay connected while playing.',
       inputSchema: {
         host: z.string().optional(),
         port: z.number().int().min(1).max(65535).optional(),
@@ -121,6 +155,7 @@ export function registerTools(server, agent) {
         username: z.string().optional().describe('Player name for offline servers (default AgentBot)'),
         version: z.string().optional().describe('Minecraft version override (default: derived from ping)'),
         auth: z.enum(['offline', 'microsoft']).optional().describe('Mineflayer auth mode (only offline is verified locally)'),
+        reconnect: z.boolean().optional().describe('Set true to force disconnecting and reconnecting even if already connected to the same server'),
         forceProbe: z.boolean().optional().describe('Ignore the cached detection result and probe again'),
         useCache: z.boolean().optional().describe('Set false to bypass the cached auto decision'),
         loginProbe: z.boolean().optional(),
@@ -136,9 +171,9 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_disconnect',
     {
-      title: 'Disconnect / stop the active session',
+      title: 'Disconnect / stop the active session (only when leaving the game)',
       description:
-        'Disconnects the active session. Mineflayer/adapted: closes the protocol bot socket only. headlessmc: disconnects, stops the HeadlessMC real client (stop_instance + exit wait + force fallback), closes the headlessmc-mcp child process and verifies cleanup — unless keepClient=true.',
+        'IMPORTANT: Do NOT call mc_disconnect at the end of a turn or after finishing a task! Keep the bot connected in-world so subsequent turns continue seamlessly without leaving and rejoining the server. ONLY call mc_disconnect when the user explicitly asks to leave/disconnect from the server, switch servers manually, or stop the client.',
       inputSchema: {
         keepClient: z.boolean().optional().describe('headlessmc only: keep the real client running (disconnect from the server only)'),
       },
@@ -183,8 +218,8 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_state',
     {
-      title: 'Player and world state',
-      description: 'Current state of the active session. Mineflayer/adapted: position, yaw/pitch, health/food/XP, game mode, dimension, time, weather, held item, player list. headlessmc: normalized HMC metrics (player.position, health, dimension, server address, ping, TPS, players) plus raw metrics.',
+      title: 'Player and world state (unified)',
+      description: 'Unified player & world state across protocol and real-client modes: position, blockPosition, yawDeg/pitchDeg, health/food/oxygen/XP, game (gameMode/dimension/difficulty), time, weather, heldItem, quickBarSlot, players.',
       inputSchema: {},
       annotations: READ_ONLY,
     },
@@ -194,17 +229,17 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_observe',
     {
-      title: 'Composite observation snapshot',
+      title: 'Composite observation snapshot (unified)',
       description:
-        'One-call observation. mineflayer/adapted: state + nearbyBlocks histogram/nearest + nearbyEntities + inventory + chat. headlessmc: state + current GUI screen + renderedText captured from Minecraft\'s font renderer (HUD/chat/menus via HMC-Specifics `render`). Capabilities differ per backend; unsupported fields are omitted and noted.',
+        'Unified one-call world observation across all modes: state + nearbyBlocks (counts & nearest coordinates) + nearbyEntities + inventory + recent chat. In headlessmc mode, optionally pass includeRender=true to also capture HUD/GUI renderedText.',
       inputSchema: {
-        radius: z.number().int().min(2).max(16).optional().describe('mineflayer: block scan radius (default 8)'),
-        entityRadius: z.number().int().min(1).max(64).optional().describe('mineflayer: entity scan radius (default 16)'),
+        radius: z.number().int().min(2).max(16).optional().describe('Block scan radius (default 8)'),
+        entityRadius: z.number().int().min(1).max(64).optional().describe('Entity scan radius (default 16)'),
         includeBlocks: z.boolean().optional(),
         includeEntities: z.boolean().optional(),
         includeInventory: z.boolean().optional(),
         chatLimit: z.number().int().min(0).max(50).optional(),
-        includeRender: z.boolean().optional().describe('headlessmc: capture rendered on-screen text (default true)'),
+        includeRender: z.boolean().optional().describe('headlessmc optional: capture rendered on-screen text (default false when client bridge is active)'),
         renderMs: z.number().int().min(50).max(2000).optional().describe('headlessmc: render capture window in ms (default 250)'),
       },
       annotations: READ_ONLY,
@@ -215,9 +250,9 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_screen',
     {
-      title: 'Current screen / open container',
+      title: 'Current screen / open container (unified)',
       description:
-        'Returns the currently displayed screen. headlessmc: get_screen JSON (screen class + buttons/text fields with ids, texts, positions, enabled) — "screen":null means in the world. mineflayer/adapted: open container window with slots (or screen:null; bots have no rendered GUI).',
+        'Unified open container & GUI view across all modes: returns open, screen/menuType, title, containerSlotCount, slots (with isPlayerSlot & item), carried item, plus GUI elements[] when in headlessmc mode.',
       inputSchema: {},
       annotations: READ_ONLY,
     },
@@ -292,8 +327,8 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_look',
     {
-      title: 'Change view direction (mineflayer/adapted)',
-      description: 'Turns the bot to yaw/pitch (degrees) or towards x,y,z. Supported in mineflayer/adapted mode; returns UNSUPPORTED_BY_MODE in headlessmc mode (HMC-Specifics has no mouse-look command).',
+      title: 'Change view direction (unified)',
+      description: 'Turns the player to yaw/pitch (degrees) or towards x,y,z. Works identically in mineflayer/adapted and headlessmc (via client bridge).',
       inputSchema: {
         yaw: z.number().optional(),
         pitch: z.number().optional(),
@@ -309,11 +344,11 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_interact',
     {
-      title: 'Interact with the world (mineflayer/adapted)',
+      title: 'Interact with the world (unified)',
       description:
-        'World interaction for protocol-bot modes. action=use_item (holdTicks, offhand) | use_block (x,y,z) | dig_block (x,y,z,timeoutMs) | place_block (x,y,z,face) | attack_entity (entityId or type/name, radius) | switch_hotbar (slot 0-8) | respawn | drop_item (all). In headlessmc mode returns UNSUPPORTED_BY_MODE (use mc_click / mc_set_text / mc_press_key / mc_chat / mc_game_command).',
+        'Unified low-level world interaction across both protocol and real-client modes. action=use_item (holdTicks, offhand) | use_block (x,y,z,face) | dig_block/break_block (x,y,z,timeoutMs) | place_block (x,y,z,face) | attack_entity (entityId or type/name, radius) | switch_hotbar (slot 0-8) | equip (item/slot, destination) | respawn | drop_item (all).',
       inputSchema: {
-        action: z.enum(['use_item', 'use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity', 'switch_hotbar', 'respawn', 'drop_item']),
+        action: z.enum(['use_item', 'use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity', 'switch_hotbar', 'equip', 'respawn', 'drop_item']),
         x: z.number().optional(),
         y: z.number().optional(),
         z: z.number().optional(),
@@ -322,7 +357,9 @@ export function registerTools(server, agent) {
         type: z.string().optional().describe('Entity type/name to search, e.g. pig or zombie'),
         name: z.string().optional(),
         radius: z.number().min(1).max(32).optional(),
-        slot: z.number().int().min(0).max(8).optional(),
+        slot: z.number().int().min(0).max(45).optional(),
+        item: z.string().optional().describe('For equip: item name (e.g. iron_pickaxe)'),
+        destination: z.enum(['hand', 'offhand', 'head', 'torso', 'legs', 'feet']).optional().describe('For equip: destination slot'),
         all: z.boolean().optional(),
         holdTicks: z.number().int().min(0).max(600).optional(),
         offhand: z.boolean().optional(),
@@ -333,26 +370,27 @@ export function registerTools(server, agent) {
     wrap(agent, async (args) => jsonResult(await agent.dispatch('interact', args))),
   );
 
-  /* --------------------------- GUI / HMC control ------------------------ */
+  /* --------------------------- GUI / container click -------------------- */
 
   server.registerTool(
     'mc_click',
     {
-      title: 'Click a GUI element (headlessmc) or inventory slot (mineflayer)',
+      title: 'Click a container/inventory slot (unified) or GUI element',
       description:
-        'headlessmc: clicks a button/text field of the current screen by elementId (id from mc_screen elements[].id), optional button 0=left/1=right; returns the new screen. mineflayer/adapted: clicks an inventory/container slot by slot index (button/mode), using bot.clickWindow.',
+        'Unified slot clicking across all modes: pass slot + mode (left/right/shift/quick_move/number_key/swap/throw) to click any inventory or container slot. In headlessmc mode, can also pass elementId to click a native GUI button.',
       inputSchema: {
-        elementId: z.number().int().optional().describe('headlessmc: screen element id from mc_screen'),
+        slot: z.number().int().min(0).optional().describe('Inventory/container slot index (works in all modes)'),
+        elementId: z.number().int().optional().describe('headlessmc GUI widget id from mc_screen elements[].id'),
         id: z.number().int().optional().describe('Alias of elementId'),
-        slot: z.number().int().min(0).optional().describe('mineflayer: inventory/container slot index'),
         button: z.number().int().min(0).max(1).optional().describe('0 = left, 1 = right'),
-        mode: z.enum(['left', 'right', 'shift', 'quick_move', 'number_key', 'swap', 'throw']).optional().describe('mineflayer click mode'),
+        mode: z.enum(['left', 'right', 'shift', 'quick_move', 'number_key', 'swap', 'throw']).optional().describe('Container slot click mode'),
       },
       annotations: ACTION,
     },
     wrap(agent, async (args) => {
-      const backendName = agent.session?.backend;
-      if (backendName === 'mineflayer') return jsonResult(await agent.dispatch('click', { ...args, mode: args.mode || (args.button === 1 ? 'right' : 'left') }));
+      if (args.slot !== undefined) {
+        return jsonResult(await agent.dispatch('click', { ...args, mode: args.mode || (args.button === 1 ? 'right' : 'left') }));
+      }
       return jsonResult(await agent.dispatch('click', args));
     }),
   );
@@ -431,24 +469,28 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_goto',
     {
-      title: 'Go to coordinates / player (Baritone-grade pathfinding)',
+      title: 'Go to coordinates / block / waypoint / entity (unified Baritone-grade)',
       description:
-        'High-level goto. mineflayer/adapted: mineflayer-pathfinder with digging, 1x1 towers, auto scaffolding blocks, parkour/sprint, lava/fire avoidance, stuck recovery (nudge + replan) and danger guards (low health / lava / drowning abort with a structured reason). headlessmc: sends Baritone `#goto <x> <z>` (or `#goto <x> <y> <z>`) to the real client and tracks position/health via get_state + chat receipts; requires the Baritone NeoForge mod loaded in the client. Starts a background task (taskId) and waits up to waitMs (default = timeoutMs). Returns structured JSON: { ok, taskId, type, state: running|completed|failed|cancelled, goal, progress, result, error:{reason,...} }. Starting a new nav task supersedes the previous one; cancel with mc_stop, inspect with mc_path.',
+        'Unified Baritone-grade pathfinding across all modes (digging, bridging, pillaring, parkour, hazard avoidance, stuck/danger guards). Supports: x,y,z or x,z coordinates, y-only level (goal="y"), nearest block type (block="crafting_table"), saved waypoint name (waypoint="home"), player/entity (target/player/entityId/type), or fleeing away (goal="invert", distance). Starts a background task (taskId) and waits up to waitMs. Cancel with mc_stop, inspect with mc_path, tune with mc_nav_config.',
       inputSchema: {
         x: z.number().optional().describe('Target X (block coordinate)'),
-        y: z.number().optional().describe('Target Y (optional in mineflayer GoalNear and headlessmc #goto x z)'),
+        y: z.number().optional().describe('Target Y (optional; can be passed alone with goal="y")'),
         z: z.number().optional().describe('Target Z (block coordinate)'),
-        target: z.string().optional().describe('mineflayer: player name or entity name to walk near (ignored in headlessmc; use mc_follow)'),
+        block: z.string().optional().describe('Walk to nearest block of this type, e.g. "crafting_table", "chest", "oak_log"'),
+        waypoint: z.string().optional().describe('Saved waypoint name (from mc_waypoint)'),
+        target: z.string().optional().describe('Player name or entity name to walk near'),
         player: z.string().optional().describe('Alias of target'),
-        entityId: z.number().int().optional().describe('mineflayer: entity id to walk near'),
-        type: z.string().optional().describe('mineflayer: entity type (e.g. cow, villager)'),
-        range: z.number().min(0).max(32).optional().describe('mineflayer: GoalNear tolerance in blocks (default 1 for coords, 2 for entities)'),
-        goal: z.enum(['near', 'xz', 'block']).optional().describe('mineflayer goal type: near (GoalNear, default when y given), xz (GoalXZ, default without y), block (GoalBlock exact)'),
+        entityId: z.number().int().optional().describe('Entity id to walk near'),
+        type: z.string().optional().describe('Entity type (e.g. cow, villager)'),
+        range: z.number().min(0).max(32).optional().describe('Arrival tolerance in blocks'),
+        distance: z.number().min(1).max(64).optional().describe('For goal="invert": flee distance in blocks'),
+        radius: z.number().min(2).max(128).optional().describe('For block search: search radius (default 48)'),
+        goal: z.enum(['near', 'xz', 'block', 'y', 'invert']).optional().describe('Goal type: near, xz, block, y (elevation), invert (flee away)'),
         timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Task timeout (default 180000ms)'),
-        waitMs: z.number().int().min(0).max(1800000).optional().describe('How long this tool call waits for completion before returning state="running" (default = timeoutMs)'),
-        stuckMs: z.number().int().min(2000).max(300000).optional().describe('headlessmc/mineflayer: no-movement threshold before stuck recovery/failure (default 6000 mineflayer / 15000 headlessmc)'),
-        scaffoldMin: z.number().int().min(0).max(128).optional().describe('mineflayer: target scaffolding-block supply to gather before pathing (default 8)'),
-        scaffoldBudgetMs: z.number().int().min(0).max(30000).optional().describe('mineflayer: time budget for gathering scaffolding blocks (default 2200ms)'),
+        waitMs: z.number().int().min(0).max(1800000).optional().describe('How long this tool call waits before returning state="running"'),
+        stuckMs: z.number().int().min(2000).max(300000).optional().describe('No-movement threshold before stuck recovery/failure'),
+        scaffoldMin: z.number().int().min(0).max(128).optional(),
+        scaffoldBudgetMs: z.number().int().min(0).max(30000).optional(),
       },
       annotations: ACTION,
     },
@@ -458,26 +500,30 @@ export function registerTools(server, agent) {
   server.registerTool(
     'mc_mine',
     {
-      title: 'Mine blocks: type / coordinates / region / count (Baritone-grade)',
+      title: 'Mine blocks: type / coordinates / region / count (unified Baritone-grade)',
       description:
-        'High-level mining that paths to each target and collects drops. mineflayer/adapted: args block (name or array), or x,y,z for one block, or from/to region (box); count (default 1, 0 or all=true = mine all found up to max), radius (default 32), collect (default true). Returns mined count, per-item collected inventory delta and structure errors (NO_LOCATIONS / NO_PATH / PARTIAL / DANGER_* / STUCK / TIMEOUT). headlessmc: sends Baritone `#mine [quantity] <block...>` to the real client; quantity is Baritone\'s desired total inventory count (0 = all it can find); coordinate/region mining is mineflayer-only. Requires the Baritone mod + the MinecraftAgentMux Baritone bridge warm-up mod (client-mods/baritone-bridge, auto-installed) to avoid Baritone 1.11.x\'s #mine client-thread deadlock. Supports taskId/state/waitMs/mc_stop/mc_path.',
+        'Unified Baritone-grade mining across all modes: specify block name(s), a specific x,y,z block, or a 3D from/to region. count defaults to delta semantics (mine N additional blocks/items; set countMode="total" for total inventory target, or count=0/all=true to mine all found). Auto-equips best tool, avoids lava hazards, and collects drops.',
       inputSchema: {
         block: z.union([z.string(), z.array(z.string())]).optional().describe('Block name(s): "oak_log" or ["stone","coal_ore"]'),
         blocks: z.union([z.string(), z.array(z.string())]).optional().describe('Alias of block'),
-        x: z.number().optional().describe('mineflayer: specific block X'),
-        y: z.number().optional().describe('mineflayer: specific block Y'),
-        z: z.number().optional().describe('mineflayer: specific block Z'),
-        from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('mineflayer: region min corner'),
-        to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('mineflayer: region max corner'),
-        count: z.number().int().min(0).max(512).optional().describe('Number of blocks to mine (default 1; 0 = all up to max). headlessmc: Baritone quantity = desired total inventory count'),
+        x: z.number().optional().describe('Specific block X'),
+        y: z.number().optional().describe('Specific block Y'),
+        z: z.number().optional().describe('Specific block Z'),
+        from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('Region min corner'),
+        to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('Region max corner'),
+        count: z.number().int().min(0).max(512).optional().describe('Number of blocks to mine (default 1; 0 = all up to max)'),
+        countMode: z.enum(['delta', 'total']).optional().describe('delta (default: mine N more) | total (target total inventory count)'),
         max: z.number().int().min(1).max(512).optional().describe('Cap when count=0/all=true (default 64)'),
-        radius: z.number().min(2).max(128).optional().describe('mineflayer: block search radius (default 32)'),
+        radius: z.number().min(2).max(128).optional().describe('Block search radius (default 32)'),
         all: z.boolean().optional().describe('Mine all matching blocks up to max'),
-        collect: z.boolean().optional().describe('mineflayer: walk to dropped items (default true)'),
-        legitMine: z.boolean().optional().describe('headlessmc: set Baritone legitMine=true before #mine'),
-        warmupTimeoutMs: z.number().int().min(5000).max(180000).optional().describe('headlessmc: how long to wait for the Baritone warm-up bridge before failing with WARMUP_REQUIRED (default 90000)'),
-        scaffoldMin: z.number().int().min(0).max(128).optional().describe('mineflayer: target scaffolding-block supply to gather before mining (default 8)'),
-        scaffoldBudgetMs: z.number().int().min(0).max(30000).optional().describe('mineflayer: budget for gathering scaffolding blocks before the task (default 1800ms)'),
+        collect: z.boolean().optional().describe('Walk to dropped items (default true)'),
+        legitMine: z.boolean().optional().describe('Only mine exposed/visible blocks'),
+        resumeTaskId: z.string().optional().describe('Resume a previous partial/timed-out mc_mine task (continues remaining count & skips blacklisted unreachable positions)'),
+        perBlockTimeoutMs: z.number().int().min(2000).max(30000).optional().describe('Per-block approach timeout before fast-skipping (default 8000ms)'),
+        fastFailPartialMs: z.number().int().min(800).max(15000).optional().describe('Fast-fail partial/unreachable path threshold (default 2000ms)'),
+        warmupTimeoutMs: z.number().int().min(5000).max(180000).optional(),
+        scaffoldMin: z.number().int().min(0).max(128).optional(),
+        scaffoldBudgetMs: z.number().int().min(0).max(30000).optional(),
         timeoutMs: z.number().int().min(1000).max(1800000).optional(),
         waitMs: z.number().int().min(0).max(1800000).optional(),
       },
@@ -537,6 +583,368 @@ export function registerTools(server, agent) {
       annotations: READ_ONLY,
     },
     wrap(agent, async (args) => jsonResult(await agent.dispatch('path', args))),
+  );
+
+  server.registerTool(
+    'mc_nav_config',
+    {
+      title: 'Get or update Baritone-grade navigation settings (unified)',
+      description:
+        'Reads (empty args) or updates unified Baritone-style navigation settings across both protocol and real-client modes: allowBreak, allowPlace, allowParkour, allowSprint, canOpenDoors, maxFallHeight, avoidHazards, avoidHostileMobs, hostileAvoidRadius, dontCreateFlow, dontMineUnderFallingBlock, legitMine, autoTool, digCost, placeCost, dangerHealth, stuckMs, maxStuckRecoveries, blocksToAvoidBreaking.',
+      inputSchema: {
+        allowBreak: z.boolean().optional(),
+        allowPlace: z.boolean().optional(),
+        allowParkour: z.boolean().optional(),
+        allowSprint: z.boolean().optional(),
+        canOpenDoors: z.boolean().optional(),
+        maxFallHeight: z.number().int().min(1).max(20).optional(),
+        avoidHazards: z.boolean().optional(),
+        avoidHostileMobs: z.boolean().optional(),
+        hostileAvoidRadius: z.number().min(0).max(32).optional(),
+        dontCreateFlow: z.boolean().optional(),
+        dontMineUnderFallingBlock: z.boolean().optional(),
+        legitMine: z.boolean().optional(),
+        autoTool: z.boolean().optional(),
+        digCost: z.number().min(0.1).max(100).optional(),
+        placeCost: z.number().min(0.1).max(100).optional(),
+        dangerHealth: z.number().min(0).max(19).optional(),
+        stuckMs: z.number().int().min(2000).max(120000).optional(),
+        maxStuckRecoveries: z.number().int().min(0).max(10).optional(),
+        blocksToAvoidBreaking: z.array(z.string()).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('nav_config', args))),
+  );
+
+  server.registerTool(
+    'mc_nav_action',
+    {
+      title: 'Baritone-style autonomous navigation actions (unified)',
+      description:
+        'Unified Baritone-style autonomous actions across all modes: explore (explore outward), surface (climb/dig safely to sky surface), tunnel (dig height x width x depth tunnel), farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear 3D from..to box), pause, resume.',
+      inputSchema: {
+        action: z.enum(['explore', 'surface', 'tunnel', 'farm', 'flee', 'invert', 'clear_area', 'pause', 'resume']),
+        x: z.number().optional().describe('For flee/invert: threat X'),
+        y: z.number().optional().describe('For flee/invert: threat Y'),
+        z: z.number().optional().describe('For flee/invert: threat Z'),
+        originX: z.number().optional().describe('For explore: origin X'),
+        originZ: z.number().optional().describe('For explore: origin Z'),
+        distance: z.number().min(1).max(96).optional().describe('For flee/explore: distance in blocks'),
+        radius: z.number().min(2).max(64).optional().describe('For surface/farm: search radius'),
+        height: z.number().int().min(2).max(5).optional().describe('For tunnel: height (default 2)'),
+        width: z.number().int().min(1).max(5).optional().describe('For tunnel: width (default 1)'),
+        depth: z.number().int().min(1).max(64).optional().describe('For tunnel: depth (default 12-16)'),
+        direction: z.enum(['north', 'south', 'east', 'west']).optional().describe('For tunnel: cardinal direction (default facing)'),
+        from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: min corner'),
+        to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: max corner'),
+        block: z.union([z.string(), z.array(z.string())]).optional().describe('For clear_area: optional block filter'),
+        max: z.number().int().min(1).max(512).optional(),
+        timeoutMs: z.number().int().min(1000).max(1800000).optional(),
+        waitMs: z.number().int().min(0).max(1800000).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => navResult(await agent.dispatch('nav_action', args))),
+  );
+
+  server.registerTool(
+    'mc_waypoint',
+    {
+      title: 'Manage named waypoints (unified)',
+      description:
+        'Persistent per-server/dimension named waypoints (modeled after Baritone #wp). Actions: save (defaults to current player position), list, get, delete, goto.',
+      inputSchema: {
+        action: z.enum(['save', 'list', 'get', 'delete', 'goto']),
+        name: z.string().optional().describe('Waypoint name (e.g. "home", "mine", "chest_room")'),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        z: z.number().optional(),
+        tag: z.string().optional(),
+        note: z.string().optional(),
+        allDimensions: z.boolean().optional(),
+        range: z.number().min(0).max(32).optional(),
+        timeoutMs: z.number().int().min(1000).max(1800000).optional(),
+        waitMs: z.number().int().min(0).max(1800000).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('waypoint', args))),
+  );
+
+  /* ------------------ Smart Staged & Composable Shortcuts ----------------- */
+
+  server.registerTool(
+    'mc_craft',
+    {
+      title: 'Smart craft / acquire planner & executor (unified)',
+      description:
+        'Staged smart crafting & acquisition across all modes. Default mode="plan": checks inventory, nearby chests (via Chest Memory + optional inspectChests=true to open unindexed chests), recipes (including sub-crafts like gold_block->gold_ingot, log->planks->stick), smelting, and nearby crafting_table/furnace, then returns concrete actionable options[] (take_ready / craft_direct / withdraw_and_craft / smelt / inspect_more_chests / gather_missing / cancel). Pass mode="execute" and strategy (or strategy="auto") to carry out your chosen option with full step-by-step trace.',
+      inputSchema: {
+        item: z.string().min(1).describe('Target item name, e.g. "golden_apple", "iron_pickaxe", "torch"'),
+        count: z.number().int().min(1).max(64).optional().describe('Desired count (default 1)'),
+        mode: z.enum(['plan', 'execute']).optional().describe('plan (default: inspect & return options) | execute (run chosen strategy)'),
+        strategy: z.enum(['auto', 'take_ready', 'craft_direct', 'withdraw_and_craft', 'smelt', 'cancel']).optional().describe('Execution strategy when mode="execute" (default "auto")'),
+        searchRadius: z.number().int().min(4).max(48).optional().describe('Radius to scan for chests & workstations (default 24)'),
+        inspectChests: z.boolean().optional().describe('Walk to & peek into nearby unindexed chests during planning (default false)'),
+        maxChestsToInspect: z.number().int().min(1).max(12).optional().describe('Max unindexed chests to inspect if inspectChests=true (default 4)'),
+        allowSubCraft: z.boolean().optional().describe('Allow intermediate sub-crafting like planks/sticks/blocks->ingots (default true)'),
+        allowPlaceCraftingTable: z.boolean().optional().describe('Place a crafting_table from inventory if none nearby (default true)'),
+        recipeIndex: z.number().int().min(0).optional().describe('Specific recipeIndex from plan.recipes'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('craft', args))),
+  );
+
+  server.registerTool(
+    'mc_container',
+    {
+      title: 'Smart chest / container operations with Chest Memory (unified)',
+      description:
+        'Unified storage operations across all modes backed by persistent Chest Memory. Actions: scan (find nearby chests/barrels/shulkers + known contents), inspect (walk to & index container(s)), search (find item across inventory + chests, optionally inspectUnindexed=true), withdraw/take (walk & withdraw items), deposit/store (walk & deposit items or allExcept keep-list).',
+      inputSchema: {
+        action: z.enum(['scan', 'inspect', 'search', 'withdraw', 'take', 'deposit', 'store']),
+        x: z.number().optional().describe('Specific container X'),
+        y: z.number().optional().describe('Specific container Y'),
+        z: z.number().optional().describe('Specific container Z'),
+        item: z.string().optional().describe('Single item name (for search/withdraw/deposit)'),
+        count: z.number().int().min(1).max(2304).optional().describe('Count for single item'),
+        items: z.array(z.union([z.string(), z.object({ item: z.string(), count: z.number().int().min(1).optional() })])).optional().describe('Multiple items (strings for search; {item,count} for withdraw/deposit)'),
+        allExcept: z.array(z.string()).optional().describe('For deposit: deposit everything except these item names'),
+        radius: z.number().int().min(2).max(48).optional().describe('Search radius (default 24)'),
+        limit: z.number().int().min(1).max(16).optional().describe('For inspect: max containers to open (default 4)'),
+        force: z.boolean().optional().describe('For inspect: re-inspect already indexed containers'),
+        inspectUnindexed: z.boolean().optional().describe('For search: auto-inspect nearby unindexed containers first'),
+        timeoutMs: z.number().int().min(2000).max(180000).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('container', args))),
+  );
+
+  server.registerTool(
+    'mc_inventory',
+    {
+      title: 'Inventory, smart equipment, eating & drop pickup (unified)',
+      description:
+        'Unified inventory & survival shortcuts across all modes. Actions: summary (items, counts, bestTools, foods, emptySlots), equip (item name OR smart selector: best_pickaxe/best_axe/best_shovel/best_sword/best_armor/shield/torch/food), eat (auto-eat best food or specified item), drop (drop item), collect (walk over & pick up nearby dropped item entities).',
+      inputSchema: {
+        action: z.enum(['summary', 'list', 'equip', 'eat', 'drop', 'collect']),
+        item: z.string().optional().describe('Item name or smart selector (best_pickaxe, best_sword, best_armor, shield, food, ...)'),
+        slot: z.number().int().min(0).max(45).optional(),
+        destination: z.enum(['hand', 'offhand', 'head', 'torso', 'legs', 'feet']).optional(),
+        all: z.boolean().optional().describe('For drop: drop full stack (default true)'),
+        holdTicks: z.number().int().min(10).max(100).optional().describe('For eat: ticks to hold use_item (default 38)'),
+        radius: z.number().int().min(2).max(32).optional().describe('For collect: drop pickup radius (default 12)'),
+        max: z.number().int().min(1).max(16).optional().describe('For collect: max drops to visit'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('inventory', args))),
+  );
+
+  server.registerTool(
+    'mc_smelt',
+    {
+      title: 'Furnace / smelting workflow (unified)',
+      description:
+        'Unified furnace smelting shortcuts across all modes. Actions: plan (find furnaces, smelting recipes & fuels), start (load input & fuel into nearest/target furnace), status (inspect furnace slots), collect (take smelted output from furnace).',
+      inputSchema: {
+        action: z.enum(['plan', 'start', 'status', 'collect']),
+        item: z.string().optional().describe('Desired smelted output item, e.g. "gold_ingot", "iron_ingot"'),
+        input: z.string().optional().describe('Explicit raw input item, e.g. "raw_gold"'),
+        fuel: z.string().optional().describe('Explicit fuel item, e.g. "coal"'),
+        count: z.number().int().min(1).max(64).optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        z: z.number().optional(),
+        radius: z.number().int().min(4).max(48).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('smelt', args))),
+  );
+
+  server.registerTool(
+    'mc_world',
+    {
+      title: 'World search, sleep, combat & auto-approach block actions (unified)',
+      description:
+        'Unified world utility shortcuts across all modes. Actions: find_blocks (sorted coordinates), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + auto-select solid face + place), combat_engage (equip weapon + approach + attack/kill with low-health guard).',
+      inputSchema: {
+        action: z.enum(['find_blocks', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
+        block: z.union([z.string(), z.array(z.string())]).optional(),
+        blocks: z.union([z.string(), z.array(z.string())]).optional(),
+        item: z.string().optional().describe('For place_block: block item to equip & place'),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        z: z.number().optional(),
+        face: z.enum(['up', 'down', 'north', 'south', 'east', 'west']).optional(),
+        type: z.string().optional(),
+        name: z.string().optional(),
+        entityId: z.number().int().optional(),
+        hostile: z.boolean().optional(),
+        player: z.boolean().optional(),
+        kill: z.boolean().optional().describe('For combat_engage: keep attacking until target dies or timeout/danger'),
+        autoEquip: z.boolean().optional().describe('For combat_engage: auto-equip best sword/axe (default true)'),
+        maxHits: z.number().int().min(1).max(40).optional(),
+        dangerHealth: z.number().min(1).max(18).optional(),
+        radius: z.number().int().min(1).max(64).optional(),
+        maxCount: z.number().int().min(1).max(256).optional(),
+        timeoutMs: z.number().int().min(1000).max(120000).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('world', args))),
+  );
+
+  server.registerTool(
+    'mc_obtain',
+    {
+      title: 'Recursive multi-step tech-tree obtain planner & executor (unified)',
+      description:
+        'Full dependency-tree skill (e.g. mc_obtain("furnace") auto-plans: chop logs -> planks -> crafting_table -> sticks -> wooden_pickaxe -> mine stone -> craft furnace, reusing any tools/chests/workstations already available!). Default mode="plan" returns the ordered steps[] for inspection; mode="execute" enqueues all steps onto the background ActionQueue (default waitMs=0 returns immediately with jobId so the bot keeps working while you monitor or hot-edit remaining steps via mc_queue).',
+      inputSchema: {
+        item: z.string().min(1).describe('Target item name, e.g. "furnace", "iron_pickaxe", "golden_apple", "torch"'),
+        count: z.number().int().min(1).max(64).optional().describe('Desired count (default 1)'),
+        mode: z.enum(['plan', 'execute']).optional().describe('plan (default) | execute (enqueue onto background ActionQueue)'),
+        searchRadius: z.number().int().min(4).max(48).optional(),
+        inspectChests: z.boolean().optional().describe('Inspect unindexed nearby chests before planning'),
+        maxChestsToInspect: z.number().int().min(1).max(12).optional(),
+        waitMs: z.number().int().min(0).max(1800000).optional().describe('For mode="execute": how long to wait before returning running queue status (default 0 = non-blocking)'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('obtain', args))),
+  );
+
+  server.registerTool(
+    'mc_queue',
+    {
+      title: 'Hot-editable background action queue with parallel & lookahead steps (unified)',
+      description:
+        'Eliminates thinking dead-time: enqueue multi-step plans that run continuously in the background while returning immediately (waitMs=0). While step 1 is running (e.g. walking/mining), you can concurrently inspect status, run read-only planning, append more steps, prepend urgent steps, or replace_pending steps 2..N WITHOUT interrupting the active step! Each step can also include parallel:[] or lookahead:[] read/planning calls that run concurrently during movement and feed $steps.<id>.* into later steps.',
+      inputSchema: {
+        action: z.enum(['enqueue', 'append', 'prepend', 'insert', 'replace_pending', 'status', 'pause', 'resume', 'cancel', 'clear', 'wait']),
+        steps: z.array(z.record(z.string(), z.any())).optional().describe('Array of steps ({ id?, label?, tool, args?, lookahead?, parallel?, onError?, retries?, when? })'),
+        step: z.record(z.string(), z.any()).optional().describe('Single step shorthand'),
+        index: z.number().int().min(0).optional().describe('For insert: target pending index'),
+        pendingOnly: z.boolean().optional().describe('For cancel/clear: only clear pending steps, keep active step running'),
+        waitMs: z.number().int().min(0).max(1800000).optional().describe('Optional wait duration (default 0 for enqueue)'),
+        until: z.enum(['idle', 'next_step']).optional().describe('For wait: wait until next_step or full idle'),
+        stopOnDanger: z.boolean().optional().describe('Auto-pause queue if health <= dangerHealth (default true)'),
+        dangerHealth: z.number().min(1).max(18).optional(),
+        resetContext: z.boolean().optional(),
+        reason: z.string().optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('queue', args))),
+  );
+
+  server.registerTool(
+    'mc_events',
+    {
+      title: 'Real-time game events, chat long-poll waiter & webhook push (unified)',
+      description:
+        'Built-in live event hub capturing chat, death, respawn, health_low, queue progress/pause/idle, and idle actions across all modes. Actions: poll (instant unread events since sinceId), wait (long-poll until matching chat/event arrives — no external log tailing needed!), subscribe_webhook / unsubscribe_webhook / list_webhooks (HTTP POST push on matching events).',
+      inputSchema: {
+        action: z.enum(['poll', 'wait', 'subscribe_webhook', 'unsubscribe_webhook', 'list_webhooks']),
+        sinceId: z.number().int().min(0).optional().describe('Cursor from previous response lastId'),
+        types: z.union([z.string(), z.array(z.string())]).optional().describe('Filter event types, e.g. ["chat","queue_paused","health_low"]'),
+        filter: z.string().optional().describe('Regex or substring filter against chat/event text'),
+        limit: z.number().int().min(1).max(200).optional(),
+        timeoutMs: z.number().int().min(100).max(120000).optional().describe('For wait: long-poll timeout (default 30000ms)'),
+        url: z.string().optional().describe('For subscribe_webhook: http(s):// callback URL'),
+        id: z.string().optional().describe('Webhook id'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('events', args))),
+  );
+
+  server.registerTool(
+    'mc_idle',
+    {
+      title: 'Autonomous idle behavior & survival reflexes (unified)',
+      description:
+        'Eliminates frozen-bot vacuum between turns: configure background behavior whenever no task/queue is active. mode="off" | "follow" (auto-follow target player while idle) | "guard" (defend nearby hostiles / flee if hurt) | "wander". Also supports autoEat and autoRespawn reflexes. Automatically yields immediately when any command or queue runs.',
+      inputSchema: {
+        action: z.enum(['status', 'stop']).optional(),
+        mode: z.enum(['off', 'follow', 'guard', 'wander']).optional(),
+        target: z.string().optional().describe('For mode="follow": player name to follow when idle'),
+        stopDistance: z.number().int().min(1).max(24).optional().describe('Follow stop distance (default 4)'),
+        radius: z.number().int().min(2).max(32).optional().describe('Guard/wander radius (default 8)'),
+        autoEat: z.boolean().optional().describe('Auto-eat food when hungry/injured while idle'),
+        autoRespawn: z.boolean().optional().describe('Auto-respawn on death'),
+        intervalMs: z.number().int().min(1000).max(30000).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('idle', args))),
+  );
+
+  /* ------------------ Composable Sequence & Script Sandbox ---------------- */
+
+  server.registerTool(
+    'mc_sequence',
+    {
+      title: 'Run a composable multi-step pipeline with parallel & lookahead support (unified)',
+      description:
+        'Chains multiple unified tool calls with "$prev.<path>" / "$steps.<id>.<path>" interpolation, conditional branching (when), parallel:[] concurrent read/plan groups, per-step lookahead:[] concurrent pre-planning during movement, retries, dryRun, danger guard, and optional background/waitMs async execution via ActionQueue.',
+      inputSchema: {
+        steps: z.array(
+          z.object({
+            id: z.string().optional().describe('Optional step id for referencing via $steps.<id>.*'),
+            label: z.string().optional(),
+            tool: z.string().optional().describe('Unified tool name (required unless parallel[] is provided)'),
+            args: z.record(z.string(), z.any()).optional(),
+            parallel: z.array(z.record(z.string(), z.any())).optional().describe('Run these read/plan sub-steps concurrently in Promise.all'),
+            lookahead: z.array(z.record(z.string(), z.any())).optional().describe('Run these read/plan steps concurrently WHILE this physical step executes'),
+            onError: z.enum(['stop', 'continue', 'retry', 'pause']).optional(),
+            retries: z.number().int().min(0).max(5).optional(),
+            when: z.union([
+              z.string(),
+              z.object({
+                path: z.string(),
+                equals: z.any().optional(),
+                notEquals: z.any().optional(),
+                exists: z.boolean().optional(),
+                gt: z.number().optional(),
+                gte: z.number().optional(),
+                lt: z.number().optional(),
+                lte: z.number().optional(),
+              }),
+            ]).optional(),
+          }),
+        ).min(1).max(50),
+        background: z.boolean().optional().describe('Enqueue onto background ActionQueue and return immediately with jobId'),
+        waitMs: z.number().int().min(0).max(1800000).optional().describe('Run asynchronously via ActionQueue and wait up to waitMs before returning running status'),
+        dryRun: z.boolean().optional().describe('Validate and preview steps without executing'),
+        stopOnDanger: z.boolean().optional().describe('Abort/pause sequence if player health drops to <= dangerHealth (default true)'),
+        dangerHealth: z.number().min(1).max(18).optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('sequence', args))),
+  );
+
+  server.registerTool(
+    'mc_script',
+    {
+      title: 'Run custom async JavaScript against the unified mc SDK (sandboxed)',
+      description:
+        'Preserves full AI programmability across both protocol and real-client modes. Runs an async JavaScript body inside a restricted VM sandbox with a unified `mc` SDK (mc.state, mc.observe, mc.goto, mc.mine, mc.follow, mc.stop, mc.navConfig, mc.navAction, mc.craft, mc.container, mc.inventory, mc.smelt, mc.world, mc.waypoint, mc.sequence, mc.interact, mc.look, mc.move, mc.chat, mc.sleep, mc.log, mc.call) and `args` (params). Cancel anytime with mc_stop. Returns { ok, result, logs, callsCount, trace, elapsedMs }.',
+      inputSchema: {
+        code: z.string().min(1).max(32768).describe('Async JS body, e.g. "const plan = await mc.craft({ item: \'golden_apple\' }); return plan.recommendedOption;"'),
+        params: z.record(z.string(), z.any()).optional().describe('Optional JSON parameters passed as `args` inside the script'),
+        timeoutMs: z.number().int().min(1000).max(300000).optional().describe('Hard execution timeout (default 60000ms)'),
+        maxCalls: z.number().int().min(1).max(500).optional().describe('Max mc tool calls allowed in this script (default 100)'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('script', args))),
   );
 
   server.registerTool(

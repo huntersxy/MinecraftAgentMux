@@ -31,7 +31,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function resolveJava() {
   const candidates = [];
   if (process.env.JAVA_HOME) candidates.push(path.join(process.env.JAVA_HOME, 'bin', 'java.exe'));
-  candidates.push('C:/Program Files/Eclipse Adoptium/jdk-21.0.12.8-hotspot/bin/java.exe');
   for (const c of candidates) if (fs.existsSync(c)) return c;
   return 'java';
 }

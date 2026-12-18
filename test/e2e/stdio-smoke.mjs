@@ -5,7 +5,7 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { Recorder, waitForLog, ROOT } from './lib.mjs';
+import { Recorder, waitForLog, ROOT, testEnv } from './lib.mjs';
 import path from 'node:path';
 import { sleep } from '../../src/core/util.js';
 
@@ -16,7 +16,7 @@ const transport = new StdioClientTransport({
   command: process.execPath,
   args: ['src/index.js', 'mcp', '--stdio'],
   cwd: ROOT,
-  env: { ...process.env },
+  env: testEnv,
   stderr: 'pipe',
 });
 let stderrBuf = '';

@@ -49,6 +49,8 @@ USAGE
   node src/index.js follow <player> [--type <entityType>] [--stop-distance N] [--once] [--timeout ms] [--wait ms]
   node src/index.js nav-stop [--task-id <id>] [--reason <text>]
   node src/index.js path [--task-id <id>] [--no-probe]
+  node src/index.js tool <toolName> [<jsonArgs>]
+      Call any unified tool through minecraft-agent-mux serve (e.g. craft, container, inventory, smelt, world, waypoint, nav_config, nav_action, sequence, script).
 
   Global options: --url http://127.0.0.1:8767 (server to delegate to), --json (pretty JSON, default on)
 ENVIRONMENT (MC_AGENT_* names are kept as legacy-compatible environment variables)
@@ -482,6 +484,51 @@ async function main() {
     if (parsed.flags['task-id']) args.taskId = parsed.flags['task-id'];
     if (parsed.flags.probe === false) args.probe = false;
     await navTool('path', args, 60000);
+    return;
+  }
+
+  if (command === 'tool') {
+    const toolName = parsed._.shift();
+    if (!toolName) {
+      process.stderr.write('[minecraft-agent-mux] usage: node src/index.js tool <toolName> [<jsonArgs>]\n');
+      process.exitCode = 2;
+      return;
+    }
+    let toolArgs = {};
+    if (parsed._.length) {
+      try {
+        toolArgs = JSON.parse(parsed._.join(' '));
+      } catch (e) {
+        process.stderr.write(`[minecraft-agent-mux] invalid JSON args: ${e.message}\n`);
+        process.exitCode = 2;
+        return;
+      }
+    }
+    await navTool(toolName.replace(/^mc_/, ''), toolArgs, 300000);
+    return;
+  }
+
+  if (['craft', 'obtain', 'queue', 'events', 'idle', 'container', 'inventory', 'smelt', 'world', 'waypoint', 'nav-config', 'nav-action', 'sequence', 'script'].includes(command)) {
+    const toolName = command.replace(/-/g, '_');
+    let toolArgs = {};
+    if (parsed._.length && parsed._[0].trim().startsWith('{')) {
+      try {
+        toolArgs = JSON.parse(parsed._.join(' '));
+      } catch (e) {
+        process.stderr.write(`[minecraft-agent-mux] invalid JSON args: ${e.message}\n`);
+        process.exitCode = 2;
+        return;
+      }
+    } else if ((command === 'craft' || command === 'obtain') && parsed._[0]) {
+      toolArgs.item = parsed._[0];
+      if (parsed._[1] && Number.isFinite(Number(parsed._[1]))) toolArgs.count = Number(parsed._[1]);
+      if (parsed.flags.mode) toolArgs.mode = parsed.flags.mode;
+      if (parsed.flags.strategy) toolArgs.strategy = parsed.flags.strategy;
+    } else if (parsed._[0]) {
+      toolArgs.action = parsed._[0];
+      if (parsed._[1]) toolArgs.name = parsed._[1];
+    }
+    await navTool(toolName, toolArgs, 300000);
     return;
   }
 

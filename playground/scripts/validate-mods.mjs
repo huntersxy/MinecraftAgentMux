@@ -2,7 +2,7 @@
 /**
  * Validate downloaded mod jars: extract META-INF/neoforge.mods.toml, list mod ids,
  * check required dependencies against the downloaded set, and check the declared
- * NeoForge version range against server (21.1.248) / client (21.1.268).
+ * NeoForge version range against server (21.1.268) / client (21.1.268).
  *
  * Outputs playground/mod-metadata.json (used for docs/evidence).
  */
@@ -16,7 +16,7 @@ const MANIFEST = path.join(ROOT, 'mod-manifest.json');
 const TMP = path.join(ROOT, 'tmp', 'meta');
 const JAR = process.env.JAVA_HOME
   ? path.join(process.env.JAVA_HOME, 'bin', 'jar.exe')
-  : 'C:/Program Files/Eclipse Adoptium/jdk-21.0.12.8-hotspot/bin/jar.exe';
+  : 'jar';
 const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
 
 function unquote(v) {

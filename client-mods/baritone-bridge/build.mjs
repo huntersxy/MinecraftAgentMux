@@ -18,9 +18,9 @@ const VERSION = '0.1.0';
 const BUILD = path.join(HERE, 'build');
 const CLASSES = path.join(BUILD, 'classes');
 const OUT_JAR = path.join(BUILD, `${MOD_ID}-${VERSION}.jar`);
-const JAVA_HOME = process.env.JAVA_HOME || 'C:/Program Files/Eclipse Adoptium/jdk-21.0.12.8-hotspot';
-const JAVAC = path.join(JAVA_HOME, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac');
-const JAR = path.join(JAVA_HOME, 'bin', process.platform === 'win32' ? 'jar.exe' : 'jar');
+const JAVA_HOME = process.env.JAVA_HOME;
+const JAVAC = JAVA_HOME ? path.join(JAVA_HOME, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac') : 'javac';
+const JAR = JAVA_HOME ? path.join(JAVA_HOME, 'bin', process.platform === 'win32' ? 'jar.exe' : 'jar') : 'jar';
 const LIB_ROOT = path.join(ROOT, '.hmc-home', 'mc', 'libraries');
 
 function walkJars(dir, out = []) {
@@ -45,11 +45,15 @@ function findClientJar() {
   return null;
 }
 
-if (!existsSync(path.join(JAVA_HOME, 'bin'))) {
+if (JAVA_HOME && !existsSync(path.join(JAVA_HOME, 'bin'))) {
   console.error(`JDK not found: ${JAVA_HOME} (set JAVA_HOME)`);
   process.exit(1);
 }
 const libs = walkJars(LIB_ROOT);
+if (!libs.length) {
+  console.error('Missing NeoForge client libraries. See docs/headlessmc.md before building the bridge.');
+  process.exit(1);
+}
 const clientJar = findClientJar();
 const cp = [...libs, ...(clientJar ? [clientJar] : [])];
 if (!clientJar) console.warn('warning: Minecraft client jar not found under .hmc-home/mc/libraries');
@@ -72,7 +76,7 @@ writeFileSync(argsFile, ['-encoding', 'UTF-8', '-source 21', '-target 21', '-Xli
 
 const comp = spawnSync(JAVAC, [`@${argsFile}`], { encoding: 'utf8', timeout: 180000 });
 if (comp.status !== 0) {
-  console.error('javac failed:\n', comp.stdout || '', comp.stderr || '');
+  console.error('javac failed:\n', comp.error?.message || comp.stdout || '', comp.stderr || '');
   process.exit(comp.status || 1);
 }
 copyFileSync(path.join(HERE, 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml'), path.join(CLASSES, 'META-INF', 'neoforge.mods.toml'));
@@ -81,7 +85,7 @@ writeFileSync(manifest, `Manifest-Version: 1.0\r\nImplementation-Title: ${MOD_ID
 rmSync(OUT_JAR, { force: true });
 const jar = spawnSync(JAR, ['cfm', OUT_JAR, manifest, '-C', CLASSES, '.'], { encoding: 'utf8', timeout: 60000 });
 if (jar.status !== 0) {
-  console.error('jar failed:\n', jar.stdout || '', jar.stderr || '');
+  console.error('jar failed:\n', jar.error?.message || jar.stdout || '', jar.stderr || '');
   process.exit(jar.status || 1);
 }
 writeFileSync(path.join(BUILD, 'build-info.json'), JSON.stringify({ builtAt: new Date().toISOString(), modId: MOD_ID, version: VERSION, jar: OUT_JAR, bytes: statSync(OUT_JAR).size, sources: sources.map((s) => path.relative(ROOT, s)) }, null, 2));

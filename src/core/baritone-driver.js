@@ -15,6 +15,8 @@ import { AgentError, CODES } from '../core/errors.js';
 import { NavTaskStore, serializeTask } from '../core/nav-store.js';
 import { NAV_REASONS, DEFAULT_GUARD } from '../core/nav-guard.js';
 import { sleep, clampInt } from '../core/util.js';
+import { createNavConfig, mergeNavConfig, toBaritoneSetCommands } from './nav-config.js';
+import { isHostileEntityName, normalizeItemName } from './smelting-data.js';
 
 const r3 = (n) => (typeof n === 'number' ? Math.round(n * 1000) / 1000 : n);
 const posObj = (p) => (p ? { x: r3(p.x), y: r3(p.y), z: r3(p.z) } : null);
@@ -68,9 +70,39 @@ export class HeadlessBaritoneDriver {
     this.logger = logger;
     this.config = config || {};
     this.guard = { ...DEFAULT_GUARD, ...(config?.navigation?.guard || config?.navGuard || {}) };
+    this.navConfig = createNavConfig({
+      dangerHealth: this.guard.dangerHealth,
+      stuckMs: this.guard.stuckMs,
+      maxStuckRecoveries: this.guard.maxStuckRecoveries,
+      ...(config?.navigation?.settings || {}),
+    });
     this.store = new NavTaskStore({ historyLimit: 20 });
     this._seenRaw = new Set();
     this._lastReceipts = [];
+  }
+
+  getConfig() {
+    return { ok: true, backend: 'headlessmc', config: { ...this.navConfig } };
+  }
+
+  async setConfig(patch = {}) {
+    const { config, changed } = mergeNavConfig(this.navConfig, patch);
+    this.navConfig = config;
+    this.guard.dangerHealth = config.dangerHealth;
+    this.guard.stuckMs = config.stuckMs;
+    this.guard.maxStuckRecoveries = config.maxStuckRecoveries;
+    const commands = [];
+    if (this._baritone().loaded && this.backend.instance) {
+      for (const cmd of toBaritoneSetCommands(changed)) {
+        await this._sendAndConsume(cmd, 250, null).catch(() => {});
+        commands.push(cmd);
+      }
+    }
+    return { ok: true, backend: 'headlessmc', changed, commands, config: { ...this.navConfig } };
+  }
+
+  _hasBridge() {
+    return !!this.backend?.bridge?.available;
   }
 
   _baritone() {
@@ -334,11 +366,98 @@ export class HeadlessBaritoneDriver {
     };
   }
 
+  async _resolveGotoTargetViaBridge(args = {}) {
+    const next = { ...args };
+    const hasCoords = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.z));
+    if (hasCoords) return next;
+    // Block name target: `#goto <block>` or resolve nearest via bridge
+    if (typeof args.block === 'string' && args.block.trim()) {
+      const bName = normalizeItemName(args.block);
+      if (this._hasBridge()) {
+        const found = await this.backend.bridge.findBlocks({ blocks: [bName], radius: clampInt(args.radius, 2, 64, 48), maxCount: 1 }).catch(() => null);
+        const first = found?.blocks?.[0];
+        if (first) {
+          next.x = first.x;
+          next.y = first.y;
+          next.z = first.z;
+          if (next.range === undefined) next.range = 3;
+          return next;
+        }
+      }
+      return { ...next, _baritoneBlock: bName };
+    }
+    // Player / entity target via bridge
+    const wanted = args.target || args.player || args.username || args.type || args.name;
+    if ((wanted || args.entityId !== undefined) && this._hasBridge()) {
+      const obs = await this.backend.bridge.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 64, chatLimit: 0 }).catch(() => null);
+      const entities = obs?.nearbyEntities?.entities || [];
+      let match = null;
+      if (args.entityId !== undefined) {
+        match = entities.find((e) => e.id === Number(args.entityId));
+      } else {
+        const key = normalizeItemName(wanted);
+        match = entities.find((e) =>
+          normalizeItemName(e.username) === key ||
+          normalizeItemName(e.name) === key ||
+          normalizeItemName(e.displayName) === key ||
+          normalizeItemName(e.name).includes(key),
+        );
+      }
+      if (!match?.position) {
+        throw new AgentError(CODES.ACTION_FAILED, `Target "${wanted ?? args.entityId}" is not visible within 64 blocks`, { reason: NAV_REASONS.TARGET_NOT_FOUND });
+      }
+      next.x = match.position.x;
+      next.y = match.position.y;
+      next.z = match.position.z;
+      if (next.range === undefined) next.range = 2;
+      return next;
+    }
+    return next;
+  }
+
   async goto(args = {}) {
     this._assertLoaded('goto');
-    const parsed = this._parseGotoArgs(args);
-    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
-    const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
+    const resolved = await this._resolveGotoTargetViaBridge(args);
+    const goalMode = String(resolved.goal || resolved.mode || '').toLowerCase();
+    // GoalY: `#goto <y>`
+    if ((goalMode === 'y' || (resolved.x === undefined && resolved.z === undefined && Number.isFinite(Number(resolved.y)))) && Number.isFinite(Number(resolved.y))) {
+      const ty = Math.floor(Number(resolved.y));
+      return await this._runBaritoneGoalCommand('goto', `#goto ${ty}`, { kind: 'y', y: ty }, (pos) => pos && Math.abs(Math.floor(pos.y) - ty) <= 1, resolved);
+    }
+    // Direct Baritone `#goto <block>` when bridge couldn't pre-locate
+    if (resolved._baritoneBlock) {
+      const bn = resolved._baritoneBlock;
+      return await this._runBaritoneGoalCommand('goto', `#goto ${bn}`, { kind: 'block_type', block: bn }, () => false, resolved, { completeOnIdle: true });
+    }
+    // Invert / flee
+    if (goalMode === 'invert' || goalMode === 'flee') {
+      const x = Number.isFinite(Number(resolved.x)) ? Math.floor(Number(resolved.x)) : null;
+      const y = Number.isFinite(Number(resolved.y)) ? Math.floor(Number(resolved.y)) : null;
+      const z = Number.isFinite(Number(resolved.z)) ? Math.floor(Number(resolved.z)) : null;
+      if (x === null || z === null) throw new AgentError(CODES.INVALID_ARGS, 'goal="invert" requires x and z');
+      const dist = clampInt(resolved.distance ?? resolved.range, 4, 64, 16);
+      const goalCmd = y !== null ? `#goal ${x} ${y} ${z}` : `#goal ${x} ${z}`;
+      return await this._runBaritoneGoalCommand(
+        'goto',
+        [goalCmd, '#invert'],
+        { kind: 'invert', x, y, z, distance: dist },
+        (pos) => pos && Math.hypot(pos.x - x, pos.z - z) >= dist,
+        resolved,
+      );
+    }
+    const parsed = this._parseGotoArgs(resolved);
+    const tol = Number.isFinite(Number(resolved.range)) ? Math.max(0, Math.min(32, Number(resolved.range))) : 0;
+    if (tol > 0) {
+      const origArrived = parsed.arrived;
+      parsed.arrived = (pos) => {
+        if (origArrived(pos)) return true;
+        const d = parsed.distance(pos);
+        return typeof d === 'number' && d <= tol + 0.5;
+      };
+      parsed.goal = { ...parsed.goal, range: tol };
+    }
+    const timeoutMs = clampInt(resolved.timeoutMs, 1000, 1800000, 180000);
+    const waitMs = resolved.waitMs !== undefined ? clampInt(resolved.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
     const task = this._startTask('goto', { ...args, goal: parsed.goal }, {
       timeoutMs,
       goal: parsed.goal,
@@ -450,6 +569,102 @@ export class HeadlessBaritoneDriver {
     return await this._finishReturn(task, waitMs);
   }
 
+  async _runBaritoneGoalCommand(type, commands, goalDesc, arrivedFn, args = {}, { completeOnIdle = false } = {}) {
+    const cmdList = Array.isArray(commands) ? commands : [commands];
+    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 120000);
+    const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
+    const task = this._startTask(type, { ...args, goal: goalDesc }, {
+      timeoutMs,
+      goal: goalDesc,
+      extra: { _startPos: null, _lastPos: null, _lastMoveAt: Date.now() },
+    });
+    task._runPromise = (async () => {
+      try {
+        await this._consume(task);
+        await this._stopBaritone(task);
+        const init = await this._getState(4000);
+        if (!init.busy) {
+          task._startPos = init.position || null;
+          task._lastPos = init.position || null;
+          this._progressFromState(task, init);
+        }
+        if (init.dead) {
+          this._fail(task, NAV_REASONS.DEATH, 'Client player is dead; respawn first');
+          return;
+        }
+        for (const c of cmdList) {
+          const msgs = await this._sendAndConsume(c, 600, task);
+          const err = this._findBaritoneError(msgs);
+          if (err) {
+            await this._stopBaritone(task);
+            this._fail(task, err.reason, err.message, { details: { command: c, receipts: task.receipts.slice(-10) } });
+            return;
+          }
+        }
+        const stuckMs = clampInt(args.stuckMs, 2000, 300000, 18000);
+        let lastProcCheck = 0;
+        while (task.state === 'running') {
+          await sleep(700);
+          if (task.state !== 'running') break;
+          const now = Date.now();
+          const msgs = await this._consume(task);
+          const err = this._findBaritoneError(msgs);
+          if (err) {
+            await this._stopBaritone(task);
+            this._fail(task, err.reason, err.message, { details: { commands: cmdList, receipts: task.receipts.slice(-15) } });
+            return;
+          }
+          const st = await this._getState(2500);
+          if (!st.busy) {
+            this._progressFromState(task, st);
+            if (st.dead) {
+              this._fail(task, NAV_REASONS.DEATH, `Client player died during ${type}`);
+              return;
+            }
+            if (typeof st.health === 'number' && st.health <= this.guard.dangerHealth) {
+              await this._stopBaritone(task);
+              this._fail(task, NAV_REASONS.DANGER_LOW_HEALTH, `Client health dropped to ${st.health}; stopped ${type}`);
+              return;
+            }
+            if (st.position) {
+              if (arrivedFn && arrivedFn(st.position)) {
+                await this._stopBaritone(task);
+                this._complete(task, { arrived: true, commands: cmdList, goal: goalDesc, start: task._startPos, end: st.position, elapsedMs: now - task._startedAtMs, receipts: task.receipts.slice(-20) });
+                return;
+              }
+              if (!task._lastPos || Math.hypot(st.position.x - task._lastPos.x, st.position.y - task._lastPos.y, st.position.z - task._lastPos.z) >= 0.5) {
+                task._lastPos = st.position;
+                task._lastMoveAt = now;
+              }
+            }
+          }
+          if (completeOnIdle && now - task._startedAtMs > 2500 && now - lastProcCheck > 2500) {
+            lastProcCheck = now;
+            const pm = await this._sendAndConsume('#proc', 350, task);
+            const pt = pm.filter((m) => m.isBaritone).map((m) => m.text).join('\n');
+            if (/No process in control/i.test(pt)) {
+              this._complete(task, { arrived: true, commands: cmdList, goal: goalDesc, start: task._startPos, end: task.progress.position || null, elapsedMs: now - task._startedAtMs, receipts: task.receipts.slice(-20) });
+              return;
+            }
+          }
+          if (now - task._lastMoveAt > stuckMs) {
+            await this._stopBaritone(task);
+            this._fail(task, NAV_REASONS.STUCK, `Client position did not change for ${stuckMs}ms during ${type}`, { details: { commands: cmdList, progress: task.progress, receipts: task.receipts.slice(-15) } });
+            return;
+          }
+          if (Date.now() >= task._deadline) {
+            await this._stopBaritone(task);
+            this._fail(task, NAV_REASONS.TIMEOUT, `${type} timed out after ${timeoutMs}ms`, { code: CODES.TIMEOUT, details: { commands: cmdList, receipts: task.receipts.slice(-15) } });
+            return;
+          }
+        }
+      } catch (e) {
+        if (task.state === 'running') this._fail(task, e?.details?.reason || NAV_REASONS.INTERNAL_ERROR, e?.message || String(e), { code: e?.code || CODES.INTERNAL_ERROR });
+      }
+    })();
+    return await this._finishReturn(task, waitMs);
+  }
+
   /* --------------------------------- mine -------------------------------- */
 
   _parseMineArgs(args = {}) {
@@ -479,13 +694,68 @@ export class HeadlessBaritoneDriver {
 
   async mine(args = {}) {
     this._assertLoaded('mine');
+    // Coordinate mining when client bridge is active (unified parity with Mineflayer!)
+    const hasCoords = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z));
+    const from = args.from || args.region?.min || args.region?.from || null;
+    const to = args.to || args.region?.max || args.region?.to || null;
+    const hasRegion = !!(from && to);
+
+    if (hasCoords && this._hasBridge()) {
+      const tx = Math.floor(Number(args.x));
+      const ty = Math.floor(Number(args.y));
+      const tz = Math.floor(Number(args.z));
+      const invBefore = (await this.backend.bridge.inventory().catch(() => ({ counts: {} }))).counts || {};
+      const go = await this.goto({ x: tx, y: ty, z: tz, range: 3, timeoutMs: clampInt(args.timeoutMs, 5000, 180000, 60000) });
+      if (!go.ok) return go;
+      const dig = await this.backend.bridge.interact({ action: 'dig_block', x: tx, y: ty, z: tz, timeoutMs: 30000 });
+      await sleep(300);
+      const invAfter = (await this.backend.bridge.inventory().catch(() => ({ counts: {} }))).counts || {};
+      const collected = {};
+      for (const [k, v] of Object.entries(invAfter)) {
+        const d = v - (invBefore[k] || 0);
+        if (d > 0) collected[k] = d;
+      }
+      return {
+        ok: !!dig.broken,
+        taskId: go.taskId,
+        type: 'mine',
+        state: dig.broken ? 'completed' : 'failed',
+        result: { mined: dig.broken ? 1 : 0, minedBlocks: dig.broken ? [{ block: dig.blockBefore, pos: { x: tx, y: ty, z: tz } }] : [], collected },
+      };
+    }
+
+    if (hasRegion) {
+      // Baritone `#sel` cleararea supports box clearing natively!
+      const cmds = [
+        '#sel clear',
+        `#sel pos1 ${Math.floor(from.x)} ${Math.floor(from.y)} ${Math.floor(from.z)}`,
+        `#sel pos2 ${Math.floor(to.x)} ${Math.floor(to.y)} ${Math.floor(to.z)}`,
+        '#sel cleararea',
+      ];
+      return await this._runBaritoneGoalCommand('mine', cmds, { type: 'clear_area', from, to }, () => false, args, { completeOnIdle: true });
+    }
+
     const parsed = this._parseMineArgs(args);
+    // Unified count semantics: default `countMode: 'delta'` adds current inventory count
+    // when bridge is available so `count: 4` mines 4 MORE items just like Mineflayer!
+    let effectiveCommand = parsed.command;
+    let effectiveQuantity = parsed.quantity;
+    let invBefore = null;
+    if (this._hasBridge()) {
+      const inv = await this.backend.bridge.inventory().catch(() => null);
+      invBefore = inv?.counts || null;
+      if (invBefore && parsed.quantity > 0 && args.countMode !== 'total') {
+        const currentTotal = parsed.blocks.reduce((sum, b) => sum + (invBefore[b] || 0), 0);
+        effectiveQuantity = currentTotal + parsed.quantity;
+        effectiveCommand = `#mine ${effectiveQuantity} ${parsed.blocks.join(' ')}`;
+      }
+    }
     const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
     const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
-    const task = this._startTask('mine', { ...args, blocks: parsed.blocks, quantity: parsed.quantity }, {
+    const task = this._startTask('mine', { ...args, blocks: parsed.blocks, quantity: effectiveQuantity, requestedDelta: parsed.quantity }, {
       timeoutMs,
-      goal: { type: 'mine', blocks: parsed.blocks, quantity: parsed.quantity, baritoneQuantitySemantics: true },
-      extra: { _parsed: parsed, _sawMining: false, _lastProcAt: 0, _lastProgressAt: Date.now() },
+      goal: { type: 'mine', blocks: parsed.blocks, quantity: effectiveQuantity, requestedDelta: parsed.quantity, countMode: args.countMode || (invBefore ? 'delta' : 'total') },
+      extra: { _parsed: { ...parsed, quantity: effectiveQuantity, command: effectiveCommand }, _invBefore: invBefore, _sawMining: false, _lastProcAt: 0, _lastProgressAt: Date.now() },
     });
     task._runPromise = (async () => {
       try {
@@ -509,7 +779,7 @@ export class HeadlessBaritoneDriver {
           this._fail(task, NAV_REASONS.DEATH, 'Client player is dead; respawn first');
           return;
         }
-        await this._sendAndConsume(parsed.command, 650, task);
+        await this._sendAndConsume(task._parsed.command, 650, task);
         const inspect = (msgs, now) => {
           for (const m of msgs) {
             if (!m.isBaritone) continue;
@@ -837,6 +1107,72 @@ export class HeadlessBaritoneDriver {
       },
       recent: this.store.recent(10),
       commands: task?.commands || [],
+      config: { ...this.navConfig },
     };
+  }
+
+  /* ------------------ Baritone-style extended nav actions ----------------- */
+
+  async navAction(args = {}) {
+    this._assertLoaded('navAction');
+    const action = String(args.action || '').toLowerCase();
+    switch (action) {
+      case 'pause': {
+        const msgs = await this._sendAndConsume('#pause', 400, null);
+        return { ok: true, action: 'pause', paused: true, receipts: msgs.filter((m) => m.isBaritone).map((m) => m.text) };
+      }
+      case 'resume': {
+        const msgs = await this._sendAndConsume('#resume', 400, null);
+        return { ok: true, action: 'resume', resumed: true, receipts: msgs.filter((m) => m.isBaritone).map((m) => m.text) };
+      }
+      case 'explore': {
+        const ox = Number.isFinite(Number(args.originX)) ? Math.floor(Number(args.originX)) : null;
+        const oz = Number.isFinite(Number(args.originZ)) ? Math.floor(Number(args.originZ)) : null;
+        const cmd = ox !== null && oz !== null ? `#explore ${ox} ${oz}` : '#explore';
+        return await this._runBaritoneGoalCommand('explore', cmd, { type: 'explore', originX: ox, originZ: oz }, () => false, { timeoutMs: 60000, waitMs: 5000, ...args });
+      }
+      case 'surface': {
+        return await this._runBaritoneGoalCommand('surface', '#surface', { type: 'surface' }, () => false, args, { completeOnIdle: true });
+      }
+      case 'tunnel': {
+        const height = clampInt(args.height, 2, 5, 2);
+        const width = clampInt(args.width, 1, 5, 1);
+        const depth = clampInt(args.depth, 1, 64, 16);
+        return await this._runBaritoneGoalCommand('tunnel', `#tunnel ${height} ${width} ${depth}`, { type: 'tunnel', height, width, depth }, () => false, args, { completeOnIdle: true });
+      }
+      case 'farm': {
+        const radius = args.radius !== undefined ? clampInt(args.radius, 2, 64, 16) : null;
+        const cmd = radius ? `#farm ${radius}` : '#farm';
+        return await this._runBaritoneGoalCommand('farm', cmd, { type: 'farm', radius }, () => false, { timeoutMs: 90000, ...args }, { completeOnIdle: true });
+      }
+      case 'flee':
+      case 'invert': {
+        let fx = Number.isFinite(Number(args.x)) ? Number(args.x) : null;
+        let fy = Number.isFinite(Number(args.y)) ? Number(args.y) : null;
+        let fz = Number.isFinite(Number(args.z)) ? Number(args.z) : null;
+        if ((fx === null || fz === null) && this._hasBridge()) {
+          const obs = await this.backend.bridge.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 24, chatLimit: 0 }).catch(() => null);
+          const hostile = (obs?.nearbyEntities?.entities || []).find((e) => isHostileEntityName(e.name));
+          if (hostile?.position) {
+            fx = hostile.position.x;
+            fy = hostile.position.y;
+            fz = hostile.position.z;
+          }
+        }
+        if (fx === null || fz === null) {
+          const st = await this._getState(2500);
+          fx = st.position?.x ?? 0;
+          fy = st.position?.y ?? 64;
+          fz = st.position?.z ?? 0;
+        }
+        return await this.goto({ x: fx, y: fy, z: fz, goal: 'invert', distance: args.distance ?? 16, timeoutMs: args.timeoutMs ?? 60000, waitMs: args.waitMs });
+      }
+      case 'clear_area': {
+        if (!args.from || !args.to) throw new AgentError(CODES.INVALID_ARGS, 'clear_area requires from:{x,y,z} and to:{x,y,z}');
+        return await this.mine({ from: args.from, to: args.to, timeoutMs: args.timeoutMs, waitMs: args.waitMs });
+      }
+      default:
+        throw new AgentError(CODES.INVALID_ARGS, `Unknown navAction "${args.action}". Supported: explore, surface, tunnel, farm, flee, clear_area, pause, resume`);
+    }
   }
 }

@@ -78,12 +78,12 @@ export function loadConfig(overrides = {}) {
     baritone: {
       // Official Baritone standalone NeoForge mod jar for Minecraft 1.21.1 (LGPL-3.0,
       // used as a client-side mod only). Auto-copied into the HeadlessMC profile mods/
-      // folder before launching a client; see README "Baritone / navigation".
+      // folder before launching a client; see docs/headlessmc.md.
       enabled: envBool('MC_AGENT_BARITONE_ENABLED', true),
       install: envBool('MC_AGENT_BARITONE_INSTALL', true),
       jar: baritoneJar,
       // Tiny client-side bridge that pre-warms Baritone's lazy server-registry
-      // loader on a background thread (prevents the #mine deadlock; see README).
+      // loader on a background thread (prevents the #mine deadlock; see client-mods/baritone-bridge/README.md).
       bridgeJar: baritoneBridgeJar,
       version: '1.11.3',
     },

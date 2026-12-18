@@ -11,6 +11,7 @@ import Vec3 from 'vec3';
 import { AgentError, CODES } from '../core/errors.js';
 import { flattenChat, truncate, sleep, clampInt } from '../core/util.js';
 import { MineflayerNavigator } from './mineflayer-nav.js';
+import { normalizeItemName, smeltingRecipesFor } from '../core/smelting-data.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -37,6 +38,13 @@ const CAPABILITIES = Object.freeze({
   follow: true,
   stop: true,
   path: true,
+  navConfig: true,
+  navAction: true,
+  inventory: true,
+  container: true,
+  findBlocks: true,
+  recipes: true,
+  craft: true,
 });
 
 const r3 = (n) => (typeof n === 'number' ? Math.round(n * 1000) / 1000 : n);
@@ -322,8 +330,14 @@ export class MineflayerBackend extends EventEmitter {
     const bot = this.bot;
     if (!bot) return;
     bot.on('error', (err) => {
-      this.lastError = err?.message || String(err);
-      this.logger.warn('mineflayer bot error', this.lastError);
+      const msg = err?.message || String(err);
+      this.lastError = msg;
+      // Suppress noisy non-fatal ProtoDef PartialReadError spam on modded servers (e.g. unlock_recipes / custom NBT)
+      if (/PartialReadError|unlock_recipes|declare_recipes/i.test(msg)) {
+        this.logger.debug('mineflayer non-fatal packet parse warning', truncate(msg, 200));
+        return;
+      }
+      this.logger.warn('mineflayer bot error', msg);
     });
     bot.on('kicked', (reason, loggedIn) => {
       const text = flattenChat(reason) || '(empty kick reason)';
@@ -340,18 +354,27 @@ export class MineflayerBackend extends EventEmitter {
     bot.on('spawn', () => {
       this.spawnCount++;
       this.inWorld = true;
+      this.emit('gameEvent', { type: 'respawn', data: { spawnCount: this.spawnCount } });
     });
     bot.on('death', () => {
       this.logger.info('mineflayer bot died');
+      this.emit('gameEvent', { type: 'death', data: { position: posObj(bot.entity?.position) } });
+    });
+    bot.on('health', () => {
+      if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= 6) {
+        this.emit('gameEvent', { type: 'health_low', data: { health: bot.health, food: bot.food } });
+      }
     });
     bot.on('messagestr', (message, position, jsonMsg, sender) => {
       try {
-        this._pushChat({
+        const entry = {
           at: new Date().toISOString(),
           text: typeof message === 'string' ? message : flattenChat(jsonMsg),
           position: position || null,
           sender: sender ? String(sender) : null,
-        });
+        };
+        this._pushChat(entry);
+        this.emit('gameEvent', { type: 'chat', data: entry });
       } catch {
         /* ignore */
       }
@@ -530,37 +553,268 @@ export class MineflayerBackend extends EventEmitter {
 
   _inventorySnapshot() {
     const bot = this._requireBot();
+    const rawSlots = bot.inventory?.slots || [];
     const items = (bot.inventory?.items?.() || []).map(itemObj);
     const counts = {};
     for (const it of items) counts[it.name] = (counts[it.name] || 0) + it.count;
+    let emptySlots = 0;
+    for (let s = 9; s <= 44; s++) {
+      if (!rawSlots[s]) emptySlots++;
+    }
+    const armor = [];
+    for (const s of [5, 6, 7, 8]) {
+      if (rawSlots[s]) armor.push(itemObj(rawSlots[s]));
+    }
     return {
       selectedSlot: bot.quickBarSlot ?? null,
       mainHand: itemObj(bot.heldItem),
+      offHand: itemObj(rawSlots[45] || null),
+      armor,
       items,
       counts,
       itemCount: items.reduce((n, it) => n + it.count, 0),
+      emptySlots,
     };
   }
 
-  async screen() {
+  async inventory() {
+    this._requireBot();
+    return { ok: true, backend: 'mineflayer', ...this._inventorySnapshot() };
+  }
+
+  async container() {
     const bot = this._requireBot();
     const win = bot.currentWindow || null;
     if (!win) {
-      return { backend: 'mineflayer', screen: null, note: 'No container/window open. Mineflayer bots have no rendered GUI; use mc_observe/mc_state for world data.' };
+      const invSlots = (bot.inventory?.slots || []).map((item, index) => ({
+        index,
+        isPlayerSlot: true,
+        ...(item ? { item: itemObj(item) } : { empty: true }),
+      }));
+      return {
+        ok: true,
+        backend: 'mineflayer',
+        open: false,
+        isPlayerInventory: true,
+        screen: null,
+        menuType: 'minecraft:player_inventory',
+        windowId: 0,
+        title: null,
+        containerSlotCount: 0,
+        totalSlots: invSlots.length,
+        slots: invSlots,
+        carried: itemObj(bot.inventory?.selectedItem || null),
+        selectedSlot: bot.quickBarSlot ?? null,
+      };
     }
+    const invStart = typeof win.inventoryStart === 'number' ? win.inventoryStart : Math.max(0, (win.slots?.length || 0) - 36);
     const slots = (win.slots || []).map((item, index) => ({
       index,
+      isPlayerSlot: index >= invStart,
       ...(item ? { item: itemObj(item) } : { empty: true }),
     }));
     const rawType = String(win.type || 'container');
     const screenType = rawType.includes(':') ? rawType : `minecraft:${rawType}`;
     return {
+      ok: true,
       backend: 'mineflayer',
+      open: true,
+      isPlayerInventory: false,
       screen: screenType,
+      menuType: screenType,
       windowId: win.id ?? null,
       title: win.title ? flattenChat(win.title) : null,
+      containerSlotCount: invStart,
+      totalSlots: slots.length,
       slots,
+      carried: itemObj(win.selectedItem || null),
       selectedSlot: bot.quickBarSlot ?? null,
+    };
+  }
+
+  async closeContainer() {
+    const bot = this._requireBot();
+    if (bot.currentWindow) {
+      try {
+        bot.closeWindow(bot.currentWindow);
+      } catch {
+        /* ignore */
+      }
+      await this._waitTicks(2).catch(() => {});
+    }
+    return { ok: true, backend: 'mineflayer', closed: true };
+  }
+
+  async screen() {
+    const c = await this.container();
+    if (!c.open) {
+      return { backend: 'mineflayer', screen: null, open: false, containerSlotCount: 0, slots: c.slots, selectedSlot: c.selectedSlot, note: 'No container/window open. Mineflayer bots have no rendered GUI; use mc_observe/mc_state for world data.' };
+    }
+    return {
+      backend: 'mineflayer',
+      screen: c.screen,
+      open: true,
+      menuType: c.menuType,
+      windowId: c.windowId,
+      title: c.title,
+      containerSlotCount: c.containerSlotCount,
+      totalSlots: c.totalSlots,
+      slots: c.slots,
+      carried: c.carried,
+      selectedSlot: c.selectedSlot,
+    };
+  }
+
+  async findBlocks({ blocks, block, radius = 24, maxCount = 32 } = {}) {
+    const bot = this._requireInWorld();
+    const raw = blocks !== undefined ? blocks : block;
+    const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[,\s]+/);
+    const names = [...new Set(arr.map(normalizeItemName).filter(Boolean))];
+    if (!names.length) throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
+    const reg = bot.registry?.blocksByName || {};
+    const ids = names.map((n) => reg[n]?.id).filter((id) => id !== undefined);
+    const radLim = clampInt(radius, 1, 64, 24);
+    const lim = clampInt(maxCount, 1, 256, 32);
+    const origin = bot.entity.position.floored();
+    if (!ids.length) {
+      return { ok: true, backend: 'mineflayer', origin: { x: origin.x, y: origin.y, z: origin.z }, radius: radLim, total: 0, blocks: [] };
+    }
+    const positions = bot.findBlocks({ matching: ids, maxDistance: radLim, count: Math.min(256, Math.max(lim * 2, 64)) }) || [];
+    const found = positions
+      .map((pos) => {
+        const b = bot.blockAt(pos);
+        const dist = Math.round(pos.distanceTo(bot.entity.position) * 100) / 100;
+        return { x: pos.x, y: pos.y, z: pos.z, name: b?.name || 'unknown', distance: dist };
+      })
+      .sort((a, b) => a.distance - b.distance);
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      origin: { x: origin.x, y: origin.y, z: origin.z },
+      radius: radLim,
+      total: found.length,
+      blocks: found.slice(0, lim),
+    };
+  }
+
+  async blocksAt({ positions, x, y, z } = {}) {
+    const bot = this._requireInWorld();
+    const list = Array.isArray(positions) && positions.length ? positions : Number.isFinite(Number(x)) && Number.isFinite(Number(y)) && Number.isFinite(Number(z)) ? [{ x, y, z }] : [];
+    if (!list.length) throw new AgentError(CODES.INVALID_ARGS, 'positions[] or x,y,z required');
+    const blocks = list.map((p) => {
+      const bx = Math.floor(Number(p.x));
+      const by = Math.floor(Number(p.y));
+      const bz = Math.floor(Number(p.z));
+      const b = bot.blockAt(new Vec3(bx, by, bz));
+      const name = b?.name || 'air';
+      const isAir = !b || name === 'air' || name === 'cave_air' || name === 'void_air';
+      return { x: bx, y: by, z: bz, name, isAir, solid: !isAir && b?.boundingBox === 'block' };
+    });
+    return { ok: true, backend: 'mineflayer', blocks };
+  }
+
+  async equip({ item, slot, destination = 'hand' } = {}) {
+    const bot = this._requireInWorld();
+    const destMap = { hand: 'hand', offhand: 'off-hand', 'off-hand': 'off-hand', head: 'head', helmet: 'head', torso: 'torso', chest: 'torso', chestplate: 'torso', legs: 'legs', leggings: 'legs', feet: 'feet', boots: 'feet' };
+    const dest = destMap[String(destination || 'hand').toLowerCase()];
+    if (!dest) throw new AgentError(CODES.INVALID_ARGS, `Unknown equip destination "${destination}"`);
+    let targetItem = null;
+    if (slot !== undefined && slot !== null) {
+      targetItem = bot.inventory?.slots?.[Number(slot)] || null;
+    } else if (item) {
+      const wanted = normalizeItemName(item);
+      targetItem = (bot.inventory?.items?.() || []).find((it) => normalizeItemName(it.name) === wanted) || null;
+    }
+    if (!targetItem) throw new AgentError(CODES.ACTION_FAILED, `Item "${item ?? slot}" not found in inventory`);
+    await bot.equip(targetItem, dest);
+    await this._waitTicks(1).catch(() => {});
+    return { ok: true, backend: 'mineflayer', equipped: true, item: targetItem.name, destination, inventory: this._inventorySnapshot(), state: this.state() };
+  }
+
+  async recipes({ item } = {}) {
+    const bot = this._requireBot();
+    const wanted = normalizeItemName(item);
+    if (!wanted) throw new AgentError(CODES.INVALID_ARGS, 'item is required');
+    const reg = bot.registry;
+    const itemDef = reg?.itemsByName?.[wanted];
+    const crafting = [];
+    if (itemDef && reg?.recipes?.[itemDef.id]) {
+      const rawRecipes = reg.recipes[itemDef.id] || [];
+      for (let idx = 0; idx < rawRecipes.length; idx++) {
+        const r = rawRecipes[idx];
+        const resultCount = r.result?.count ?? 1;
+        let requiresTable = false;
+        const grouped = new Map();
+        const addIng = (rawIng) => {
+          if (rawIng === null || rawIng === undefined) return;
+          const id = typeof rawIng === 'object' ? rawIng.id : rawIng;
+          if (id === null || id === undefined || id < 0) return;
+          const def = reg.items?.[id];
+          if (!def) return;
+          const name = normalizeItemName(def.name);
+          grouped.set(name, (grouped.get(name) || 0) + 1);
+        };
+        if (Array.isArray(r.inShape)) {
+          const h = r.inShape.length;
+          const w = Math.max(0, ...r.inShape.map((row) => (Array.isArray(row) ? row.length : 0)));
+          requiresTable = h > 2 || w > 2;
+          for (const row of r.inShape) {
+            if (!Array.isArray(row)) continue;
+            for (const cell of row) addIng(cell);
+          }
+        } else if (Array.isArray(r.ingredients)) {
+          requiresTable = r.ingredients.length > 4;
+          for (const ing of r.ingredients) addIng(ing);
+        }
+        const ingredients = [...grouped.entries()].map(([name, count]) => ({ choices: [name], count }));
+        if (ingredients.length) {
+          crafting.push({ id: `mineflayer:${wanted}:${idx}`, result: wanted, resultCount, requiresTable, ingredients });
+        }
+      }
+    }
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      item: wanted,
+      crafting,
+      smelting: smeltingRecipesFor(wanted),
+    };
+  }
+
+  async craftAtMenu({ item, count = 1, tablePos = null } = {}) {
+    const bot = this._requireInWorld();
+    const wanted = normalizeItemName(item);
+    const times = clampInt(count, 1, 64, 1);
+    const itemDef = bot.registry?.itemsByName?.[wanted];
+    if (!itemDef) throw new AgentError(CODES.INVALID_ARGS, `Unknown item "${wanted}"`);
+    let tableBlock = null;
+    if (tablePos && Number.isFinite(Number(tablePos.x))) {
+      tableBlock = bot.blockAt(new Vec3(Math.floor(tablePos.x), Math.floor(tablePos.y), Math.floor(tablePos.z)));
+    }
+    const beforeCount = this._inventorySnapshot().counts[wanted] || 0;
+    const recipes = bot.recipesFor(itemDef.id, null, 1, tableBlock) || [];
+    if (!recipes.length) {
+      throw new AgentError(CODES.ACTION_FAILED, `No craftable recipe for "${wanted}" with current inventory${tableBlock ? '' : ' (may need a crafting_table or missing ingredients)'}`);
+    }
+    let craftedOps = 0;
+    for (let i = 0; i < times; i++) {
+      const avail = bot.recipesFor(itemDef.id, null, 1, tableBlock) || [];
+      if (!avail.length) break;
+      await bot.craft(avail[0], 1, tableBlock);
+      craftedOps++;
+      await this._waitTicks(2).catch(() => {});
+    }
+    const inv = this._inventorySnapshot();
+    const afterCount = inv.counts[wanted] || 0;
+    return {
+      ok: afterCount > beforeCount,
+      backend: 'mineflayer',
+      item: wanted,
+      craftOperations: craftedOps,
+      beforeCount,
+      afterCount,
+      craftedCount: Math.max(0, afterCount - beforeCount),
+      inventory: inv,
     };
   }
 
@@ -700,9 +954,11 @@ export class MineflayerBackend extends EventEmitter {
         const block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is not loaded`);
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
-        bot.activateBlock(block, args.face ? new Vec3(...args.face) : undefined);
-        await this._waitTicks(3);
-        return { backend: 'mineflayer', action, used: true, target: posObj(target), block: block.name, distance: r3(dist), screen: await this.screen(), state: this.state() };
+        const faceMap = { up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0), north: new Vec3(0, 0, -1), south: new Vec3(0, 0, 1), east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0) };
+        const faceVec = typeof args.face === 'string' ? faceMap[args.face.toLowerCase()] : Array.isArray(args.face) ? new Vec3(...args.face) : undefined;
+        await bot.activateBlock(block, faceVec).catch(() => {});
+        await this._waitTicks(4);
+        return { backend: 'mineflayer', action, used: true, target: posObj(target), block: block.name, distance: r3(dist), screen: await this.screen(), container: await this.container(), state: this.state() };
       }
       case 'dig_block':
       case 'break_block': {
@@ -780,8 +1036,11 @@ export class MineflayerBackend extends EventEmitter {
         await this._waitTicks(2);
         return { backend: 'mineflayer', action, dropped: true, all, itemBefore: itemObj(item), heldItemAfter: itemObj(bot.heldItem), state: this.state() };
       }
+      case 'equip': {
+        return await this.equip({ item: args.item, slot: args.slot, destination: args.destination || 'hand' });
+      }
       default:
-        throw new AgentError(CODES.INVALID_ARGS, `Unknown interact action "${args.action}". Supported (mineflayer): use_item, use_block, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item`, { backend: 'mineflayer', action });
+        throw new AgentError(CODES.INVALID_ARGS, `Unknown interact action "${args.action}". Supported: use_item, use_block, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item, equip`, { backend: 'mineflayer', action });
     }
   }
 
@@ -878,6 +1137,17 @@ export class MineflayerBackend extends EventEmitter {
 
   async path(args = {}) {
     return this._requireNav().status(args);
+  }
+
+  async navConfig(args = {}) {
+    const nav = this._requireNav();
+    const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
+    if (!keys.length) return nav.getConfig();
+    return nav.setConfig(args);
+  }
+
+  async navAction(args = {}) {
+    return this._requireNav().navAction(args);
   }
 
   async disconnect() {

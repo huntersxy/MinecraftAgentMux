@@ -1,70 +1,35 @@
-# client-mods/baritone-bridge — MinecraftAgentMux Baritone warm-up bridge
+# Baritone 客户端预热桥
 
-A tiny **client-side NeoForge 1.21.1 mod** (`mod id: mcagent_baritone_bridge`) that
-lets the official Baritone 1.11.x mod run reliably inside a HeadlessMC headless
-client.
+[返回首页](../../README.md) · [HeadlessMC 安装](../../docs/headlessmc.md) · [导航工具](../../docs/navigation.md)
 
-> 改名说明（2026-12-17）：项目现名 **MinecraftAgentMux**。本客户端桥 mod 的 mod id `mcagent_baritone_bridge`、jar 名 `mcagent_baritone_bridge-0.1.0.jar`、显示名/日志前缀 `mc-agent Baritone bridge` 为兼容既有构建与 Baritone 能力检测而**保留旧名**（未在本次 compat-mod 改名范围内重建）。
+这是 Minecraft 1.21.1 NeoForge 的**客户端**模组，供 HeadlessMC 内的 Baritone 1.11.3 使用。Mineflayer 和游戏服务端都不需要它。
 
-## Why it exists
+## 构建
 
-Baritone 1.11.3's `BlockOptionalMeta` lazily builds a *server* registry/loot stack
-when a command needs block drop tables (`#mine`, `#goto <block>`):
+准备 JDK 21（`JAVA_HOME` 或 PATH 上的 `javac`、`jar`），先运行一次 NeoForge 客户端，确认已有 `.hmc-home/mc/libraries/`。在项目根目录执行：
 
-```java
-// Baritone 1.11.3, baritone.api.utils.BlockOptionalMeta$ServerLevelStub
-private static CompletableFuture<RegistryAccess> registryAccess = load();   // <clinit>
-...
-public RegistryAccess registryAccess() { return registryAccess.join(); }
+```sh
+node scripts/fetch-baritone.mjs
+npm run build:baritone-bridge
 ```
 
-`load()` calls `ReloadableServerResources.loadResources(..., executor = Runnable::run, mc)`.
-Minecraft's reload barrier hops onto the **client thread** (`Minecraft.execute`), so
-joining that future from the client thread deadlocks. Baritone's chat-command
-handler (`ExampleBaritoneControl.onSendChatMessage` → `#mine`) runs exactly there.
+第一条命令单独下载官方 Baritone。第二条使用本地库离线编译，生成 `client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.1.0.jar`。重启客户端实例以加载新文件。桥的路径可用 `MC_AGENT_BARITONE_BRIDGE_JAR` 指定。
 
-Observed symptom (measured on this machine, `evidence/logs/baritone-*.log`): the
-first `#mine` in a real headless client froze the game thread forever —
-`get_state`/`get_screen`/`render` all timed out (`MCP error -32001: Request timed out`),
-CPU stayed busy, no crash report. `#goto <x> <z>` and `#follow` were unaffected.
+## 为什么需要预热
 
-## What the bridge does
+Baritone 首次执行 `#mine` 等需要掉落表的命令时，会延迟加载服务端注册表。加载过程需要客户端主线程推进资源重载。如果聊天命令处理器在主线程同步等待该任务，游戏可能卡住，`get_state` 和 `get_screen` 也会超时。
 
-On the first client tick where a player exists it starts a daemon thread that
-touches Baritone's `ServerLevelStub` class, which triggers the static `load()` on
-that background thread, then `join()`s it. The client thread stays free to pump
-Minecraft's reload barriers, the future completes, and later `#mine` calls join an
-already-completed future immediately.
+[BaritoneBridgeMod.java](src/main/java/dev/mcagent/baritonebridge/BaritoneBridgeMod.java) 在玩家出现后启动后台线程，用反射触发 `BlockOptionalMeta$ServerLevelStub` 的初始化并等待完成，主线程可继续处理重载。混淆类名会尝试 `BlockOptionalMeta$a`。未安装 Baritone 时跳过预热。
 
-It uses reflection only (class names `baritone.api.utils.BlockOptionalMeta$ServerLevelStub`
-and the obfuscated `baritone.api.utils.BlockOptionalMeta$a` fallback), so it does
-not link against Baritone and is inert when Baritone is absent
-(`status = baritone-absent`).
+## 检查日志
 
-Log markers used by `MinecraftAgentMux` capability detection (legacy bridge name retained):
+保留 `mcagent_baritone_bridge` 模组 ID 和以下日志前缀，客户端能力检测依赖它们：
 
-```
+```text
 mc-agent Baritone bridge v0.1.0 loaded (client-side Baritone registry warm-up)
 mc-agent Baritone bridge: Baritone loot/registry warm-up READY (#mine will not deadlock)
 mc-agent Baritone bridge: Baritone classes not present; warm-up skipped
 mc-agent Baritone bridge: warm-up failed: <error>
 ```
 
-## Build
-
-No Gradle, no network: compiles against the NeoForge 1.21.1 libraries already in
-`.hmc-home/mc/libraries` and packages a mod jar.
-
-```powershell
-node client-mods/baritone-bridge/build.mjs
-# -> client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.1.0.jar
-```
-
-`build/` is gitignored; rebuild after checkout. `MinecraftAgentMux` copies the jar into the
-HeadlessMC client profile automatically (`config.headlessmc.baritone.bridgeJar`,
-`MC_AGENT_BARITONE_BRIDGE_JAR` to override).
-
-## License / scope
-
-MIT, client-side only. It contains no Baritone code; Baritone itself stays an
-unmodified LGPL-3.0 mod jar in `cache/baritone/`.
+出现 `READY` 后再尝试挖掘。若只看到 `loaded`，检查实例日志和 Baritone 版本。桥的模组元数据声明 MIT，Baritone 为单独下载的 LGPL-3.0 模组，桥不包含其代码。

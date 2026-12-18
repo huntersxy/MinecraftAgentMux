@@ -27,6 +27,8 @@ import {
   isWaterBlockName,
 } from '../core/nav-guard.js';
 import { sleep, clampInt } from '../core/util.js';
+import { createNavConfig, mergeNavConfig } from '../core/nav-config.js';
+import { isHostileEntityName } from '../core/smelting-data.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
 
@@ -87,11 +89,40 @@ export class MineflayerNavigator {
     this.logger = logger;
     this.config = config || {};
     this.guard = { ...DEFAULT_GUARD, ...(config?.navigation?.guard || config?.navGuard || {}) };
+    this.navConfig = createNavConfig({
+      dangerHealth: this.guard.dangerHealth,
+      stuckMs: this.guard.stuckMs,
+      maxStuckRecoveries: this.guard.maxStuckRecoveries,
+      ...(config?.navigation?.settings || {}),
+    });
     this.store = new NavTaskStore({ historyLimit: 20 });
     this._globalListeners = [];
     this._disposed = false;
+    this._pausedGoal = null;
+    this._pausedDynamic = false;
     this._setup();
     this._attachGlobalListeners();
+  }
+
+  getConfig() {
+    return { ok: true, backend: 'mineflayer', config: { ...this.navConfig } };
+  }
+
+  setConfig(patch = {}) {
+    const { config, changed } = mergeNavConfig(this.navConfig, patch);
+    this.navConfig = config;
+    this.guard.dangerHealth = config.dangerHealth;
+    this.guard.stuckMs = config.stuckMs;
+    this.guard.maxStuckRecoveries = config.maxStuckRecoveries;
+    if (this.bot?.pathfinder) {
+      this.movements = this._buildMovements(this.bot);
+      try {
+        this.bot.pathfinder.setMovements(this.movements);
+      } catch {
+        /* ignore */
+      }
+    }
+    return { ok: true, backend: 'mineflayer', changed, config: { ...this.navConfig } };
   }
 
   /* ------------------------------ setup ---------------------------------- */
@@ -121,35 +152,37 @@ export class MineflayerNavigator {
   _buildMovements(bot) {
     const reg = bot.registry;
     const mv = new Movements(bot);
-    // Survival traversal: allow digging obstacles, pillaring up, bridging with
-    // scaffolding blocks, sprinting and parkour, but bound drop-down and avoid hazards.
-    mv.canDig = true;
-    mv.allow1by1towers = true;
-    mv.allowParkour = true;
-    mv.allowSprinting = true;
+    const nc = this.navConfig || createNavConfig();
+    // Baritone-modeled survival traversal controlled by unified navConfig.
+    mv.canDig = !!nc.allowBreak;
+    mv.allow1by1towers = !!nc.allowPlace;
+    mv.allowParkour = !!nc.allowParkour;
+    mv.allowSprinting = !!nc.allowSprint;
     mv.allowFreeMotion = false;
     mv.allowEntityDetection = true;
-    mv.canOpenDoors = false;
-    mv.maxDropDown = 3;
-    mv.dontCreateFlow = true;
-    mv.dontMineUnderFallingBlock = true;
-    mv.digCost = 1;
-    mv.placeCost = 1;
+    mv.canOpenDoors = !!nc.canOpenDoors;
+    mv.maxDropDown = nc.maxFallHeight ?? 3;
+    mv.dontCreateFlow = !!nc.dontCreateFlow;
+    mv.dontMineUnderFallingBlock = !!nc.dontMineUnderFallingBlock;
+    mv.digCost = nc.digCost ?? 1;
+    mv.placeCost = nc.placeCost ?? 1;
     mv.scafoldingBlocks = [];
-    for (const name of SCAFFOLD_NAMES) {
-      const item = reg?.itemsByName?.[name];
-      if (item && !mv.scafoldingBlocks.includes(item.id)) mv.scafoldingBlocks.push(item.id);
+    if (nc.allowPlace) {
+      for (const name of SCAFFOLD_NAMES) {
+        const item = reg?.itemsByName?.[name];
+        if (item && !mv.scafoldingBlocks.includes(item.id)) mv.scafoldingBlocks.push(item.id);
+      }
     }
-    for (const name of BLOCKS_TO_AVOID) {
-      const b = reg?.blocksByName?.[name];
-      if (b) mv.blocksToAvoid.add(b.id);
+    if (nc.avoidHazards) {
+      for (const name of BLOCKS_TO_AVOID) {
+        const b = reg?.blocksByName?.[name];
+        if (b) mv.blocksToAvoid.add(b.id);
+      }
     }
-    for (const name of BLOCKS_CANT_BREAK) {
+    for (const name of [...BLOCKS_CANT_BREAK, ...(nc.blocksToAvoidBreaking || [])]) {
       const b = reg?.blocksByName?.[name];
       if (b) mv.blocksCantBreak.add(b.id);
     }
-    // Never dig the blocks we are standing in / about to step into.
-    mv.dontMineUnderFallingBlock = true;
     return mv;
   }
 
@@ -425,18 +458,23 @@ export class MineflayerNavigator {
           },
         });
       } else {
+        const collected = task.type === 'mine' && task._collectedBefore
+          ? this._inventoryDelta(task._collectedBefore, this._inventoryCounts())
+          : undefined;
+        const resumeState = task.progress?.resumeState || null;
         this._finishTask(task, 'failed', {
+          result: task.type === 'mine' ? { mined: task.progress?.mined || 0, remaining: task.progress?.remaining ?? null, collected, resumeState } : null,
           error: {
             code: CODES.TIMEOUT,
             reason: NAV_REASONS.TIMEOUT,
-            message: `${task.type} task timed out after ${task.timeoutMs}ms`,
-            details: { position: posObj(pos), progress: task.progress, lastPath: task._lastPath || null },
+            message: `${task.type} task timed out after ${task.timeoutMs}ms${task.type === 'mine' ? ` (mined ${task.progress?.mined || 0}/${task.progress?.requested || '?'}, pass resumeTaskId="${task.taskId}" to continue)` : ''}`,
+            details: { position: posObj(pos), progress: task.progress, lastPath: task._lastPath || null, ...(collected ? { collected } : {}), ...(resumeState ? { resumeState } : {}) },
           },
         });
       }
       return;
     }
-    if (task._recovering) return;
+    if (task._recovering || task._paused) return;
     // Stuck detection
     const busy = !!(task._busy || bot.targetDigBlock || bot.pathfinder?.isMining?.() || bot.pathfinder?.isBuilding?.());
     const atGoal = this._isAtGoal(task, pos);
@@ -505,15 +543,42 @@ export class MineflayerNavigator {
         try {
           bot.clearControlStates();
         } catch {}
-        const dir = ['left', 'right', 'forward', 'back'][(task._stuck.attempts - 1) % 4];
-        try {
-          bot.setControlState('jump', true);
-          bot.setControlState(dir === 'back' ? 'back' : dir === 'forward' ? 'forward' : dir, true);
-        } catch {}
-        await sleep(450);
-        try {
-          bot.clearControlStates();
-        } catch {}
+        // Baritone-inspired unstuck: if breaking is allowed, try clearing a breakable block directly ahead at head/feet level.
+        let brokeObstacle = false;
+        if (this.navConfig?.allowBreak && bot.entity?.position) {
+          try {
+            const yaw = bot.entity.yaw || 0;
+            const dx = -Math.sin(yaw);
+            const dz = -Math.cos(yaw);
+            const stepX = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) : 0;
+            const stepZ = Math.abs(dz) > Math.abs(dx) ? Math.sign(dz) : 0;
+            const base = bot.entity.position.floored();
+            for (const dy of [1, 0]) {
+              const p = base.offset(stepX, dy, stepZ);
+              const blk = bot.blockAt(p);
+              if (blk && blk.boundingBox === 'block' && !MINING_SKIP_BLOCKS.has(blk.name) && this._isSafeToBreak(p)) {
+                const tool = this.navConfig?.autoTool !== false ? this._bestTool(blk) : null;
+                if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
+                await Promise.race([bot.dig(blk, true), sleep(2000)]).catch(() => {});
+                brokeObstacle = true;
+                break;
+              }
+            }
+          } catch {
+            /* fall through to directional nudge */
+          }
+        }
+        if (!brokeObstacle) {
+          const dir = ['left', 'right', 'forward', 'back'][(task._stuck.attempts - 1) % 4];
+          try {
+            bot.setControlState('jump', true);
+            bot.setControlState(dir === 'back' ? 'back' : dir === 'forward' ? 'forward' : dir, true);
+          } catch {}
+          await sleep(450);
+          try {
+            bot.clearControlStates();
+          } catch {}
+        }
       } finally {
         task._recovering = false;
         if (task.state === 'running' && this.bot === bot && task._currentGoal) {
@@ -531,7 +596,7 @@ export class MineflayerNavigator {
   }
 
   _recoverLava(task) {
-    if (task._recovering) return;
+    if (task._recovering || task._paused) return;
     task._recovering = true;
     (async () => {
       const bot = this.bot;
@@ -585,7 +650,7 @@ export class MineflayerNavigator {
   }
 
   _recoverDrowning(task) {
-    if (task._recovering) return;
+    if (task._recovering || task._paused) return;
     task._recovering = true;
     (async () => {
       const bot = this.bot;
@@ -613,19 +678,30 @@ export class MineflayerNavigator {
 
   /* --------------------------- goal driving helper ----------------------- */
 
-  _driveToGoal(task, goal, { timeoutMs = 30000 } = {}) {
+  _driveToGoal(task, goal, { timeoutMs = 30000, fastFailPartialMs = 0, thinkTimeoutMs = null } = {}) {
     const bot = this.bot;
     if (!task || task.state !== 'running') return Promise.resolve({ ok: false, reason: NAV_REASONS.CANCELLED });
     task._currentGoal = goal;
     resetStuckTracker(task._stuck, Date.now());
     task._stuck.lastProgressAt = Date.now();
+    const prevThink = bot.pathfinder?.thinkTimeout;
+    if (thinkTimeoutMs && bot.pathfinder) {
+      bot.pathfinder.thinkTimeout = thinkTimeoutMs;
+    }
     return new Promise((resolve) => {
       let settled = false;
       let timer = null;
       let noPathTimer = null;
+      let partialTimer = null;
+      let startPos = bot.entity?.position ? bot.entity.position.clone() : null;
+      let lastMoveAt = Date.now();
       const cleanup = () => {
         if (timer) clearTimeout(timer);
         if (noPathTimer) clearTimeout(noPathTimer);
+        if (partialTimer) clearTimeout(partialTimer);
+        if (thinkTimeoutMs && bot.pathfinder && prevThink !== undefined) {
+          bot.pathfinder.thinkTimeout = prevThink;
+        }
         try {
           bot.off('goal_reached', onReach);
           bot.off('path_update', onPath);
@@ -644,18 +720,32 @@ export class MineflayerNavigator {
       const onPath = (res) => {
         task._lastPath = summarizePathResult(res);
         if (task._goal === goal || task._lastPath) task.progress.path = task._lastPath;
+        if (bot.entity?.position && startPos && bot.entity.position.distanceTo(startPos) >= 0.45) {
+          startPos = bot.entity.position.clone();
+          lastMoveAt = Date.now();
+        }
         if (res?.status === 'noPath') {
           if (!noPathTimer) {
             noPathTimer = setTimeout(() => {
               noPathTimer = null;
               done({ ok: false, reason: NAV_REASONS.NO_PATH });
-            }, 350);
+            }, fastFailPartialMs ? 220 : 350);
+          }
+        } else if (res?.status === 'partial' && fastFailPartialMs > 0) {
+          if (noPathTimer) { clearTimeout(noPathTimer); noPathTimer = null; }
+          if (!partialTimer) {
+            partialTimer = setTimeout(() => {
+              partialTimer = null;
+              const cur = bot.entity?.position;
+              const moved = cur && startPos ? cur.distanceTo(startPos) : 0;
+              if (moved < 0.45 && Date.now() - lastMoveAt >= fastFailPartialMs - 200) {
+                done({ ok: false, reason: NAV_REASONS.NO_PATH, partial: true });
+              }
+            }, fastFailPartialMs);
           }
         } else if (res?.status === 'success' || res?.status === 'partial') {
-          if (noPathTimer) {
-            clearTimeout(noPathTimer);
-            noPathTimer = null;
-          }
+          if (noPathTimer) { clearTimeout(noPathTimer); noPathTimer = null; }
+          if (partialTimer && res?.status === 'success') { clearTimeout(partialTimer); partialTimer = null; }
         }
       };
       const onAbort = (res) => done({ ...res, aborted: true });
@@ -676,11 +766,11 @@ export class MineflayerNavigator {
    * with the task marked busy, so the 500ms monitor does not run its own stuck
    * recovery against the same goal. These drives have their own timeout.
    */
-  async _internalDrive(task, goal, timeoutMs) {
+  async _internalDrive(task, goal, timeoutMs, opts = {}) {
     const previous = task._busy;
     task._busy = true;
     try {
-      return await this._driveToGoal(task, goal, { timeoutMs });
+      return await this._driveToGoal(task, goal, { timeoutMs, ...opts });
     } finally {
       task._busy = previous;
       if (task.state === 'running') task._stuck.lastProgressAt = Date.now();
@@ -873,22 +963,54 @@ export class MineflayerNavigator {
     let x = num(args.x);
     let y = num(args.y);
     let z = num(args.z);
+    const hasBlock = typeof args.block === 'string' && args.block.trim().length > 0;
     const hasTarget = args.target !== undefined || args.player !== undefined || args.username !== undefined || args.entityId !== undefined || args.type !== undefined;
     let entity = null;
-    if (hasTarget && (x === null || z === null)) {
+    let matchedBlock = null;
+    if (hasBlock && (x === null || z === null)) {
+      const bName = normalizeBlockName(args.block);
+      const bDef = this.bot.registry?.blocksByName?.[bName];
+      if (!bDef) throw new AgentError(CODES.INVALID_ARGS, `Unknown block "${bName}"`);
+      const rad = clampInt(args.radius, 2, 128, 48);
+      const found = this.bot.findBlocks?.({ matching: bDef.id, maxDistance: rad, count: 16 }) || [];
+      if (!found.length) throw new AgentError(CODES.ACTION_FAILED, `No "${bName}" block found within ${rad} blocks`, { reason: NAV_REASONS.NO_LOCATIONS });
+      found.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));
+      matchedBlock = { name: bName, x: found[0].x, y: found[0].y, z: found[0].z };
+      x = found[0].x;
+      y = found[0].y;
+      z = found[0].z;
+    } else if (hasTarget && (x === null || z === null)) {
       entity = this._resolveEntityTarget(args);
       x = entity.position.x;
       y = entity.position.y;
       z = entity.position.z;
     }
-    if (!Number.isFinite(x) || !Number.isFinite(z)) throw new AgentError(CODES.INVALID_ARGS, 'goto requires finite x and z coordinates (y optional), or a visible target/player');
-    const range = clampInt(args.range, 0, 32, entity ? 2 : 1);
-    const mode = String(args.goal || args.mode || (entity ? 'near' : y === null || !Number.isFinite(y) ? 'xz' : 'near')).toLowerCase();
+    const rawGoal = String(args.goal || args.mode || '').toLowerCase();
+    if ((rawGoal === 'y' || (x === null && z === null && Number.isFinite(y))) && Number.isFinite(y)) {
+      const ty = Math.floor(y);
+      return {
+        goal: new goals.GoalY(ty),
+        goalDesc: { kind: 'y', y: ty },
+        fallbackGoal: null,
+        fallbackDesc: null,
+        entity: null,
+        matchedBlock: null,
+        target: { x: null, y: ty, z: null, range: 0 },
+      };
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(z)) throw new AgentError(CODES.INVALID_ARGS, 'goto requires finite x and z coordinates (y optional), y alone, a block name, or a visible target/player');
+    const range = clampInt(args.range, 0, 32, matchedBlock ? 3 : entity ? 2 : 1);
+    const mode = rawGoal || (matchedBlock || entity ? 'near' : y === null || !Number.isFinite(y) ? 'xz' : 'near');
     let goal;
     let goalDesc;
     let fallbackGoal = null;
     let fallbackDesc = null;
-    if (mode === 'block' || mode === 'exact') {
+    if (mode === 'invert' || mode === 'flee') {
+      const fleeDist = clampInt(args.distance ?? args.range, 4, 64, 16);
+      const base = Number.isFinite(y) ? new goals.GoalNear(x, y, z, fleeDist) : new goals.GoalNearXZ(x, z, fleeDist);
+      goal = new goals.GoalInvert(base);
+      goalDesc = { kind: 'invert', x: r3(x), y: y === null ? null : r3(y), z: r3(z), distance: fleeDist };
+    } else if (mode === 'block' || mode === 'exact') {
       if (!Number.isFinite(y)) throw new AgentError(CODES.INVALID_ARGS, 'goal="block"/"exact" requires y');
       goal = new goals.GoalBlock(Math.floor(x), Math.floor(y), Math.floor(z));
       goalDesc = { kind: 'block', x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
@@ -899,12 +1021,12 @@ export class MineflayerNavigator {
       goalDesc = { kind: 'xz', x: Math.floor(x), z: Math.floor(z) };
     } else {
       goal = new goals.GoalNear(x, y, z, range);
-      goalDesc = { kind: 'near', x: r3(x), y: r3(y), z: r3(z), range };
+      goalDesc = { kind: 'near', x: r3(x), y: r3(y), z: r3(z), range, ...(matchedBlock ? { block: matchedBlock.name } : {}) };
       const wider = Math.max(range + 3, 4);
       fallbackGoal = new goals.GoalNear(x, y, z, wider);
       fallbackDesc = { kind: 'near', x: r3(x), y: r3(y), z: r3(z), range: wider };
     }
-    return { goal, goalDesc, fallbackGoal, fallbackDesc, entity, target: { x: r3(x), y: y === null ? null : r3(y), z: r3(z), range } };
+    return { goal, goalDesc, fallbackGoal, fallbackDesc, entity, matchedBlock, target: { x: r3(x), y: y === null ? null : r3(y), z: r3(z), range } };
   }
 
   async goto(args = {}) {
@@ -1063,10 +1185,61 @@ export class MineflayerNavigator {
     return out;
   }
 
+  _isSafeToBreak(pos) {
+    if (!this.navConfig?.avoidHazards) return true;
+    const bot = this.bot;
+    const neighbors = [
+      pos.offset(1, 0, 0), pos.offset(-1, 0, 0),
+      pos.offset(0, 1, 0), pos.offset(0, -1, 0),
+      pos.offset(0, 0, 1), pos.offset(0, 0, -1),
+    ];
+    for (const np of neighbors) {
+      const nb = bot.blockAt?.(np);
+      if (nb && (nb.name === 'lava' || nb.name === 'flowing_lava')) return false;
+    }
+    return true;
+  }
+
+  _isExposedBlock(pos) {
+    const bot = this.bot;
+    const neighbors = [
+      pos.offset(1, 0, 0), pos.offset(-1, 0, 0),
+      pos.offset(0, 1, 0), pos.offset(0, -1, 0),
+      pos.offset(0, 0, 1), pos.offset(0, 0, -1),
+    ];
+    for (const np of neighbors) {
+      const nb = bot.blockAt?.(np);
+      if (!nb || nb.boundingBox !== 'block' || nb.name === 'air' || nb.name === 'cave_air') return true;
+    }
+    return false;
+  }
+
   _blockMatches(block, spec) {
     if (!block || MINING_SKIP_BLOCKS.has(block.name)) return false;
-    if (spec.blocks.length) return spec.blocks.includes(block.name);
+    if (this.navConfig?.blocksToAvoidBreaking?.includes(block.name)) return false;
+    if (spec.blocks.length && !spec.blocks.includes(block.name)) return false;
+    if ((spec.legitMine || this.navConfig?.legitMine) && block.position && !this._isExposedBlock(block.position)) return false;
     return true;
+  }
+
+  _scoreMineCandidate(pos, playerPos) {
+    const dx = pos.x + 0.5 - playerPos.x;
+    const dy = pos.y + 0.5 - playerPos.y;
+    const dz = pos.z + 0.5 - playerPos.z;
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    let score = dist;
+    const exposed = this._isExposedBlock(pos);
+    // Strongly prefer exposed surface/wall blocks over buried underground blocks
+    if (exposed) score -= 6;
+    else score += 8;
+    // Prefer same/nearby elevation; penalize buried or cliff-drop blocks
+    score += Math.abs(dy) * 1.8;
+    if (dy < -1.5) score += 3;
+    // Avoid directly under feet unless no choice
+    if (Math.floor(playerPos.x) === pos.x && Math.floor(playerPos.z) === pos.z && pos.y < Math.floor(playerPos.y)) {
+      score += 12;
+    }
+    return score;
   }
 
   _findMineCandidates(task, spec) {
@@ -1099,7 +1272,7 @@ export class MineflayerNavigator {
       }
     } else {
       if (!spec.blockIds.length) return out;
-      const count = Math.min(256, Math.max(spec.want * 4, 32));
+      const count = Math.min(256, Math.max(spec.want * 8, 64));
       try {
         const positions = bot.findBlocks({ matching: spec.blockIds, maxDistance: spec.radius, count });
         for (const pos of positions) {
@@ -1110,7 +1283,7 @@ export class MineflayerNavigator {
         this.logger?.warn?.('findBlocks failed', e.message);
       }
     }
-    out.sort((a, b) => a.distanceTo(p) - b.distanceTo(p));
+    out.sort((a, b) => this._scoreMineCandidate(a, p) - this._scoreMineCandidate(b, p));
     return out;
   }
 
@@ -1212,29 +1385,52 @@ export class MineflayerNavigator {
   }
 
   async mine(args = {}) {
-    const spec = this._parseMineArgs(args);
-    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
-    const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
-    const task = this._startTask('mine', { ...args, blocks: spec.blocks, count: spec.want, all: spec.all }, {
+    // Support resuming a previous partial/timed-out mine task cleanly without losing progress or retrying blacklisted blocks
+    let effectiveArgs = { ...args };
+    const initialBlacklist = new Set();
+    if (args.resumeTaskId) {
+      const prev = this.store.find(args.resumeTaskId);
+      if (!prev || prev.type !== 'mine') {
+        throw new AgentError(CODES.INVALID_ARGS, `Unknown or non-mine resumeTaskId "${args.resumeTaskId}"`);
+      }
+      const rs = prev.result?.resumeState || prev.error?.details?.resumeState || null;
+      if (!effectiveArgs.block && !effectiveArgs.blocks && prev.args?.blocks?.length) effectiveArgs.blocks = prev.args.blocks;
+      if (effectiveArgs.radius === undefined && prev.args?.radius !== undefined) effectiveArgs.radius = prev.args.radius;
+      if (effectiveArgs.count === undefined && rs?.remaining > 0) effectiveArgs.count = rs.remaining;
+      if (Array.isArray(rs?.blacklist)) {
+        for (const k of rs.blacklist) initialBlacklist.add(k);
+      }
+    }
+    const spec = this._parseMineArgs(effectiveArgs);
+    const timeoutMs = clampInt(effectiveArgs.timeoutMs, 1000, 1800000, 120000);
+    const waitMs = effectiveArgs.waitMs !== undefined ? clampInt(effectiveArgs.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
+    const perBlockTimeoutMs = clampInt(effectiveArgs.perBlockTimeoutMs, 2000, 30000, 8000);
+    const fastFailPartialMs = clampInt(effectiveArgs.fastFailPartialMs, 800, 15000, 2000);
+    const task = this._startTask('mine', { ...effectiveArgs, blocks: spec.blocks, count: spec.want, all: spec.all }, {
       timeoutMs,
       goal: { type: 'mine', blocks: spec.blocks, count: spec.want, all: spec.all, coords: spec.coords, region: spec.region },
       extra: {
         _spec: spec,
         _startPos: posObj(this.bot.entity.position),
         _collectedBefore: this._inventoryCounts(),
+        _blacklist: initialBlacklist,
       },
     });
     const scaffold = await this._ensureScaffolding(task, {
-      min: clampInt(args.scaffoldMin ?? this.config?.navigation?.scaffolding?.min, 0, 128, 8),
-      budgetMs: clampInt(args.scaffoldBudgetMs ?? this.config?.navigation?.scaffolding?.budgetMs, 0, 30000, 1800),
+      min: clampInt(effectiveArgs.scaffoldMin ?? this.config?.navigation?.scaffolding?.min, 0, 128, 8),
+      budgetMs: clampInt(effectiveArgs.scaffoldBudgetMs ?? this.config?.navigation?.scaffolding?.budgetMs, 0, 30000, 1500),
       avoid: spec.blocks,
     }).catch(() => ({ scaffoldBlocks: 0, gathered: 0, crafted: 0 }));
     task.scaffold = scaffold;
     task._runPromise = (async () => {
       try {
         if (task.state !== 'running') return;
-        const candidates = this._findMineCandidates(task, spec);
+        const posKey = (v) => `${v.x},${v.y},${v.z}`;
+        const candidates = this._findMineCandidates(task, spec).filter((v) => !task._blacklist.has(posKey(v)));
         task.progress.targetsFound = candidates.length;
+        task.progress.requested = spec.want;
+        task.progress.mined = 0;
+        task.progress.remaining = spec.want;
         if (!candidates.length) {
           this._finishTask(task, 'failed', {
             error: {
@@ -1252,27 +1448,63 @@ export class MineflayerNavigator {
         let failures = 0;
         const minedBlocks = [];
         let consecutiveUnreachable = 0;
-        for (const pos of candidates) {
-          if (task.state !== 'running') break;
-          if (mined >= want) break;
+        const pool = candidates.slice();
+
+        const buildResumeState = () => ({
+          taskId: task.taskId,
+          blocks: spec.blocks,
+          requested: want,
+          mined,
+          remaining: Math.max(0, want - mined),
+          blacklist: [...task._blacklist].slice(-64),
+          lastTarget: task.progress.currentTarget || null,
+        });
+
+        while (pool.length > 0 && task.state === 'running' && mined < want) {
+          // Dynamically pick the highest-scoring (nearest exposed) candidate from current position
+          const curPos = this.bot.entity.position;
+          let bestIdx = 0;
+          let bestScore = Infinity;
+          for (let i = 0; i < pool.length; i++) {
+            const sc = this._scoreMineCandidate(pool[i], curPos);
+            if (sc < bestScore) {
+              bestScore = sc;
+              bestIdx = i;
+            }
+          }
+          const pos = pool.splice(bestIdx, 1)[0];
+          const k = posKey(pos);
+          if (task._blacklist.has(k)) continue;
           const block = this.bot.blockAt(pos);
           if (!block || !this._blockMatches(block, spec)) continue;
+          if (!this._isSafeToBreak(pos)) {
+            task._blacklist.add(k);
+            this._addEvent(task, 'hazard_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) due to adjacent lava`);
+            continue;
+          }
           task.progress.currentTarget = posObj(pos);
+          task.progress.resumeState = buildResumeState();
           task._busy = false;
           if (!this._withinReach(pos)) {
             const goal = new goals.GoalLookAtBlock(pos, this.bot.world, { reach: 4.5 });
             task._currentGoal = goal;
-            const res = await this._internalDrive(task, goal, Math.min(30000, this._remainingMs(task)));
+            const res = await this._internalDrive(
+              task,
+              goal,
+              Math.min(perBlockTimeoutMs, this._remainingMs(task)),
+              { fastFailPartialMs, thinkTimeoutMs: 1800 },
+            );
             if (task.state !== 'running') break;
             if (!res.ok) {
               unreachable++;
               consecutiveUnreachable++;
               failures++;
-              this._addEvent(task, 'target_unreachable', `cannot reach ${block.name} at (${pos.x},${pos.y},${pos.z}): ${res.reason}`, { pos: posObj(pos), reason: res.reason });
+              task._blacklist.add(k);
+              this._addEvent(task, 'target_unreachable', `fast-skipped ${block.name} at (${pos.x},${pos.y},${pos.z}): ${res.reason}${res.partial ? ' (partial)' : ''}`, { pos: posObj(pos), reason: res.reason });
               try {
                 this.bot.pathfinder.setGoal(null);
               } catch {}
-              if (consecutiveUnreachable >= 6 && mined === 0) break;
+              if (consecutiveUnreachable >= 10 && mined === 0) break;
               continue;
             }
           }
@@ -1287,6 +1519,7 @@ export class MineflayerNavigator {
             br = await this._breakBlock(task, pos);
           } catch (e) {
             failures++;
+            task._blacklist.add(k);
             this._addEvent(task, 'dig_failed', `failed to dig ${block.name} at (${pos.x},${pos.y},${pos.z}): ${e.message}`, { pos: posObj(pos) });
             task._busy = false;
             task.progress.mining = null;
@@ -1300,6 +1533,7 @@ export class MineflayerNavigator {
           }
           if (!br.broken) {
             failures++;
+            task._blacklist.add(k);
             this._addEvent(task, 'dig_incomplete', `block ${br.blockBefore} at (${pos.x},${pos.y},${pos.z}) still present`, { pos: posObj(pos) });
             continue;
           }
@@ -1307,7 +1541,10 @@ export class MineflayerNavigator {
           consecutiveUnreachable = 0;
           minedBlocks.push({ block: br.blockBefore, pos: posObj(pos), tool: br.tool });
           task.progress.mined = mined;
-          this._addEvent(task, 'mined', `mined ${br.blockBefore} at (${pos.x},${pos.y},${pos.z})`, { pos: posObj(pos), block: br.blockBefore, tool: br.tool });
+          task.progress.remaining = Math.max(0, want - mined);
+          task.progress.collected = this._inventoryDelta(task._collectedBefore, this._inventoryCounts());
+          task.progress.resumeState = buildResumeState();
+          this._addEvent(task, 'mined', `mined ${br.blockBefore} at (${pos.x},${pos.y},${pos.z}) (${mined}/${want})`, { pos: posObj(pos), block: br.blockBefore, tool: br.tool, mined, want });
           if (spec.collect) await this._collectDrops(task, pos);
           try {
             this.bot.pathfinder.setGoal(null);
@@ -1321,6 +1558,7 @@ export class MineflayerNavigator {
           requested: spec.want,
           all: spec.all,
           mined,
+          remaining: Math.max(0, want - mined),
           minedBlocks,
           collected,
           targetsFound: candidates.length,
@@ -1331,6 +1569,7 @@ export class MineflayerNavigator {
           scaffold,
           elapsedMs: Date.now() - task._startedAtMs,
           finalPath: task._lastPath || null,
+          resumeState: buildResumeState(),
         };
         if (mined >= want) {
           this._finishTask(task, 'completed', { result: { ...result, shortfall: 0 } });
@@ -1527,8 +1766,10 @@ export class MineflayerNavigator {
     return {
       ok: true,
       active: !!this.store.active && this.store.active.state === 'running',
+      paused: !!this.store.active?._paused,
       task: snap,
       path: task?._lastPath || snap?.progress?.path || null,
+      config: { ...this.navConfig },
       state: {
         position: posObj(p),
         health: this.bot?.health ?? null,
@@ -1545,10 +1786,206 @@ export class MineflayerNavigator {
         follow: true,
         stop: true,
         path: true,
+        navConfig: true,
+        navAction: true,
         canDig: this.movements?.canDig ?? null,
         scaffoldingBlocks: this.movements?.scafoldingBlocks?.length ?? 0,
       },
     };
+  }
+
+  /* ------------------ Baritone-style extended nav actions ----------------- */
+
+  pause() {
+    const task = this.store.active;
+    if (!task || task.state !== 'running') {
+      return { ok: true, paused: false, state: 'idle', message: 'No active navigation task to pause' };
+    }
+    task._paused = true;
+    this._pausedGoal = task._currentGoal;
+    this._pausedDynamic = task.type === 'follow';
+    try {
+      this.bot?.pathfinder?.setGoal(null);
+      this.bot?.clearControlStates?.();
+    } catch {}
+    this._addEvent(task, 'paused', 'Navigation paused');
+    return { ok: true, paused: true, taskId: task.taskId, type: task.type };
+  }
+
+  resume() {
+    const task = this.store.active;
+    if (!task || task.state !== 'running' || !task._paused) {
+      return { ok: true, resumed: false, state: task ? task.state : 'idle', message: 'No paused navigation task to resume' };
+    }
+    task._paused = false;
+    resetStuckTracker(task._stuck, Date.now());
+    if (this._pausedGoal) {
+      try {
+        this.bot?.pathfinder?.setGoal(this._pausedGoal, this._pausedDynamic);
+      } catch {}
+    }
+    this._addEvent(task, 'resumed', 'Navigation resumed');
+    return { ok: true, resumed: true, taskId: task.taskId, type: task.type };
+  }
+
+  async navAction(args = {}) {
+    const action = String(args.action || '').toLowerCase();
+    switch (action) {
+      case 'pause':
+        return this.pause();
+      case 'resume':
+        return this.resume();
+      case 'clear_area': {
+        if (!args.from || !args.to) throw new AgentError(CODES.INVALID_ARGS, 'clear_area requires from:{x,y,z} and to:{x,y,z}');
+        return await this.mine({ from: args.from, to: args.to, block: args.block, all: true, max: args.max ?? 256, timeoutMs: args.timeoutMs, waitMs: args.waitMs });
+      }
+      case 'flee':
+      case 'invert': {
+        const bot = this.bot;
+        let fx = Number.isFinite(Number(args.x)) ? Number(args.x) : null;
+        let fy = Number.isFinite(Number(args.y)) ? Number(args.y) : null;
+        let fz = Number.isFinite(Number(args.z)) ? Number(args.z) : null;
+        if (fx === null || fz === null) {
+          // Find nearest hostile mob
+          const self = bot.entity.position;
+          const hostiles = Object.values(bot.entities || {})
+            .filter((e) => e && e !== bot.entity && e.position && isHostileEntityName(e.name))
+            .sort((a, b) => a.position.distanceTo(self) - b.position.distanceTo(self));
+          if (hostiles.length) {
+            fx = hostiles[0].position.x;
+            fy = hostiles[0].position.y;
+            fz = hostiles[0].position.z;
+          } else {
+            fx = self.x;
+            fy = self.y;
+            fz = self.z;
+          }
+        }
+        return await this.goto({ x: fx, y: fy, z: fz, goal: 'invert', distance: args.distance ?? 16, timeoutMs: args.timeoutMs ?? 60000, waitMs: args.waitMs });
+      }
+      case 'surface': {
+        const bot = this.bot;
+        const base = bot.entity.position.floored();
+        const rad = clampInt(args.radius, 2, 32, 16);
+        let best = null;
+        for (let r = 0; r <= rad && !best; r += 2) {
+          for (let dx = -r; dx <= r; dx += 2) {
+            for (let dz = -r; dz <= r; dz += 2) {
+              if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+              for (let y = Math.min(315, Math.max(base.y + 1, 60)); y >= Math.max(-60, base.y - 4); y--) {
+                const ground = bot.blockAt(new Vec3(base.x + dx, y, base.z + dz));
+                const above1 = bot.blockAt(new Vec3(base.x + dx, y + 1, base.z + dz));
+                const above2 = bot.blockAt(new Vec3(base.x + dx, y + 2, base.z + dz));
+                if (!ground || !above1 || !above2) continue;
+                if (ground.boundingBox === 'block' && !['lava', 'flowing_lava', 'water', 'flowing_water', 'fire'].includes(ground.name) && above1.name === 'air' && above2.name === 'air') {
+                  // Check sky exposure above above2
+                  let skyOpen = true;
+                  for (let sy = y + 3; sy <= Math.min(319, y + 40); sy++) {
+                    const sb = bot.blockAt(new Vec3(base.x + dx, sy, base.z + dz));
+                    if (sb && sb.boundingBox === 'block' && !/leaves/.test(sb.name)) {
+                      skyOpen = false;
+                      break;
+                    }
+                  }
+                  if (skyOpen) {
+                    best = { x: base.x + dx, y: y + 1, z: base.z + dz };
+                    break;
+                  }
+                }
+              }
+              if (best) break;
+            }
+          }
+        }
+        if (!best) {
+          return await this.goto({ y: Math.max(base.y + 16, 68), goal: 'y', timeoutMs: args.timeoutMs ?? 120000, waitMs: args.waitMs });
+        }
+        return await this.goto({ x: best.x, y: best.y, z: best.z, range: 2, timeoutMs: args.timeoutMs ?? 120000, waitMs: args.waitMs });
+      }
+      case 'explore': {
+        const bot = this.bot;
+        const base = bot.entity.position.floored();
+        const originX = Number.isFinite(Number(args.originX)) ? Math.floor(Number(args.originX)) : base.x;
+        const originZ = Number.isFinite(Number(args.originZ)) ? Math.floor(Number(args.originZ)) : base.z;
+        const step = clampInt(args.step ?? args.distance, 8, 96, 24);
+        const angle = Number.isFinite(Number(args.angleDeg)) ? (Number(args.angleDeg) * Math.PI) / 180 : Math.random() * Math.PI * 2;
+        const tx = Math.round(originX + Math.cos(angle) * step);
+        const tz = Math.round(originZ + Math.sin(angle) * step);
+        return await this.goto({ x: tx, z: tz, goal: 'xz', timeoutMs: args.timeoutMs ?? 90000, waitMs: args.waitMs });
+      }
+      case 'tunnel': {
+        const bot = this.bot;
+        const base = bot.entity.position.floored();
+        const height = clampInt(args.height, 2, 5, 2);
+        const width = clampInt(args.width, 1, 5, 1);
+        const depth = clampInt(args.depth, 1, 64, 12);
+        const dirMap = { north: { dx: 0, dz: -1 }, south: { dx: 0, dz: 1 }, east: { dx: 1, dz: 0 }, west: { dx: -1, dz: 0 } };
+        let dir = dirMap[String(args.direction || '').toLowerCase()];
+        if (!dir) {
+          const yaw = bot.entity.yaw || 0;
+          const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+          dir = Math.abs(fx) >= Math.abs(fz) ? { dx: Math.sign(fx) || 1, dz: 0 } : { dx: 0, dz: Math.sign(fz) || 1 };
+        }
+        const sideX = -dir.dz, sideZ = dir.dx;
+        const halfW = Math.floor(width / 2);
+        const from = {
+          x: base.x + dir.dx - sideX * halfW,
+          y: base.y,
+          z: base.z + dir.dz - sideZ * halfW,
+        };
+        const to = {
+          x: base.x + dir.dx * depth + sideX * (width - 1 - halfW),
+          y: base.y + height - 1,
+          z: base.z + dir.dz * depth + sideZ * (width - 1 - halfW),
+        };
+        return await this.mine({ from, to, all: true, max: Math.min(512, height * width * depth), timeoutMs: args.timeoutMs ?? 180000, waitMs: args.waitMs });
+      }
+      case 'farm': {
+        const bot = this.bot;
+        const radius = clampInt(args.radius, 2, 48, 16);
+        const cropSeedMap = { wheat: 'wheat_seeds', carrots: 'carrot', potatoes: 'potato', beetroots: 'beetroot_seeds', nether_wart: 'nether_wart' };
+        const maxAgeMap = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3, nether_wart: 3 };
+        const ids = Object.keys(cropSeedMap).map((n) => bot.registry?.blocksByName?.[n]?.id).filter((id) => id !== undefined);
+        const positions = ids.length ? bot.findBlocks({ matching: ids, maxDistance: radius, count: 64 }) : [];
+        const mature = positions.filter((p) => {
+          const b = bot.blockAt(p);
+          if (!b) return false;
+          const age = b.getProperties?.()?.age ?? b.metadata ?? 0;
+          return Number(age) >= (maxAgeMap[b.name] ?? 7);
+        });
+        if (!mature.length) {
+          return { ok: true, action: 'farm', harvested: 0, replanted: 0, message: `No mature crops found within ${radius} blocks` };
+        }
+        let harvested = 0;
+        let replanted = 0;
+        const maxCrops = clampInt(args.max, 1, 64, 24);
+        for (const p of mature.slice(0, maxCrops)) {
+          const b = bot.blockAt(p);
+          if (!b) continue;
+          const cropName = b.name;
+          const go = await this.goto({ x: p.x, y: p.y, z: p.z, range: 3, timeoutMs: 20000 });
+          if (!go.ok) continue;
+          try {
+            await bot.dig(b, true);
+            harvested++;
+            await sleep(150);
+            const seedName = cropSeedMap[cropName];
+            const seed = (bot.inventory?.items?.() || []).find((it) => it.name === seedName);
+            const soil = bot.blockAt(p.offset(0, -1, 0));
+            if (seed && soil && (soil.name === 'farmland' || soil.name === 'soul_sand')) {
+              await bot.equip(seed, 'hand').catch(() => {});
+              await bot.placeBlock(soil, new Vec3(0, 1, 0)).catch(() => {});
+              replanted++;
+            }
+          } catch {
+            /* continue to next crop */
+          }
+        }
+        return { ok: true, action: 'farm', harvested, replanted, matureFound: mature.length };
+      }
+      default:
+        throw new AgentError(CODES.INVALID_ARGS, `Unknown navAction "${args.action}". Supported: explore, surface, tunnel, farm, flee, clear_area, pause, resume`);
+    }
   }
 }
 

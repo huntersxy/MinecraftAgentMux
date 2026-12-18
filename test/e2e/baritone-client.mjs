@@ -11,7 +11,7 @@
  * Isolation:
  *   - local vanilla 1.21.1 test server on 25570 (started/stopped here if needed)
  *   - its own MCP HTTP server (default 8796) and cache file
- *   - dedicated HeadlessMC profile `baritone-neoforge` (config/servers.json
+ *   - dedicated HeadlessMC profile `baritone-neoforge` (test/e2e/servers.json
  *     "127.0.0.1:25570".headlessmcProfile), so the production profiles are untouched
  *   - never touches 25565, the visible client or the running 8767 serve
  */

@@ -6,8 +6,7 @@
  *   (not distributed on Modrinth), the official CurseForge file API.
  * - Required Modrinth dependencies are resolved transitively (same loader +
  *   game version), optional/incompatible dependencies are recorded.
- * - Every file is downloaded into playground/downloads/ and verified (sha1/sha512
- *   for Modrinth files, size for CurseForge files).
+ * - --locked restores downloads using the sizes and SHA-1s in the checked-in manifest.
  * - Result: playground/mod-manifest.json
  */
 import fs from 'node:fs';
@@ -228,41 +227,50 @@ function sha1Of(buf) {
 }
 
 async function download(entry) {
+  if (path.basename(entry.file.filename) !== entry.file.filename) throw new Error('Invalid mod filename');
   const dst = path.join(DOWNLOADS, entry.file.filename);
+  const expected = entry.file.sha1 || entry.file.verified_sha1;
   fs.mkdirSync(DOWNLOADS, { recursive: true });
-  const okExisting =
-    fs.existsSync(dst) &&
-    fs.statSync(dst).size === entry.file.size &&
-    (!entry.file.sha1 || sha1Of(fs.readFileSync(dst)) === entry.file.sha1);
+  const cached = fs.existsSync(dst) && fs.statSync(dst).size === entry.file.size ? fs.readFileSync(dst) : null;
+  const okExisting = cached && expected && sha1Of(cached) === expected;
+  let buf = cached;
   if (!okExisting) {
-    let buf;
     try {
       buf = await fetchBuffer(entry.file.url);
     } catch (e) {
       if (entry.file.fallback_url) buf = await fetchBuffer(entry.file.fallback_url);
       else throw e;
     }
-    fs.writeFileSync(dst, buf);
   }
-  const buf = fs.readFileSync(dst);
-  const sha1 = sha1Of(buf);
-  if (import.meta.url && entry.file.sha1 && sha1 !== entry.file.sha1) {
-    throw new Error(`sha1 mismatch for ${entry.file.filename}: expected ${entry.file.sha1}, got ${sha1}`);
+  const sha1 = okExisting ? expected : sha1Of(buf);
+  if (expected && sha1 !== expected) {
+    throw new Error(`sha1 mismatch for ${entry.file.filename}: expected ${expected}, got ${sha1}`);
   }
   if (buf.length !== entry.file.size) {
     throw new Error(`size mismatch for ${entry.file.filename}: expected ${entry.file.size}, got ${buf.length}`);
   }
+  if (!okExisting) fs.writeFileSync(dst, buf);
   entry.file.local_path = path.relative(ROOT, dst).replaceAll('\\', '/');
   entry.file.verified_sha1 = sha1;
   entry.file.bytes = buf.length;
   return entry;
 }
 
+if (process.argv.includes('--locked')) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'mod-manifest.json'), 'utf8'));
+  for (const entry of manifest.mods) {
+    if (!entry.file.sha1 && !entry.file.verified_sha1) throw new Error('Missing checksum for ' + entry.file.filename);
+    await download(entry);
+  }
+  console.log('Verified ' + manifest.mods.length + ' locked mods.');
+  process.exit(0);
+}
+
 const manifest = {
   generatedAt: new Date().toISOString(),
   minecraft: MC_VERSION,
   loader: LOADER,
-  serverNeoForge: '21.1.248',
+  serverNeoForge: '21.1.268',
   clientNeoForge: '21.1.268',
   wanted: WANTED,
   mods: [],

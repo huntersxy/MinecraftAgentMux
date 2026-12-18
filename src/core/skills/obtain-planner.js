@@ -1,0 +1,424 @@
+/**
+ * Recursive Multi-Step Tech-Tree Obtain Planner (`buildObtainPlan`).
+ *
+ * Given any target item (e.g. "furnace", "iron_pickaxe", "golden_apple", "torch"),
+ * recursively resolves:
+ *   - inventory stock
+ *   - nearby/remembered chest stock (withdrawals)
+ *   - crafting_table prerequisite (reuse nearby / place from inv / craft from logs)
+ *   - tool-tier prerequisite for mining (e.g. stone -> wooden_pickaxe, iron_ore -> stone_pickaxe, gold_ore -> iron_pickaxe)
+ *   - sub-crafting (logs -> planks -> sticks -> tools -> target)
+ *   - smelting (raw_iron / raw_gold -> furnace -> ingots)
+ *
+ * Outputs a clean, ordered `steps[]` array directly runnable by `mc_queue` / `mc_sequence`,
+ * so AI can inspect the plan (`mode:"plan"`) or launch it asynchronously (`mode:"execute"`).
+ */
+import { FUEL_ITEMS, normalizeItemName, smeltingRecipesFor } from '../smelting-data.js';
+
+const LOG_TYPES = ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'];
+const PLANK_TYPES = ['oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks'];
+
+const PICKAXE_TIERS = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'golden_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe'];
+
+/** Minimum pickaxe tier needed to harvest drops from a block. */
+const BLOCK_MIN_PICKAXE = {
+  stone: 'wooden_pickaxe',
+  cobblestone: 'wooden_pickaxe',
+  deepslate: 'wooden_pickaxe',
+  cobbled_deepslate: 'wooden_pickaxe',
+  coal_ore: 'wooden_pickaxe',
+  deepslate_coal_ore: 'wooden_pickaxe',
+  iron_ore: 'stone_pickaxe',
+  deepslate_iron_ore: 'stone_pickaxe',
+  copper_ore: 'stone_pickaxe',
+  deepslate_copper_ore: 'stone_pickaxe',
+  lapis_ore: 'stone_pickaxe',
+  deepslate_lapis_ore: 'stone_pickaxe',
+  gold_ore: 'iron_pickaxe',
+  deepslate_gold_ore: 'iron_pickaxe',
+  diamond_ore: 'iron_pickaxe',
+  deepslate_diamond_ore: 'iron_pickaxe',
+  redstone_ore: 'iron_pickaxe',
+  deepslate_redstone_ore: 'iron_pickaxe',
+  emerald_ore: 'iron_pickaxe',
+  deepslate_emerald_ore: 'iron_pickaxe',
+  obsidian: 'diamond_pickaxe',
+  ancient_debris: 'diamond_pickaxe',
+};
+
+/** Raw item -> mineable block sources. */
+const MINE_SOURCES = {
+  cobblestone: ['stone', 'cobblestone'],
+  stone: ['stone'],
+  coal: ['coal_ore', 'deepslate_coal_ore'],
+  raw_iron: ['iron_ore', 'deepslate_iron_ore'],
+  raw_gold: ['gold_ore', 'deepslate_gold_ore'],
+  raw_copper: ['copper_ore', 'deepslate_copper_ore'],
+  diamond: ['diamond_ore', 'deepslate_diamond_ore'],
+  redstone: ['redstone_ore', 'deepslate_redstone_ore'],
+  lapis_lazuli: ['lapis_ore', 'deepslate_lapis_ore'],
+  sand: ['sand', 'red_sand'],
+  dirt: ['dirt', 'grass_block'],
+  gravel: ['gravel'],
+  oak_log: LOG_TYPES,
+  any_log: LOG_TYPES,
+  apple: ['oak_leaves', 'dark_oak_leaves'],
+};
+
+/** Built-in survival tech-tree crafting recipes used as fallback or for generic wood choices. */
+const BUILTIN_RECIPES = {
+  oak_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['oak_log'], count: 1 }] },
+  spruce_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['spruce_log'], count: 1 }] },
+  birch_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['birch_log'], count: 1 }] },
+  any_planks: { resultCount: 4, requiresTable: false, ingredients: [{ choices: LOG_TYPES, count: 1 }] },
+  stick: { resultCount: 4, requiresTable: false, ingredients: [{ choices: PLANK_TYPES, count: 2 }] },
+  crafting_table: { resultCount: 1, requiresTable: false, ingredients: [{ choices: PLANK_TYPES, count: 4 }] },
+  chest: { resultCount: 1, requiresTable: true, ingredients: [{ choices: PLANK_TYPES, count: 8 }] },
+  furnace: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobblestone', 'cobbled_deepslate'], count: 8 }] },
+  torch: { resultCount: 4, requiresTable: false, ingredients: [{ choices: ['coal', 'charcoal'], count: 1 }, { choices: ['stick'], count: 1 }] },
+  wooden_pickaxe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: PLANK_TYPES, count: 3 }, { choices: ['stick'], count: 2 }] },
+  stone_pickaxe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobblestone', 'cobbled_deepslate'], count: 3 }, { choices: ['stick'], count: 2 }] },
+  iron_pickaxe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 3 }, { choices: ['stick'], count: 2 }] },
+  diamond_pickaxe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['diamond'], count: 3 }, { choices: ['stick'], count: 2 }] },
+  wooden_sword: { resultCount: 1, requiresTable: true, ingredients: [{ choices: PLANK_TYPES, count: 2 }, { choices: ['stick'], count: 1 }] },
+  stone_sword: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobblestone', 'cobbled_deepslate'], count: 2 }, { choices: ['stick'], count: 1 }] },
+  iron_sword: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 2 }, { choices: ['stick'], count: 1 }] },
+  wooden_axe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: PLANK_TYPES, count: 3 }, { choices: ['stick'], count: 2 }] },
+  stone_axe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['cobblestone', 'cobbled_deepslate'], count: 3 }, { choices: ['stick'], count: 2 }] },
+  iron_axe: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 3 }, { choices: ['stick'], count: 2 }] },
+  golden_apple: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['apple'], count: 1 }, { choices: ['gold_ingot'], count: 8 }] },
+  bucket: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_ingot'], count: 3 }] },
+  shield: { resultCount: 1, requiresTable: true, ingredients: [{ choices: PLANK_TYPES, count: 6 }, { choices: ['iron_ingot'], count: 1 }] },
+  bread: { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['wheat'], count: 3 }] },
+};
+
+function tierIndex(pickaxe) {
+  return PICKAXE_TIERS.indexOf(normalizeItemName(pickaxe));
+}
+
+function hasPickaxeOfTier(inv, minTier) {
+  const minIdx = tierIndex(minTier);
+  if (minIdx < 0) return true;
+  for (let i = minIdx; i < PICKAXE_TIERS.length; i++) {
+    if ((inv[PICKAXE_TIERS[i]] || 0) > 0) return true;
+  }
+  return false;
+}
+
+function findPickaxeInContainers(containers, minTier) {
+  const minIdx = tierIndex(minTier);
+  if (minIdx < 0) return null;
+  for (let i = PICKAXE_TIERS.length - 1; i >= minIdx; i--) {
+    const name = PICKAXE_TIERS[i];
+    for (const c of containers) {
+      if ((c.counts[name] || 0) > 0) return { container: c, item: name };
+    }
+  }
+  return null;
+}
+
+/**
+ * Recursively plan how to obtain `item` x `count`.
+ * `recipeProvider(itemName)` optionally returns `{ crafting:[], smelting:[] }` from live backend.
+ */
+export async function buildObtainPlan({
+  item,
+  count = 1,
+  inventoryCounts = {},
+  containerEntries = [],
+  nearbyWorkstations = {},
+  recipeProvider = null,
+  maxDepth = 12,
+} = {}) {
+  const targetItem = normalizeItemName(item);
+  const targetCount = Math.max(1, Math.floor(Number(count) || 1));
+
+  // Working simulation state so earlier steps' produced items are accounted for in later steps
+  const inv = {};
+  for (const [k, v] of Object.entries(inventoryCounts || {})) {
+    const n = Number(v) || 0;
+    if (n > 0) inv[normalizeItemName(k)] = n;
+  }
+  const containers = (containerEntries || []).map((c) => ({
+    pos: { x: Math.floor(c.pos.x), y: Math.floor(c.pos.y), z: Math.floor(c.pos.z) },
+    block: normalizeItemName(c.block || 'chest'),
+    distance: c.distance ?? null,
+    counts: Object.fromEntries(Object.entries(c.counts || {}).map(([k, v]) => [normalizeItemName(k), Number(v) || 0])),
+  }));
+
+  let hasTableNearby = Boolean(nearbyWorkstations?.craftingTable);
+  let hasFurnaceNearby = Boolean(nearbyWorkstations?.furnace);
+  const steps = [];
+  const blockers = [];
+  let stepSeq = 0;
+
+  const pushStep = (label, tool, args) => {
+    const id = `obtain_${++stepSeq}_${tool}`;
+    steps.push({ id, label, tool, args });
+  };
+
+  const lookupRecipe = async (name) => {
+    const norm = normalizeItemName(name);
+    if (recipeProvider) {
+      try {
+        const res = await recipeProvider(norm);
+        if (res && (res.crafting?.length || res.smelting?.length)) return res;
+      } catch {
+        /* fallback to built-in */
+      }
+    }
+    const crafting = [];
+    if (BUILTIN_RECIPES[norm]) crafting.push({ result: norm, ...BUILTIN_RECIPES[norm] });
+    else if (norm.endsWith('_planks')) {
+      const log = norm.replace(/_planks$/, '_log');
+      crafting.push({ result: norm, resultCount: 4, requiresTable: false, ingredients: [{ choices: [log], count: 1 }] });
+    }
+    const smelting = smeltingRecipesFor(norm);
+    return { crafting, smelting };
+  };
+
+  const ensureCraftingTable = async (visiting, depth) => {
+    if (hasTableNearby) return true;
+    if ((inv.crafting_table || 0) > 0) {
+      hasTableNearby = true;
+      return true;
+    }
+    // Check chests for crafting_table
+    for (const c of containers) {
+      if ((c.counts.crafting_table || 0) > 0) {
+        c.counts.crafting_table -= 1;
+        inv.crafting_table = (inv.crafting_table || 0) + 1;
+        pushStep('Withdraw crafting_table from nearby chest', 'container', { action: 'withdraw', x: c.pos.x, y: c.pos.y, z: c.pos.z, item: 'crafting_table', count: 1 });
+        hasTableNearby = true;
+        return true;
+      }
+    }
+    // Recursively craft a crafting_table
+    const ok = await acquire('crafting_table', 1, visiting, depth + 1);
+    if (ok) hasTableNearby = true;
+    return ok;
+  };
+
+  const ensurePickaxe = async (minTier, visiting, depth) => {
+    if (!minTier) return true;
+    if (hasPickaxeOfTier(inv, minTier)) return true;
+    const fromChest = findPickaxeInContainers(containers, minTier);
+    if (fromChest) {
+      fromChest.container.counts[fromChest.item] -= 1;
+      inv[fromChest.item] = (inv[fromChest.item] || 0) + 1;
+      pushStep(`Withdraw ${fromChest.item} from chest`, 'container', {
+        action: 'withdraw',
+        x: fromChest.container.pos.x,
+        y: fromChest.container.pos.y,
+        z: fromChest.container.pos.z,
+        item: fromChest.item,
+        count: 1,
+      });
+      return true;
+    }
+    return await acquire(minTier, 1, visiting, depth + 1);
+  };
+
+  const acquireChoice = async (choices, need, visiting, depth) => {
+    // 1) Spend from inventory across any acceptable choice
+    let remaining = need;
+    for (const ch of choices) {
+      if (remaining <= 0) break;
+      const have = inv[ch] || 0;
+      if (have > 0) {
+        const take = Math.min(have, remaining);
+        inv[ch] -= take;
+        remaining -= take;
+      }
+    }
+    if (remaining <= 0) return true;
+
+    // 2) Spend from nearby chests across any acceptable choice
+    for (const c of containers) {
+      if (remaining <= 0) break;
+      for (const ch of choices) {
+        if (remaining <= 0) break;
+        const have = c.counts[ch] || 0;
+        if (have > 0) {
+          const take = Math.min(have, remaining);
+          c.counts[ch] -= take;
+          pushStep(`Withdraw ${take}x ${ch} from ${c.block} (${c.pos.x},${c.pos.y},${c.pos.z})`, 'container', {
+            action: 'withdraw',
+            x: c.pos.x,
+            y: c.pos.y,
+            z: c.pos.z,
+            item: ch,
+            count: take,
+          });
+          remaining -= take;
+        }
+      }
+    }
+    if (remaining <= 0) return true;
+
+    // 3) Pick best choice to produce (prefer one whose precursor is already in inv/chests, else primary choice)
+    let chosen = choices[0];
+    if (choices.length > 1) {
+      // For planks, prefer the wood type whose log we already have!
+      for (const ch of choices) {
+        if (ch.endsWith('_planks')) {
+          const log = ch.replace(/_planks$/, '_log');
+          if ((inv[log] || 0) > 0 || containers.some((c) => (c.counts[log] || 0) > 0)) {
+            chosen = ch;
+            break;
+          }
+        }
+      }
+    }
+    const ok = await acquire(chosen, remaining, visiting, depth);
+    if (ok) {
+      inv[chosen] = Math.max(0, (inv[chosen] || 0) - remaining);
+      return true;
+    }
+    return false;
+  };
+
+  const acquire = async (rawName, need, visiting, depth) => {
+    const name = normalizeItemName(rawName);
+    if (depth > maxDepth) {
+      blockers.push({ item: name, reason: 'MAX_DEPTH', message: `Dependency depth exceeded while planning ${name}` });
+      return false;
+    }
+    if (visiting.has(name)) {
+      blockers.push({ item: name, reason: 'CYCLE', message: `Cyclic dependency detected for ${name}` });
+      return false;
+    }
+
+    // Check existing inventory
+    let remaining = need;
+    const haveInv = inv[name] || 0;
+    if (haveInv >= remaining) return true;
+    remaining -= haveInv;
+
+    // Check nearby chests for ready items
+    for (const c of containers) {
+      if (remaining <= 0) break;
+      const have = c.counts[name] || 0;
+      if (have > 0) {
+        const take = Math.min(have, remaining);
+        c.counts[name] -= take;
+        inv[name] = (inv[name] || 0) + take;
+        pushStep(`Take ready ${take}x ${name} from ${c.block} (${c.pos.x},${c.pos.y},${c.pos.z})`, 'container', {
+          action: 'withdraw',
+          x: c.pos.x,
+          y: c.pos.y,
+          z: c.pos.z,
+          item: name,
+          count: take,
+        });
+        remaining -= take;
+      }
+    }
+    if (remaining <= 0) return true;
+
+    const nextVisiting = new Set(visiting);
+    nextVisiting.add(name);
+
+    // 1) Is it directly mineable? (e.g. logs, cobblestone, coal, raw_iron, raw_gold)
+    const mineBlocks = MINE_SOURCES[name] || (name.endsWith('_log') ? [name] : null);
+    if (mineBlocks && mineBlocks.length) {
+      const minPick = BLOCK_MIN_PICKAXE[mineBlocks[0]] || null;
+      if (minPick) {
+        const hasTool = await ensurePickaxe(minPick, nextVisiting, depth + 1);
+        if (!hasTool) return false;
+      }
+      pushStep(`Mine ${remaining}x ${mineBlocks.join('/')} for ${name}`, 'mine', {
+        block: mineBlocks.length === 1 ? mineBlocks[0] : mineBlocks,
+        count: remaining,
+        countMode: 'delta',
+        radius: 32,
+        collect: true,
+      });
+      inv[name] = (inv[name] || 0) + remaining;
+      return true;
+    }
+
+    // 2) Try crafting recipes
+    const rec = await lookupRecipe(name);
+    if (rec.crafting?.length) {
+      // Pick simplest recipe (prefer fewer ingredients / doesn't need table)
+      const chosenRecipe = [...rec.crafting].sort((a, b) => Number(!!a.requiresTable) - Number(!!b.requiresTable) || (a.ingredients?.length || 0) - (b.ingredients?.length || 0))[0];
+      const resultCount = Math.max(1, Number(chosenRecipe.resultCount) || 1);
+      const ops = Math.ceil(remaining / resultCount);
+
+      if (chosenRecipe.requiresTable) {
+        const tblOk = await ensureCraftingTable(nextVisiting, depth + 1);
+        if (!tblOk) return false;
+      }
+
+      for (const ing of chosenRecipe.ingredients || []) {
+        const choices = (ing.choices || []).map(normalizeItemName).filter(Boolean);
+        const ingNeed = (Number(ing.count) || 1) * ops;
+        const ok = await acquireChoice(choices, ingNeed, nextVisiting, depth + 1);
+        if (!ok) return false;
+      }
+
+      pushStep(`Craft ${ops * resultCount}x ${name}`, 'craft', {
+        item: name,
+        count: ops * resultCount,
+        mode: 'execute',
+        strategy: 'craft_direct',
+        allowPlaceCraftingTable: true,
+      });
+      inv[name] = (inv[name] || 0) + ops * resultCount;
+      return true;
+    }
+
+    // 3) Try smelting recipes (e.g. iron_ingot, gold_ingot, glass, charcoal)
+    if (rec.smelting?.length) {
+      const sr = rec.smelting[0];
+      const inputs = (sr.inputs || []).map(normalizeItemName).filter(Boolean);
+      if (!hasFurnaceNearby) {
+        if ((inv.furnace || 0) <= 0) {
+          const furOk = await acquire('furnace', 1, nextVisiting, depth + 1);
+          if (!furOk) return false;
+        }
+        hasFurnaceNearby = true;
+      }
+      if (inputs.length) {
+        const okIn = await acquireChoice(inputs, remaining, nextVisiting, depth + 1);
+        if (!okIn) return false;
+      }
+      // Ensure at least 1 fuel
+      const fuelChoices = Object.keys(FUEL_ITEMS);
+      const hasFuel = fuelChoices.some((f) => (inv[f] || 0) > 0);
+      if (!hasFuel) {
+        const okFuel = await acquireChoice(['coal', 'charcoal', ...PLANK_TYPES, ...LOG_TYPES], Math.max(1, Math.ceil(remaining / 8)), nextVisiting, depth + 1);
+        if (!okFuel) return false;
+      }
+      pushStep(`Smelt ${remaining}x ${name}`, 'smelt', { action: 'start', item: name, count: remaining });
+      pushStep(`Wait for ${remaining}x ${name} smelting`, 'wait', { ms: Math.min(60000, remaining * 10500) });
+      pushStep(`Collect smelted ${name}`, 'smelt', { action: 'collect', item: name });
+      inv[name] = (inv[name] || 0) + remaining;
+      return true;
+    }
+
+    blockers.push({ item: name, reason: 'NO_SOURCE', message: `No known chest stock, mine source, crafting recipe, or smelting recipe for "${name}"` });
+    return false;
+  };
+
+  const feasible = await acquire(targetItem, targetCount, new Set(), 0);
+  const alreadyHave = (inventoryCounts?.[targetItem] || 0) >= targetCount;
+
+  return {
+    ok: feasible,
+    mode: 'plan',
+    item: targetItem,
+    requestedCount: targetCount,
+    alreadyHave,
+    feasible,
+    stepCount: steps.length,
+    steps,
+    blockers,
+    summary: alreadyHave
+      ? `Already have ${inventoryCounts[targetItem]}x ${targetItem} in inventory.`
+      : feasible
+        ? `Planned ${steps.length} step(s) to obtain ${targetCount}x ${targetItem}: ${steps.map((s) => s.label).join(' -> ')}`
+        : `Cannot fully plan ${targetCount}x ${targetItem}: ${blockers.map((b) => b.message).join('; ')}`,
+  };
+}
