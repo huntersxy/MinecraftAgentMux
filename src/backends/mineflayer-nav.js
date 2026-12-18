@@ -185,6 +185,13 @@ export class MineflayerNavigator {
       const b = reg?.blocksByName?.[name];
       if (b) mv.blocksCantBreak.add(b.id);
     }
+    if (nc.protectBuilds !== false && reg?.blocksByName) {
+      for (const [name, b] of Object.entries(reg.blocksByName)) {
+        if (b && this._isManMadeStructureBlockName(name)) {
+          mv.blocksCantBreak.add(b.id);
+        }
+      }
+    }
     return mv;
   }
 
@@ -849,6 +856,7 @@ export class MineflayerNavigator {
       const block = bot.blockAt(pos);
       if (!block || !block.diggable || UNBREAKABLE_GATHER_GUARD.has(block.name)) continue;
       if (avoidSet && avoidSet.has(block.name)) continue;
+      if (this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(pos, block)) continue;
       if (pos.x === Math.floor(p.x) && pos.z === Math.floor(p.z) && (pos.y === Math.floor(p.y) || pos.y === Math.floor(p.y) - 1)) continue;
       const d = eye.distanceTo(pos.offset(0.5, 0.5, 0.5));
       if (d > 4.2) continue;
@@ -919,6 +927,7 @@ export class MineflayerNavigator {
       try {
         const tool = this._bestTool(block);
         if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
+        else if (!tool) await this._unequipDurabilityTool().catch(() => {});
         await Promise.race([bot.dig(block, true), sleep(2500)]);
         gathered += 1;
         await sleep(120);
@@ -1220,6 +1229,93 @@ export class MineflayerNavigator {
     return Math.abs(p.x - (pos.x + 0.5)) < 0.85 && Math.abs(p.z - (pos.z + 0.5)) < 0.85 && pos.y === Math.floor(p.y) - 1;
   }
 
+  _isManMadeStructureBlockName(name) {
+    const n = String(name || '').toLowerCase();
+    if (!n) return false;
+    return /(?:_planks|_stairs|_slab|_door|_trapdoor|_fence|_fence_gate|_bed|_stained_glass|glass_pane|chest|barrel|shulker_box|crafting_table|furnace|smoker|anvil|enchanting_table|bookshelf|brewing_stand|grindstone|smithing_table|stonecutter|loom|cartography_table|torch|lantern|campfire|stone_bricks|bricks|polished_|concrete|wool|carpet|_sign|banner|ladder|flower_pot|lectern|bell|jukebox|beacon|hopper|dispenser|dropper|observer|piston|repeater|comparator|waystone)$/.test(n)
+      || n === 'glass';
+  }
+
+  _hasTreeLeavesNearby(pos) {
+    const bot = this.bot;
+    if (!bot || !pos) return false;
+    for (let dy = 0; dy <= 10; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        for (let dz = -3; dz <= 3; dz++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const b = bot.blockAt?.(pos.offset(dx, dy, dz));
+          if (b && /leaves/.test(String(b.name || ''))) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Detect whether a block likely belongs to a player-built house/structure rather than
+   * natural terrain/trees:
+   *  - Any man-made block (planks, doors, glass, chests, furnaces, torches, beds, bricks, etc.)
+   *    itself or within 2 blocks in 3D => protected!
+   *  - Any `*_log` / `*_wood` / `*_stem` block without tree leaves nearby (e.g. cabin corner
+   *    pillar, bridge post, decorative beam) => protected!
+   */
+  _isLikelyPlayerStructure(pos, block = null) {
+    const bot = this.bot;
+    if (!bot || !pos) return false;
+    const target = block || bot.blockAt?.(pos);
+    const tName = String(target?.name || '').toLowerCase();
+    if (this._isManMadeStructureBlockName(tName)) return true;
+
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const nb = bot.blockAt?.(pos.offset(dx, dy, dz));
+          if (nb && this._isManMadeStructureBlockName(nb.name)) return true;
+        }
+      }
+    }
+
+    // For logs/wood/stems: require real tree leaves above/around so we never chop log-cabin pillars
+    if (/(?:_log|_wood|_stem|_hyphae)$/.test(tName) && !this._hasTreeLeavesNearby(pos)) {
+      return true;
+    }
+    return false;
+  }
+
+  async _unequipDurabilityTool() {
+    const bot = this.bot;
+    const held = bot?.heldItem;
+    if (!held) return false;
+    const isDurabilityTool =
+      held.maxDurability > 0 ||
+      /_(pickaxe|axe|shovel|hoe|sword)$/.test(String(held.name || '')) ||
+      held.name === 'shears' ||
+      Boolean(bot._moddedRegistry?.tools?.[held.name]);
+    if (!isDurabilityTool) return false;
+    // Pick an empty hotbar slot (slots 36..44 => quickBarSlot 0..8), or any non-tool hotbar slot
+    const invSlots = bot.inventory?.slots || [];
+    let bestQuickSlot = -1;
+    for (let q = 0; q < 9; q++) {
+      const it = invSlots[36 + q];
+      if (!it) {
+        bestQuickSlot = q;
+        break;
+      }
+      const isTool = it.maxDurability > 0 || /_(pickaxe|axe|shovel|hoe|sword)$/.test(String(it.name || ''));
+      if (!isTool && bestQuickSlot < 0) bestQuickSlot = q;
+    }
+    if (bestQuickSlot >= 0 && typeof bot.setQuickBarSlot === 'function') {
+      bot.setQuickBarSlot(bestQuickSlot);
+      return true;
+    }
+    if (typeof bot.unequip === 'function') {
+      await bot.unequip('hand').catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
   _isSafeToBreak(pos) {
     const bot = this.bot;
     if (this.navConfig?.avoidHazards) {
@@ -1382,6 +1478,10 @@ export class MineflayerNavigator {
           await bot.equip(tool, 'hand');
         }
         toolName = tool.name;
+      } else if (this.navConfig?.autoTool !== false) {
+        // Bare hand is just as fast as any tool we own — don't waste pickaxe/sword durability on trees or dirt!
+        const switchedOff = await this._unequipDurabilityTool();
+        if (switchedOff) toolName = bot.heldItem?.name ?? 'hand';
       }
     } catch {
       /* best effort: mine without the optimal tool */
@@ -1564,7 +1664,12 @@ export class MineflayerNavigator {
           if (!block || !this._blockMatches(block, spec)) continue;
           if (!this._isSafeToBreak(pos)) {
             task._blacklist.add(k);
-            this._addEvent(task, 'hazard_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) due to adjacent lava`);
+            this._addEvent(task, 'hazard_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) due to adjacent lava or falling block`);
+            continue;
+          }
+          if (!spec.coords && !spec.region && this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(pos, block)) {
+            task._blacklist.add(k);
+            this._addEvent(task, 'structure_protect', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — likely part of a player house/structure`, { pos: posObj(pos), block: block.name });
             continue;
           }
           task.progress.currentTarget = posObj(pos);

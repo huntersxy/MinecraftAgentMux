@@ -953,6 +953,48 @@ test('navigator mining safety: prevents digging under own feet into deep drop an
   assert.equal(nav._isNaturalTerrainGround({ name: 'stone', boundingBox: 'block' }), true);
 });
 
+test('structure protection & smart bare-hand fallback: never chops houses or wastes pickaxe on logs', async () => {
+  const world = new Map();
+  const setBlk = (x, y, z, name, boundingBox = 'block') => world.set(`${x},${y},${z}`, { name, boundingBox, diggable: true, digTime: () => 3000 });
+  // 1) House log pillar at (0, 64, 0) next to oak_planks wall & glass_pane
+  setBlk(0, 64, 0, 'oak_log');
+  setBlk(1, 64, 0, 'oak_planks');
+  setBlk(1, 65, 0, 'glass_pane');
+  // 2) Isolated decorative log at (10, 64, 0) with NO leaves above
+  setBlk(10, 64, 0, 'oak_log');
+  setBlk(10, 63, 0, 'grass_block');
+  // 3) Real natural tree at (20, 64, 0) with oak_leaves above
+  setBlk(20, 64, 0, 'oak_log');
+  setBlk(20, 65, 0, 'oak_log');
+  setBlk(20, 66, 0, 'oak_log');
+  setBlk(20, 67, 0, 'oak_leaves');
+  setBlk(20, 63, 0, 'dirt');
+
+  let quickBarSlot = 0;
+  const slots = new Array(46).fill(null);
+  slots[36] = { name: 'wooden_pickaxe', type: 820, maxDurability: 59 }; // slot 0 in hotbar
+  slots[37] = null; // empty hotbar slot 1
+  const bot = Object.assign(new EventEmitter(), {
+    entity: { position: new Vec3(20.5, 64, 1.5), height: 1.62 },
+    blockAt: (p) => world.get(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`) || { name: 'air', boundingBox: 'empty' },
+    inventory: { slots, items: () => slots.filter(Boolean) },
+    get heldItem() { return slots[36 + quickBarSlot]; },
+    setQuickBarSlot(q) { quickBarSlot = q; },
+    dig: async () => { world.delete('20,64,0'); },
+  });
+  const nav = new MineflayerNavigator({ bot, config: {} });
+
+  // House pillar & leafless log are protected; real tree with leaves is allowed
+  assert.equal(nav._isLikelyPlayerStructure(new Vec3(0, 64, 0)), true, 'log pillar adjacent to planks/glass must be protected');
+  assert.equal(nav._isLikelyPlayerStructure(new Vec3(10, 64, 0)), true, 'log without tree leaves must be protected');
+  assert.equal(nav._isLikelyPlayerStructure(new Vec3(20, 64, 0)), false, 'natural tree with leaves should be choppable');
+
+  // Breaking a natural oak_log while holding wooden_pickaxe (and no axe) switches to empty bare hand slot 1!
+  assert.equal(bot.heldItem.name, 'wooden_pickaxe');
+  await nav._breakBlock(null, new Vec3(20, 64, 0));
+  assert.equal(quickBarSlot, 1, 'should switch off wooden_pickaxe to empty bare hand slot when chopping wood without an axe');
+});
+
 test('agent.dispatch accepts mc_ prefixed tool names and status alias', async () => {
   const { agent, dir } = createMockAgent('mineflayer');
   try {

@@ -597,6 +597,7 @@ export function registerTools(rawServer, agent) {
       inputSchema: {
         allowBreak: z.boolean().optional(),
         allowPlace: z.boolean().optional(),
+        allow1by1towers: z.boolean().optional().describe('Allow 1x1 vertical pillaring (default false to prevent premature self-blocking)'),
         allowParkour: z.boolean().optional(),
         allowSprint: z.boolean().optional(),
         canOpenDoors: z.boolean().optional(),
@@ -606,6 +607,7 @@ export function registerTools(rawServer, agent) {
         hostileAvoidRadius: z.number().min(0).max(32).optional(),
         dontCreateFlow: z.boolean().optional(),
         dontMineUnderFallingBlock: z.boolean().optional(),
+        protectBuilds: z.boolean().optional().describe('Protect player houses/structures & non-tree log pillars from mining/digging (default true)'),
         legitMine: z.boolean().optional(),
         autoTool: z.boolean().optional(),
         digCost: z.number().min(0.1).max(100).optional(),

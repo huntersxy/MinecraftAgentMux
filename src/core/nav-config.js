@@ -20,6 +20,7 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   hostileAvoidRadius: 6,
   dontCreateFlow: true,
   dontMineUnderFallingBlock: true,
+  protectBuilds: true, // protect player houses/structures (planks/doors/glass/chests/non-tree logs) from mining & pathfinder digging
   legitMine: false,
   autoTool: true,
   digCost: 3,
@@ -41,6 +42,7 @@ const BOOL_KEYS = new Set([
   'avoidHostileMobs',
   'dontCreateFlow',
   'dontMineUnderFallingBlock',
+  'protectBuilds',
   'legitMine',
   'autoTool',
 ]);
