@@ -23,6 +23,7 @@ import { runSequence, runScript } from './skills/pipeline.js';
 import { ActionQueue } from './skills/queue.js';
 import { EventHub } from './event-hub.js';
 import { IdleController } from './idle-controller.js';
+import { normalizeChatArgs } from './text-encoding.js';
 
 function normalizeTarget(args = {}) {
   let host = args.host;
@@ -627,6 +628,9 @@ export class McAgent extends EventEmitter {
 
     // Resolve named waypoint in goto transparently across all backends
     let effectiveArgs = args;
+    if (tool === 'chat') {
+      effectiveArgs = normalizeChatArgs(args);
+    }
     if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
       const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
       effectiveArgs = { ...args, x: wpRes.waypoint.x, y: wpRes.waypoint.y, z: wpRes.waypoint.z };

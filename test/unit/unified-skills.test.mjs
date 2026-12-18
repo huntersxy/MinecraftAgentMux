@@ -23,6 +23,7 @@ import { buildObtainPlan } from '../../src/core/skills/obtain-planner.js';
 import { EventHub } from '../../src/core/event-hub.js';
 import { installModdedBlockCompat, installRecipePacketBypass, unlockRecipesPacketId } from '../../src/core/mineflayer-compat.js';
 import { createStuckTracker, updateStuckTracker } from '../../src/core/nav-guard.js';
+import { decodeJsonBody, detectGarbledChat, normalizeChatArgs } from '../../src/core/text-encoding.js';
 import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
 import { EventEmitter } from 'node:events';
 import Vec3 from 'vec3';
@@ -878,6 +879,59 @@ test('agent.dispatch accepts mc_ prefixed tool names and status alias', async ()
     assert.equal(inv.ok, true);
     const st = await agent.dispatch('mc_status');
     assert.equal(st.connected, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('text-encoding fallback: auto-decodes UTF-8, BOM, and GBK/CP936 JSON bodies', () => {
+  const utf8Buf = Buffer.from('\uFEFF{"message":"铁套已完成"}', 'utf8');
+  const u = decodeJsonBody(utf8Buf, 'application/json');
+  assert.equal(u.encoding, 'utf-8');
+  assert.equal(u.value.message, '铁套已完成');
+
+  // GBK bytes for "铁套" = 0xCC 0xFA 0xCC 0xD7 (common on Chinese Windows curl/CP936)
+  const gbkBuf = Buffer.concat([
+    Buffer.from('{"message":"', 'ascii'),
+    Buffer.from([0xcc, 0xfa, 0xcc, 0xd7]),
+    Buffer.from('"}', 'ascii'),
+  ]);
+  const g = decodeJsonBody(gbkBuf, 'application/json');
+  assert.equal(g.encoding, 'gb18030');
+  assert.equal(g.value.message, '铁套');
+});
+
+test('garbled-chat safeguard: blocks ???/U+FFFD corruption, allows normal questions, supports messageBase64 & force', async () => {
+  // PowerShell 5.1 mangled Chinese
+  assert.ok(detectGarbledChat('??(???/???/???/???)?????????!'));
+  assert.ok(detectGarbledChat('hello \uFFFD world'));
+  // Normal chat & slash commands must NOT trigger false positives
+  assert.equal(detectGarbledChat('?'), null);
+  assert.equal(detectGarbledChat('???'), null);
+  assert.equal(detectGarbledChat('what happened???'), null);
+  assert.equal(detectGarbledChat('你好吗？'), null);
+  assert.equal(detectGarbledChat('/say ????????'), null);
+
+  // Base64 lossless transport
+  const b64 = Buffer.from('铁套全部穿戴完成！', 'utf8').toString('base64');
+  assert.equal(normalizeChatArgs({ messageBase64: b64 }).message, '铁套全部穿戴完成！');
+
+  // Force escape hatch
+  assert.equal(normalizeChatArgs({ message: '????????', force: true }).message, '????????');
+
+  // Integrated into agent.dispatch('chat')
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  const sent = [];
+  mockBackend.chat = async ({ message }) => {
+    sent.push(message);
+    return { sent: true, message };
+  };
+  try {
+    await assert.rejects(() => agent.dispatch('mc_chat', { message: '??(???/???/???)??????!' }), /encoding-corrupted/);
+    assert.equal(sent.length, 0);
+    const res = await agent.dispatch('mc_chat', { messageBase64: b64 });
+    assert.equal(res.sent, true);
+    assert.deepEqual(sent, ['铁套全部穿戴完成！']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -293,9 +293,12 @@ export function registerTools(rawServer, agent) {
     'mc_chat',
     {
       title: 'Send chat or a /command',
-      description: 'Sends a chat message, or a server command when the message starts with "/". Works in every mode (mineflayer bot.chat / headlessmc HMC-Specifics chat).',
+      description:
+        'Sends a chat message, or a server command when the message starts with "/". Works in every mode (mineflayer bot.chat / headlessmc HMC-Specifics chat). Automatically blocks encoding-corrupted ???/U+FFFD messages unless force=true, and accepts messageBase64 for lossless UTF-8 transport from legacy shells.',
       inputSchema: {
-        message: z.string().min(1).max(256).describe('Chat message or /command (max 256 chars, single line)'),
+        message: z.string().min(1).max(256).optional().describe('Chat message or /command (max 256 chars, single line)'),
+        messageBase64: z.string().min(1).max(1024).optional().describe('Optional UTF-8 base64-encoded chat message (immune to Windows shell encoding bugs)'),
+        force: z.boolean().optional().describe('Bypass garbled-chat question-mark guard if sending many "?" intentionally'),
       },
       annotations: ACTION,
     },

@@ -24,6 +24,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { registerTools } from './tools.js';
 import { toAgentError } from '../core/errors.js';
+import { decodeJsonBody } from '../core/text-encoding.js';
 
 export function createMcpServer(agent) {
   const server = new McpServer(
@@ -157,7 +158,11 @@ export async function runHttpServer({ agent, config, logger }) {
         let body = {};
         if (raw.length) {
           try {
-            body = JSON.parse(raw.toString('utf8'));
+            const decoded = decodeJsonBody(raw, req.headers['content-type']);
+            body = decoded.value;
+            if (decoded.encoding !== 'utf-8') {
+              logger.info(`http api ${p} auto-decoded non-UTF-8 request body as ${decoded.encoding}`);
+            }
           } catch {
             return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'Request body is not valid JSON' } });
           }
@@ -259,7 +264,7 @@ export async function runHttpServer({ agent, config, logger }) {
           const raw = await readBody(req);
           let body;
           try {
-            body = raw.length ? JSON.parse(raw.toString('utf8')) : undefined;
+            body = raw.length ? decodeJsonBody(raw, req.headers['content-type']).value : undefined;
           } catch {
             return sendJson(res, 400, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error: invalid JSON' }, id: null });
           }
