@@ -23,7 +23,7 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   legitMine: false,
   autoTool: true,
   digCost: 3,
-  placeCost: 8,
+  placeCost: 20,
   dangerHealth: 6,
   stuckMs: 6000,
   maxStuckRecoveries: 3,

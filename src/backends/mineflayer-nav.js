@@ -2071,17 +2071,28 @@ export class MineflayerNavigator {
     if (!bot || !pos) return false;
     for (let sy = pos.y + 2; sy <= Math.min(319, pos.y + 64); sy++) {
       const sb = bot.blockAt(new Vec3(pos.x, sy, pos.z));
-      if (sb && sb.boundingBox === 'block' && !/leaves/.test(String(sb.name || ''))) {
+      // Ignore tree canopy (leaves/logs) so ground beneath trees still counts as surface
+      if (sb && sb.boundingBox === 'block' && !/(leaves|log|wood|vine|moss_carpet)/.test(String(sb.name || ''))) {
         return false;
       }
     }
     return true;
   }
 
+  _isNaturalTerrainGround(block) {
+    if (!block || block.boundingBox !== 'block') return false;
+    const n = String(block.name || '');
+    if (['lava', 'flowing_lava', 'water', 'flowing_water', 'fire', 'soul_fire', 'magma_block', 'campfire', 'cactus'].includes(n)) return false;
+    // Never treat tree canopy (leaves/logs/branches) or thin structures as surface ground!
+    if (/(leaves|log|wood|stem|hyphae|fence|wall|bamboo|vine|scaffolding|slab|carpet)/.test(n)) return false;
+    return true;
+  }
+
   async _goToSurface(args = {}) {
     const bot = this.bot;
     const startBase = bot.entity.position.floored();
-    if (this._isSkyOpen(startBase)) {
+    const underFeet = bot.blockAt(startBase.offset(0, -1, 0));
+    if (this._isSkyOpen(startBase) && this._isNaturalTerrainGround(underFeet)) {
       return { ok: true, action: 'surface', alreadyOnSurface: true, position: posObj(bot.entity.position) };
     }
 
@@ -2103,7 +2114,7 @@ export class MineflayerNavigator {
           const above1 = bot.blockAt(new Vec3(startBase.x + dx, y + 1, startBase.z + dz));
           const above2 = bot.blockAt(new Vec3(startBase.x + dx, y + 2, startBase.z + dz));
           if (!ground || !above1 || !above2) continue;
-          const solidGround = ground.boundingBox === 'block' && !['lava', 'flowing_lava', 'water', 'flowing_water', 'fire'].includes(ground.name);
+          const solidGround = this._isNaturalTerrainGround(ground);
           const clearHead = above1.boundingBox !== 'block' && above2.boundingBox !== 'block';
           if (solidGround && clearHead && this._isSkyOpen(new Vec3(startBase.x + dx, y + 1, startBase.z + dz))) {
             const climb = Math.max(0, y + 1 - startBase.y);
@@ -2172,7 +2183,7 @@ export class MineflayerNavigator {
 
     while (stepsClimbed < maxSteps && Date.now() < deadline) {
       const base = bot.entity.position.floored();
-      if (this._isSkyOpen(base)) {
+      if (this._isSkyOpen(base) && this._isNaturalTerrainGround(bot.blockAt(base.offset(0, -1, 0)))) {
         return { ok: true, action: 'surface', method: 'staircase', stepsClimbed, position: posObj(bot.entity.position) };
       }
       // Pick current direction if safe, otherwise rotate to a safe cardinal direction

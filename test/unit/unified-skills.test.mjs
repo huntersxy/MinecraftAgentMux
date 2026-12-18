@@ -945,6 +945,12 @@ test('navigator mining safety: prevents digging under own feet into deep drop an
   const clusterScore = nav._scoreMineCandidate(new Vec3(20, 52, 10), bot.entity.position, clusterSet);
   const loneScore = nav._scoreMineCandidate(new Vec3(0, 52, 10), bot.entity.position, loneSet);
   assert.ok(clusterScore < loneScore, `expected cluster score (${clusterScore}) < lone score (${loneScore})`);
+
+  // Natural terrain ground filter rejects tree canopies (leaves/logs) so surface nav never lands on treetops
+  assert.equal(nav._isNaturalTerrainGround({ name: 'oak_leaves', boundingBox: 'block' }), false);
+  assert.equal(nav._isNaturalTerrainGround({ name: 'jungle_log', boundingBox: 'block' }), false);
+  assert.equal(nav._isNaturalTerrainGround({ name: 'grass_block', boundingBox: 'block' }), true);
+  assert.equal(nav._isNaturalTerrainGround({ name: 'stone', boundingBox: 'block' }), true);
 });
 
 test('agent.dispatch accepts mc_ prefixed tool names and status alias', async () => {

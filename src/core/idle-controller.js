@@ -463,6 +463,11 @@ export class IdleController {
   async _isUnderground(st) {
     const pos = st?.blockPosition || (st?.position ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) } : null);
     if (!pos || typeof this.agent.backend?.blocksAt !== 'function') return false;
+    // Check if perched on a tree canopy (leaves/logs) — should come down to natural terrain!
+    const underRes = await Promise.resolve().then(() => this.agent.backend.blocksAt({ positions: [{ x: pos.x, y: pos.y - 1, z: pos.z }] })).catch(() => null);
+    const underName = String(underRes?.blocks?.[0]?.name || '');
+    if (/(leaves|log)$/.test(underName)) return true;
+
     const checks = [];
     for (let dy = 2; dy <= 28; dy += 2) {
       checks.push({ x: pos.x, y: pos.y + dy, z: pos.z });
