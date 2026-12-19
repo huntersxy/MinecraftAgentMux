@@ -10,37 +10,41 @@ import { existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { loadConfig, serverConfigFor } from '../config.js';
 import { Logger } from './logger.js';
-import { AdapterRegistry, genericMarkerAdapter, protocolOk } from './adapters.js';
+import { AdapterRegistry, genericMarkerAdapter } from './adapters.js';
 import { ServerCache } from './cache.js';
-import { probeServer, classifyPing, resolveClientVersion, isMineflayerSupported } from './probe.js';
+import { probeServer, isMineflayerSupported } from './probe.js';
 import { decideMode, describeDecision, parseRequestedMode } from './router.js';
 import { MineflayerBackend } from '../backends/mineflayer.js';
 import { HeadlessMcBackend } from '../backends/headlessmc.js';
 import { AgentError, CODES, toAgentError } from './errors.js';
-import { parseHostPort, nowIso, truncate } from './util.js';
+import { parseHostPort, nowIso } from './util.js';
 import { AgentSkills } from './skills/shortcuts.js';
 import { runSequence, runScript } from './skills/pipeline.js';
 import { ActionQueue } from './skills/queue.js';
 import { EventHub } from './event-hub.js';
 import { IdleController } from './idle-controller.js';
+import { ToolMonitor } from './tool-monitor.js';
 import { normalizeChatArgs } from './text-encoding.js';
 
 function normalizeTarget(args = {}) {
-  let host = args.host;
-  let port = args.port;
-  if ((!host || port === undefined || port === null) && args.hostPort) {
-    const hp = parseHostPort(args.hostPort);
-    if (hp) {
-      host = host || hp.host;
-      port = port ?? hp.port;
-    }
+  const endpoints = [args?.host, args?.hostPort].filter((v) => v != null && v !== '').map((v) => parseHostPort(v, null));
+  if (!endpoints.length || endpoints.some((e) => !e)) {
+    throw new AgentError(CODES.INVALID_ARGS, 'Use a valid host and port, host:port or [IPv6]:port');
   }
-  if (!host || typeof host !== 'string') {
-    throw new AgentError(CODES.INVALID_ARGS, 'host (or hostPort like "127.0.0.1:25565") is required');
+  const host = endpoints[0].host.toLowerCase();
+  if (endpoints.some((e) => e.host.toLowerCase() !== host)) {
+    throw new AgentError(CODES.INVALID_ARGS, 'host and hostPort refer to different servers');
   }
-  const p = port === undefined || port === null || port === '' ? 25565 : Number(port);
-  if (!Number.isInteger(p) || p <= 0 || p > 65535) throw new AgentError(CODES.INVALID_ARGS, `Invalid port: ${port}`);
-  return { host: host.trim(), port: p };
+  const ports = endpoints.map((e) => e.port).filter((p) => p !== null);
+  if (args.port != null && args.port !== '') {
+    if (!/^\d+$/.test(String(args.port))) throw new AgentError(CODES.INVALID_ARGS, 'Expected a numeric port');
+    ports.push(Number(args.port));
+  }
+  const port = ports[0] ?? 25565;
+  if (port < 1 || port > 65535 || ports.some((p) => p !== port)) {
+    throw new AgentError(CODES.INVALID_ARGS, 'Provide one consistent port in the range 1..65535');
+  }
+  return { host, port };
 }
 
 export class McAgent extends EventEmitter {
@@ -52,6 +56,8 @@ export class McAgent extends EventEmitter {
     this.cache = new ServerCache(config.cacheFile, { ttlMs: config.cacheTtlMs });
     this.backend = null;
     this.session = null;
+    this._sessionTail = Promise.resolve();
+    this._keptClients = new Map();
     this.lastProbe = null;
     this.lastDecision = null;
     this.lastConnectError = null;
@@ -60,17 +66,32 @@ export class McAgent extends EventEmitter {
     this.events = new EventHub({ logger: this.logger });
     this.queue = new ActionQueue(this);
     this.idle = new IdleController(this);
+    this.tools = new ToolMonitor(this);
     this._activeScriptCancel = null;
     this._hmcEventPoller = null;
-    this._hmcLastChatAt = null;
   }
 
   _bindBackendEvents(backend) {
     this._unbindBackendEvents();
     if (!backend) return;
+    this._disconnectNotified = false;
+    const onDisc = (info) => {
+      if (this.backend !== backend || this._disconnectNotified) return;
+      this._disconnectNotified = true;
+      this.idle.stop();
+      this._activeScriptCancel?.('Connection lost');
+      if (this.queue.running || this.queue.pending.length) this.queue.handle({ action: 'cancel', reason: 'Connection lost' }).catch(() => {});
+      this.events.emitEvent('disconnected', info || {});
+    };
     if (typeof backend.on === 'function') {
-      const onGameEvent = ({ type, data }) => this.events.emitEvent(type, data);
-      const onDisc = (info) => this.events.emitEvent('disconnected', info || {});
+      const onGameEvent = ({ type, data }) => {
+        this.events.emitEvent(type, data);
+        if (type === 'under_attack') {
+          this.idle?.notifyUnderAttack?.(data);
+        } else if (type === 'respawn') {
+          this.idle?.notifyRespawn?.();
+        }
+      };
       backend.on('gameEvent', onGameEvent);
       backend.on('disconnected', onDisc);
       this._boundBackendCleanup = () => {
@@ -79,20 +100,49 @@ export class McAgent extends EventEmitter {
       };
     }
     if (backend.name === 'headlessmc') {
-      this._hmcLastChatAt = null;
+      let polling = false;
+      let lastAt = null;
+      let seenAtLastTime = 0;
+      let dead = false;
+      let lowHealth = false;
       this._hmcEventPoller = setInterval(async () => {
-        if (!this.backend || this.backend !== backend || !backend.bridge?.available) return;
+        if (polling || this.backend !== backend || !backend.bridge?.available) return;
+        polling = true;
         try {
-          const ch = await backend.bridge.chat({ lines: 15 });
+          const [ch, st] = await Promise.all([
+            backend.bridge.chat({ lines: 50 }).catch(() => null),
+            backend.bridge.state().catch(() => null),
+          ]);
+          if (this.backend !== backend || !this._hmcEventPoller) return;
+          if (st?.inWorld === false && !st.dead) {
+            backend.connected = backend.inWorld = false;
+            onDisc({ reason: 'HeadlessMC left the world' });
+            this._unbindBackendEvents();
+            return;
+          }
+          if (st?.inWorld) {
+            if (st.dead && !dead) this.events.emitEvent('death', { position: st.position });
+            if (!st.dead && dead) this.events.emitEvent('respawn', { position: st.position });
+            dead = !!st.dead;
+            const low = st.health > 0 && st.health <= 6;
+            if (low && !lowHealth) this.events.emitEvent('health_low', { health: st.health, food: st.food });
+            lowHealth = low;
+          }
+          let skip = seenAtLastTime;
           for (const entry of ch?.chatLog || []) {
-            if (!entry?.at) continue;
-            if (!this._hmcLastChatAt || entry.at > this._hmcLastChatAt) {
-              this._hmcLastChatAt = entry.at;
-              this.events.emitEvent('chat', entry);
+            if (!entry?.at || entry.at < lastAt) continue;
+            if (entry.at === lastAt && skip > 0) { skip--; continue; }
+            if (entry.at !== lastAt) {
+              lastAt = entry.at;
+              seenAtLastTime = skip = 0;
             }
+            seenAtLastTime++;
+            this.events.emitEvent('chat', entry);
           }
         } catch {
-          /* ignore */
+          /* a transient bridge error should not stop polling */
+        } finally {
+          polling = false;
         }
       }, 1500);
       this._hmcEventPoller.unref?.();
@@ -121,112 +171,71 @@ export class McAgent extends EventEmitter {
     const requestedMode = mode ?? serverCfg.mode ?? this.config.defaults.mode ?? 'auto';
     const parsed = parseRequestedMode(requestedMode);
     if (parsed.kind === 'invalid') throw new AgentError(CODES.INVALID_ARGS, parsed.message);
+    const auth = args.auth ?? serverCfg.auth ?? this.config.defaults.auth ?? 'offline';
+    const user = username ?? serverCfg.username ?? this.config.defaults.username ?? 'AgentBot';
+    if (!['offline', 'microsoft'].includes(auth)) throw new AgentError(CODES.INVALID_ARGS, 'auth must be offline or microsoft');
+    if (typeof user !== 'string' || !user.trim()) throw new AgentError(CODES.INVALID_ARGS, 'username must be a non-empty string');
+    if (args.clientMods !== undefined && (!Array.isArray(args.clientMods) || args.clientMods.some((p) => typeof p !== 'string' || !p.trim()))) {
+      throw new AgentError(CODES.INVALID_ARGS, 'clientMods must be an array of jar paths');
+    }
     return {
       serverCfg,
       requestedMode: parsed.kind === 'auto' ? 'auto' : parsed.raw,
       parsedMode: parsed,
-      username: username ?? serverCfg.username ?? this.config.defaults.username ?? 'AgentBot',
+      username: user.trim(),
       version: version ?? serverCfg.version ?? this.config.defaults.version ?? null,
-      auth: args.auth ?? serverCfg.auth ?? this.config.defaults.auth ?? 'offline',
+      auth,
     };
   }
 
-  /** Run Server List Ping + protocol login probe and compute a routing decision (no connection kept). */
-  async probe(args = {}) {
-    const { host, port } = normalizeTarget(args);
-    const req = this._requested({ mode: args.mode, host, port, username: args.username, version: args.version, args });
-    const useCache = args.useCache === true && req.requestedMode === 'auto' && args.forceProbe !== true;
-    if (useCache) {
-      const cached = this.cache.get(host, port, { ttlMs: this.config.cacheTtlMs, ignoreExpiry: !!args.ignoreExpiry });
-      if (cached && !cached.expired && cached.mode) {
-        return {
-          host,
-          port,
-          cached: true,
-          requestedMode: 'auto',
-          mode: cached.mode,
-          backend: cached.backend,
-          adapter: cached.adapter,
-          decision: {
-            requestedMode: 'auto',
-            mode: cached.mode,
-            backend: cached.backend,
-            adapter: cached.adapter,
-            reason: cached.reason,
-            confidence: cached.confidence,
-            override: false,
-            fromCache: true,
-            checkedAt: cached.checkedAt,
-            evidence: cached.evidence || [],
-            probeDigest: cached.probe?.classification ? {
-              family: cached.probe.classification.family,
-              modded: cached.probe.classification.modded,
-              mcVersion: cached.probe.classification.mcVersion,
-              clientVersion: cached.probe.clientVersion?.version ?? null,
-              loginOutcome: cached.probe.loginProbe?.outcome ?? null,
-              loginFailureKind: cached.probe.loginProbe?.failureKind ?? null,
-            } : null,
-          },
-          probe: cached.probe,
-        };
+  // All entry points (including the single retry) use the same probe options.
+  // Re-evaluate cached evidence against the current adapter registry and config.
+  async _route(target, req, args, { useCache = false, retry = false } = {}) {
+    const { host, port } = target;
+    const auto = req.parsedMode.kind === 'auto';
+    const decide = (probe) => decideMode({
+      probe, registry: this.registry, requestedMode: req.requestedMode, config: this.config, auth: req.auth,
+    });
+    if (auto && useCache && !args.forceProbe && !retry) {
+      const entry = this.cache.get(host, port, { ignoreExpiry: !!(args.ignoreExpiry ?? args.ignoreCacheExpiry) });
+      const cv = entry?.probe?.clientVersion;
+      const versionMatches = req.version ? req.version === cv?.version : cv?.source !== 'requested';
+      if (entry && !entry.expired && versionMatches && entry.probe?.loginProbe) {
+        const decision = decide(entry.probe);
+        if (decision.mode && !decision.error) {
+          return { probe: entry.probe, decision: { ...decision, fromCache: true, checkedAt: entry.checkedAt } };
+        }
       }
     }
-    const t0 = Date.now();
     const probe = await probeServer({
-      host,
-      port,
-      version: req.version,
-      timeoutMs: this.config.probe.timeoutMs,
-      loginProbe: args.loginProbe !== undefined ? !!args.loginProbe : this.config.probe.loginProbe,
+      host, port, version: req.version,
+      timeoutMs: args.pingTimeoutMs ?? this.config.probe.timeoutMs,
+      loginProbe: args.loginProbe ?? this.config.probe.loginProbe,
       probeTimeoutMs: args.probeTimeoutMs ?? this.config.probe.probeTimeoutMs,
-      username: req.username,
+      username: req.auth === 'microsoft' ? undefined : req.username,
       logger: this.logger,
-      adapterForProbe: ({ ping, classification }) => this.registry.pickForProbe({ ping, classification }),
+      adapterForProbe: (ctx) => this.registry.pickForProbe(ctx),
     });
-    const decision = decideMode({ probe, registry: this.registry, requestedMode: req.requestedMode, config: this.config });
-    this.lastProbe = probe;
-    this.lastDecision = decision;
-    this.logger.info(`probe ${host}:${port} -> family=${probe.classification?.family} login=${probe.loginProbe?.outcome || 'n/a'} decision=${decision.mode || 'ERROR:' + decision.error?.code}`, { ms: probe.durationMs });
-    if (req.requestedMode === 'auto' && decision.mode && !decision.error) {
-      this.cache.set(host, port, { probe, decision, source: 'auto', ttlMs: this.config.cacheTtlMs });
+    const decision = decide(probe);
+    this.logger.info(`probe ${host}:${port} -> family=${probe.classification?.family} login=${probe.loginProbe?.outcome || 'n/a'} decision=${decision.mode || decision.error?.code}`, { ms: probe.durationMs });
+    // A ping-only guess must not replace a verified route.
+    if (auto && probe.loginProbe && decision.mode && !decision.error) {
+      this.cache.set(host, port, { probe, decision, source: retry ? 'auto-reprobe' : 'auto' });
     }
-    return {
-      host,
-      port,
-      cached: false,
-      requestedMode: req.requestedMode,
-      mode: decision.mode,
-      backend: decision.backend,
-      adapter: decision.adapter,
-      decision: describeDecision(decision),
-      probe,
-      probeDurationMs: Date.now() - t0,
-    };
+    return { probe, decision };
   }
 
-  _decisionFromCacheEntry(entry) {
+  async probe(args = {}) {
+    const target = normalizeTarget(args);
+    const req = this._requested({ ...args, ...target, args });
+    const t0 = Date.now();
+    const { probe, decision } = await this._route(target, req, args, { useCache: args.useCache === true });
+    this.lastProbe = probe;
+    this.lastDecision = decision;
     return {
-      requestedMode: 'auto',
-      mode: entry.mode,
-      backend: entry.backend,
-      adapter: entry.adapter,
-      reason: entry.reason,
-      evidence: entry.evidence || [],
-      confidence: entry.confidence,
-      override: false,
-      fromCache: true,
-      warning: null,
-      alternatives: [],
-      probeDigest: entry.probe?.classification
-        ? {
-            family: entry.probe.classification.family,
-            modded: entry.probe.classification.modded,
-            mcVersion: entry.probe.classification.mcVersion,
-            clientVersion: entry.probe.clientVersion?.version ?? null,
-            loginOutcome: entry.probe.loginProbe?.outcome ?? null,
-            loginFailureKind: entry.probe.loginProbe?.failureKind ?? null,
-          }
-        : null,
+      ...target, cached: !!decision.fromCache, requestedMode: req.requestedMode,
+      mode: decision.mode, backend: decision.backend, adapter: decision.adapter,
+      decision: describeDecision(decision), probe, probeDurationMs: Date.now() - t0,
     };
   }
 
@@ -250,6 +259,13 @@ export class McAgent extends EventEmitter {
       return new MineflayerBackend({ config: this.config, logger: this.logger, mode, adapter, decision });
     }
     if (backendName === 'headlessmc') {
+      const profile = (req.serverCfg.headlessmcProfile || this.config.headlessmc.profile).toLowerCase();
+      const retained = this._keptClients.get(profile);
+      if (retained) {
+        this._keptClients.delete(profile);
+        retained.prepareRejoin(decision, req.serverCfg);
+        return retained;
+      }
       return new HeadlessMcBackend({ config: this.config, logger: this.logger, decision, serverConfig: req.serverCfg });
     }
     throw new AgentError(CODES.MODE_UNSUPPORTED, `Unsupported backend "${backendName}" for mode "${mode}"`);
@@ -284,7 +300,7 @@ export class McAgent extends EventEmitter {
         timeoutMs: args.timeoutMs ?? 45000,
         spawnWaitMs: args.spawnWaitMs ?? 30000,
       });
-      return { ...info, version: backend.version || version };
+      return { ...info, version: backend.version || version, state: await backend.state() };
     }
     if (backend.name === 'headlessmc') {
       const info = await backend.connect({ host, port, clientMods: args.clientMods, timeoutMs: args.timeoutMs });
@@ -296,172 +312,97 @@ export class McAgent extends EventEmitter {
   _canReuseActiveSession({ host, port, req, args }) {
     if (!this.backend || !this.session) return false;
     if (args.reconnect === true || args.forceReconnect === true || args.forceProbe === true) return false;
-    if (Array.isArray(args.clientMods) && args.clientMods.length > 0) return false;
+    if (args.clientMods && JSON.stringify(args.clientMods) !== JSON.stringify(this.session.clientMods || [])) return false;
     if (String(this.session.host || '').toLowerCase() !== String(host).toLowerCase()) return false;
     if (Number(this.session.port) !== Number(port)) return false;
     if (req.parsedMode.kind !== 'auto' && req.requestedMode !== this.session.mode) return false;
-    if (args.username && String(args.username) !== String(this.session.username)) return false;
+    if (args.username && (req.username ?? args.username) !== (this.session.requestedUsername ?? this.session.username)) return false;
+    if (args.version && args.version !== (this.session.requestedVersion ?? this.session.version)) return false;
+    if (args.auth && args.auth !== (this.session.auth ?? 'offline')) return false;
     if (!this.backend.connected || !this.backend.inWorld) return false;
     if (this.backend.name === 'mineflayer' && !this.backend.bot?.entity) return false;
     if (this.backend.name === 'headlessmc' && !this.backend.instance) return false;
     return true;
   }
 
-  async connect(args = {}) {
-    const { host, port } = normalizeTarget(args);
-    const req = this._requested({ mode: args.mode, host, port, username: args.username, version: args.version, args });
+  // Multiple HTTP/MCP clients share one game session. Serialize mutations only;
+  // status, events and other tools stay responsive during a long client launch.
+  _changeSession(operation) {
+    const next = this._sessionTail.then(operation);
+    this._sessionTail = next.catch(() => {});
+    return next;
+  }
 
-    // Idempotent connect: reuse the live in-world session if already connected to the same server/user/mode.
-    if (this._canReuseActiveSession({ host, port, req, args })) {
-      this.logger.info(`reusing active session for ${host}:${port} (mode=${this.session.mode}, username=${this.session.username})`);
-      const state = await Promise.resolve().then(() => this.backend.state()).catch(() => null);
-      return {
-        ok: true,
-        connected: true,
-        reused: true,
-        mode: this.session.mode,
-        backend: this.session.backend,
-        adapter: this.session.adapter || null,
-        host,
-        port,
-        username: this.session.username,
-        version: this.session.version,
-        fromCache: !!this.session.fromCache,
-        connectDurationMs: 0,
-        session: this.session,
-        decision: this.session.decision ? describeDecision(this.session.decision) : null,
-        capabilities: this.backend.capabilities(),
-        state,
-        note: 'Already connected to this server; reused the active in-world session without rejoining. Pass reconnect=true to force a fresh connection.',
-      };
-    }
+  connect(args = {}) {
+    return this._changeSession(() => this._connect(args));
+  }
 
-    if (this.backend) {
-      this.logger.info('disconnecting previous session before reconnect');
-      await this.disconnect({ silent: true }).catch((e) => this.logger.warn('previous disconnect failed', e.message));
-    }
-    const auto = req.parsedMode.kind === 'auto';
-    const cacheEnabled = auto && args.forceProbe !== true && args.useCache !== false;
-    let usedCache = false;
-    let probe = null;
-    let decision = null;
+  async _connect(args) {
+    const target = normalizeTarget(args);
+    const { host, port } = target;
+    const req = this._requested({ ...args, ...target, args });
     const t0 = Date.now();
-
-    // 1) cached auto decision (fast path) -------------------------------------------------
-    if (cacheEnabled) {
-      const cached = this.cache.get(host, port, { ttlMs: this.config.cacheTtlMs, ignoreExpiry: !!args.ignoreCacheExpiry });
-      if (cached && !cached.expired && cached.mode && cached.backend) {
-        usedCache = true;
-        probe = cached.probe;
-        decision = this._decisionFromCacheEntry(cached);
-        this.logger.info(`using cached decision for ${host}:${port}: mode=${decision.mode} (checked ${cached.checkedAt})`);
+    if (this._canReuseActiveSession({ ...target, req, args })) {
+      const state = await Promise.resolve().then(() => this.backend.state()).catch(() => null);
+      if (state?.inWorld && state.connected !== false && this.backend.connected) {
+        this.lastConnectError = null;
+        return this._connectResult({ reused: true, info: { state }, duration: Date.now() - t0 });
       }
     }
 
-    // 2) fresh probe when needed ------------------------------------------------------------
-    if (!decision) {
-      if (auto) {
-        probe = await probeServer({
-          host,
-          port,
-          version: req.version,
-          timeoutMs: args.pingTimeoutMs ?? this.config.probe.timeoutMs,
-          loginProbe: args.loginProbe !== undefined ? !!args.loginProbe : this.config.probe.loginProbe,
-          probeTimeoutMs: args.probeTimeoutMs ?? this.config.probe.probeTimeoutMs,
-          username: req.username,
-          logger: this.logger,
-          adapterForProbe: ({ ping, classification }) => this.registry.pickForProbe({ ping, classification }),
-        });
-        decision = decideMode({ probe, registry: this.registry, requestedMode: 'auto', config: this.config });
-        if (decision.mode && !decision.error) this.cache.set(host, port, { probe, decision, source: 'auto', ttlMs: this.config.cacheTtlMs });
-      } else {
-        // manual override: still probe for diagnostics/version, but never let probe failure block headlessmc
-        probe = await probeServer({
-          host,
-          port,
-          version: req.version,
-          timeoutMs: args.pingTimeoutMs ?? this.config.probe.timeoutMs,
-          loginProbe: args.loginProbe !== undefined ? !!args.loginProbe : this.config.probe.loginProbe,
-          probeTimeoutMs: args.probeTimeoutMs ?? this.config.probe.probeTimeoutMs,
-          username: req.username,
-          logger: this.logger,
-          adapterForProbe: ({ ping, classification }) => this.registry.pickForProbe({ ping, classification }),
-        });
-        decision = decideMode({ probe, registry: this.registry, requestedMode: req.requestedMode, config: this.config });
-        if (req.parsedMode.kind === 'headlessmc' && decision.error?.code === 'SERVER_UNREACHABLE') {
-          // headlessmc can be attempted even if ping failed; let the real client report the join error
-          decision = { ...decision, error: undefined, warning: decision.error.message };
+    let decision, probe, backend, info;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        ({ probe, decision } = await this._route(target, req, args, { useCache: args.useCache !== false, retry: attempt > 0 }));
+        this.lastProbe = probe;
+        this.lastDecision = decision;
+        if (decision.error) throw new AgentError(decision.error.code, decision.error.message, decision.error.details);
+        if (!decision.mode || !decision.backend) {
+          throw new AgentError(CODES.MODE_NOT_AVAILABLE, 'Routing produced no usable mode', { decision: describeDecision(decision) });
         }
-      }
-    }
-    this.lastProbe = probe;
-    this.lastDecision = decision;
-
-    if (decision.error) {
-      const err = new AgentError(decision.error.code, decision.error.message, decision.error.details, { mode: decision.mode || undefined, backend: decision.backend || undefined });
-      this.lastConnectError = err.toJSON();
-      throw err;
-    }
-    if (!decision.mode || !decision.backend) {
-      throw new AgentError(CODES.MODE_NOT_AVAILABLE, 'Routing produced no usable mode', { decision: describeDecision(decision) });
-    }
-
-    // 3) connect ---------------------------------------------------------------------------
-    const tryConnect = async () => {
-      const backend = this._makeBackend(decision, req, probe);
-      const info = await this._connectBackend(backend, decision, req, probe, args);
-      return { backend, info };
-    };
-
-    let backend = null;
-    let info = null;
-    try {
-      ({ backend, info } = await tryConnect());
-    } catch (firstErr) {
-      this.logger.warn(`connect failed in mode=${decision.mode}${usedCache ? ' (from cache)' : ''}: ${firstErr.message}`);
-      // If the failed decision came from cache, invalidate and re-probe once.
-      if (usedCache) {
-        this.cache.invalidate(host, port);
-        usedCache = false;
-        try {
-          probe = await probeServer({
-            host,
-            port,
-            version: req.version,
-            timeoutMs: args.pingTimeoutMs ?? this.config.probe.timeoutMs,
-            loginProbe: true,
-            probeTimeoutMs: args.probeTimeoutMs ?? this.config.probe.probeTimeoutMs,
-            username: req.username,
-            logger: this.logger,
-            adapterForProbe: ({ ping, classification }) => this.registry.pickForProbe({ ping, classification }),
-          });
-          decision = decideMode({ probe, registry: this.registry, requestedMode: 'auto', config: this.config });
-          if (decision.error) throw new AgentError(decision.error.code, decision.error.message, decision.error.details);
-          if (decision.mode && !decision.error) this.cache.set(host, port, { probe, decision, source: 'auto-reprobe', ttlMs: this.config.cacheTtlMs });
-          this.lastProbe = probe;
-          this.lastDecision = decision;
-          ({ backend, info } = await tryConnect());
-        } catch (secondErr) {
-          this.lastConnectError = secondErr.toJSON?.() || { ok: false, error: { code: CODES.CONNECT_FAILED, message: secondErr.message } };
-          throw this._decorateConnectError(secondErr, { host, port, probe, decision });
+        // Do not evict a working session on an invalid/unreachable target.
+        if (this.backend) await this._disconnect({ silent: true });
+        backend = this._makeBackend(decision, req, probe);
+        info = await this._connectBackend(backend, decision, req, probe, args);
+        if (info?.state?.inWorld === false || backend.connected === false) {
+          throw new AgentError(CODES.CONNECT_FAILED, 'Connection ended before the player entered the world');
         }
-      } else {
-        const e = this._decorateConnectError(firstErr, { host, port, probe, decision });
-        this.lastConnectError = e.toJSON();
-        throw e;
+        break;
+      } catch (error) {
+        if (backend) {
+          try {
+            if (backend.cleanupFailedConnect) await backend.cleanupFailedConnect();
+            else await backend.disconnect();
+          } catch (cleanupError) {
+            this.logger.warn('cleanup after failed connect', cleanupError.message);
+          }
+          backend = null;
+        }
+        if (attempt === 0 && decision?.fromCache) {
+          this.logger.warn(`Cached connection failed, refreshing route: ${error.message}`);
+          this.cache.invalidate(host, port);
+          decision = probe = null;
+          continue;
+        }
+        const err = this._decorateConnectError(error, { ...target, decision });
+        this.lastConnectError = err.toJSON();
+        throw err;
       }
     }
 
+    this.lastConnectError = null;
     this.backend = backend;
-    this._bindBackendEvents(backend);
-    this.events.emitEvent('connected', { host, port, mode: decision.mode, backend: decision.backend, username: req.username });
+    const usedCache = !!decision.fromCache;
     this.session = {
       mode: decision.mode,
       backend: decision.backend,
       adapter: decision.adapter || null,
       host,
       port,
-      username: req.username,
+      requestedUsername: req.username,
+      username: info?.state?.username || backend.bot?.username || req.username,
+      auth: req.auth,
+      requestedVersion: req.version,
       version: info?.version || info?.state?.clientVersion || (backend.name === 'mineflayer' ? backend.version : this.config.headlessmc.mcVersion),
       connectedAt: new Date().toISOString(),
       decision,
@@ -471,18 +412,34 @@ export class McAgent extends EventEmitter {
       profile: info?.profile || null,
       clientMods: args.clientMods || null,
     };
-    const result = {
+    this._bindBackendEvents(backend);
+    this.events.emitEvent('connected', { host, port, mode: decision.mode, backend: decision.backend, username: this.session.username });
+    const result = this._connectResult({ reused: false, info, duration: Date.now() - t0 });
+    this.history.push({ at: nowIso(), event: 'connect', host, port, mode: decision.mode, fromCache: usedCache, ok: true });
+    if (this.history.length > 100) this.history.shift();
+    this.emit('connected', result);
+    return result;
+  }
+
+  _connectResult({ reused, info, duration }) {
+    const { backend, session } = this;
+    const { host, port, username, decision, fromCache } = session;
+    return {
       ok: true,
+      reused,
+      inWorld: !!backend.inWorld,
+      state: info?.state ?? null,
+      ...(reused ? { note: 'Reused the active session. Pass reconnect=true to rejoin.' } : {}),
       connected: true,
       mode: decision.mode,
       backend: decision.backend,
       adapter: decision.adapter || null,
       host,
       port,
-      username: req.username,
-      version: this.session.version,
-      fromCache: usedCache,
-      connectDurationMs: Date.now() - t0,
+      username,
+      version: session.version,
+      fromCache: !!fromCache,
+      connectDurationMs: duration,
       processModel:
         backend.name === 'mineflayer'
           ? {
@@ -497,7 +454,7 @@ export class McAgent extends EventEmitter {
               instance: info?.instance ?? backend.instance ?? null,
               hmcMcpPid: backend.transport?.pid ?? null,
             },
-      session: this.session,
+      session,
       decision: describeDecision(decision),
       capabilities: backend.capabilities(),
       info,
@@ -507,13 +464,9 @@ export class McAgent extends EventEmitter {
         warning: decision.warning || null,
       },
     };
-    this.history.push({ at: nowIso(), event: 'connect', host, port, mode: decision.mode, fromCache: usedCache, ok: true });
-    if (this.history.length > 100) this.history.shift();
-    this.emit('connected', result);
-    return result;
   }
 
-  _decorateConnectError(err, { host, port, probe, decision }) {
+  _decorateConnectError(err, { host, port, decision }) {
     const base = toAgentError(err, CODES.CONNECT_FAILED);
     if (!base.details) base.details = {};
     if (typeof base.details === 'object') {
@@ -536,39 +489,58 @@ export class McAgent extends EventEmitter {
     return base;
   }
 
-  async disconnect({ keepClient = false, silent = false } = {}) {
+  disconnect(args = {}) {
+    return this._changeSession(() => this._disconnect(args));
+  }
+
+  async _disconnect({ keepClient = false, silent = false } = {}) {
     const backend = this.backend;
     const session = this.session;
     this.idle?.stop?.();
     this._unbindBackendEvents();
-    if (this.queue?.running) {
+    this._activeScriptCancel?.('Session disconnecting');
+    if (this.queue?.running || this.queue?.pending.length) {
       await this.queue.handle({ action: 'cancel', reason: 'Session disconnecting' }).catch(() => {});
     }
+    // Do not expose the old world's interpolated step results to a new job.
+    if (backend) this.queue = new ActionQueue(this);
     if (!backend) {
       return { ok: true, disconnected: true, wasConnected: false, mode: null, backend: null };
     }
     let res;
     try {
       res = await backend.disconnect({ keepClient });
+      // list_instances is scoped to the controlling headlessmc-mcp process.
+      // Keep that controller with its profile so the next join finds the JVM.
+      if (res?.clientKeptRunning && backend.instance) {
+        this._keptClients.set(backend.profile.toLowerCase(), backend);
+      }
     } catch (e) {
       this.logger.warn('backend disconnect failed', e.message);
       res = { backend: backend.name, disconnected: true, wasConnected: !!session, error: e.message };
     }
     this.backend = null;
     this.session = null;
-    const out = { ok: true, ...res, mode: session?.mode || null, previousSession: session ? { mode: session.mode, backend: session.backend, host: session.host, port: session.port, username: session.username, connectedAt: session.connectedAt, adapter: session.adapter } : null };
+    const out = { ok: true, ...res, backend: backend.name, mode: session?.mode || null, previousSession: session ? { mode: session.mode, backend: session.backend, host: session.host, port: session.port, username: session.username, connectedAt: session.connectedAt, adapter: session.adapter } : null };
     if (!silent) this.history.push({ at: nowIso(), event: 'disconnect', mode: session?.mode, host: session?.host, port: session?.port });
+    if (this.history.length > 100) this.history.shift();
+    if (!this._disconnectNotified) this.events.emitEvent('disconnected', { mode: session?.mode, host: session?.host, port: session?.port });
     this.emit('disconnected', out);
     return out;
   }
 
   async shutdown() {
-    const res = await this.disconnect({ silent: true }).catch((e) => ({ ok: false, error: e.message }));
-    return res;
+    return this._changeSession(async () => {
+      const res = await this._disconnect({ silent: true });
+      const retained = [...this._keptClients.values()];
+      this._keptClients.clear();
+      await Promise.allSettled(retained.map((backend) => backend.disconnect({ shutdown: true })));
+      return res;
+    });
   }
 
   _requireBackend(capability) {
-    if (!this.backend) {
+    if (!this.backend || (this.backend.connected === false && !['state', 'logs', 'screen', 'stop', 'path', 'rawGameCommand'].includes(capability))) {
       throw new AgentError(CODES.NOT_CONNECTED, `No active session. Call mc_connect first. (requested capability: ${capability || 'action'})`, {
         capability: capability || null,
         hint: 'Use mc_status / mc_probe to inspect modes and server routing.',
@@ -593,100 +565,198 @@ export class McAgent extends EventEmitter {
     return backend;
   }
 
+  async runCustomTool(name, params = {}) {
+    const def = this.tools.getCustomTool(name);
+    if (!def) {
+      throw new AgentError(CODES.INVALID_ARGS, `Unknown custom tool "${name}"`);
+    }
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool params must be an object');
+    }
+    const mergedParams = { ...(def.defaultArgs || {}), ...params };
+    return await this.tools.track(
+      def.name,
+      mergedParams,
+      async () => {
+        let busyAcquired = false;
+        if (this.idle?.beginBusy) {
+          await this.idle.beginBusy({ preempt: true });
+          busyAcquired = true;
+        }
+        try {
+          if (def.kind === 'script') {
+            return await runScript(this, {
+              code: def.code,
+              params: mergedParams,
+              timeoutMs: mergedParams.timeoutMs,
+              maxCalls: mergedParams.maxCalls,
+            });
+          }
+          return await runSequence(this, {
+            steps: def.steps,
+            background: mergedParams.background,
+            waitMs: mergedParams.waitMs,
+            dryRun: mergedParams.dryRun,
+            stopOnDanger: mergedParams.stopOnDanger,
+            dangerHealth: mergedParams.dangerHealth,
+          });
+        } finally {
+          if (busyAcquired) this.idle?.endBusy?.();
+        }
+      },
+      { kind: 'custom', source: 'custom' },
+    );
+  }
+
   async dispatch(tool, args = {}) {
-    tool = String(tool || '').trim().replace(/^mc_/, '');
+    const rawTool = String(tool || '').trim();
+    if (rawTool.startsWith('custom:')) {
+      return await this.runCustomTool(rawTool.slice('custom:'.length), args);
+    }
+    tool = rawTool.replace(/^mc_/, '');
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new AgentError(CODES.INVALID_ARGS, 'Tool args must be an object');
+    if (tool === 'backend_raw') tool = 'raw';
+    if (tool === 'get_state') tool = 'state';
+
+    return await this.tools.track(
+      tool,
+      args,
+      async () => this._dispatchInner(tool, args),
+      { kind: 'builtin', source: 'dispatch' },
+    );
+  }
+
+  async _dispatchInner(tool, args = {}) {
+    if (tool === 'probe') return this.probe(args);
+    if (tool === 'connect') return this.connect(args);
+    if (tool === 'disconnect') return this.disconnect({ keepClient: args.keepClient === true });
+    if (tool === 'adapters') return this.listAdapters();
+    if (tool === 'cache') {
+      if (args.action && !['list', 'clear'].includes(args.action)) throw new AgentError(CODES.INVALID_ARGS, 'cache action must be list or clear');
+      const cleared = args.clear === true || args.action === 'clear';
+      if (cleared) this.clearServerCache();
+      return { cleared, ...this.serverCache() };
+    }
+    if (tool === 'observe' && args.radius === undefined && args.blockRadius !== undefined) args = { ...args, radius: args.blockRadius };
+    if (tool === 'stop' && args.reason && !args.cancelReason) args = { ...args, cancelReason: args.reason };
+    const session = this.session;
     const attachCtx = (result) => {
       if (result && typeof result === 'object' && !Array.isArray(result)) {
-        if (result.mode === undefined && this.session?.mode !== undefined) result.mode = this.session.mode;
-        if (result.backend === undefined && this.backend?.name) result.backend = this.backend.name;
-        if (result.adapter === undefined && this.session?.adapter !== undefined) result.adapter = this.session.adapter;
+        if (result.mode === undefined && session?.mode !== undefined) result.mode = session.mode;
+        if (result.backend === undefined && session?.backend) result.backend = session.backend;
+        if (result.adapter === undefined && session?.adapter !== undefined) result.adapter = session.adapter;
       }
       return result;
     };
 
-    if (tool === 'status') return attachCtx(await this.status(args));
-    if (tool === 'get_state') tool = 'state';
+    if (tool === 'status') return this.status();
 
-    // Mark busy & preempt any background idle micro-task before running explicit physical/skill tools
-    if (['goto', 'mine', 'follow', 'move', 'interact', 'nav_action', 'craft', 'obtain', 'container', 'smelt', 'queue', 'sequence'].includes(tool)) {
-      this.idle?.notifyBusy?.({ preempt: true });
-    }
+    // Track explicit physical/skill tool execution with refcount & preempt any background idle micro-task
+    const action = String(args.action || '').toLowerCase();
+    const isBusyTool = ['goto', 'mine', 'follow', 'stop', 'move', 'interact', 'look', 'click', 'set_text', 'press_key', 'nav_action', 'sequence', 'script', 'game_command', 'raw'].includes(tool)
+      || (tool === 'queue' && action && !['status', 'wait'].includes(action))
+      || (tool === 'craft' && (args.mode === 'execute' || (!args.mode && args.strategy && args.strategy !== 'plan') || args.inspectChests || args.inspectUnindexedChests))
+      || (tool === 'obtain' && (args.mode === 'execute' || args.inspectChests))
+      || (tool === 'container' && (args.inspectUnindexed || (action && !['scan', 'search'].includes(action))))
+      || (tool === 'inventory' && action && !['summary', 'list'].includes(action))
+      || (tool === 'world' && ['sleep', 'use_block', 'place_block', 'combat_engage'].includes(action))
+      || (tool === 'waypoint' && ['goto', 'home'].includes(action))
+      || (tool === 'smelt' && action && action !== 'plan');
 
-    // High-level unified shortcut & orchestration tools (mode-agnostic)
-    if (tool === 'events') return attachCtx(await this.events.handle(args));
-    if (tool === 'idle') return attachCtx(await this.idle.handle(args));
-    if (tool === 'queue') return attachCtx(await this.queue.handle(args));
-    if (tool === 'craft') return attachCtx(await this.skills.craft(args));
-    if (tool === 'obtain') return attachCtx(await this.skills.obtain(args));
-    if (tool === 'container') return attachCtx(await this.skills.container(args));
-    if (tool === 'inventory') return attachCtx(await this.skills.inventory(args));
-    if (tool === 'smelt') return attachCtx(await this.skills.smelt(args));
-    if (tool === 'world') return attachCtx(await this.skills.world(args));
-    if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
-    if (tool === 'sequence') return attachCtx(await runSequence(this, args));
-    if (tool === 'script') return attachCtx(await runScript(this, args));
-
-    // Resolve named waypoint in goto transparently across all backends
-    let effectiveArgs = args;
-    if (tool === 'chat') {
-      effectiveArgs = normalizeChatArgs(args);
-    }
-    if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
-      const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
-      effectiveArgs = { ...args, x: wpRes.waypoint.x, y: wpRes.waypoint.y, z: wpRes.waypoint.z };
-    }
-    if (tool === 'stop' && typeof this._activeScriptCancel === 'function') {
-      try {
-        this._activeScriptCancel(args?.cancelReason || 'Cancelled by mc_stop');
-      } catch {
-        /* ignore */
+    let busyAcquired = false;
+    if (isBusyTool && this.idle) {
+      if (typeof this.idle.beginBusy === 'function') {
+        await this.idle.beginBusy({ preempt: tool !== 'stop' });
+        busyAcquired = true;
+      } else {
+        await this.idle.notifyBusy?.({ preempt: tool !== 'stop' });
       }
     }
 
-    const map = {
-      state: ['state', 'state'],
-      observe: ['observe', 'observe'],
-      screen: ['screen', 'screen'],
-      screenshot: ['screenshot', 'screenshot'],
-      chat: ['chat', 'chat'],
-      move: ['move', 'move'],
-      look: ['look', 'look'],
-      interact: ['interact', 'interact'],
-      click: ['click', 'click'],
-      set_text: ['setText', 'setText'],
-      press_key: ['pressKey', 'pressKey'],
-      wait: ['wait', 'wait'],
-      logs: ['logs', 'logs'],
-      game_command: ['gameCommand', 'rawGameCommand'],
-      raw: ['rawTool', 'rawGameCommand'],
-      goto: ['goto', 'goto'],
-      mine: ['mine', 'mine'],
-      follow: ['follow', 'follow'],
-      stop: ['stop', 'stop'],
-      path: ['path', 'path'],
-      nav_config: ['navConfig', 'navConfig'],
-      nav_action: ['navAction', 'navAction'],
-    };
-    const entry = map[tool];
-    if (!entry) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
-    const [method, capability] = entry;
-    const backend = this._requireCapability(capability);
-    if (typeof backend[method] !== 'function') {
-      throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
+    try {
+      // High-level unified shortcut & orchestration tools (mode-agnostic)
+      if (tool === 'events') return attachCtx(await this.events.handle(args));
+      if (tool === 'idle') return attachCtx(await this.idle.handle(args));
+      if (tool === 'queue') return attachCtx(await this.queue.handle(args));
+      if (tool === 'craft') return attachCtx(await this.skills.craft(args));
+      if (tool === 'obtain') return attachCtx(await this.skills.obtain(args));
+      if (tool === 'container') return attachCtx(await this.skills.container(args));
+      if (tool === 'inventory') return attachCtx(await this.skills.inventory(args));
+      if (tool === 'smelt') return attachCtx(await this.skills.smelt(args));
+      if (tool === 'world') return attachCtx(await this.skills.world(args));
+      if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
+      if (tool === 'sequence') return attachCtx(await runSequence(this, args));
+      if (tool === 'script') return attachCtx(await runScript(this, args));
+
+      // Resolve named waypoint in goto transparently across all backends
+      let effectiveArgs = args;
+      if (tool === 'chat') {
+        effectiveArgs = normalizeChatArgs(args);
+      }
+      if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
+        const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
+        effectiveArgs = { ...args, x: wpRes.waypoint.x, y: wpRes.waypoint.y, z: wpRes.waypoint.z };
+      }
+      if (tool === 'stop' && typeof this._activeScriptCancel === 'function') {
+        try {
+          this._activeScriptCancel(args?.cancelReason || 'Cancelled by mc_stop');
+        } catch {
+          /* ignore */
+        }
+      }
+
+      const map = {
+        state: ['state', 'state'],
+        observe: ['observe', 'observe'],
+        screen: ['screen', 'screen'],
+        screenshot: ['screenshot', 'screenshot'],
+        chat: ['chat', 'chat'],
+        move: ['move', 'move'],
+        look: ['look', 'look'],
+        interact: ['interact', 'interact'],
+        click: ['click', 'click'],
+        set_text: ['setText', 'setText'],
+        press_key: ['pressKey', 'pressKey'],
+        wait: ['wait', 'wait'],
+        logs: ['logs', 'logs'],
+        game_command: ['gameCommand', 'rawGameCommand'],
+        raw: ['rawTool', 'rawGameCommand'],
+        goto: ['goto', 'goto'],
+        mine: ['mine', 'mine'],
+        follow: ['follow', 'follow'],
+        stop: ['stop', 'stop'],
+        path: ['path', 'path'],
+        nav_config: ['navConfig', 'navConfig'],
+        nav_action: ['navAction', 'navAction'],
+      };
+      const entry = map[tool];
+      if (!Object.hasOwn(map, tool)) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
+      const [method, capability] = entry;
+      const backend = this._requireCapability(capability);
+      if (typeof backend[method] !== 'function') {
+        throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
+      }
+      const result = await backend[method](effectiveArgs);
+      if (tool === 'stop' && this.idle && (!args.taskId || args.taskId === this.idle._idleTaskId)) {
+        this.idle._idleTaskId = null;
+      }
+      return attachCtx(result);
+    } finally {
+      if (busyAcquired) this.idle?.endBusy?.();
     }
-    const result = await backend[method](effectiveArgs);
-    return attachCtx(result);
   }
 
   async status() {
+    const entries = this.cache.list();
     const base = {
       agent: { name: 'minecraft-agent-mux', version: this.config.version, root: this.config.root, pid: process.pid, time: nowIso() },
       connected: false,
+      inWorld: false,
       mode: null,
       backend: null,
       session: null,
       adapters: this.registry.list(),
-      cache: { file: this.config.cacheFile, entries: this.cache.list().length, servers: this.cache.list().map((c) => ({ key: c.key, mode: c.mode, backend: c.backend, checkedAt: c.checkedAt, expiresAt: c.expiresAt, reason: c.reason })) },
+      cache: { file: this.config.cacheFile, entries: entries.length, servers: entries.map((c) => ({ key: c.key, mode: c.mode, backend: c.backend, checkedAt: c.checkedAt, expiresAt: c.expiresAt, reason: c.reason })) },
       headlessmc: {
         enabled: this.config.headlessmc.enabled,
         runtime: this.config.headlessmc.runtime,
@@ -697,25 +767,45 @@ export class McAgent extends EventEmitter {
         homeDir: this.config.headlessmc.homeDir,
       },
       lastConnectError: this.lastConnectError || null,
+      idle: this.idle?.summary?.() || null,
     };
-    if (!this.backend) return base;
+    const { backend, session } = this;
+    if (!backend || !session) return base;
     let bs;
     try {
-      bs = typeof this.backend.status === 'function' ? await this.backend.status() : await this.backend.state();
+      bs = typeof backend.status === 'function' ? await backend.status() : await backend.state();
     } catch (e) {
       bs = { statusError: e.message };
+    }
+    if (this.backend !== backend || this.session !== session) return this.status();
+    const connected = !this._disconnectNotified && backend.connected !== false && !!(bs.connected ?? backend.connected ?? bs.inWorld);
+    const warnings = [];
+    const gm = String(bs?.game?.gameMode || bs?.gameMode || '').toLowerCase();
+    if (connected && !!(bs.inWorld ?? backend.inWorld) && gm !== 'creative' && gm !== 'spectator') {
+      if (typeof bs.health === 'number' && bs.health <= 8) {
+        warnings.push({ code: 'LOW_HEALTH', level: 'critical', message: `Health is critically low (${bs.health}/20)` });
+      }
+      if (typeof bs.food === 'number' && bs.food <= 8) {
+        warnings.push({ code: 'LOW_FOOD', level: 'warning', message: `Hunger is low (${bs.food}/20)` });
+      }
+      if (bs.time?.isDay === false) {
+        warnings.push({ code: 'NIGHT_TIME', level: 'warning', message: 'It is currently night — hostile mobs spawn outdoors' });
+      }
     }
     return {
       ...base,
       ...bs,
-      connected: true,
+      connected,
+      inWorld: connected && !!(bs.inWorld ?? backend.inWorld),
+      ...(warnings.length ? { warnings } : {}),
       mode: this.session.mode,
       backend: this.session.backend,
       adapter: this.session.adapter,
       session: this.session,
       decision: this.session.decision ? describeDecision(this.session.decision) : null,
       capabilities: this.backend.capabilities(),
-      lastProbeDigest: this.lastDecision?.probeDigest || null,
+      lastProbeDigest: session.decision?.probeDigest || null,
+      idle: this.idle?.summary?.() || null,
     };
   }
 

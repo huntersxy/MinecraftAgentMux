@@ -15,6 +15,7 @@ import path from 'node:path';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
 import { ChestMemory, posKey } from './chest-memory.js';
+import { moveStack, transferItems } from './transfer.js';
 import { buildAcquirePlan } from './craft-planner.js';
 import { buildObtainPlan } from './obtain-planner.js';
 import { WaypointStore } from '../waypoints.js';
@@ -23,12 +24,20 @@ import {
   CONTAINER_BLOCKS,
   FOOD_SCORES,
   FUEL_ITEMS,
+  chooseFuel,
   FURNACE_BLOCKS,
   foodScore,
   isHostileEntityName,
   normalizeItemName,
   scoreEquipmentItem,
 } from '../smelting-data.js';
+import {
+  classifyHostile,
+  computeFleeOrigin,
+  evaluateCombatReadiness,
+  filterReachableHostiles,
+  weaponCooldownMs,
+} from '../combat-tactics.js';
 
 const FACE_OFFSETS = [
   { face: 'up', dx: 0, dy: -1, dz: 0 },
@@ -108,104 +117,13 @@ export class AgentSkills {
     return this.chestMemory.record({ serverKey, dimension, pos, block, title: cont.title || null, items: containerItems });
   }
 
-  async _withdrawFromOpenContainer(backend, itemsWanted) {
-    const taken = {};
-    for (const req of itemsWanted) {
-      const wantedName = normalizeItemName(req.item);
-      let remaining = Math.max(1, Math.floor(Number(req.count) || 1));
-      for (let guard = 0; guard < 40 && remaining > 0; guard++) {
-        const cont = await backend.container();
-        if (!cont?.open) break;
-        const matchSlot = (cont.slots || []).find(
-          (s) => !s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === wantedName && s.item.count > 0,
-        );
-        if (!matchSlot) break;
-        const slotCount = matchSlot.item.count;
-        if (slotCount <= remaining) {
-          // Shift-click whole stack into player inventory
-          await backend.click({ slot: matchSlot.index, button: 0, mode: 'quick_move' });
-          taken[wantedName] = (taken[wantedName] || 0) + slotCount;
-          remaining -= slotCount;
-        } else {
-          // Pick up stack, place needed items into an empty player slot or split cleanly
-          const emptyPlayerSlot = (cont.slots || []).find((s) => s.isPlayerSlot && s.empty);
-          if (!emptyPlayerSlot) {
-            // Fallback: shift-click stack even if slightly over
-            await backend.click({ slot: matchSlot.index, button: 0, mode: 'quick_move' });
-            taken[wantedName] = (taken[wantedName] || 0) + slotCount;
-            remaining = 0;
-            break;
-          }
-          // Left-click container slot to pick up full stack onto cursor
-          await backend.click({ slot: matchSlot.index, button: 0, mode: 'left' });
-          // Right-click empty player slot `remaining` times (each places 1 item)
-          for (let k = 0; k < remaining; k++) {
-            await backend.click({ slot: emptyPlayerSlot.index, button: 1, mode: 'right' });
-          }
-          // Put remaining cursor items back into original container slot
-          await backend.click({ slot: matchSlot.index, button: 0, mode: 'left' });
-          taken[wantedName] = (taken[wantedName] || 0) + remaining;
-          remaining = 0;
-        }
-      }
-    }
-    return taken;
-  }
-
-  async _depositToOpenContainer(backend, { items = null, allExcept = null } = {}) {
-    const deposited = {};
-    const keepSet = new Set((allExcept || []).map(normalizeItemName));
-    if (Array.isArray(items) && items.length) {
-      for (const req of items) {
-        const wantedName = normalizeItemName(req.item);
-        let remaining = req.count !== undefined ? Math.max(1, Math.floor(Number(req.count))) : 9999;
-        for (let guard = 0; guard < 40 && remaining > 0; guard++) {
-          const cont = await backend.container();
-          if (!cont?.open) break;
-          const matchSlot = (cont.slots || []).find(
-            (s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === wantedName && s.item.count > 0,
-          );
-          if (!matchSlot) break;
-          const slotCount = matchSlot.item.count;
-          if (slotCount <= remaining) {
-            await backend.click({ slot: matchSlot.index, button: 0, mode: 'quick_move' });
-            deposited[wantedName] = (deposited[wantedName] || 0) + slotCount;
-            remaining -= slotCount;
-          } else {
-            const emptyContSlot = (cont.slots || []).find((s) => !s.isPlayerSlot && s.empty);
-            if (!emptyContSlot) break;
-            await backend.click({ slot: matchSlot.index, button: 0, mode: 'left' });
-            for (let k = 0; k < remaining; k++) {
-              await backend.click({ slot: emptyContSlot.index, button: 1, mode: 'right' });
-            }
-            await backend.click({ slot: matchSlot.index, button: 0, mode: 'left' });
-            deposited[wantedName] = (deposited[wantedName] || 0) + remaining;
-            remaining = 0;
-          }
-        }
-      }
-    } else {
-      // Deposit all player items not in allExcept
-      for (let guard = 0; guard < 40; guard++) {
-        const cont = await backend.container();
-        if (!cont?.open) break;
-        const matchSlot = (cont.slots || []).find(
-          (s) => s.isPlayerSlot && s.item && !keepSet.has(normalizeItemName(s.item.name)),
-        );
-        if (!matchSlot) break;
-        const name = normalizeItemName(matchSlot.item.name);
-        const count = matchSlot.item.count;
-        const beforeEmpty = (cont.slots || []).filter((s) => !s.isPlayerSlot && s.empty).length;
-        await backend.click({ slot: matchSlot.index, button: 0, mode: 'quick_move' });
-        const after = await backend.container();
-        const stillThere = after?.slots?.[matchSlot.index]?.item;
-        const moved = stillThere && normalizeItemName(stillThere.name) === name ? count - stillThere.count : count;
-        if (moved <= 0 && beforeEmpty === 0) break;
-        if (moved > 0) deposited[name] = (deposited[name] || 0) + moved;
-        else break;
-      }
-    }
-    return deposited;
+  async _depositToOpenContainer(backend, { items, allExcept }) {
+    if (items?.length) return transferItems(backend, items, true);
+    const kept = new Set((allExcept || []).map(normalizeItemName));
+    const cont = await backend.container();
+    const names = new Set(cont.slots.filter((s) => s.isPlayerSlot && s.item).map((s) => normalizeItemName(s.item.name)));
+    const requests = [...names].filter((item) => !kept.has(item)).map((item) => ({ item }));
+    return transferItems(backend, requests, true);
   }
 
   /* ============================== mc_container ============================= */
@@ -320,7 +238,7 @@ export class AgentSkills {
       await this._openContainerAt(backend, pos, { serverKey, dimension, timeoutMs: args.timeoutMs ?? 45000 });
       let taken = {};
       try {
-        taken = await this._withdrawFromOpenContainer(backend, itemsReq);
+        taken = await transferItems(backend, itemsReq, false);
         await this._refreshOpenContainerMemory(backend, { pos, block: 'chest', serverKey, dimension });
       } finally {
         await backend.closeContainer().catch(() => {});
@@ -356,7 +274,7 @@ export class AgentSkills {
       } finally {
         await backend.closeContainer().catch(() => {});
       }
-      return { ok: true, action: 'deposit', pos, deposited, inventory: await backend.inventory() };
+      return { ok: !itemsReq || Object.keys(deposited).length > 0, action: 'deposit', pos, deposited, inventory: await backend.inventory() };
     }
 
     throw new AgentError(CODES.INVALID_ARGS, `Unknown container action "${args.action}". Supported: scan, inspect, search, withdraw, deposit`);
@@ -367,18 +285,20 @@ export class AgentSkills {
   async _gatherCraftContext({ item, radius, inspectUnindexedChests, maxChestsToInspect }) {
     const { backend, serverKey, dimension, origin } = await this._context();
     const targetItem = normalizeItemName(item);
-    const inv = await backend.inventory();
-    const recRes = await backend.recipes({ item: targetItem });
-
-    // Scan nearby containers and workstations in one go
-    const nearbyContRes = await backend.findBlocks({ blocks: CONTAINER_BLOCKS, radius, maxCount: 32 });
-    const nearbyTableRes = await backend.findBlocks({ blocks: ['crafting_table'], radius, maxCount: 4 });
-    const nearbyFurnaceRes = await backend.findBlocks({ blocks: FURNACE_BLOCKS, radius, maxCount: 4 });
+    // Independent reads. Keep separate result limits so a large chest wall
+    // cannot crowd a crafting table or furnace out of the nearest hits.
+    const [inv, recRes, nearbyContRes, nearbyTableRes, nearbyFurnaceRes] = await Promise.all([
+      backend.inventory(), backend.recipes({ item: targetItem }),
+      backend.findBlocks({ blocks: CONTAINER_BLOCKS, radius, maxCount: 32 }),
+      backend.findBlocks({ blocks: ['crafting_table'], radius, maxCount: 1 }),
+      backend.findBlocks({ blocks: FURNACE_BLOCKS, radius, maxCount: 16 }),
+    ]);
 
     const seenKeys = new Set();
     const unindexed = [];
     for (const b of nearbyContRes.blocks || []) {
       const k = posKey(b);
+      if (seenKeys.has(k)) continue;
       seenKeys.add(k);
       if (!this.chestMemory.get({ serverKey, dimension, pos: b })) {
         unindexed.push({ x: b.x, y: b.y, z: b.z, block: b.name, distance: b.distance });
@@ -400,14 +320,15 @@ export class AgentSkills {
     }
 
     const remainingUnindexed = unindexed.filter((u) => !this.chestMemory.get({ serverKey, dimension, pos: u }));
-    const knownContainers = this.chestMemory.listNearby({ serverKey, dimension, origin, radius });
+    const knownContainers = this.chestMemory.listNearby({ serverKey, dimension, origin, radius })
+      .filter((c) => nearbyContRes.truncated || seenKeys.has(posKey(c.pos)));
 
     return {
       backend,
       serverKey,
       dimension,
       origin,
-      inv,
+      inv: inspectedNow.length ? await backend.inventory() : inv,
       recRes,
       knownContainers,
       unindexedContainers: remainingUnindexed,
@@ -415,14 +336,15 @@ export class AgentSkills {
       nearbyWorkstations: {
         craftingTable: nearbyTableRes.blocks?.[0] || null,
         furnace: nearbyFurnaceRes.blocks?.[0] || null,
+        furnaces: nearbyFurnaceRes.blocks || [],
       },
     };
   }
 
-  async _placeCraftingTableNearby(backend) {
+  async _placeWorkstationNearby(backend, name) {
     const st = await backend.state();
     const base = st?.blockPosition;
-    if (!base) throw new AgentError(CODES.ACTION_FAILED, 'Cannot place crafting_table: player position unknown');
+    if (!base) throw new AgentError(CODES.ACTION_FAILED, `Cannot place ${name}: player position unknown`);
     // Look for an adjacent air block with solid support below
     const candidates = [
       { x: base.x + 1, y: base.y, z: base.z },
@@ -439,23 +361,19 @@ export class AgentSkills {
       const target = list[i];
       const below = list[candidates.length + i];
       if (target?.isAir && below?.solid) {
-        await backend.equip({ item: 'crafting_table', destination: 'hand' });
+        await backend.equip({ item: name, destination: 'hand' });
         const placed = await backend.interact({ action: 'place_block', x: target.x, y: target.y, z: target.z, face: 'up' });
         if (placed?.placed) {
-          // Wait briefly for server blockUpdate and resolve the actual placed crafting_table coordinates
           for (let attempt = 0; attempt < 8; attempt++) {
-            const found = await backend.findBlocks({ blocks: ['crafting_table'], radius: 6, maxCount: 2 }).catch(() => ({ blocks: [] }));
-            if (found?.blocks?.[0]) {
-              return { x: found.blocks[0].x, y: found.blocks[0].y, z: found.blocks[0].z, name: 'crafting_table' };
-            }
+            const check = await backend.blocksAt({ x: target.x, y: target.y, z: target.z });
+            if (check.blocks?.[0]?.name === name) return { x: target.x, y: target.y, z: target.z, name };
             await sleep(100);
           }
-          const pos = placed.placedPosition || placed.target || target;
-          return { x: pos.x, y: pos.y, z: pos.z, name: 'crafting_table' };
+          throw new AgentError(CODES.ACTION_FAILED, `Placement of ${name} was not confirmed`, { target });
         }
       }
     }
-    throw new AgentError(CODES.ACTION_FAILED, 'Could not find a free adjacent spot to place crafting_table');
+    throw new AgentError(CODES.ACTION_FAILED, `Could not find a free adjacent spot to place ${name}`);
   }
 
   async craft(args = {}) {
@@ -485,6 +403,7 @@ export class AgentSkills {
       smeltingRecipes: ctx.recRes.smelting || [],
       nearbyWorkstations: ctx.nearbyWorkstations,
       allowSubCraft,
+      allowPlaceCraftingTable,
     });
 
     if (mode === 'plan') {
@@ -519,7 +438,8 @@ export class AgentSkills {
       const afterInv = await ctx.backend.inventory();
       const afterCount = afterInv.counts?.[targetItem] || 0;
       return {
-        ok: afterCount > beforeCount,
+        ok: afterCount - beforeCount >= count,
+        remaining: Math.max(0, count - (afterCount - beforeCount)),
         mode: 'execute',
         strategy: 'take_ready',
         item: targetItem,
@@ -533,14 +453,23 @@ export class AgentSkills {
     }
 
     if (chosenStrategy === 'smelt') {
-      const sm = await this.smelt({ action: 'start', item: targetItem, count, radius });
+      const smelt = plan.smeltPlan;
+      if (!smelt?.hasEnoughInput || !smelt.hasFuel || !smelt.nearestFurnace) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Smelting requires enough input, fuel and a compatible furnace', { smelt });
+      }
+      for (const wp of smelt.withdrawPlan) {
+        const w = await this.container({ action: 'withdraw', ...wp.pos, items: wp.items });
+        steps.push({ step: 'withdraw_materials', pos: wp.pos, requested: wp.items, withdrawn: w.withdrawn });
+      }
+      const { input, count: inputs, fuel, fuelCount, nearestFurnace: { x, y, z } } = smelt;
+      const sm = await this.smelt({ action: 'start', item: targetItem, input, count: inputs, fuel, fuelCount, x, y, z });
       steps.push({ step: 'smelt_start', result: sm });
       return { ok: sm.ok, mode: 'execute', strategy: 'smelt', item: targetItem, requestedCount: count, steps, smelt: sm };
     }
 
     if (chosenStrategy === 'craft_direct' || chosenStrategy === 'withdraw_and_craft') {
       const recipe = args.recipeIndex !== undefined
-        ? plan.recipes.find((r) => r.recipeIndex === Number(args.recipeIndex)) || plan.bestRecipe
+        ? plan.recipes.find((r) => r.recipeIndex === Number(args.recipeIndex))
         : plan.bestRecipe;
       if (!recipe) {
         throw new AgentError(CODES.ACTION_FAILED, `No crafting recipe found for "${targetItem}"`, { plan });
@@ -555,7 +484,7 @@ export class AgentSkills {
       let tablePos = ctx.nearbyWorkstations.craftingTable;
       const needsTable = recipe.requiresTable || (recipe.subCraftSteps || []).some((s) => s.requiresTable);
       if (needsTable && !tablePos && allowPlaceCraftingTable && (ctx.inv.counts?.crafting_table || 0) > 0) {
-        tablePos = await this._placeCraftingTableNearby(ctx.backend);
+        tablePos = await this._placeWorkstationNearby(ctx.backend, 'crafting_table');
         steps.push({ step: 'place_crafting_table', pos: tablePos });
       }
       if (needsTable && !tablePos) {
@@ -583,6 +512,7 @@ export class AgentSkills {
       for (const sub of recipe.subCraftSteps || []) {
         const subRes = await executeCraftOp(sub.item, sub.craftOps, sub.requiresTable);
         steps.push({ step: 'sub_craft', item: sub.item, ops: sub.craftOps, craftedCount: subRes.craftedCount });
+        if (subRes.craftedCount < sub.produces) throw new AgentError(CODES.ACTION_FAILED, `Incomplete sub-craft of ${sub.item}`, { steps });
       }
 
       const mainRes = await executeCraftOp(targetItem, recipe.craftOps, recipe.requiresTable, recipe.id);
@@ -591,7 +521,8 @@ export class AgentSkills {
       const afterInv = await ctx.backend.inventory();
       const afterCount = afterInv.counts?.[targetItem] || 0;
       return {
-        ok: afterCount > beforeCount,
+        ok: afterCount - beforeCount >= count,
+        remaining: Math.max(0, count - (afterCount - beforeCount)),
         mode: 'execute',
         strategy: chosenStrategy,
         item: targetItem,
@@ -635,7 +566,7 @@ export class AgentSkills {
       inventoryCounts: ctx.inv.counts || {},
       containerEntries: ctx.knownContainers,
       nearbyWorkstations: ctx.nearbyWorkstations,
-      recipeProvider: (name) => ctx.backend.recipes({ item: name }).catch(() => null),
+      recipeProvider: (name) => name === targetItem ? ctx.recRes : ctx.backend.recipes({ item: name }).catch(() => null),
     });
 
     if (mode === 'plan') {
@@ -650,7 +581,7 @@ export class AgentSkills {
     }
 
     if (!plan.feasible) {
-      return { ok: false, mode: 'execute', ...plan };
+      return { ...plan, ok: false, mode: 'execute' };
     }
     if (plan.alreadyHave || !plan.steps.length) {
       return { ok: true, mode: 'execute', alreadyHave: true, item: targetItem, requestedCount: count, steps: [] };
@@ -663,9 +594,12 @@ export class AgentSkills {
       waitMs,
     });
     return {
-      ok: true,
+      ok: queued.ok,
       mode: 'execute',
       item: targetItem,
+      jobId: queued.jobId,
+      state: queued.state,
+      ...(queued.error ? { error: queued.error } : {}),
       requestedCount: count,
       summary: plan.summary,
       plannedSteps: plan.steps.length,
@@ -823,16 +757,24 @@ export class AgentSkills {
 
   async smelt(args = {}) {
     const action = String(args.action || 'plan').toLowerCase();
-    const { backend, serverKey, dimension, origin } = await this._context();
+    const { backend, serverKey, dimension } = await this._context();
     const radius = clampInt(args.radius, 4, 48, 24);
-    const furnaces = (await backend.findBlocks({ blocks: FURNACE_BLOCKS, radius, maxCount: 6 })).blocks || [];
-    const furnacePos = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))
-      ? { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)), name: 'furnace' }
-      : furnaces[0] || null;
+    const explicit = ['x', 'y', 'z'].some((k) => args[k] !== undefined);
+    if (explicit && ![args.x, args.y, args.z].every(Number.isFinite)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Furnace selection requires x,y,z');
+    }
+    const rec = args.item && ['start', 'plan'].includes(action)
+      ? await backend.recipes({ item: normalizeItemName(args.item) }) : null;
+    const input = normalizeItemName(args.input);
+    const compatible = (rec?.smelting || []).filter((r) => !input || r.inputs?.includes(input));
+    const stations = compatible.length ? [...new Set(compatible.map((r) => r.station || 'furnace'))] : FURNACE_BLOCKS;
+    const furnaces = explicit
+      ? (await backend.blocksAt({ positions: [{ x: args.x, y: args.y, z: args.z }] })).blocks.filter((b) => stations.includes(b.name))
+      : (await backend.findBlocks({ blocks: stations, radius, maxCount: 16 })).blocks || [];
+    let furnacePos = furnaces[0] || null;
 
     if (action === 'plan') {
       const inv = await backend.inventory();
-      const rec = args.item ? await backend.recipes({ item: normalizeItemName(args.item) }) : null;
       const fuelsInInv = Object.keys(FUEL_ITEMS).filter((f) => (inv.counts?.[f] || 0) > 0).map((f) => ({ item: f, count: inv.counts[f] }));
       return {
         ok: true,
@@ -845,7 +787,12 @@ export class AgentSkills {
       };
     }
 
-    if (!furnacePos) throw new AgentError(CODES.ACTION_FAILED, `No furnace/blast_furnace/smoker found within ${radius} blocks`);
+    if (!furnacePos && !explicit && action === 'start' && args.allowPlaceFurnace === true && stations.includes('furnace')) {
+      furnacePos = await this._placeWorkstationNearby(backend, 'furnace');
+    }
+    if (!furnacePos) throw new AgentError(CODES.ACTION_FAILED, explicit
+      ? 'No compatible furnace at the specified coordinates'
+      : `No compatible furnace within ${radius} blocks`, { stations });
 
     if (action === 'status') {
       await this._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
@@ -869,7 +816,7 @@ export class AgentSkills {
       await this._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
       try {
         const cont = await backend.container();
-        if (cont.slots?.[2]?.item) {
+        if (cont.slots?.[2]?.item && (!args.item || normalizeItemName(cont.slots[2].item.name) === normalizeItemName(args.item))) {
           await backend.click({ slot: 2, button: 0, mode: 'quick_move' });
         }
       } finally {
@@ -886,79 +833,48 @@ export class AgentSkills {
 
     if (action === 'start') {
       const inv = await backend.inventory();
-      let inputItem = args.input ? normalizeItemName(args.input) : null;
-      if (!inputItem && args.item) {
-        const rec = await backend.recipes({ item: normalizeItemName(args.item) });
-        const candidates = (rec.smelting || []).flatMap((r) => r.inputs || []);
-        inputItem = candidates.find((c) => (inv.counts?.[c] || 0) > 0) || candidates[0] || null;
-      }
-      if (!inputItem) throw new AgentError(CODES.INVALID_ARGS, 'start requires input (e.g. "raw_gold") or item (e.g. "gold_ingot")');
-      const requestedCount = args.count !== undefined ? clampInt(args.count, 1, 64, 64) : null;
-      const requestedFuelCount = args.fuelCount !== undefined ? clampInt(args.fuelCount, 1, 64, 64) : null;
-      const fuelItem = args.fuel ? normalizeItemName(args.fuel) : Object.keys(FUEL_ITEMS).find((f) => (inv.counts?.[f] || 0) > 0) || null;
-      if ((inv.counts?.[inputItem] || 0) <= 0) throw new AgentError(CODES.ACTION_FAILED, `Input "${inputItem}" not found in inventory`);
-
+      const inputs = compatible.filter((r) => (r.station || 'furnace') === furnacePos.name).flatMap((r) => r.inputs || []);
+      const inputItem = input || inputs.sort((a, b) => (inv.counts?.[b] || 0) - (inv.counts?.[a] || 0))[0];
+      if (!inputItem) throw new AgentError(CODES.INVALID_ARGS, 'start requires input or an item with a known smelting recipe');
+      const available = inv.counts?.[inputItem] || 0;
+      if (!available) throw new AgentError(CODES.ACTION_FAILED, `Input "${inputItem}" not found in inventory`);
+      const count = Math.min(available, clampInt(args.count, 1, 64, 64));
+      const spare = { ...inv.counts, [inputItem]: available - count };
+      const fuel = chooseFuel(count, spare);
+      const fuelItem = normalizeItemName(args.fuel) || fuel?.fuel || Object.keys(FUEL_ITEMS).find((f) => spare[f] > 0);
+      const fuelCount = clampInt(args.fuelCount, 1, 64, Math.ceil(count / (FUEL_ITEMS[fuelItem] || 1)));
       await this._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
-      let loadedInput = false;
-      let loadedFuel = false;
-      let finalState = null;
-      const placeIntoSlot = async (sourceSlotIdx, targetSlotIdx, countLimit) => {
-        const beforeCont = await backend.container();
-        const existingTarget = beforeCont.slots?.[targetSlotIdx]?.item || null;
-        const srcItem = beforeCont.slots?.[sourceSlotIdx]?.item || null;
-        if (!srcItem) return false;
-        if (existingTarget && normalizeItemName(existingTarget.name) !== normalizeItemName(srcItem.name)) {
-          return false;
-        }
-        await backend.click({ slot: sourceSlotIdx, button: 0, mode: 'left' });
-        if (countLimit && countLimit < srcItem.count) {
-          for (let i = 0; i < countLimit; i++) {
-            await backend.click({ slot: targetSlotIdx, button: 1, mode: 'right' });
-          }
-          // Return remaining cursor stack back to original slot
-          await backend.click({ slot: sourceSlotIdx, button: 0, mode: 'left' });
-        } else {
-          await backend.click({ slot: targetSlotIdx, button: 0, mode: 'left' });
-          // If target was full and left remainder on cursor, put it back
-          const after = await backend.container();
-          if (after.carried) {
-            await backend.click({ slot: sourceSlotIdx, button: 0, mode: 'left' }).catch(() => {});
-          }
-        }
-        return true;
-      };
       try {
-        // Put input into furnace slot 0
         let cont = await backend.container();
-        const inSlot = (cont.slots || []).find((s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === inputItem);
-        if (inSlot) {
-          loadedInput = await placeIntoSlot(inSlot.index, 0, requestedCount);
-        }
-        // Put fuel into furnace slot 1 (or accept already-loaded fuel)
-        cont = await backend.container();
-        if (cont.slots?.[1]?.item) {
-          loadedFuel = true;
-        }
-        if (fuelItem && (!loadedFuel || requestedFuelCount !== null || args.fuel)) {
-          const fSlot = (cont.slots || []).find((s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === fuelItem);
-          if (fSlot) {
-            const placedFuel = await placeIntoSlot(fSlot.index, 1, requestedFuelCount);
-            if (placedFuel) loadedFuel = true;
+        const load = async (item, slot, amount) => {
+          let moved = 0;
+          while (moved < amount) {
+            const source = cont.slots.find((s) => s.isPlayerSlot && s.item && normalizeItemName(s.item.name) === item);
+            if (!source) break;
+            const n = await moveStack(backend, cont, source, amount - moved, cont.slots[slot]);
+            if (!n) break;
+            moved += n;
+            cont = await backend.container();
           }
+          return moved;
+        };
+        if (!cont.slots[1]?.item && !spare[fuelItem]) {
+          throw new AgentError(CODES.ACTION_FAILED, 'No available fuel in inventory or furnace');
         }
-        cont = await backend.container();
-        finalState = {
-          input: cont.slots?.[0]?.item || null,
-          fuel: cont.slots?.[1]?.item || null,
-          output: cont.slots?.[2]?.item || null,
+        const inputLoaded = await load(inputItem, 0, count);
+        const existingFuel = !!cont.slots[1]?.item;
+        const fuelLoaded = inputLoaded && fuelItem && (!existingFuel || args.fuelCount !== undefined || args.fuel)
+          ? await load(fuelItem, 1, fuelCount) : 0;
+        const loadedInput = inputLoaded === count;
+        const loadedFuel = existingFuel || fuelLoaded > 0;
+        return {
+          ok: loadedInput && loadedFuel, action: 'start', pos: furnacePos,
+          inputItem, fuelItem, loadedInput, loadedFuel, inputLoaded, fuelLoaded,
+          furnace: { input: cont.slots[0]?.item || null, fuel: cont.slots[1]?.item || null, output: cont.slots[2]?.item || null },
         };
       } finally {
         await backend.closeContainer().catch(() => {});
       }
-      if (!loadedFuel && !fuelItem) {
-        throw new AgentError(CODES.ACTION_FAILED, 'No fuel item (coal/charcoal/planks/logs/lava_bucket) found in inventory or furnace');
-      }
-      return { ok: loadedInput && loadedFuel, action: 'start', pos: furnacePos, inputItem, fuelItem, loadedInput, loadedFuel, furnace: finalState };
     }
 
     throw new AgentError(CODES.INVALID_ARGS, `Unknown smelt action "${args.action}". Supported: plan, start, status, collect`);
@@ -968,7 +884,7 @@ export class AgentSkills {
 
   async world(args = {}) {
     const action = String(args.action || '').toLowerCase();
-    const { backend } = await this._context();
+    const backend = this._backend('state');
 
     if (action === 'find_blocks') {
       return await backend.findBlocks({ blocks: args.blocks ?? args.block, radius: args.radius ?? 24, maxCount: args.maxCount ?? 32 });
@@ -1048,49 +964,165 @@ export class AgentSkills {
 
     if (action === 'combat_engage') {
       const targetName = args.type || args.name || null;
-      const entityId = args.entityId;
-      if (!targetName && entityId === undefined) throw new AgentError(CODES.INVALID_ARGS, 'combat_engage requires type/name or entityId');
-      if (args.autoEquip !== false) {
-        await this.inventory({ action: 'equip', item: 'best_sword' }).catch(() => this.inventory({ action: 'equip', item: 'best_axe' }).catch(() => {}));
+      let entityId = args.entityId;
+      const autoPickHostile = args.hostile === true && !targetName && entityId === undefined;
+      if (!targetName && entityId === undefined && !autoPickHostile) {
+        throw new AgentError(CODES.INVALID_ARGS, 'combat_engage requires type/name, entityId, or hostile=true');
       }
+
+      const radius = clampInt(args.radius, 2, 48, 20);
       const maxHits = args.kill ? clampInt(args.maxHits, 1, 40, 15) : clampInt(args.maxHits, 1, 20, 1);
       const dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
+      const autoFlee = args.autoFlee !== false;
       const deadline = Date.now() + clampInt(args.timeoutMs, 2000, 120000, 25000);
+
+      let weaponName = null;
+      let shieldReady = false;
+      let shieldUsed = false;
+      if (args.autoEquip !== false) {
+        const eqSword = await this.inventory({ action: 'equip', item: 'best_sword' }).catch(() => null);
+        if (eqSword?.item) weaponName = eqSword.item;
+        else {
+          const eqAxe = await this.inventory({ action: 'equip', item: 'best_axe' }).catch(() => null);
+          if (eqAxe?.item) weaponName = eqAxe.item;
+        }
+        if (args.useShield !== false) {
+          const invNow = await backend.inventory().catch(() => null);
+          const readiness = evaluateCombatReadiness(invNow);
+          if (readiness.hasShield && !readiness.shieldEquipped) {
+            const eqShield = await this.inventory({ action: 'equip', item: 'shield', destination: 'offhand' }).catch(() => null);
+            shieldReady = !!(eqShield && eqShield.ok !== false);
+          } else {
+            shieldReady = readiness.shieldEquipped;
+          }
+        }
+      }
+
       let hits = 0;
       let killed = false;
+      let fled = false;
       let abortReason = null;
+      let strategy = 'melee';
+      let engagedTarget = null;
+      let consecutiveMisses = 0;
+
       while (hits < maxHits && Date.now() < deadline) {
         const st = await backend.state();
+        if (!weaponName && st?.heldItem?.name) weaponName = st.heldItem.name;
+        const obs = await backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.max(radius, 20), chatLimit: 0 });
+        const entities = obs.nearbyEntities?.entities || [];
+
         if (typeof st.health === 'number' && st.health <= dangerHealth) {
           abortReason = 'DANGER_LOW_HEALTH';
+          if (autoFlee && typeof backend.navAction === 'function') {
+            const nearbyThreats = await filterReachableHostiles(entities, st.position, {
+              blocksAt: typeof backend.blocksAt === 'function' ? (a) => backend.blocksAt(a) : null,
+              maxDistance: 14,
+              includeProvoked: true,
+            });
+            const origin = computeFleeOrigin(st.position, nearbyThreats);
+            if (origin) {
+              await backend.navAction({ action: 'flee', x: origin.x, y: origin.y, z: origin.z, distance: 12, timeoutMs: 8000, waitMs: 3500 }).catch(() => {});
+              fled = true;
+            }
+          }
           break;
         }
-        const obs = await backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 24, chatLimit: 0 });
-        const entities = obs.nearbyEntities?.entities || [];
-        const match = entityId !== undefined
-          ? entities.find((e) => e.id === Number(entityId))
-          : entities.find((e) => normalizeItemName(e.name).includes(normalizeItemName(targetName)));
+
+        let match = null;
+        if (entityId !== undefined) {
+          match = entities.find((e) => e.id === Number(entityId));
+        } else if (targetName) {
+          const key = normalizeItemName(targetName);
+          match = entities.find((e) => normalizeItemName(e.name).includes(key));
+        } else if (autoPickHostile) {
+          const reachable = await filterReachableHostiles(entities, st.position, {
+            blocksAt: typeof backend.blocksAt === 'function' ? (a) => backend.blocksAt(a) : null,
+            maxDistance: radius,
+          });
+          match = reachable[0]?.entity || null;
+          if (match) entityId = match.id;
+        }
+
         if (!match) {
           if (hits > 0) killed = true;
           else abortReason = 'TARGET_NOT_FOUND';
           break;
         }
-        if (match.distance > 3.2 && match.position) {
-          await backend.goto({ x: match.position.x, y: match.position.y, z: match.position.z, range: 2, timeoutMs: 8000 }).catch(() => {});
+
+        engagedTarget = { id: match.id, name: match.name };
+        const profile = classifyHostile(match.name);
+        strategy = profile.archetype === 'explosive'
+          ? 'kite_creeper'
+          : profile.archetype === 'ranged'
+            ? 'shield_approach'
+            : 'melee';
+
+        // Raise offhand shield briefly before closing in on ranged enemies
+        if (shieldReady && strategy === 'shield_approach' && match.distance > 3.6 && match.distance <= 14 && typeof backend.interact === 'function') {
+          if (match.position && typeof backend.look === 'function') {
+            await backend.look({ x: match.position.x, y: match.position.y + 1.2, z: match.position.z }).catch(() => {});
+          }
+          await backend.interact({ action: 'use_item', offhand: true, holdTicks: 8 }).catch(() => {});
+          shieldUsed = true;
         }
+
+        const desiredReach = strategy === 'kite_creeper' ? 3.4 : 3.1;
+        if (match.distance > desiredReach && match.position) {
+          const go = await backend.goto({
+            x: match.position.x,
+            y: match.position.y,
+            z: match.position.z,
+            range: strategy === 'kite_creeper' ? 2.6 : 2,
+            timeoutMs: 6500,
+          }).catch(() => null);
+          if (go && go.ok === false && go.error?.reason === 'DANGER_LOW_HEALTH') {
+            abortReason = 'DANGER_LOW_HEALTH';
+            break;
+          }
+        }
+
         try {
           const atk = await backend.interact({ action: 'attack_entity', entityId: match.id, radius: 5 });
           hits++;
+          consecutiveMisses = 0;
           if (atk.entityStillPresent === false) {
             killed = true;
             break;
           }
+          // Creeper kiting: backstep immediately after each hit to reset explosion fuse!
+          if (strategy === 'kite_creeper' && typeof backend.move === 'function') {
+            if (match.position && typeof backend.look === 'function') {
+              await backend.look({ x: match.position.x, y: match.position.y + 1.0, z: match.position.z }).catch(() => {});
+            }
+            await backend.move({ forward: -1, ticks: 10 }).catch(() => {});
+          }
         } catch {
-          /* target moved out of reach, retry */
+          consecutiveMisses++;
+          if (consecutiveMisses >= 3) {
+            abortReason = 'TARGET_UNREACHABLE';
+            break;
+          }
         }
-        await sleep(550);
+
+        const cooldown = weaponCooldownMs(weaponName);
+        if (hits < maxHits && Date.now() < deadline) {
+          await sleep(Math.min(cooldown, Math.max(100, deadline - Date.now())));
+        }
       }
-      return { ok: hits > 0 && !abortReason, action: 'combat_engage', hits, killed, abortReason, state: await backend.state() };
+      return {
+        ok: hits > 0 && (!abortReason || killed),
+        action: 'combat_engage',
+        target: engagedTarget,
+        strategy,
+        weapon: weaponName,
+        shieldUsed,
+        hits,
+        killed,
+        fled,
+        abortReason,
+        state: await backend.state(),
+      };
     }
 
     throw new AgentError(CODES.INVALID_ARGS, `Unknown world action "${args.action}". Supported: find_blocks, find_entities, sleep, use_block, place_block, combat_engage`);
@@ -1115,6 +1147,7 @@ export class AgentSkills {
       if (this.agent?.idle) {
         this.agent.idle.config.homeWaypoint = 'home';
         this.agent.idle.config.anchorPos = { x: wp.x, y: wp.y, z: wp.z };
+        this.agent.idle._anchorDimension = wp.dimension || dimension || null;
       }
       return { ok: true, action: 'set_home', waypoint: wp };
     }

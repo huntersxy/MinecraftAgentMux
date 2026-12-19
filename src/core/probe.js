@@ -12,6 +12,7 @@ import mineflayer from 'mineflayer';
 import mcproto from 'minecraft-protocol';
 import { flattenChat, truncate, sleep } from './util.js';
 import { canonicalAdapterId } from './adapters.js';
+import { installRecipeDecoder } from './mineflayer-compat.js';
 
 const DEFAULT_PROTOCOL = 767; // 1.21.1
 
@@ -442,23 +443,9 @@ export async function protocolProbe({
         durationMs: Date.now() - t0,
         events: events.slice(-40),
       };
-      // tear down the probe connection without emitting further events
+      // Mineflayer plugins need their 'end' listeners to release timers.
       try {
-        if (bot) {
-          bot.removeAllListeners('kicked');
-          bot.removeAllListeners('error');
-          bot.removeAllListeners('end');
-          try {
-            bot._client?.removeAllListeners?.('disconnect');
-            bot._client?.removeAllListeners?.('kick_disconnect');
-          } catch {}
-          try {
-            bot._client?.end?.('probe complete');
-          } catch {}
-          try {
-            bot.quit?.('probe complete');
-          } catch {}
-        }
+        if (bot && !bot._client?.ended) bot.quit('probe complete');
       } catch {}
       resolve(out);
     }
@@ -486,11 +473,13 @@ export async function protocolProbe({
           events.push(`adapter install failed: ${e.message}`);
         }
       }
+      if (!bot._mcAgentRecipeBypass) installRecipeDecoder(bot._client);
       bot.on('connect', () => {
         stage = 'connected';
         events.push('connect');
       });
-      bot.on('login', () => {
+      bot.once('login', () => {
+        if (settled) return;
         loginSeen = true;
         stage = 'login';
         identity = { version: bot.version, protocol: bot.protocolVersion };
@@ -566,11 +555,14 @@ export async function probeServer({ host, port = 25565, version, timeoutMs = 500
           logger?.warn?.('adapterForProbe failed', e?.message || e);
         }
       }
+      const prefix = username?.slice(0, 14);
+      const probeName = prefix ? `${prefix}_p` : undefined;
       result.loginProbe = await protocolProbe({
         host,
         port,
         version: clientVersion.version,
-        username: username ? `${username}_p`.slice(0, 16) : undefined,
+        // Keep the probe distinct even when the real account name is already 16 characters.
+        username: probeName && probeName.toLowerCase() === username.toLowerCase() ? `${prefix}_q` : probeName,
         timeoutMs: probeTimeoutMs,
         adapter: probeAdapter,
         logger,

@@ -18,7 +18,7 @@ node src/index.js status
 node src/index.js disconnect
 ```
 
-检查 `processModel.gamePid`、`inWorld` 和 `mc_state` 的实际玩家名。离线客户端可能以 `Offline` 进入游戏。`mc_disconnect` 默认会停止客户端。`keepClient:true` 会保留进程，后续同名 profile 可能复用它。
+检查 `processModel.gamePid`、`inWorld` 和 `mc_state` 的实际玩家名。离线客户端可能以 `Offline` 进入游戏。`mc_disconnect` 默认会停止客户端。`keepClient:true` 会退出世界并在当前服务内保留客户端和控制进程。下次连接同名 profile 时，`info.reusedClient:true` 表示复用了客户端进程，`reused:true` 则表示原游戏会话仍在线，无需重新进服。更换模组时应先正常关闭客户端。服务关闭时会清理保留的进程。
 
 ## 隔离不同整合包
 

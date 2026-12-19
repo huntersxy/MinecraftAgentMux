@@ -32,7 +32,7 @@ npm test
 npm run doctor
 ```
 
-- `npm test` 运行探测、路由、缓存与兼容、导航测试。`npm run test:nav` 只运行导航单测。若新增测试文件，同步检查 [package.json](package.json) 与 [run-all.mjs](test/e2e/run-all.mjs) 中显式列出的文件。
+- `npm test` 和 [端到端测试入口](test/e2e/run-all.mjs) 自动发现 `test/unit/*.test.mjs`，覆盖连接、路由、缓存、兼容、导航、合成和队列。`npm run test:nav` 只运行导航单测。
 - 改动 MCP 后，按[快速开始](README.md)核对 `/healthz`、`tools/list` 和空闲状态。验证进服行为时，按[测试服指南](servers/README.md)选择对应场景。`npm run test:e2e` 需要额外模组、端口和 Java，不能只靠 `npm ci` 完成。
 - 改动 Java 模组后按各子目录说明重新构建。修改 Playground 清单后运行 `node playground/scripts/resolve-mods.mjs --locked` 和 `node playground/scripts/validate-mods.mjs` 并复核客户端模组列表。
 - 说明测试环境、操作、预期结果、实际结果以及尚未验证的部分。报告连接问题时可附脱敏的 `decision`、`error.code` 和必要日志片段。

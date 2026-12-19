@@ -19,6 +19,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import mineflayer from 'mineflayer';
+import { installRecipeDecoder } from '../../src/core/mineflayer-compat.js';
 import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, tail, LOGS, ROOT } from './lib.mjs';
 import { sleep } from '../../src/core/util.js';
 
@@ -67,6 +68,7 @@ function ensureVanillaServer() {
 
 async function connectOpBot() {
   const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25570, username: 'BaritoneOp', auth: 'offline', version: '1.21.1' });
+  installRecipeDecoder(bot._client);
   await new Promise((resolve, reject) => {
     bot.once('spawn', resolve);
     bot.once('error', reject);
@@ -223,6 +225,7 @@ async function main() {
 
   /* ----------------------------- E. #follow ---------------------------- */
   targetBot = mineflayer.createBot({ host: '127.0.0.1', port: 25570, username: 'FollowTarget', auth: 'offline', version: '1.21.1' });
+  installRecipeDecoder(targetBot._client);
   await new Promise((resolve, reject) => {
     targetBot.once('spawn', resolve);
     targetBot.once('error', reject);
@@ -262,9 +265,32 @@ async function main() {
   rec.step('G: mc_status', { mode: status.payload.mode, capabilities: status.payload.capabilities, baritone: status.payload.baritone });
   rec.check('G: mc_status advertises Baritone navigation capabilities', status.ok && status.payload.capabilities?.goto === true && status.payload.capabilities?.mine === true, status.payload.capabilities);
   const badGoto = await callTool(client, 'mc_goto', { target: 'SomePlayer' });
-  rec.check('G: goto by player name in headlessmc returns INVALID_ARGS with guidance', badGoto.isError && badGoto.payload.error?.code === 'INVALID_ARGS' && /coordinates only|mc_follow/.test(badGoto.payload.error.message), badGoto.payload.error);
-  const badMine = await callTool(client, 'mc_mine', { x: 1, y: 2, z: 3 });
-  rec.check('G: coordinate mining in headlessmc returns INVALID_ARGS with guidance', badMine.isError && badMine.payload.error?.code === 'INVALID_ARGS' && /coordinate\/region mining/i.test(badMine.payload.error.message), badMine.payload.error);
+  rec.check('G: missing player has the same TARGET_NOT_FOUND error as protocol mode',
+    badGoto.isError && badGoto.payload.error?.details?.reason === 'TARGET_NOT_FOUND', badGoto.payload.error);
+  const badMine = await callTool(client, 'mc_mine', { x: 1, y: 2, block: 'stone' });
+  rec.check('G: partial coordinates are rejected before mining', badMine.isError && badMine.payload.error?.code === 'INVALID_ARGS', badMine.payload.error);
+
+  // Keep all targets in reach. An unfiltered #sel cleararea would delete the
+  // glass and the second log, and break both assertions below.
+  await opChat('/tp Offline 84 74 -49', 550);
+  await opChat('/fill 85 74 -48 87 74 -48 oak_log');
+  await opChat('/setblock 86 74 -48 glass', 500);
+  const row = [85, 86, 87].map((x) => ({ x, y: 74, z: -48 }));
+  const selection = await callTool(client, 'mc_mine', { from: row[2], to: row[0], blocks: ['oak_log'], count: 1, waitMs: 0 });
+  rec.check('G: selection mining supports waitMs=0', selection.ok && selection.payload.type === 'mine' && !!selection.payload.taskId, brief(selection));
+  const deadline = Date.now() + 30000;
+  let task;
+  do {
+    await sleep(400);
+    task = (await callTool(client, 'mc_path', { taskId: selection.payload.taskId, probe: false })).payload.task;
+  } while (task?.state === 'running' && Date.now() < deadline);
+  const afterRow = await callTool(client, 'mc_world', { action: 'blocks_at', positions: row });
+  rec.check('G: selection breaks one matching block and leaves the other log and glass intact',
+    task?.state === 'completed' && task.result?.mined === 1 && afterRow.payload.blocks?.map((b) => b.name).join() === 'air,glass,oak_log',
+    { state: task?.state, error: task?.error, blocks: afterRow.payload.blocks });
+  const single = await callTool(client, 'mc_mine', { ...row[2], block: 'oak_log', timeoutMs: 20000 });
+  rec.check('G: coordinate mining has its own mine task and reports the actual target', single.payload.type === 'mine'
+    && single.payload.result?.minedBlocks?.[0]?.pos?.x === 87, brief(single));
 
   /* ------------------------- H. client log evidence -------------------- */
   const logTail = tail(CLIENT_LOG, 400).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');

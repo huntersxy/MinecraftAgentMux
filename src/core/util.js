@@ -1,7 +1,21 @@
 /** Small shared helpers (no external deps). */
+import { isIPv6 } from 'node:net';
 
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Returns false on timeout. The caller owns cancellation of the operation. */
+export async function finishWithin(operation, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(operation).then(() => true),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function nowIso() {
@@ -100,28 +114,35 @@ export function ticksToMs(ticks) {
   return Math.max(0, Math.round((Number(ticks) || 0) * 50));
 }
 
-export function parseHostPort(input) {
+export function parseHostPort(input, defaultPort = 25565) {
   if (typeof input !== 'string' || !input.trim()) return null;
   let s = input.trim();
   // strip schemes like minecraft:// or tcp://
   s = s.replace(/^[a-z]+:\/\//i, '');
   s = s.replace(/\/.*$/, '');
   let host = s;
-  let port = 25565;
+  let port = defaultPort;
   const m = s.match(/^\[([^\]]+)\](?::(\d+))?$/);
   if (m) {
     host = m[1];
-    port = m[2] ? Number(m[2]) : 25565;
+    if (!isIPv6(host)) return null;
+    if (m[2]) port = Number(m[2]);
   } else {
-    const idx = s.lastIndexOf(':');
-    if (idx > 0 && (s.match(/:/g) || []).length === 1) {
+    const idx = s.indexOf(':');
+    if (idx !== -1 && !isIPv6(s)) {
       host = s.slice(0, idx);
-      const p = Number(s.slice(idx + 1));
-      if (Number.isInteger(p) && p > 0 && p < 65536) port = p;
+      const rawPort = s.slice(idx + 1);
+      if (!/^\d+$/.test(rawPort)) return null;
+      port = Number(rawPort);
     }
   }
-  if (!host) return null;
+  if (!host || /[\s\[\]@?#\\]/.test(host)) return null;
+  if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return null;
   return { host, port };
+}
+
+export function formatHostPort(host, port) {
+  return isIPv6(host) ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
 export function clampInt(value, min, max, fallback) {

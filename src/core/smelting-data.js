@@ -131,6 +131,21 @@ export const FUEL_ITEMS = Object.freeze({
   bamboo: 0.25,
 });
 
+/** A furnace has only one fuel slot. Prefer a sufficient stack from inventory
+ * and avoid consuming rare long-burning fuel when a smaller stack will do. */
+export function chooseFuel(operations, counts, containers = []) {
+  let best = null;
+  for (const [fuel, capacity] of Object.entries(FUEL_ITEMS)) {
+    const fuelCount = Math.ceil(operations / capacity);
+    if (fuelCount > (fuel === 'lava_bucket' ? 1 : 64)) continue;
+    const missing = Math.max(0, fuelCount - (counts[fuel] || 0));
+    if (missing > 0 && containers.reduce((n, c) => n + (c.counts[fuel] || 0), 0) < missing) continue;
+    const score = (missing > 0 ? 1000 : 0) + fuelCount * capacity - operations + fuelCount;
+    if (!best || score < best.score) best = { fuel, fuelCount, score };
+  }
+  return best && { fuel: best.fuel, fuelCount: best.fuelCount };
+}
+
 /** Food items ranked by nutritional value (higher = better). */
 export const FOOD_SCORES = Object.freeze({
   enchanted_golden_apple: 100,
@@ -207,14 +222,20 @@ const DYNAMIC_MODDED = {
   tools: {},
   hostiles: new Set(),
   smeltingByOutput: {},
+  logs: [],
+  planks: [],
+  tags: {},
 };
 
-export function setDynamicModdedMetadata({ foods = {}, armor = {}, tools = {}, hostiles = null, smeltingByOutput = {} } = {}) {
+export function setDynamicModdedMetadata({ foods = {}, armor = {}, tools = {}, hostiles = null, smeltingByOutput = {}, logs = [], planks = [], tags = {} } = {}) {
   DYNAMIC_MODDED.foods = { ...foods };
   DYNAMIC_MODDED.armor = { ...armor };
   DYNAMIC_MODDED.tools = { ...tools };
   DYNAMIC_MODDED.hostiles = hostiles instanceof Set ? new Set(hostiles) : new Set(Array.isArray(hostiles) ? hostiles : []);
   DYNAMIC_MODDED.smeltingByOutput = { ...smeltingByOutput };
+  DYNAMIC_MODDED.logs = Array.isArray(logs) ? [...new Set(logs.map(normalizeItemName).filter(Boolean))] : [];
+  DYNAMIC_MODDED.planks = Array.isArray(planks) ? [...new Set(planks.map(normalizeItemName).filter(Boolean))] : [];
+  DYNAMIC_MODDED.tags = tags && typeof tags === 'object' ? { ...tags } : {};
 }
 
 export function clearDynamicModdedMetadata() {
@@ -223,6 +244,22 @@ export function clearDynamicModdedMetadata() {
   DYNAMIC_MODDED.tools = {};
   DYNAMIC_MODDED.hostiles = new Set();
   DYNAMIC_MODDED.smeltingByOutput = {};
+  DYNAMIC_MODDED.logs = [];
+  DYNAMIC_MODDED.planks = [];
+  DYNAMIC_MODDED.tags = {};
+}
+
+export function getDynamicModdedLogs() {
+  return [...DYNAMIC_MODDED.logs];
+}
+
+export function getDynamicModdedPlanks() {
+  return [...DYNAMIC_MODDED.planks];
+}
+
+export function getDynamicItemTag(tagName) {
+  const key = String(tagName || '').trim().toLowerCase().replace(/^#/, '');
+  return Array.isArray(DYNAMIC_MODDED.tags[key]) ? [...DYNAMIC_MODDED.tags[key]] : [];
 }
 
 export function normalizeItemName(name) {
@@ -245,7 +282,7 @@ export function smeltingRecipesFor(item) {
   const modded = DYNAMIC_MODDED.smeltingByOutput[key] || [];
   return [...base, ...modded].map((r) => ({
     result: key,
-    resultCount: 1,
+    resultCount: r.resultCount || 1,
     station: r.station,
     inputs: [...r.inputs],
   }));

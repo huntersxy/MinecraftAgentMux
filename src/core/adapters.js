@@ -27,7 +27,7 @@ export const ADAPTER_ALIASES = Object.freeze({
 });
 
 export function canonicalAdapterId(id) {
-  return ADAPTER_ALIASES[id] || id;
+  return Object.hasOwn(ADAPTER_ALIASES, id) ? ADAPTER_ALIASES[id] : id;
 }
 
 function isPaperLike(classification) {
@@ -288,9 +288,9 @@ export class AdapterRegistry {
       try {
         const r = a.match(normCtx);
         if (r?.matched) matches.push({ id: a.id, adapter: a, confidence: r.confidence ?? 0.7, evidence: r.evidence || [], reason: r.reason || '', priority: a.priority ?? 50 });
-      } catch (e) {
-        // A broken adapter must never break routing.
-        matches.push({ id: a.id, adapter: a, error: e?.message || String(e), confidence: 0, priority: -1, evidence: [], reason: 'adapter match threw' });
+      } catch {
+        // A failed matcher is not evidence that the adapter is compatible.
+        continue;
       }
     }
     // explicit custom markers that are not registered
@@ -301,13 +301,9 @@ export class AdapterRegistry {
         if (r?.matched) matches.push({ id: marker, adapter: a, confidence: r.confidence ?? 0.8, evidence: r.evidence || [], reason: r.reason || '', priority: a.priority });
       }
     }
-    matches.sort((x, y) => (y.priority + (y.confidence || 0) * 10) - (x.priority + (x.confidence || 0) * 10));
-    // Explicit server markers win over signature-based matches (an operator-declared adapter id is authoritative).
-    const markerIds = normMarkers;
-    if (markerIds.length) {
-      const bonus = (m) => (markerIds.includes(m.id) ? 1000 : 0);
-      matches.sort((x, y) => bonus(y) + y.priority + (y.confidence || 0) * 10 - (bonus(x) + x.priority + (x.confidence || 0) * 10));
-    }
+    const markers = new Set(normMarkers);
+    matches.sort((a, b) => Number(markers.has(b.id)) - Number(markers.has(a.id))
+      || (b.priority + b.confidence * 10) - (a.priority + a.confidence * 10));
     return matches;
   }
 

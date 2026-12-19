@@ -112,11 +112,11 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Unified Minecraft Agent status',
       description:
-        'Status of the unified agent: active session (mode/backend/adapter/host/port), in-world state and capabilities, the adapter registry, the per-server routing cache and HeadlessMC availability. Works also when idle. Use this first.',
+        'Status of the unified agent: active session (mode/backend/adapter/host/port), in-world state and capabilities, live idle mode status (enabled/active/preset/state), the adapter registry, the per-server routing cache and HeadlessMC availability. Works also when idle. Use this first.',
       inputSchema: {},
       annotations: READ_ONLY,
     },
-    wrap(agent, async () => jsonResult(await agent.status())),
+    wrap(agent, async () => jsonResult(await agent.dispatch('status'))),
   );
 
   server.registerTool(
@@ -132,13 +132,17 @@ export function registerTools(rawServer, agent) {
         mode: z.string().optional().describe('Requested mode: auto | mineflayer | adapted:<id> | headlessmc (default: per-server config or auto)'),
         version: z.string().optional().describe('Minecraft version override (default: derived from ping)'),
         username: z.string().optional(),
+        auth: z.enum(['offline', 'microsoft']).optional(),
+        pingTimeoutMs: z.number().int().min(100).max(120000).optional(),
+        probeTimeoutMs: z.number().int().min(1000).max(120000).optional(),
+        forceProbe: z.boolean().optional(),
         loginProbe: z.boolean().optional().describe('Set false to skip the real protocol login probe (ping only)'),
         useCache: z.boolean().optional().describe('Return a fresh cached auto decision if available instead of probing again'),
         ignoreExpiry: z.boolean().optional(),
       },
       annotations: READ_ONLY,
     },
-    wrap(agent, async (args) => jsonResult(await agent.probe(args))),
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('probe', args))),
   );
 
   server.registerTool(
@@ -159,13 +163,16 @@ export function registerTools(rawServer, agent) {
         forceProbe: z.boolean().optional().describe('Ignore the cached detection result and probe again'),
         useCache: z.boolean().optional().describe('Set false to bypass the cached auto decision'),
         loginProbe: z.boolean().optional(),
+        pingTimeoutMs: z.number().int().min(100).max(120000).optional(),
+        spawnWaitMs: z.number().int().min(1000).max(120000).optional(),
+        ignoreExpiry: z.boolean().optional(),
         probeTimeoutMs: z.number().int().min(1000).max(120000).optional(),
         timeoutMs: z.number().int().min(5000).max(660000).optional(),
         clientMods: z.array(z.string()).optional().describe('Extra client mod jar paths copied into the HeadlessMC profile mods folder (headlessmc mode only)'),
       },
       annotations: ACTION,
     },
-    wrap(agent, async (args) => jsonResult(await agent.connect(args))),
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('connect', args))),
   );
 
   server.registerTool(
@@ -179,7 +186,7 @@ export function registerTools(rawServer, agent) {
       },
       annotations: DESTRUCTIVE,
     },
-    wrap(agent, async (args) => jsonResult(await agent.disconnect({ keepClient: !!args.keepClient }))),
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('disconnect', { keepClient: !!args.keepClient }))),
   );
 
   server.registerTool(
@@ -190,7 +197,7 @@ export function registerTools(rawServer, agent) {
       inputSchema: {},
       annotations: READ_ONLY,
     },
-    wrap(agent, async () => jsonResult(agent.listAdapters())),
+    wrap(agent, async () => jsonResult(await agent.dispatch('adapters'))),
   );
 
   server.registerTool(
@@ -200,17 +207,11 @@ export function registerTools(rawServer, agent) {
       description: 'Returns cached per-server detection results (mode, reason, evidence, probe summary, expiry). Pass clear=true to empty the cache.',
       inputSchema: {
         clear: z.boolean().optional().describe('Clear all cached server entries before returning'),
+        action: z.enum(['list', 'clear']).optional(),
       },
       annotations: ACTION,
     },
-    wrap(agent, async (args) => {
-      let cleared = false;
-      if (args.clear) {
-        agent.clearServerCache();
-        cleared = true;
-      }
-      return jsonResult({ cleared, ...agent.serverCache() });
-    }),
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('cache', args))),
   );
 
   /* ---------------------------- observation ----------------------------- */
@@ -234,6 +235,7 @@ export function registerTools(rawServer, agent) {
         'Unified one-call world observation across all modes: state + nearbyBlocks (counts & nearest coordinates) + nearbyEntities + inventory + recent chat. In headlessmc mode, optionally pass includeRender=true to also capture HUD/GUI renderedText.',
       inputSchema: {
         radius: z.number().int().min(2).max(16).optional().describe('Block scan radius (default 8)'),
+        blockRadius: z.number().int().min(2).max(16).optional().describe('Alias of radius'),
         entityRadius: z.number().int().min(1).max(64).optional().describe('Entity scan radius (default 16)'),
         includeBlocks: z.boolean().optional(),
         includeEntities: z.boolean().optional(),
@@ -319,8 +321,8 @@ export function registerTools(rawServer, agent) {
         sneak: z.boolean().optional(),
         ticks: z.number().int().min(1).max(1200).optional().describe('Duration in game ticks (20 ticks = 1s)'),
         durationMs: z.number().int().min(50).max(60000).optional().describe('Duration in milliseconds (alternative to ticks)'),
-        yaw: z.number().optional().describe('mineflayer: look yaw (degrees) before moving'),
-        pitch: z.number().optional().describe('mineflayer: look pitch (degrees) before moving'),
+        yaw: z.number().optional().describe('Minecraft yaw before moving (0 south, 90 west)'),
+        pitch: z.number().optional().describe('Minecraft pitch before moving (-90 up, 90 down)'),
       },
       annotations: ACTION,
     },
@@ -385,17 +387,12 @@ export function registerTools(rawServer, agent) {
         slot: z.number().int().min(0).optional().describe('Inventory/container slot index (works in all modes)'),
         elementId: z.number().int().optional().describe('headlessmc GUI widget id from mc_screen elements[].id'),
         id: z.number().int().optional().describe('Alias of elementId'),
-        button: z.number().int().min(0).max(1).optional().describe('0 = left, 1 = right'),
+        button: z.number().int().min(0).max(8).optional().describe('0 = left, 1 = right, 0..8 for swap/number_key'),
         mode: z.enum(['left', 'right', 'shift', 'quick_move', 'number_key', 'swap', 'throw']).optional().describe('Container slot click mode'),
       },
       annotations: ACTION,
     },
-    wrap(agent, async (args) => {
-      if (args.slot !== undefined) {
-        return jsonResult(await agent.dispatch('click', { ...args, mode: args.mode || (args.button === 1 ? 'right' : 'left') }));
-      }
-      return jsonResult(await agent.dispatch('click', args));
-    }),
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('click', args))),
   );
 
   server.registerTool(
@@ -567,6 +564,7 @@ export function registerTools(rawServer, agent) {
       inputSchema: {
         taskId: z.string().optional().describe('Only cancel this task id (default: active task)'),
         cancelReason: z.string().optional(),
+        reason: z.string().optional().describe('Alias of cancelReason'),
       },
       annotations: ACTION,
     },
@@ -644,6 +642,7 @@ export function registerTools(rawServer, agent) {
         from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: min corner'),
         to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: max corner'),
         block: z.union([z.string(), z.array(z.string())]).optional().describe('For clear_area: optional block filter'),
+        blocks: z.union([z.string(), z.array(z.string())]).optional().describe('Alias for block'),
         max: z.number().int().min(1).max(512).optional(),
         timeoutMs: z.number().int().min(1000).max(1800000).optional(),
         waitMs: z.number().int().min(0).max(1800000).optional(),
@@ -762,6 +761,7 @@ export function registerTools(rawServer, agent) {
         fuel: z.string().optional().describe('Explicit fuel item, e.g. "coal"'),
         count: z.number().int().min(1).max(64).optional().describe('Optional max input items to load into this furnace'),
         fuelCount: z.number().int().min(1).max(64).optional().describe('Optional max fuel items to load into this furnace'),
+        allowPlaceFurnace: z.boolean().optional().describe('Allow placing a furnace from inventory if none is nearby (default false)'),
         x: z.number().optional(),
         y: z.number().optional(),
         z: z.number().optional(),
@@ -777,7 +777,7 @@ export function registerTools(rawServer, agent) {
     {
       title: 'World search, sleep, combat & auto-approach block actions (unified)',
       description:
-        'Unified world utility shortcuts across all modes. Actions: find_blocks (sorted coordinates), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + auto-select solid face + place), combat_engage (equip weapon + approach + attack/kill with low-health guard).',
+        'Unified world utility shortcuts across all modes. Actions: find_blocks (sorted coordinates), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + auto-select solid face + place), combat_engage (tactical combat: auto-equips best weapon & offhand shield, supports hostile=true auto-targeting, weapon-accurate attack cooldowns, creeper hit-and-backstep kiting, shield blocking vs ranged mobs, and low-health auto-flee).',
       inputSchema: {
         action: z.enum(['find_blocks', 'blocks_at', 'modded_registry', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
         block: z.union([z.string(), z.array(z.string())]).optional(),
@@ -797,7 +797,9 @@ export function registerTools(rawServer, agent) {
         hostile: z.boolean().optional(),
         player: z.boolean().optional(),
         kill: z.boolean().optional().describe('For combat_engage: keep attacking until target dies or timeout/danger'),
-        autoEquip: z.boolean().optional().describe('For combat_engage: auto-equip best sword/axe (default true)'),
+        autoEquip: z.boolean().optional().describe('For combat_engage: auto-equip best sword/axe and offhand shield (default true)'),
+        useShield: z.boolean().optional().describe('For combat_engage: raise offhand shield against ranged enemies when equipped (default true)'),
+        autoFlee: z.boolean().optional().describe('For combat_engage: automatically flee away from nearby threats when health <= dangerHealth (default true)'),
         maxHits: z.number().int().min(1).max(40).optional(),
         dangerHealth: z.number().min(1).max(18).optional(),
         radius: z.number().int().min(1).max(64).optional(),
@@ -877,9 +879,12 @@ export function registerTools(rawServer, agent) {
   server.registerTool(
     'mc_idle',
     {
-      title: 'Autonomous idle behavior presets & survival reflexes (unified)',
+      title: 'Autonomous idle behavior presets, AI on/off switch & survival reflexes (unified)',
       description:
-        'Eliminates frozen-bot vacuum when no command is running. Pick a curated one-click preset (action="presets" to list all): ' +
+        'Eliminates frozen-bot vacuum when no command is running, and can be switched on/off directly by the AI at any time. ' +
+        'AI switch: pass enabled=true/false OR action="enable"|"disable"|"on"|"off"|"toggle"|"pause"|"resume"|"start"|"stop". ' +
+        'Disabling/pausing preserves your preset, mode, homeWaypoint, and custom overrides so re-enabling resumes them immediately (enabling on a fresh session activates "survival_chill" by default). ' +
+        'Pick a curated one-click preset (action="presets" to list all): ' +
         '"survival_chill" (casual survival around camp: collect drops, harvest furnaces, lightly gather wood/coal/iron, sleep at night, look around, wander, self-defense), ' +
         '"companion" (auto-follow target or nearest player, guard, collect drops, look around), ' +
         '"camp_caretaker" (stay near camp, harvest furnaces, collect drops, index chests, guard, sleep), ' +
@@ -889,7 +894,8 @@ export function registerTools(rawServer, agent) {
         '"statue_safe" (stay put with autoEat/autoRespawn/look_around/self_defense). ' +
         'Immediately preempts and yields whenever any explicit tool or queue runs.',
       inputSchema: {
-        action: z.enum(['status', 'stop', 'presets', 'list_presets', 'set_home']).optional(),
+        enabled: z.boolean().optional().describe('Master AI switch: true to turn idle mode on (restores saved config or defaults to survival_chill), false to turn idle mode off while preserving config'),
+        action: z.enum(['status', 'enable', 'disable', 'on', 'off', 'toggle', 'start', 'stop', 'pause', 'resume', 'presets', 'list_presets', 'set_home']).optional().describe('Control action: enable/on/start/resume, disable/off/pause (preserves config), toggle, stop (resets config & saves snapshot), status, presets, set_home'),
         preset: z.enum(['survival_chill', 'companion', 'camp_caretaker', 'gatherer', 'bodyguard', 'explorer', 'statue_safe', 'off']).optional().describe('One-click curated idle preset'),
         mode: z.enum(['off', 'follow', 'guard', 'wander', 'free']).optional(),
         target: z.string().optional().describe('Player name to follow in follow/companion/bodyguard (optional in presets: auto-picks nearest player)'),
@@ -901,11 +907,12 @@ export function registerTools(rawServer, agent) {
         radius: z.number().int().min(2).max(48).optional().describe('Activity/leash radius around home/anchor (default 12)'),
         autoEat: z.boolean().optional().describe('Auto-eat food when hungry/injured while idle'),
         autoRespawn: z.boolean().optional().describe('Auto-respawn on death'),
-        autoEquip: z.boolean().optional().describe('Auto-equip best armor when idle'),
-        autoSleep: z.boolean().optional().describe('Auto-sleep in nearby bed at night while idle'),
+        autoEquip: z.boolean().optional().describe('Auto-equip best armor & upgrades when idle'),
+        autoSleep: z.boolean().optional().describe('Auto-sleep in nearby bed at night/thunderstorm in the Overworld while idle'),
         preferSurface: z.boolean().optional().describe('Climb out to open-sky surface (or surface home) instead of idling underground in caves'),
         intervalMs: z.number().int().min(1000).max(30000).optional(),
         actionCooldownMs: z.number().int().min(1000).max(120000).optional().describe('Minimum interval between ambient idle actions'),
+        idleDelayMs: z.number().int().min(0).max(60000).optional().describe('Grace period after explicit commands finish before idle autonomy resumes (default 3000ms)'),
         activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'auto_sleep', 'gather_nearby', 'look_around', 'wander'])).optional().describe('Custom activity whitelist overriding preset defaults'),
         gatherBlocks: z.array(z.string()).optional().describe('Custom block names for gather_nearby (e.g. ["oak_log","iron_ore","create:zinc_ore"])'),
       },

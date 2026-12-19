@@ -23,7 +23,8 @@ let mcp;
 let clientWrap;
 try {
   console.log('== headlessmc e2e ==');
-  mcp = await startMcpServer({ port: PORT, tag: 'headlessmc' });
+  // Exercise the unbridged fallback. baritone-client.mjs uses its own bridged profile.
+  mcp = await startMcpServer({ port: PORT, tag: 'headlessmc', extraEnv: { MC_AGENT_BARITONE_INSTALL: 'false' } });
   clientWrap = await createMcpClient(mcp.baseUrl, 'minecraft-agent-mux-e2e-headlessmc');
   const { client } = clientWrap;
 
@@ -189,6 +190,14 @@ try {
   rec.check('mc_screenshot in headlessmc -> UNSUPPORTED_BY_MODE explaining headless rendering is disabled (with HMC output)', shot.isError && shot.payload.error?.code === 'UNSUPPORTED_BY_MODE' && shot.payload.error?.mode === 'headlessmc' && /not render|does not render|headless/i.test(shot.payload.error?.message + ' ' + JSON.stringify(shot.payload.error?.details || {})), shot.payload.error?.message?.slice(0, 300));
 
   // --- disconnect + cleanup ---
+  const kept = await callTool(client, 'mc_disconnect', { keepClient: true });
+  const idle = await callTool(client, 'mc_status', {});
+  rec.check('keepClient leaves the JVM available without an active world', kept.payload.clientKeptRunning === true
+    && idle.payload.connected === false && idle.payload.inWorld === false);
+  const rejoin = await callTool(client, 'mc_connect', { hostPort: TARGET, username: 'AgentBot' });
+  rec.check('rejoin reuses both the game JVM and its controller', rejoin.ok && rejoin.payload.inWorld
+    && rejoin.payload.info?.reusedClient && rejoin.payload.processModel?.gamePid === c.processModel.gamePid
+    && rejoin.payload.processModel?.hmcMcpPid === c.processModel.hmcMcpPid, rejoin.payload.processModel);
   const disc = await callTool(client, 'mc_disconnect', {});
   rec.step('mc_disconnect', { ok: disc.payload.ok, disconnected: disc.payload.disconnected, stopped: disc.payload.stopped, forcedKill: disc.payload.forcedKill, instance: disc.payload.instance, pid: disc.payload.pid });
   rec.check('mc_disconnect stops the real client without force kill (stopped=true, forcedKill=false)', disc.ok && disc.payload.disconnected === true && disc.payload.stopped === true && disc.payload.forcedKill === false, disc.payload.error?.message);

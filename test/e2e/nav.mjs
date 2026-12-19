@@ -25,6 +25,7 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import mineflayer from 'mineflayer';
+import { installRecipeDecoder } from '../../src/core/mineflayer-compat.js';
 import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, tail, LOGS, ROOT } from './lib.mjs';
 import { sleep } from '../../src/core/util.js';
 
@@ -74,6 +75,7 @@ function ensureVanillaServer() {
 
 async function connectOpBot() {
   const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25570, username: 'NavOp', auth: 'offline', version: '1.21.1' });
+  installRecipeDecoder(bot._client);
   await new Promise((resolve, reject) => {
     bot.once('spawn', resolve);
     bot.once('error', reject);
@@ -127,8 +129,9 @@ async function setupArena() {
   // D: dirt pile as scaffolding supply next to the tower target (one /fill = 16 dirt blocks)
   await opChat('/fill 150 100 -78 154 105 -74 stone');
   await opChat('/fill 143 100 -79 146 100 -76 dirt');
-  // H: oak logs to mine
+  // H: natural logs need a canopy. Leafless pillars are protected by default.
   await opChat('/fill 154 100 -71 157 101 -68 oak_log');
+  await opChat('/fill 154 102 -71 157 102 -68 oak_leaves[persistent=true]');
   // I: stone region
   await opChat('/fill 160 100 -90 162 100 -88 stone');
   await sleep(250);
@@ -222,7 +225,9 @@ async function main() {
 
   /* ------------------------- D. scaffolding tower ------------------------ */
   await resetBot(147, 100, -76);
+  await callTool(client, 'mc_nav_config', { allow1by1towers: true });
   const tower = await callTool(client, 'mc_goto', { x: 152, y: 106, z: -76, range: 1, timeoutMs: 120000, waitMs: 120000 });
+  await callTool(client, 'mc_nav_config', { allow1by1towers: false });
   rec.step('D: mc_goto tower', brief(tower));
   const towerPos = (await callTool(client, 'mc_state', {})).payload.position;
   rec.check('D: bot climbed to y>=105 by placing scaffolding blocks', tower.ok && tower.payload.state === 'completed' && towerPos.y >= 105, { position: towerPos, scaffold: tower.payload.result?.scaffold });
@@ -279,9 +284,12 @@ async function main() {
   /* --------------------------- I. mine region --------------------------- */
   await opChat('/give NavBot diamond_pickaxe 1', 150);
   await resetBot(159, 100, -87);
+  await opChat('/setblock 160 100 -88 glass');
   const mineRegion = await callTool(client, 'mc_mine', { from: { x: 160, y: 100, z: -90 }, to: { x: 162, y: 100, z: -88 }, block: 'stone', count: 3, timeoutMs: 120000, waitMs: 120000 }, { timeoutMs: 180000 });
   const invStone = await inventoryCounts(client);
   rec.step('I: mc_mine region', brief(mineRegion));
+  const selected = await callTool(client, 'mc_world', { action: 'blocks_at', x: 160, y: 100, z: -88 });
+  rec.check('I: filtered mining preserves adjacent glass in the selection', selected.payload.blocks?.[0]?.name === 'glass', selected.payload.blocks);
   rec.check('I: region mining produced 3 stone and collected cobblestone', mineRegion.ok && mineRegion.payload.result?.mined === 3 && (invStone.cobblestone || 0) >= 3, { mined: mineRegion.payload.result?.mined, collected: mineRegion.payload.result?.collected, inventory: invStone });
 
   await opChat('/setblock 163 101 -80 oak_planks', 150);
@@ -293,6 +301,7 @@ async function main() {
   /* ------------------------------ K. follow ----------------------------- */
   await resetBot(123, 100, -62);
   targetBot = mineflayer.createBot({ host: '127.0.0.1', port: 25570, username: 'FollowTarget', auth: 'offline', version: '1.21.1' });
+  installRecipeDecoder(targetBot._client);
   await new Promise((resolve, reject) => {
     targetBot.once('spawn', resolve);
     targetBot.once('error', reject);

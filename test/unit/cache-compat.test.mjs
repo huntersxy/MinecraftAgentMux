@@ -5,7 +5,31 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ServerCache } from '../../src/core/cache.js';
-import { installRecipePacketBypass } from '../../src/core/mineflayer-compat.js';
+import { installRecipeDecoder, installRecipePacketBypass } from '../../src/core/mineflayer-compat.js';
+import mcProtocol from 'minecraft-protocol';
+import minecraftData from 'minecraft-data';
+
+test('1.21.1 decoder reads real serializer IDs locally and preserves unrelated packets and the shared protocol', () => {
+  const client = Object.assign(new EventEmitter(), {
+    version: '1.21.1', state: 'play',
+    deserializer: mcProtocol.createDeserializer({ state: 'play', version: '1.21.1' }),
+  });
+  const original = client.deserializer.proto;
+  const schema = minecraftData('1.21.1').protocol.play.toClient.types.packet_declare_recipes;
+  const before = JSON.stringify(schema);
+  installRecipeDecoder(client);
+  // Two simple special recipes, serializer IDs 11 and 14, each with category 0.
+  const buf = Buffer.from([0x77, 2, 1, 97, 11, 0, 1, 98, 14, 0]);
+  const parsed = client.deserializer.parsePacketBuffer(buf);
+  assert.equal(parsed.metadata.size, buf.length);
+  assert.deepEqual(parsed.data.params.recipes.map((r) => r.type),
+    ['minecraft:crafting_special_shielddecoration', 'minecraft:crafting_special_repairitem']);
+  assert.equal(client.deserializer.proto, original);
+  assert.equal(JSON.stringify(schema), before);
+  assert.throws(() => client.deserializer.parsePacketBuffer(buf.subarray(0, 4)));
+  client.emit('end');
+  assert.equal(client.listenerCount('state'), 0);
+});
 
 test('ServerCache stores, hits, expires, invalidates and clears per-server decisions', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'minecraft-agent-mux-cache-'));

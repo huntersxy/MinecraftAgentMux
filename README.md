@@ -9,7 +9,7 @@
 
 ## 核心能力一览
 
-- **双模式完全统一**：协议端（`mineflayer` / `adapted:*`）与真实客户端（`headlessmc` + `AgentBridgeServer`）共用同一套 `mc_*` 工具、参数与返回格式，AI 不必为不同模式写分支逻辑。
+- **统一调用入口**。协议端（`mineflayer` / `adapted:*`）与真实客户端（`headlessmc` + `AgentBridgeServer`）共用 `mc_*` 工具。先看 `mc_status.capabilities` 确认当前会话能做什么。原生 GUI 需要真实客户端，真实客户端的背包和精确挖掘需要客户端桥。
 - **Baritone 级生存导航与安全防护**：
   - 支持坐标/Y 层/最近方块/路标/玩家/实体/反方向逃跑、区域清理、隧道挖掘、地表攀升（45° 阶梯防堵死）、自动耕作。
   - 内置**防挖脚下坠落深坑**、**沙砾防塌**、**防拆玩家房子与木屋立柱（`protectBuilds: true`）**、**防树顶误判**、**原地起跳卡死识别**、**残血逃跑不自断**、**砍树不浪费镐子耐久**。
@@ -20,7 +20,7 @@
 - **零思考真空（后台并发 + 事件驱动 + 闲置预设）**：
   - `mc_queue`：非阻塞后台任务队列，支持**运行中热编辑后续步骤**（`append` / `prepend` / `replace_pending`）以及 `parallel[]` / `lookahead[]` 边跑边规划。
   - `mc_events`：内置实时游戏事件总线（聊天/死亡/残血/队列进度），支持 `wait` 长轮询、SSE 流（`/api/events/stream`）与 Webhook 推送。
-  - `mc_idle`：内置 **7 套一键闲置预设**（`survival_chill` / `companion` / `camp_caretaker` / `gatherer` / `bodyguard` / `explorer` / `statue_safe`）与 `set_home` / `preferSurface`，无指令时自己干活不呆站，来新指令瞬间让位。
+  - `mc_idle`：支持 AI 随时通过 `enabled: true/false` 或 `action: "enable"|"disable"|"toggle"` 一键开关（关闭时保留预设与自定义配置，再开无缝恢复），内置 **7 套一键闲置预设**（`survival_chill` / `companion` / `camp_caretaker` / `gatherer` / `bodyguard` / `explorer` / `statue_safe`）与 `set_home` / `preferSurface`，无指令时自己干活不呆站，来新指令瞬间让位。
 - **协议端也能玩内容 Mod（Dynamic Modded Registry Bridge）**：
   - 配合 [MinecraftAgentMux-Compat v0.3.0](compat-mod/README.md)，服务端启动时自动导出全部模组方块（含网络 stateId/碰撞箱/硬度/挖掘等级）、物品（含食物/护甲/工具属性）、实体、工作台与熔炉配方；协议端连入自动热注入并缓存，可直接识别、挖掘、烧炼、合成与穿戴模组内容（已在 19-Mod NeoForge 1.21.1 服实测通过）。
 - **保留完全可编程能力**：`mc_script` 提供沙盒化异步 JS 环境与统一 `mc` SDK，可编写任意自定义循环与条件逻辑。
@@ -202,6 +202,11 @@ npm start
 
 // 开启悠闲生存预设（无指令时自己捡掉落/收炉/顺手采资源/防怪/天黑睡觉）
 { "tool": "mc_idle", "args": { "preset": "survival_chill" } }
+
+// AI 随时一键关闭/重开/切换闲置模式（关闭时保留预设与参数，重开无缝恢复）
+{ "tool": "mc_idle", "args": { "enabled": false } }
+{ "tool": "mc_idle", "args": { "enabled": true } }
+{ "tool": "mc_idle", "args": { "action": "toggle" } }
 ```
 
 ### 8. 长轮询等待游戏内聊天事件（免外部盯日志）
@@ -222,13 +227,13 @@ npm start
 
 ---
 
-## 全部 MCP 工具速查表（39 个统一工具）
+## MCP 工具速查表
 
 ### 连接与会话管理
 | 工具 | 用途 | 关键参数 |
 | --- | --- | --- |
 | `mc_status` | 查看当前连接状态、模式、能力与模组注册表摘要 | — |
-| `mc_probe` | 探测服务器类型/版本/适配器与推荐连接模式（不进服） | `host`, `port`, `mode`, `loginProbe` |
+| `mc_probe` | 探测服务器类型和连接模式，默认短暂登录。只需 Ping 时传 `loginProbe:false` | `host`, `port`, `mode`, `loginProbe` |
 | `mc_connect` | 连接服务器（同服同账号幂等复用在线会话） | `host`, `port`, `username`, `mode`, `reconnect` |
 | `mc_disconnect` | 断开游戏连接（仅用户要求离开时调用） | `keepClient` |
 | `mc_adapters` | 列出已注册协议适配器 | — |
@@ -242,7 +247,7 @@ npm start
 | `mc_screen` | 查看当前打开的容器槽位（熔炉/箱子/工作台）或客户端 GUI | — |
 | `mc_screenshot` | 客户端截图（仅 `headlessmc` 尝试；协议端返回结构化提示） | `save`, `name` |
 | `mc_logs` | 读取会话/客户端日志 | `lines`, `filter` |
-| `mc_wait` | 等待时间、聊天匹配或界面变化 | `ms`, `forChat`, `forScreen` |
+| `mc_wait` | 等待指定时间并返回状态。等待聊天消息用 `mc_events` | `ms` 或 `ticks` |
 
 ### Baritone 级导航、挖掘与路标
 | 工具 | 用途 | 关键参数 |
@@ -272,7 +277,7 @@ npm start
 | `mc_queue` | 热编辑后台动作队列（支持 `parallel[]` 与 `lookahead[]`） | `action: enqueue\|append\|prepend\|insert\|replace_pending\|status\|pause\|resume\|cancel\|clear\|wait`, `steps`, `waitMs` |
 | `mc_sequence` | 可组合多步流水线（支持 `$steps.<id>.*` 插值、条件分支、并行、后台运行） | `steps`, `background`, `waitMs`, `dryRun`, `dangerHealth` |
 | `mc_events` | 游戏实时事件轮询、长轮询等待与 Webhook 推送 | `action: poll\|wait\|subscribe_webhook\|unsubscribe_webhook\|list_webhooks`, `sinceId`, `types`, `filter` |
-| `mc_idle` | 7 套闲置预设、自定义闲置活动与一键设家 | `action: status\|stop\|presets\|set_home`, `preset`, `homeWaypoint`, `preferSurface`, `radius`, `activities`, `gatherBlocks` |
+| `mc_idle` | AI 可开关的自主闲置模式、7 套预设、自定义活动与一键设家 | `enabled`, `action: enable\|disable\|toggle\|stop\|status\|presets\|set_home`, `preset`, `homeWaypoint`, `preferSurface`, `idleDelayMs`, `radius`, `activities`, `gatherBlocks` |
 | `mc_script` | 沙盒异步 JS 脚本（访问完整 `mc.*` SDK） | `code`, `params`, `timeoutMs`, `maxCalls` |
 
 ### 底层交互与聊天（必要时微操）
@@ -328,12 +333,16 @@ npm start
 
 ## 本地 HTTP API 与命令行（CLI）
 
-除了 MCP 协议外，`npm start` 同时暴露本地 REST API（无鉴权，请保持仅监听 `127.0.0.1`）：
+除了 MCP 协议外，`npm start` 同时提供**实时 WebUI 控制台**与本地 REST API（无鉴权，请保持仅监听 `127.0.0.1`）：
 
+- `GET  /`（或 `/ui`）— **WebUI 实时控制台**（内置 3D 第三人称方块视口、当前角色/背包/闲置/队列状态总览、内置工具状态、自定义工具注册与运行、实时事件与聊天）
 - `GET  /healthz` — 服务健康检查与当前会话摘要
 - `GET  /api/status` — 详细会话状态
+- `GET  /api/dashboard` — WebUI 聚合仪表盘快照（会话、背包、导航、闲置、队列、内置/自定义工具状态与扩展）
+- `GET  /api/world/view?radius=9` — 机器人周边 3D 方块表面裁剪体素、实体、路径与路标快照
+- `GET  /api/tools` & `GET/POST/DELETE /api/custom-tools` — 内置/自定义工具运行状态与持久化自定义工具管理
 - `POST /api/probe` / `POST /api/connect` / `POST /api/disconnect` — 探测、连接与断开
-- `POST /api/tool` — 调用任意统一工具：`{ "tool": "mc_craft", "args": { ... } }`（`tool` 带或不带 `mc_` 前缀均可）
+- `POST /api/tool` — 调用任意统一工具：`{ "tool": "mc_craft", "args": { ... } }`（`tool` 带或不带 `mc_` 前缀，或 `custom:<名>` 均可）
 - `GET  /api/events?since=0&waitMs=30000` & `GET /api/events/stream` — 实时事件轮询与 SSE 推送
 
 CLI 常用命令（保持 `npm start` 在一个终端运行）：
@@ -341,6 +350,7 @@ CLI 常用命令（保持 `npm start` 在一个终端运行）：
 ```sh
 node src/index.js status
 node src/index.js connect 127.0.0.1:25565 --username Offline
+node src/index.js probe --host 127.0.0.1 --port 25565 --no-login-probe
 node src/index.js goto 150 70 -116
 node src/index.js mine iron_ore --count 12 --radius 40
 node src/index.js tool craft '{"item":"golden_apple","mode":"plan"}'
@@ -354,7 +364,7 @@ node src/index.js disconnect
 
 - **Windows 客户端连本地服提示 `Connection refused: getsockopt`**：如果服务端 `server.properties` 设置了 `server-ip=127.0.0.1`，客户端请填 **`127.0.0.1:25565`**，不要填 `localhost:25565`（Windows 可能解析到 IPv6 `::1`）。
 - **Windows PowerShell 5.1 调 `/api/tool` 发中文变 `???`**：PowerShell 5.1 的 `Invoke-RestMethod -Body "<字符串>"` 默认按 Latin-1 编码。服务端已做三重兜底（自动识别 GBK/CP936、拦截 `???` 乱码防刷屏、支持 `mc_chat` 的 `messageBase64` 参数），在 PowerShell 5.1 里建议传 `[System.Text.Encoding]::UTF8.GetBytes($json)` 并加 `Content-Type: application/json; charset=utf-8`，或直接走 MCP / `node src/index.js tool`。
-- **运行单元测试**：`npm test`（当前覆盖探针、路由、导航安全、防拆家、模组注册表桥、并发队列、编码兜底、闲置预设等 83 项单测）。
+- **运行单元测试**。执行 `npm test` 可检查各连接入口、路由、导航安全、物品转移、合成烧炼、模组注册表、并发队列和闲置预设。
 
 ---
 

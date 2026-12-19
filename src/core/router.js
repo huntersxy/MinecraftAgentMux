@@ -22,7 +22,7 @@ export function parseRequestedMode(mode) {
   if (raw.startsWith('adapted:')) {
     // Legacy adapter ids (e.g. mcagent-compat) are alias-mapped to their canonical name.
     const id = canonicalAdapterId(raw.slice('adapted:'.length).trim());
-    if (/^[a-z0-9][a-z0-9_.-]*$/.test(id)) return { kind: 'adapted', adapter: id, raw };
+    if (/^[a-z0-9][a-z0-9_.-]*$/.test(id)) return { kind: 'adapted', adapter: id, raw: `adapted:${id}` };
     return { kind: 'invalid', raw, message: `Invalid adapter id in mode "${raw}"` };
   }
   return { kind: 'invalid', raw, message: `Unknown mode "${raw}". Use auto | mineflayer | adapted:<name> | headlessmc.` };
@@ -101,7 +101,7 @@ function headlessAvailable(config) {
  * @param {string} [args.requestedMode]
  * @param {object} [args.config]
  */
-export function decideMode({ probe, registry, requestedMode = 'auto', config = {} } = {}) {
+export function decideMode({ probe, registry, requestedMode = 'auto', config = {}, auth = config.defaults?.auth } = {}) {
   const parsed = parseRequestedMode(requestedMode);
   const d = baseDecision(parsed.kind === 'auto' ? 'auto' : parsed.raw, probe);
 
@@ -184,12 +184,31 @@ export function decideMode({ probe, registry, requestedMode = 'auto', config = {
   const matchCtx = { ping: probe.ping, classification: cl, probe, registry };
   const matches = registry.match(matchCtx);
 
+  // A deliberately skipped probe is not a rejection. Never claim a successful
+  // login based on a server-list ping or an account-specific rejection.
+  const pingOnly = !lp && probe.clientVersion?.supported === true;
+  const retryWithAccount = failureKind === 'whitelist' || (failureKind === 'auth-required' && auth === 'microsoft');
+  if (retryWithAccount || (pingOnly && (!cl.modded || matches.length || cl.adapterMarkers.length))) {
+    const id = matches[0]?.id || cl.adapterMarkers[0] || null;
+    d.adapter = id;
+    d.backend = 'mineflayer';
+    d.mode = id ? `adapted:${id}` : 'mineflayer';
+    d.reason = pingOnly
+      ? `Ping only: compatible version ${probe.clientVersion.version}${id ? ` with adapter ${id}` : ''}`
+      : `Offline probe rejected (${failureKind}); retry with the configured account`;
+    d.warning = pingOnly ? 'Protocol login was not tested.'
+      : failureKind === 'whitelist' ? 'Probe username is not whitelisted; retrying with your configured account.'
+      : 'Login requires an authorized account.';
+    d.confidence = pingOnly ? 0.55 : 0.8;
+    d.alternatives = ['headlessmc'];
+    return d;
+  }
+
   // 1) server explicitly advertises an adapter marker
   if (cl.adapterMarkers?.length) {
     if (protoOk) {
       const m = matches[0] || null;
       const id = m?.id || cl.adapterMarkers[0];
-      const adapter = m?.adapter || registry.resolve(id);
       d.mode = `adapted:${id}`;
       d.backend = 'mineflayer';
       d.adapter = id;
@@ -228,21 +247,12 @@ export function decideMode({ probe, registry, requestedMode = 'auto', config = {
     d.backend = 'mineflayer';
     d.reason = `${cl.family}${cl.serverSoftware ? ` (${cl.serverSoftware})` : ''} server accepted the Mineflayer protocol login probe (${lp.outcome} at ${lp.stage} in ${lp.durationMs}ms) → direct protocol bot, no game client`;
     d.confidence = 0.92;
-    d.alternatives = cl.modded ? ['headlessmc'] : ['headlessmc'];
+    d.alternatives = ['headlessmc'];
     return d;
   }
 
   // 3) protocol probe did not succeed -> fallbacks by failure kind / server family
-  const lpReason = lp?.reason || (lp?.outcome === 'skipped' ? lp.reason : 'no probe reason');
-  if (cl.modded) {
-    d.mode = 'headlessmc';
-    d.backend = 'headlessmc';
-    d.reason = `modded ${cl.family} server rejected/could not accept the protocol bot (${failureKind}${lp?.stage ? ` at ${lp.stage}` : ''}: ${lpReason}) → fallback to real headless client via HeadlessMC`;
-    d.evidence.push(`routing rule: modded server + protocol login not accepted → headlessmc`);
-    d.confidence = 0.9;
-    d.alternatives = ['mineflayer', 'adapted:<name> (if a server-side compat adapter is installed)'];
-    return d;
-  }
+  const lpReason = lp?.reason || 'no probe reason';
 
   if (failureKind === 'auth-required') {
     return {
@@ -255,22 +265,36 @@ export function decideMode({ probe, registry, requestedMode = 'auto', config = {
     };
   }
 
+  const avail = headlessAvailable(config);
+  if (!avail.ok) {
+    return { ...d, error: { code: 'MODE_NOT_AVAILABLE', message: avail.why, details: { probeDigest: d.probeDigest } } };
+  }
+
+  if (!lp) {
+    return {
+      ...d, mode: 'headlessmc', backend: 'headlessmc', confidence: 0.5,
+      reason: pingOnly ? `Ping only: modded ${cl.family} server without a known protocol adapter`
+        : 'Ping only: no supported Mineflayer version was identified',
+      warning: 'Protocol login was not tested.',
+      alternatives: ['mineflayer', 'adapted:<name> (if a server-side compat adapter is installed)'],
+    };
+  }
+
+  if (cl.modded) {
+    d.mode = 'headlessmc';
+    d.backend = 'headlessmc';
+    d.reason = `modded ${cl.family} server rejected/could not accept the protocol bot (${failureKind}${lp.stage ? ` at ${lp.stage}` : ''}: ${lpReason}) → fallback to real headless client via HeadlessMC`;
+    d.confidence = 0.9;
+    d.alternatives = ['mineflayer', 'adapted:<name> (if a server-side compat adapter is installed)'];
+    return d;
+  }
+
   if (failureKind === 'unsupported-version' || failureKind === 'version-mismatch') {
     d.mode = 'headlessmc';
     d.backend = 'headlessmc';
     d.reason = `Mineflayer cannot match/log in to this ${cl.family} server (${failureKind}: ${lpReason}) → fallback to real headless client via HeadlessMC`;
     d.confidence = 0.75;
     d.alternatives = ['mineflayer'];
-    return d;
-  }
-
-  if (failureKind === 'whitelist') {
-    d.mode = 'mineflayer';
-    d.backend = 'mineflayer';
-    d.reason = `server rejected the probe username via whitelist (${lpReason}); the protocol is compatible, retry with an allowed username`;
-    d.confidence = 0.8;
-    d.warning = 'probe username is not whitelisted; connect will use your configured username';
-    d.alternatives = ['headlessmc'];
     return d;
   }
 
@@ -285,6 +309,8 @@ export function decideMode({ probe, registry, requestedMode = 'auto', config = {
 
 export function describeDecision(decision) {
   return {
+    fromCache: !!decision.fromCache,
+    ...(decision.checkedAt ? { checkedAt: decision.checkedAt } : {}),
     requestedMode: decision.requestedMode,
     mode: decision.mode,
     backend: decision.backend,

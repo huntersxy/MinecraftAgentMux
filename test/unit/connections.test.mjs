@@ -1,0 +1,249 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { loadConfig, serverConfigFor } from '../../src/config.js';
+import { McAgent } from '../../src/core/agent.js';
+import { runHttpServer } from '../../src/mcp/server.js';
+import { parseHostPort } from '../../src/core/util.js';
+import { MineflayerBackend } from '../../src/backends/mineflayer.js';
+import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
+import { ClientBridgeClient } from '../../src/core/client-bridge.js';
+
+const logger = { info() {}, warn() {}, debug() {}, error() {} };
+
+function fixture(t, config = {}) {
+  const runDir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-connections-'));
+  const serversConfigFile = path.join(runDir, 'servers.json');
+  writeFileSync(serversConfigFile, JSON.stringify(config));
+  const agent = new McAgent({ config: loadConfig({
+    runDir, serversConfigFile, cacheFile: null, http: { host: '127.0.0.1', port: 0 },
+    headlessmc: { mcVersion: '1.21.1' }, defaults: { mode: 'auto', version: null, auth: 'offline' },
+  }), logger });
+  t.after(async () => {
+    await agent.shutdown();
+    rmSync(runDir, { recursive: true, force: true });
+  });
+  return agent;
+}
+
+function simulatedSession(agent, mode = 'mineflayer') {
+  const backend = mode === 'headlessmc' ? mode : 'mineflayer';
+  const stats = { joins: 0, leaves: 0 };
+  agent._route = async () => ({
+    decision: { mode, backend, adapter: mode.startsWith('adapted:') ? mode.slice(8) : null },
+    probe: { clientVersion: { version: '1.21.1' } },
+  });
+  agent._makeBackend = () => {
+    const b = Object.assign(new EventEmitter(), {
+      name: backend, connected: false, inWorld: false, instance: '1', bot: { entity: {} },
+      capabilities: () => ({ state: true, observe: true }),
+      async connect() {
+        stats.joins++;
+        await new Promise((resolve) => setImmediate(resolve));
+        b.connected = b.inWorld = true;
+        return { state: b.state() };
+      },
+      state: () => ({ inWorld: b.inWorld, connected: b.connected, health: 20 }),
+      observe: (args) => ({ radius: args.radius }),
+      disconnect: async () => {
+        stats.leaves++;
+        b.connected = b.inWorld = false;
+        return { disconnected: true, backend };
+      },
+    });
+    return b;
+  };
+  return stats;
+}
+
+test('configuration preserves nested defaults, paths and bracketed IPv6 server overrides', (t) => {
+  const { config } = fixture(t, {
+    headlessmc: { env: { FOO: '1' }, baritone: { install: false } },
+    navigation: { guard: { stuckMs: 9999 } },
+    servers: { '[::1]:25570': { username: 'Loopback' } },
+  });
+  assert.equal(config.headlessmc.env.FOO, '1');
+  assert.ok(config.headlessmc.env.HMC_FILES_MC);
+  assert.equal(config.headlessmc.baritone.install, false);
+  assert.ok(config.headlessmc.baritone.jar);
+  assert.ok(config.headlessmc.profile);
+  assert.equal(config.navigation.guard.stuckMs, 9999);
+  assert.ok(config.navigation.guard.damageWindowMs);
+  assert.equal(serverConfigFor(config, '::1', 25570).username, 'Loopback');
+  assert.equal(config.stateDir, path.join(config.runDir, 'state'));
+});
+
+test('invalid or contradictory addresses do not fall back to another port or evict a session', async (t) => {
+  const agent = fixture(t);
+  const stats = simulatedSession(agent);
+  const result = await agent.connect({ host: 'minecraft://EXAMPLE.test:25573/path' });
+  assert.equal(result.host, 'example.test');
+  assert.equal(result.port, 25573);
+  for (const input of ['bad:0', 'bad:65536', 'bad:1e3', ':8080', 'bad:', '[::1]:abc', 'one:two:3', 'bad name', '  ']) {
+    assert.equal(parseHostPort(input), null);
+    await assert.rejects(agent.connect({ hostPort: input }), { code: 'INVALID_ARGS' });
+  }
+  await assert.rejects(agent.connect({ host: 'host:25570', port: 25571 }), { code: 'INVALID_ARGS' });
+  await assert.rejects(agent.connect({ host: 'host', hostPort: 'other:25570' }), { code: 'INVALID_ARGS' });
+  agent._route = async () => ({ decision: { error: { code: 'SERVER_UNREACHABLE', message: 'offline' } } });
+  await assert.rejects(agent.connect({ host: 'other' }), { code: 'SERVER_UNREACHABLE' });
+  assert.equal(stats.leaves, 0);
+  assert.equal((await agent.status()).connected, true);
+  await agent.connect({ host: 'example.test', port: 25573 });
+  assert.equal(agent.lastConnectError, null);
+});
+
+for (const mode of ['mineflayer', 'adapted:minecraftagentmux-compat', 'headlessmc']) {
+  test(`${mode}: concurrent connect calls reuse one world and honor forced reconnect`, async (t) => {
+    const agent = fixture(t);
+    const stats = simulatedSession(agent, mode);
+    const args = { mode, username: 'Example', hostPort: '[::1]:25566' };
+    if (mode === 'headlessmc') args.clientMods = ['test.jar'];
+    const [a, b] = await Promise.all([
+      agent.dispatch('mc_connect', args),
+      agent.connect({ ...args, mode: mode.startsWith('adapted:') ? 'adapted:mcagent-compat' : mode, host: '::1' }),
+    ]);
+    assert.equal(stats.joins, 1);
+    assert.equal(a.reused, false);
+    assert.equal(b.reused, true);
+    assert.equal(a.session, b.session);
+    assert.deepEqual(a.processModel, b.processModel);
+    assert.equal(b.state.inWorld, true);
+    assert.equal((await agent.dispatch('mc_observe', { blockRadius: 12 })).radius, 12);
+    await agent.connect({ ...args, reconnect: true });
+    assert.deepEqual(stats, { joins: 2, leaves: 1 });
+    agent.backend.inWorld = agent.backend.connected = false;
+    agent.backend.emit('disconnected', { reason: 'test' });
+    assert.equal((await agent.dispatch('mc_status')).connected, false);
+    assert.equal((await agent.status()).inWorld, false);
+    await agent.dispatch('mc_disconnect');
+    assert.equal(agent.events.poll({ types: ['disconnected'] }).events.length, 2);
+  });
+}
+
+test('explicit auth/version changes prevent reusing the wrong session; stale status cannot resurrect it', async (t) => {
+  const agent = fixture(t);
+  const stats = simulatedSession(agent);
+  const args = { host: 'test', username: 'test' };
+  await agent.connect(args);
+  await agent.connect({ ...args, version: '1.21' });
+  await agent.connect({ ...args, auth: 'microsoft' });
+  assert.equal(stats.joins, 3);
+  let release;
+  agent.backend.status = () => new Promise((resolve) => { release = resolve; });
+  const pending = agent.status();
+  await agent.disconnect();
+  release({ connected: true, inWorld: true });
+  assert.equal((await pending).connected, false);
+});
+
+test('cached connection failure cleans up and retries with only the requested ping, preserving loginProbe=false', async (t) => {
+  const agent = fixture(t);
+  const server = net.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const host = '127.0.0.1', port = server.address().port;
+  let connections = 0;
+  const version = { name: '1.21.1', protocol: 767 };
+  server.on('connection', (socket) => {
+    connections++;
+    socket.on('error', () => {});
+    socket.once('data', () => {
+      const body = Buffer.from(JSON.stringify({ version, description: 'Vanilla', players: { online: 0, max: 2 } }));
+      socket.end(Buffer.concat([Buffer.from([body.length + 2, 0, body.length]), body]));
+    });
+  });
+  const probe = { host, port, ping: { ok: true, version }, classification: { family: 'vanilla' },
+    clientVersion: { version: version.name, supported: true }, loginProbe: { outcome: 'joined' } };
+  agent.cache.set(host, port, { probe, decision: { mode: 'mineflayer', backend: 'mineflayer' } });
+  const cached = await agent.probe({ host, port, useCache: true });
+  assert.equal(cached.decision.fromCache, true);
+  assert.equal(cached.decision.probeDigest.protocol, 767);
+  let attempts = 0, cleaned = 0;
+  agent._makeBackend = () => ({
+    name: 'mineflayer', connected: true, inWorld: true, capabilities: () => ({}),
+    connect: async () => { if (++attempts === 1) throw new Error('stale'); return {}; },
+    state: () => ({ inWorld: true }), disconnect: async () => { cleaned++; },
+  });
+  const out = await agent.connect({ host, port, loginProbe: false, pingTimeoutMs: 1500 });
+  assert.equal(attempts, 2);
+  assert.equal(cleaned, 1);
+  assert.equal(out.fromCache, false);
+  assert.equal(out.mode, 'mineflayer');
+  assert.equal(connections, 1);
+  assert.equal(agent.cache.list().length, 0);
+});
+
+test('HTTP and CLI route targets, negative coordinates, repeatable flags and MCP names consistently', async (t) => {
+  const agent = fixture(t);
+  const { httpServer } = await runHttpServer({ agent, config: agent.config, logger });
+  t.after(() => httpServer.close());
+  const port = String(httpServer.address().port);
+  const cli = async (...args) => {
+    const env = { ...process.env, MC_AGENT_HOST: '127.0.0.1', MC_AGENT_PORT: port, MC_AGENT_RUN_DIR: agent.config.runDir,
+      MC_AGENT_SERVERS_FILE: agent.config.serversConfigFile };
+    const result = await promisify(execFile)(process.execPath, ['src/index.js', ...args], { cwd: agent.config.root, env, timeout: 20000 });
+    return JSON.parse(result.stdout);
+  };
+  assert.equal((await (await fetch('http://127.0.0.1:' + port + '/healthz')).json()).ok, true);
+  assert.equal((await cli('tool', 'mc_status')).connected, false);
+  agent.connect = async (args) => args;
+  assert.deepEqual(await cli('connect', '--host', 'example.test', '--port', '25573', '--client-mod', 'a.jar', '--client-mod',
+    'b.jar', '--reconnect', '--no-use-cache', '--no-login-probe'), {
+    host: 'example.test', port: 25573, clientMods: ['a.jar', 'b.jar'], useCache: false, reconnect: true, loginProbe: false,
+  });
+  assert.equal((await cli('tool', 'mc_connect', '{"host":"example.test"}')).host, 'example.test');
+  agent.backend = { name: 'mineflayer', capabilities: () => ({ goto: true }), goto: (args) => args, disconnect() {} };
+  assert.deepEqual(await cli('goto', '-14', '65', '-61', '--wait', '0'), { x: -14, y: 65, z: -61, waitMs: 0 });
+});
+
+test('Mineflayer and real-client controls share native angles, click buttons and durations', async (t) => {
+  const { config } = fixture(t);
+  const mf = new MineflayerBackend({ config, logger });
+  const hmc = new HeadlessMcBackend({ config, logger });
+  let click, bridgeClick;
+  mf.connected = mf.inWorld = hmc.connected = hmc.inWorld = true;
+  mf.bot = {
+    entity: { yaw: Math.PI, pitch: 0 },
+    look: (yaw, pitch) => Object.assign(mf.bot.entity, { yaw, pitch }),
+    waitForTicks: async () => {}, clickWindow: (...values) => { click = values; },
+  };
+  hmc.instance = '1';
+  hmc.bridge = {
+    available: true, ensureAvailable: async () => true,
+    containerClick: async (args) => { bridgeClick = args; return { container: {} }; },
+    state: async () => ({ inWorld: true }),
+  };
+  const look = await mf.look({ yaw: 0, pitch: 45 });
+  assert.equal(mf.bot.entity.yaw, Math.PI);
+  assert.equal(mf.bot.entity.pitch, -Math.PI / 4);
+  assert.equal(look.state.pitchDeg, 45);
+  for (const [mode, button, actual, type] of [['right', 0, 1, 0], ['swap', 6, 6, 2], ['shift', 0, 0, 1]]) {
+    await mf.click({ slot: 10, mode, button });
+    await hmc.click({ slot: 10, mode, button });
+    assert.deepEqual(click, [10, actual, type]);
+    assert.equal(bridgeClick.button, actual);
+  }
+  for (const backend of [mf, hmc]) {
+    const result = await backend.wait({ ms: 50, ticks: 8 });
+    assert.equal(result.waitedMs, 50);
+    assert.equal(result.waitedTicks, 1);
+  }
+});
+
+test('a stale bridge descriptor cannot route actions to another game process', async (t) => {
+  const { config } = fixture(t);
+  const client = new ClientBridgeClient({ profileDir: config.runDir, expectedPid: 12345 });
+  writeFileSync(client.descriptorPath(), JSON.stringify({ pid: 98765, port: 12345, token: 'test' }));
+  client.request = async () => { throw new Error('unexpected request'); };
+  assert.equal(await client.ensureAvailable(), false);
+  assert.equal(client.port, null);
+  assert.match(client.lastError, /process/);
+});

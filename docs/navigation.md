@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [工具参数](tools.md) · [真实客户端配置](headlessmc.md)
 
-无论连接方式是协议端（`mineflayer` / `adapted:<id>`）还是真实客户端（`headlessmc` + Baritone + `mcagent_baritone_bridge`），以下导航和快捷操作均使用**相同的工具名、参数和返回结构**。
+协议端（`mineflayer` / `adapted:<id>`）与真实客户端（`headlessmc` + Baritone + `mcagent_baritone_bridge`）共用工具名和任务查询方式。首次使用新版本的精确挖掘前，运行 `npm run build:baritone-bridge` 并重新启动测试客户端，确保游戏内的桥接模组支持目标核验和取消。
 
 ## 1. Baritone 级导航与配置
 
@@ -19,9 +19,18 @@ mc_waypoint {"action":"save","name":"base"}
 mc_goto {"waypoint":"base"}
 ```
 
-- `mc_nav_config` 可随时读取或热更新破坏/搭桥/跑酷/疾跑/开门/最大落差/危险与敌对生物规避/合法挖矿/自动换工具等参数；协议端直接更新 pathfinder `Movements`，真实客户端自动发送对应 Baritone `#set` 指令。
-- `mc_mine` 默认使用 `countMode: "delta"`（再挖 N 个），在两种模式下语义一致；也支持坐标单点挖掘与 `from`/`to` 区域清空。
+- `mc_nav_config` 更新协议端的 `Movements`，真实客户端同步有对应 Baritone 设置的参数。可检查返回的 `commands`。协议端的房屋识别和 Baritone 的路径选择仍有差异。
+- `mc_mine` 默认 `countMode:"delta"`，指定 `total` 时先扣除背包中匹配的存量。协议端和客户端选区按实际挖掉的方块计数。真实客户端按名称调用 Baritone 时按有效掉落物计数，矿石和掉落物可能不同名。核对实际所得可看 `result.collected`。
 - 运行中可通过 `mc_path` 查进度、`mc_nav_action {"action":"pause"|"resume"}` 暂停/恢复、`mc_stop` 随时取消。
+
+### 只挖选区中的指定方块
+
+```text
+mc_mine {"from":{"x":160,"y":100,"z":-90},"to":{"x":162,"y":100,"z":-88},"blocks":["stone"],"count":3,"waitMs":0}
+mc_path {"taskId":"上一步返回的 taskId"}
+```
+
+两个角可以反向填写，最多 200,000 格。只扫描已加载的方块。省略过滤条件会选择范围内所有可挖方块，省略数量时默认最多挖 64 块。真实客户端逐块复核类型，桥不可用时返回 `UNSUPPORTED_BY_MODE`。动作结束后检查 `state` 和 `result.remaining`。有剩余工作和 `resumeState` 时，可将原任务 ID 作为 `resumeTaskId` 继续。
 
 ## 2. 分步决策示例：获取金苹果
 

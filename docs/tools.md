@@ -4,7 +4,7 @@
 
 通过客户端的 `tools/list` 查看当前进程注册的工具和输入约束。以下列出主要参数，`?` 表示可选。完整定义在 [src/mcp/tools.js](../src/mcp/tools.js)。
 
-协议端（`mineflayer` / `adapted:<id>`）与真实客户端（`headlessmc` + 内置客户端桥接模组 `mcagent_baritone_bridge`）现已提供**统一的操作接口与返回结构**，AI 无需为不同连接方式编写两套操作逻辑。
+在 MCP、CLI 的 `tool` 子命令和 HTTP 的 `/api/tool` 中可以使用相同的工具名和参数。CLI 和 HTTP 也接受省略 `mc_` 的短名。HTTP 成功响应把结果放在 `result`，MCP 返回 `structuredContent`，CLI 直接输出结果。连接后用 `mc_status.capabilities` 确认当前后端支持的动作。
 
 ## 第一次调用
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 1. `mc_status` | `{}` | 先检查是否已在线；已在线时可直接继续游玩，无需重连 |
 | 2. `mc_probe` | `{"hostPort":"127.0.0.1:25565"}` | 查看 `decision.mode`、`reason` 和 `evidence` |
-| 3. `mc_connect` | `{"hostPort":"127.0.0.1:25565","username":"AgentBot"}` | 进服（若已在同一服在线则自动复用连接并返回 `reused: true`，传 `reconnect: true` 才会强行重连） |
+| 3. `mc_connect` | `{"hostPort":"127.0.0.1:25565","username":"AgentBot"}` | 连接参数兼容且仍在世界中时返回 `reused:true`。用 `reconnect:true` 强制重连 |
 | 4. `mc_state` | `{}` | 核对 `inWorld: true`、位置、生命值与手持物品 |
 | 5. `mc_observe` | `{"radius":8,"chatLimit":5}` | 统一读取周围方块、实体、背包与聊天 |
 | 6. `mc_craft` | `{"item":"golden_apple","count":1,"inspectChests":true}` | 规划获取方案并查看可选操作 |
@@ -23,18 +23,22 @@
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
 | `mc_status` | 无 | 查会话、能力、适配器、缓存和 HeadlessMC/客户端桥状态 |
-| `mc_probe` | `hostPort` 或 `host` + `port?`，`mode?`、`username?`、`version?`、`loginProbe?`、`useCache?` | 探测服务器并给出路由决策 |
-| `mc_connect` | 同上，另有 `auth?`、`forceProbe?`、`timeoutMs?`、`clientMods?` | 按路由规则进服，自动连接客户端桥接 API |
+| `mc_probe` | `hostPort` 或 `host` + `port?`，`mode?`、`username?`、`version?`、`auth?`、`loginProbe?`、`useCache?`、`forceProbe?`、`pingTimeoutMs?`、`probeTimeoutMs?` | 默认会短暂登录，设 `loginProbe:false` 只做 Ping |
+| `mc_connect` | 同上，另有 `reconnect?`、`timeoutMs?`、`spawnWaitMs?`、`clientMods?` | 按路由规则进服。HeadlessMC 使用实际客户端账号，登录名称看返回的 `username` |
 | `mc_disconnect` | `keepClient?` | 断开并清理会话 |
 | `mc_adapters` | 无 | 列出模式和已注册适配器 |
-| `mc_cache` | `clear?` | 查看或清空路由缓存 |
+| `mc_cache` | `action: "list" / "clear"` 或 `clear?` | 查看或清空路由缓存 |
 
-## 统一观察与基础控制（协议端 & 真实客户端一致）
+## 观察与基础控制
+
+朝向沿用游戏界面。水平角 `yaw` 为 0° 时朝南，90° 朝西，俯仰角 `pitch` 为正时向下看。旧版直接传给 Mineflayer 的角度可按 `新 yaw = 180 - 旧 yaw`、`新 pitch = -旧 pitch` 换算。使用 `x,y,z` 看向坐标时无需换算。
+
+移动和等待按每刻 50 毫秒换算，同时给出两种时长时优先毫秒。移动返回 `ticks` 和 `durationMs`，等待返回 `waitedTicks` 和 `waitedMs`。容器点击支持 `mode:"right"`，切换快捷栏的 `swap` 和 `number_key` 可用 `button:0..8`。
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
 | `mc_state` | 无 | 统一玩家与世界状态（`position`、`blockPosition`、`yawDeg`、`pitchDeg`、`health`、`food`、`oxygen`、`experience`、`game`、`time`、`weather`、`heldItem`、`quickBarSlot`、`players`） |
-| `mc_observe` | `radius?`、`entityRadius?`、`includeBlocks?`、`includeEntities?`、`includeInventory?`、`chatLimit?`、`includeRender?` | 统一环境快照：状态 + 附近方块统计与最近坐标 + 附近实体 + 背包 + 聊天（客户端可选附加 `renderedText`） |
+| `mc_observe` | `radius?`（也接受 `blockRadius`）、`entityRadius?`、`includeBlocks?`、`includeEntities?`、`includeInventory?`、`chatLimit?`、`includeRender?` | 返回状态、附近方块、实体、背包与聊天。无桥接模组时，HeadlessMC 回退到屏幕和渲染文字 |
 | `mc_screen` | 无 | 统一容器与界面状态（`open`、`menuType`、`title`、`containerSlotCount`、`slots[]`、`carried`，客户端附加 GUI `elements[]`） |
 | `mc_chat` | `message` | 发送聊天或 `/命令` |
 | `mc_move` | `forward?`、`strafe?`、`jump?`、`sprint?`、`sneak?`、`ticks?`/`durationMs?`、`yaw?`、`pitch?` | 短时移动 |
@@ -65,7 +69,7 @@
 | `mc_obtain` | `item`、`count?`、`mode?`（默认 `plan`，可选 `execute`）、`waitMs?`（执行默认 `0` 非阻塞） | **递归全科技树一键获取**（如 `furnace` 自动拆解：砍树→木板→工作台→木棍→木镐→挖圆石→合熔炉，并自动跳过背包/箱子/附近已有的步骤），执行时直接入后台队列立即返回 `jobId` |
 | `mc_container` | `action`: `scan` / `inspect` / `search` / `withdraw` / `deposit` | 附近箱子/木桶/潜影盒扫描、自动走近开箱索引（写入箱子记忆）、跨箱搜索、按清单取物/存物（支持 `allExcept` 保留清单） |
 | `mc_inventory` | `action`: `summary` / `equip` / `eat` / `drop` / `collect` | 背包总览（含最优工具/食物）、智能装备（`best_pickaxe`/`best_sword`/`best_armor`/`shield`/`food`）、自动进食、丢弃与捡起附近掉落物 |
-| `mc_smelt` | `action`: `plan` / `start` / `status` / `collect` | 熔炉/高炉/烟熏炉规划、自动装料与燃料、查看进度、收取成品 |
+| `mc_smelt` | `action` 为 `plan` / `start` / `status` / `collect`，可传 `item`、`input`、`count`、`fuel`、`fuelCount`、`allowPlaceFurnace`、`x,y,z` | 装填数量见 `inputLoaded`、`fuelLoaded`。默认不自动放炉子，指定坐标时只操作该处 |
 | `mc_world` | `action`: `find_blocks` / `find_entities` / `sleep` / `use_block` / `place_block` / `combat_engage` | 方块/实体搜索（支持敌对/玩家/掉落物过滤）、找床睡觉、自动靠近交互/放置（自动选支撑面）、带低血保护的战斗 |
 
 ## 并行队列、实时事件、待机自主行为与自主编程
@@ -75,5 +79,5 @@
 | `mc_queue` | `action`: `enqueue` / `append` / `prepend` / `insert` / `replace_pending` / `status` / `pause` / `resume` / `cancel` / `wait` | **后台可热改动作队列**：第 1 步在后台跑路/挖矿时，AI 可边思考边追加/插队/替换第 2~N 步而不打断当前步；支持 `parallel[]` 与 `lookahead[]` 边走边预规划 |
 | `mc_sequence` | `steps[]`（支持 `parallel[]`/`lookahead[]`）、`background?`、`waitMs?`、`dryRun?`、`stopOnDanger?` | 一次调用串联多步操作；支持 `$prev.<path>` / `$steps.<id>.<path>` 结果引用、条件分支 `when`、并行预规划与低血量自动熔断 |
 | `mc_events` | `action`: `poll` / `wait` / `subscribe_webhook` / `unsubscribe_webhook` / `list_webhooks` | 实时游戏事件中心（聊天、死亡、低血、队列状态），支持长轮询 `wait`、HTTP SSE (`/api/events/stream`) 与 Webhook 主动推送 |
-| `mc_idle` | `mode`: `off` / `follow` / `guard` / `wander`，`target?`、`autoEat?`、`autoRespawn?` | 空闲待机行为（没事自动跟随玩家/防身/自动进食/自动重生），收到新指令或队列启动时立刻让出控制权 |
+| `mc_idle` | `enabled?`（AI 总开关）、`action`: `enable`/`disable`/`on`/`off`/`toggle`/`pause`/`resume`/`stop`/`status`/`presets`/`set_home`、`preset?`、`mode?`、`target?`、`homeWaypoint?`、`idleDelayMs?`、`autoEat?`、`autoRespawn?`、`autoEquip?`、`autoSleep?`、`preferSurface?` | AI 可随时一键开关的自主闲置模式（`disable`/`enabled:false` 保留原预设与参数，`enable`/`toggle` 一键恢复；内置 7 套预设，执行显式指令或队列时自动挂起并让出控制权） |
 | `mc_script` | `code`、`params?`、`timeoutMs?`、`maxCalls?` | 保留 AI 自行编程能力：在受控 VM 沙箱中运行异步 JS，通过统一 `mc` SDK 编排任意逻辑，协议端与真实客户端代码完全一致，可随时由 `mc_stop` 中止 |

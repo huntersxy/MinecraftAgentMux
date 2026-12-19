@@ -12,7 +12,7 @@
  * HTTP server uses port 8767. Everything is stopped and verified at the end.
  */
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, mkdirSync, readFileSync, copyFileSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { ROOT, EVIDENCE, RESULTS, LOGS, ensureEvidenceDirs, listProcesses, summarizeProcesses, tail, waitFor } from './lib.mjs';
@@ -70,7 +70,7 @@ async function main() {
 
   // 2) unit tests
   if (!skipUnit) {
-    const unitFiles = ['test/unit/probe.test.mjs', 'test/unit/router.test.mjs', 'test/unit/cache-compat.test.mjs', 'test/unit/nav.test.mjs'];
+    const unitFiles = readdirSync(path.join(ROOT, 'test', 'unit')).filter((f) => f.endsWith('.test.mjs')).map((f) => `test/unit/${f}`);
     let unitOk = true;
     let unitOut = '';
     for (const f of unitFiles) {

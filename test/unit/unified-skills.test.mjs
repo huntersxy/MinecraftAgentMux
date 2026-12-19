@@ -31,6 +31,8 @@ import prismarineRegistry from 'prismarine-registry';
 import prismarineBlock from 'prismarine-block';
 import prismarineItem from 'prismarine-item';
 import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
+import { searchLoadedBlocks } from '../../src/backends/block-search.js';
+import { transferItems } from '../../src/core/skills/transfer.js';
 import { EventEmitter } from 'node:events';
 import Vec3 from 'vec3';
 import { AgentSkills } from '../../src/core/skills/shortcuts.js';
@@ -140,6 +142,156 @@ const GOLDEN_APPLE_RECIPE = {
     { choices: ['gold_ingot'], count: 8 },
   ],
 };
+
+test('craft planner reserves specific ingredients first and reuses sub-craft leftovers', () => {
+  const recipe = { result: 'test', ingredients: [
+    { choices: ['oak_planks', 'birch_planks'], count: 2 },
+    { choices: ['oak_planks'], count: 1 },
+    { choices: ['oak_planks'], count: 3 },
+  ] };
+  const plan = buildAcquirePlan({
+    item: 'test', craftingRecipes: [recipe],
+    inventoryCounts: { oak_log: 1, birch_planks: 2 },
+    containerEntries: [{ pos: { x: 1, y: 1, z: 1 }, counts: { oak_planks: 4 } }],
+  });
+  assert.equal(plan.recommendedOption, 'craft_direct');
+  assert.deepEqual(plan.bestRecipe.withdrawPlan, []);
+  assert.equal(plan.bestRecipe.subCraftSteps.length, 1);
+  assert.equal(plan.bestRecipe.subCraftSteps[0].produces, 4);
+  assert.equal(plan.bestRecipe.missingMaterials.length, 0);
+  const exact = buildAcquirePlan({
+    item: 'test', craftingRecipes: [{ ...recipe, ingredients: recipe.ingredients.slice(0, 2) }],
+    inventoryCounts: { oak_planks: 1, birch_planks: 2 },
+  });
+  assert.equal(exact.recommendedOption, 'craft_direct');
+});
+
+test('craft planner ranks usable recipes ahead of recipes missing a workstation and partial chest stock', () => {
+  const inventoryCounts = { stick: 2, crafting_table: 1 };
+  const base = { result: 'test', ingredients: [{ choices: ['stick'], count: 1 }] };
+  const plan = buildAcquirePlan({
+    item: 'test', count: 2, inventoryCounts, allowPlaceCraftingTable: false,
+    craftingRecipes: [{ ...base, requiresTable: true }, base],
+    containerEntries: [{ pos: { x: 0, y: 63, z: 0 }, counts: { test: 1 } }],
+  });
+  assert.equal(plan.recommendedOption, 'craft_direct');
+  assert.equal(plan.bestRecipe.recipeIndex, 1);
+});
+
+test('smelting requires one compatible input stack, enough fuel and the correct station', () => {
+  const furnace = { name: 'furnace', x: 1, y: 2, z: 3, distance: 4 };
+  const args = {
+    item: 'iron_ingot', count: 9, smeltingRecipes: smeltingRecipesFor('iron_ingot'),
+    nearbyWorkstations: { furnaces: [{ name: 'smoker', distance: 1 }, furnace] },
+  };
+  const insufficient = buildAcquirePlan({ ...args, inventoryCounts: { raw_iron: 9, coal: 1 } });
+  assert.equal(insufficient.smeltPlan.hasFuel, false);
+  assert.notEqual(insufficient.recommendedOption, 'smelt');
+  const mixed = buildAcquirePlan({ ...args, inventoryCounts: { raw_iron: 5, iron_ore: 4, coal: 2 } });
+  assert.equal(mixed.smeltPlan.hasEnoughInput, false);
+  const enough = buildAcquirePlan({
+    ...args, inventoryCounts: { raw_iron: 9, coal: 1 },
+    containerEntries: [{ pos: { x: 5, y: 2, z: 2 }, counts: { coal: 1 } }],
+  });
+  assert.equal(enough.smeltPlan.nearestFurnace.name, 'furnace');
+  assert.equal(enough.smeltPlan.fuelCount, 2);
+  assert.deepEqual(enough.smeltPlan.withdrawPlan[0].items, [{ item: 'coal', count: 1 }]);
+  assert.equal(enough.recommendedOption, 'smelt');
+});
+
+test('obtain caches recipes per plan, reserves fuel, waits the full batch and collects from the same furnace', async () => {
+  const calls = new Map();
+  const plan = await buildObtainPlan({
+    item: 'iron_ingot', count: 12, inventoryCounts: { raw_iron: 12, coal: 2, furnace: 1 },
+    recipeProvider: async (name) => {
+      calls.set(name, (calls.get(name) || 0) + 1);
+      return { smelting: smeltingRecipesFor(name) };
+    },
+  });
+  assert.equal(plan.feasible, true);
+  const start = plan.steps[0];
+  assert.equal(start.tool, 'smelt');
+  assert.equal(start.args.fuelCount, 2);
+  assert.equal(start.args.allowPlaceFurnace, true);
+  const waits = plan.steps.filter((step) => step.tool === 'wait');
+  assert.ok(waits.every((step) => step.args.ms <= 60000));
+  assert.ok(waits.reduce((n, step) => n + step.args.ms, 0) >= 120000);
+  const pos = { x: 3, y: 62, z: -4 };
+  const collect = interpolateArgs(plan.steps.at(-1).args, { steps: { [start.id]: { pos } } });
+  assert.deepEqual(collect, { action: 'collect', item: 'iron_ingot', ...pos });
+  assert.equal(calls.get('iron_ingot'), 1);
+});
+
+test('block search matches a brute-force sphere across negative coordinates, chunk corners and height boundaries', () => {
+  const pos = new Vec3(15, -1, -2);
+  const block = (x, y, z) => x === 16 && y === 0 && z === 0 ? 2 : (x * 3 + y * 7 - z) % 4 === 0 ? 1 : 0;
+  const bot = {
+    entity: { position: pos }, registry: { blocksByStateId: [{ id: 0 }, { id: 1 }, { id: 12 }] },
+    world: { getColumn: (cx, cz) => ({
+      minY: -64,
+      sections: Array.from({ length: 8 }, (_, sy) => ({
+        palette: [0, 1, 2],
+        get: (p) => block(cx * 16 + p.x, sy * 16 - 64 + p.y, cz * 16 + p.z),
+      })),
+    }) },
+  };
+  assert.deepEqual(searchLoadedBlocks(bot, [12], 6, 1).positions, [new Vec3(16, 0, 0)]);
+  const expected = [];
+  for (let x = -18; x <= 18; x++) for (let y = -18; y <= 18; y++) for (let z = -18; z <= 18; z++) {
+    const p = pos.offset(x, y, z);
+    if (x*x + y*y + z*z <= 18*18 && block(p.x, p.y, p.z)) expected.push(p);
+  }
+  expected.sort((a, b) => a.distanceTo(pos) - b.distanceTo(pos));
+  const res = searchLoadedBlocks(bot, [1, 12], 18, 25, { exactTotal: true });
+  assert.equal(res.total, expected.length);
+  assert.deepEqual(res.positions, expected.slice(0, 25));
+  assert.deepEqual(searchLoadedBlocks(bot, [1, 12], 18, 25).positions, res.positions);
+});
+
+test('container split transfers use the smaller remainder, and rejected clicks never count as transfers', async () => {
+  let clicks = 0, carried = 0;
+  const counts = [64, 0];
+  const backend = {
+    async container() {
+      return {
+        open: true, windowId: 1, carried: carried || null,
+        slots: counts.map((count, index) => ({
+          index, isPlayerSlot: index === 1, empty: count === 0, item: count ? { name: 'tuff', count } : null,
+        })),
+      };
+    },
+    async click({ slot, mode }) {
+      clicks++;
+      if (mode === 'quick_move') return;
+      if (mode === 'right') { counts[slot]++; carried--; }
+      else [carried, counts[slot]] = [counts[slot], carried];
+    },
+  };
+  assert.deepEqual(await transferItems(backend, [{ item: 'tuff', count: 63 }], false), { tuff: 63 });
+  assert.deepEqual(counts, [1, 63]);
+  assert.equal(clicks, 3);
+  assert.deepEqual(await transferItems(backend, [{ item: 'tuff', count: 1 }], false), {});
+  assert.equal(clicks, 4);
+});
+
+test('a halted queue exposes its error and the next job starts cleanly', async () => {
+  const { agent, dir, mockBackend } = createMockAgent();
+  try {
+    mockBackend.goto = async () => ({ ok: false, error: { code: 'ACTION_FAILED', reason: 'NO_PATH' } });
+    const first = await agent.dispatch('queue', { action: 'enqueue', steps: [{ tool: 'goto' }, { tool: 'state' }], waitMs: 2000 });
+    assert.equal(first.ok, false);
+    assert.equal(first.state, 'failed');
+    const status = await agent.dispatch('queue', { action: 'status' });
+    assert.equal(status.state, 'failed');
+    assert.equal(status.error.reason, 'NO_PATH');
+    assert.equal(status.pendingCount, 0);
+    const second = await agent.dispatch('queue', { action: 'enqueue', steps: [{ tool: 'state' }], waitMs: 2000 });
+    assert.equal(second.state, 'completed');
+    assert.notEqual(first.jobId, second.jobId);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('craft-planner: golden_apple ready in nearby chest recommends take_ready alongside craft & cancel options', () => {
   const plan = buildAcquirePlan({
@@ -262,7 +414,7 @@ function createMockAgent(backendName = 'mineflayer') {
       if (count > 0) slots.push({ index: idx++, isPlayerSlot: true, item: { slot: idx - 1, name, displayName: name, count } });
     }
     while (idx < 63) slots.push({ index: idx++, isPlayerSlot: true, empty: true });
-    return { ok: true, open: true, isPlayerInventory: false, screen: 'minecraft:generic_9x3', title: 'Chest', containerSlotCount: 27, totalSlots: 63, slots };
+    return { ok: true, open: true, isPlayerInventory: false, screen: 'minecraft:generic_9x3', title: 'Chest', containerSlotCount: 27, totalSlots: 63, slots, carried };
   };
 
   const mockBackend = {
@@ -330,12 +482,14 @@ function createMockAgent(backendName = 'mineflayer') {
         if (!carried && s?.item && !s.isPlayerSlot) {
           carried = { name: s.item.name, count: s.item.count };
           chestContents[openChestKey][s.item.name] = 0;
-        } else if (carried && !s.isPlayerSlot) {
-          chestContents[openChestKey][carried.name] = (chestContents[openChestKey][carried.name] || 0) + carried.count;
+        } else if (carried) {
+          const dest = s.isPlayerSlot ? playerInv : chestContents[openChestKey];
+          dest[carried.name] = (dest[carried.name] || 0) + carried.count;
           carried = null;
         }
-      } else if (mode === 'right' && carried && s?.isPlayerSlot) {
-        playerInv[carried.name] = (playerInv[carried.name] || 0) + 1;
+      } else if (mode === 'right' && carried && s) {
+        const dest = s.isPlayerSlot ? playerInv : chestContents[openChestKey];
+        dest[carried.name] = (dest[carried.name] || 0) + 1;
         carried.count -= 1;
         if (carried.count <= 0) carried = null;
       }
@@ -857,6 +1011,320 @@ test('idle-controller: presets, set_home, anti-caveman preferSurface, overrides,
     assert.equal(stopped.active, false);
     assert.equal(stopped.config.mode, 'off');
     assert.equal(stopped.config.preset, null);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller AI switch: enable/disable/toggle/pre-configure, saved config restore, mode=off & mc_status visibility', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  mockBackend.nav = { store: { active: null } };
+  let stopCalls = 0;
+  mockBackend.stop = async () => { stopCalls++; return { ok: true, stopped: true }; };
+  try {
+    // 1) Fresh session: mc_idle({ enabled: true }) auto-activates default preset survival_chill
+    const onFresh = await agent.dispatch('idle', { enabled: true });
+    assert.equal(onFresh.ok, true);
+    assert.equal(onFresh.enabled, true);
+    assert.equal(onFresh.active, true);
+    assert.equal(onFresh.usedDefaultPreset, true);
+    assert.equal(onFresh.config.preset, 'survival_chill');
+
+    // 2) mc_status surfaces live idle summary
+    const st1 = await agent.status();
+    assert.equal(st1.idle.enabled, true);
+    assert.equal(st1.idle.active, true);
+    assert.equal(st1.idle.preset, 'survival_chill');
+
+    // 3) Configure custom overrides, then disable: preserves config & preempts running idle task
+    await agent.dispatch('idle', { preset: 'camp_caretaker', radius: 22, idleDelayMs: 1200, activities: ['look_around', 'collect_drops'] });
+    agent.idle._idleTaskId = 'idle-task-99';
+    mockBackend.nav.store.active = { taskId: 'idle-task-99', state: 'running' };
+    const offRes = await agent.dispatch('idle', { enabled: false });
+    assert.equal(offRes.enabled, false);
+    assert.equal(offRes.active, false);
+    assert.equal(offRes.state, 'disabled');
+    assert.equal(stopCalls, 1, 'disabling idle should immediately preempt its active task');
+    assert.equal(offRes.config.preset, 'camp_caretaker', 'disable must preserve preset');
+    assert.equal(offRes.config.radius, 22, 'disable must preserve custom radius');
+    assert.deepEqual(offRes.config.activities, ['look_around', 'collect_drops']);
+
+    // 4) Re-enable via toggle restores preserved config seamlessly
+    const toggledOn = await agent.dispatch('idle', { action: 'toggle' });
+    assert.equal(toggledOn.toggledTo, true);
+    assert.equal(toggledOn.enabled, true);
+    assert.equal(toggledOn.active, true);
+    assert.equal(toggledOn.config.preset, 'camp_caretaker');
+    assert.equal(toggledOn.config.radius, 22);
+    assert.equal(toggledOn.config.idleDelayMs, 1200);
+
+    // 5) Toggle again turns it off
+    const toggledOff = await agent.dispatch('idle', { action: 'toggle' });
+    assert.equal(toggledOff.toggledTo, false);
+    assert.equal(toggledOff.enabled, false);
+    assert.equal(toggledOff.active, false);
+
+    // 6) Pre-configure while disabled: preset + enabled:false does not start timer
+    const preCfg = await agent.dispatch('idle', { preset: 'explorer', enabled: false });
+    assert.equal(preCfg.enabled, false);
+    assert.equal(preCfg.active, false);
+    assert.equal(preCfg.config.preset, 'explorer');
+    assert.equal(agent.idle._timer, null);
+
+    // 7) action="on" activates the pre-configured explorer preset
+    const activated = await agent.dispatch('idle', { action: 'on' });
+    assert.equal(activated.enabled, true);
+    assert.equal(activated.active, true);
+    assert.equal(activated.config.preset, 'explorer');
+
+    // 8) action="stop" resets mode/preset, yet subsequent action="enable" restores saved snapshot
+    const stopped = await agent.dispatch('idle', { action: 'stop' });
+    assert.equal(stopped.active, false);
+    assert.equal(stopped.config.mode, 'off');
+    assert.equal(stopped.config.preset, null);
+    assert.equal(stopped.hasSavedConfig, true);
+
+    const restored = await agent.dispatch('idle', { action: 'enable' });
+    assert.equal(restored.enabled, true);
+    assert.equal(restored.active, true);
+    assert.equal(restored.restoredSavedConfig, true);
+    assert.equal(restored.config.preset, 'explorer');
+
+    // 9) Setting mode="off" alone actually disables idle (doesn't stay active from leftover autoEat)
+    const modeOff = await agent.dispatch('idle', { mode: 'off' });
+    assert.equal(modeOff.enabled, false);
+    assert.equal(modeOff.active, false);
+
+    // 10) Unknown action or unknown activity throws INVALID_ARGS
+    await assert.rejects(() => agent.dispatch('idle', { action: 'bogus' }), (e) => e.code === 'INVALID_ARGS');
+    await assert.rejects(() => agent.dispatch('idle', { activities: ['not_a_real_activity'] }), (e) => e.code === 'INVALID_ARGS');
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller concurrency: explicit tool busy refcount, TOCTOU epoch preemption, and mc_stop passthrough', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  mockBackend.nav = { store: { active: null } };
+  let lookCalls = 0;
+  let stoppedIds = [];
+  mockBackend.look = async () => { lookCalls++; return { ok: true }; };
+  mockBackend.stop = async ({ taskId } = {}) => {
+    stoppedIds.push(taskId || 'active');
+    mockBackend.nav.store.active = null;
+    return { ok: true, stopped: true, taskId: taskId || 'active' };
+  };
+  try {
+    await agent.dispatch('idle', { preset: 'survival_chill', idleDelayMs: 0, actionCooldownMs: 1000, activities: ['look_around'] });
+
+    // 1) Long-running explicit tool holds busy refcount so idle cannot sneak in mid-execution
+    let releaseMove;
+    mockBackend.move = () => new Promise((r) => { releaseMove = () => r({ ok: true, ticks: 20 }); });
+    const movePromise = agent.dispatch('move', { forward: 1, ticks: 20 });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(agent.idle._busyReason(), 'explicit_command');
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(lookCalls, 0, 'idle tick must not execute while an explicit tool is still in flight');
+    releaseMove();
+    await movePromise;
+    assert.equal(agent.idle._busyCount, 0);
+
+    // 2) TOCTOU preemption: explicit command arriving mid-tick cancels newly spawned idle task immediately
+    let releaseGoto;
+    mockBackend.goto = () => new Promise((r) => {
+      releaseGoto = () => r({ ok: true, taskId: 'late-wander-1', state: 'running' });
+    });
+    await agent.dispatch('idle', { preset: 'survival_chill', idleDelayMs: 0, actionCooldownMs: 1000, activities: ['wander'], preferSurface: false, autoEat: false, autoEquip: false });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    const tickPromise = agent.idle._tick();
+    await new Promise((r) => setTimeout(r, 15));
+    // Explicit command arrives while idle goto is still resolving
+    await agent.idle.notifyBusy({ preempt: true });
+    releaseGoto();
+    await tickPromise;
+    assert.ok(stoppedIds.includes('late-wander-1'), 'late-arriving idle taskId after epoch bump must be immediately cancelled');
+    assert.equal(agent.idle._idleTaskId, null);
+
+    // 3) mc_stop passes through to backend.stop (does not swallow the active idle task before backend.stop runs)
+    agent.idle._idleTaskId = 'idle-active-7';
+    mockBackend.nav.store.active = { taskId: 'idle-active-7', state: 'running' };
+    stoppedIds = [];
+    const stopRes = await agent.dispatch('stop', {});
+    assert.equal(stopRes.stopped, true);
+    assert.equal(stoppedIds.length, 1);
+    assert.equal(agent.idle._idleTaskId, null);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller optimizations: dimension safety, vertical defense, creeper flee, armor upgrade, pickaxe tier & single-observe tick', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  mockBackend.nav = { store: { active: null } };
+  let sleepCalls = 0;
+  let surfaceCalls = 0;
+  let fleeCalls = 0;
+  let observeCalls = 0;
+  const equippedLog = [];
+  const minedRequests = [];
+
+  mockBackend.look = async () => ({ ok: true });
+  mockBackend.navAction = async ({ action }) => {
+    if (action === 'surface') surfaceCalls++;
+    if (action === 'flee') fleeCalls++;
+    return { ok: true, taskId: `nav-${action}-1` };
+  };
+  mockBackend.equip = async ({ item, destination }) => {
+    equippedLog.push({ item, destination });
+    return { ok: true, item, destination };
+  };
+  mockBackend.mine = async (args) => {
+    minedRequests.push(args);
+    return { ok: true, taskId: 'idle-mine-1' };
+  };
+  mockBackend.findBlocks = async ({ blocks }) => {
+    const set = new Set(Array.isArray(blocks) ? blocks : [blocks]);
+    const out = [];
+    if (set.has('red_bed')) out.push({ x: 3, y: 64, z: 3, name: 'red_bed', distance: 2 });
+    if (set.has('iron_ore')) out.push({ x: 5, y: 64, z: 2, name: 'iron_ore', distance: 3 });
+    if (set.has('coal_ore')) out.push({ x: 6, y: 64, z: 2, name: 'coal_ore', distance: 4 });
+    if (set.has('oak_log')) out.push({ x: 7, y: 64, z: 2, name: 'oak_log', distance: 5 });
+    return { ok: true, blocks: out, total: out.length };
+  };
+  const origWorld = agent.skills.world.bind(agent.skills);
+  agent.skills.world = async (args) => {
+    if (args.action === 'sleep') { sleepCalls++; return { ok: true, bed: { x: 3, y: 64, z: 3 } }; }
+    if (args.action === 'combat_engage') return { ok: true, hits: 2, killed: false };
+    return origWorld(args);
+  };
+
+  try {
+    // 1) Nether safety: never sleeps in bed (no explosion!) and never digs through Nether roof
+    mockBackend.state = async () => ({
+      inWorld: true, dead: false, health: 20, food: 20,
+      position: { x: 10, y: 64, z: 10 }, blockPosition: { x: 10, y: 64, z: 10 },
+      time: { isDay: false }, game: { gameMode: 'survival', dimension: 'the_nether' },
+    });
+    mockBackend.blocksAt = async ({ positions }) => ({
+      ok: true,
+      blocks: positions.map((p) => ({ ...p, name: 'netherrack', isAir: false, solid: true })),
+    });
+    mockBackend.observe = async () => { observeCalls++; return { nearbyEntities: { entities: [] } }; };
+    await agent.dispatch('idle', {
+      preset: 'survival_chill',
+      idleDelayMs: 0,
+      actionCooldownMs: 1000,
+      autoEquip: false,
+      activities: ['auto_sleep', 'collect_drops', 'look_around'],
+    });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    observeCalls = 0;
+    await agent.idle._tick();
+    assert.equal(sleepCalls, 0, 'must never sleep in a bed in the Nether');
+    assert.equal(surfaceCalls, 0, 'must never run preferSurface in the Nether');
+    assert.equal(observeCalls, 1, 'multiple entity activities in one tick should share a single observe() call');
+
+    // 2) Vertical self-defense: hostile ABOVE bot on open ledge IS engaged (not falsely blocked by floor under feet!)
+    mockBackend.blocksAt = async ({ positions }) => ({
+      ok: true,
+      // Only y < 64 is solid floor; air everywhere at y >= 64
+      blocks: positions.map((p) => ({ ...p, name: p.y < 64 ? 'stone' : 'air', isAir: p.y >= 64, solid: p.y < 64 })),
+    });
+    mockBackend.observe = async () => ({
+      nearbyEntities: { entities: [{ id: 88, name: 'skeleton', position: { x: 3, y: 67.5, z: 3 }, distance: 4.5 }] },
+    });
+    const engagedAbove = await agent.idle._trySelfDefense({ position: { x: 3, y: 64, z: 3 }, health: 20 });
+    assert.equal(engagedAbove, true, 'skeleton on open ledge above bot must be engaged, not ignored by floor under bot');
+
+    // 3) Close creeper triggers flee instead of suicidal melee
+    mockBackend.observe = async () => ({
+      nearbyEntities: { entities: [{ id: 89, name: 'creeper', position: { x: 4, y: 64, z: 3 }, distance: 2.5 }] },
+    });
+    fleeCalls = 0;
+    const fledCreeper = await agent.idle._trySelfDefense({ position: { x: 3, y: 64, z: 3 }, health: 20 });
+    assert.equal(fledCreeper, true);
+    assert.equal(fleeCalls, 1, 'close-range creeper should trigger flee instead of melee');
+
+    // 4) Armor upgrade: upgrades leather_helmet -> iron_helmet even when all 4 armor slots are filled
+    mockBackend.inventory = async () => ({
+      ok: true,
+      armor: [
+        { name: 'leather_helmet', count: 1 },
+        { name: 'iron_chestplate', count: 1 },
+        { name: 'iron_leggings', count: 1 },
+        { name: 'iron_boots', count: 1 },
+      ],
+      items: [
+        { name: 'iron_helmet', count: 1 },
+        { name: 'leather_boots', count: 1 },
+      ],
+      counts: { iron_helmet: 1, leather_boots: 1 },
+      emptySlots: 30,
+    });
+    mockBackend.state = async () => ({
+      inWorld: true, dead: false, health: 20, food: 20,
+      position: { x: 10, y: 64, z: 10 }, blockPosition: { x: 10, y: 64, z: 10 },
+      time: { isDay: true }, game: { gameMode: 'survival', dimension: 'overworld' },
+    });
+    mockBackend.blocksAt = async ({ positions }) => ({
+      ok: true,
+      blocks: positions.map((p) => ({ ...p, name: p.y < 64 ? 'grass_block' : 'air', isAir: p.y >= 64, solid: p.y < 64 })),
+    });
+    await agent.dispatch('idle', { preset: 'survival_chill', idleDelayMs: 0, autoEquip: true, activities: ['look_around'] });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.deepEqual(equippedLog, [{ item: 'iron_helmet', destination: 'head' }], 'should only equip genuine armor upgrades');
+
+    // 5) Pickaxe tier filtering in gather_nearby: bare hands skips ores and only mines oak_log
+    mockBackend.inventory = async () => ({
+      ok: true, armor: [], items: [{ name: 'bread', count: 2 }], counts: { bread: 2 }, emptySlots: 30,
+    });
+    await agent.dispatch('idle', {
+      preset: 'gatherer',
+      idleDelayMs: 0,
+      actionCooldownMs: 1000,
+      autoEquip: false,
+      gatherBlocks: ['iron_ore', 'coal_ore', 'oak_log'],
+      activities: ['gather_nearby'],
+    });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(minedRequests.length, 1);
+    assert.deepEqual(minedRequests[0].blocks, ['oak_log'], 'bare hands must not waste iron_ore/coal_ore');
+
+    // 6) Non-blocking collect_drops tracks _idleTaskId and skips when inventory is full
+    let gotoDropCalls = 0;
+    mockBackend.goto = async () => { gotoDropCalls++; return { ok: true, taskId: 'drop-goto-1', state: 'running' }; };
+    mockBackend.observe = async () => ({
+      nearbyEntities: { entities: [{ id: 501, name: 'item', itemName: 'cobblestone', position: { x: 12, y: 64, z: 10 }, distance: 2 }] },
+    });
+    mockBackend.inventory = async () => ({ ok: true, armor: [], items: [], counts: {}, emptySlots: 0 });
+    await agent.dispatch('idle', {
+      preset: 'survival_chill', idleDelayMs: 0, actionCooldownMs: 1000, autoEquip: false, preferSurface: false, activities: ['collect_drops'],
+    });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(gotoDropCalls, 0, 'collect_drops must skip when inventory is full');
+
+    mockBackend.inventory = async () => ({ ok: true, armor: [], items: [], counts: {}, emptySlots: 10 });
+    agent.idle._activityCooldowns.clear();
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(gotoDropCalls, 1, 'collect_drops should launch non-blocking goto when bag has space');
+    assert.equal(agent.idle._idleTaskId, 'drop-goto-1', 'collect_drops must track _idleTaskId for instant preemption');
   } finally {
     agent.idle.stop();
     rmSync(dir, { recursive: true, force: true });

@@ -20,7 +20,7 @@ MCP ── HTTP /mcp 或 stdio ─────┴─ McAgent
 
 ## 自动模式
 
-[probe.js](../src/core/probe.js) 先发 Server List Ping，分析版本、协议号、MOTD、`isModded` 和 Forge 数据。登录探测默认使用离线名 `<username>_p`（截到 16 字符），记录登录阶段和断开原因后退出。`joined` 或 `login-only` 都算协议探测成功，后者不保证已进入世界。
+[probe.js](../src/core/probe.js) 先发 Server List Ping，分析版本、协议号、MOTD、`isModded` 和 Forge 数据。离线探测名取用户名前 14 个字符再加 `_p`，Microsoft 认证使用随机离线探测名。探测记录登录阶段和断开原因后退出。`joined` 或 `login-only` 都算协议探测成功，后者不保证已进入世界。
 
 [router.js](../src/core/router.js) 按下列条件决策。`decision.evidence` 是具体依据，`warning` 和 `error` 说明不确定情况与失败原因。
 
@@ -29,12 +29,12 @@ MCP ── HTTP /mcp 或 stdio ─────┴─ McAgent
 | Ping 失败 | `SERVER_UNREACHABLE` |
 | 协议登录成功且匹配适配器 | `adapted:<id>`，优先考虑显式标记 |
 | 协议登录成功且没有适配器命中 | `mineflayer` |
-| 模组服未能完成协议登录 | `headlessmc` |
-| 非模组服拒绝离线认证 | `MODE_NOT_AVAILABLE` |
-| 非模组服因白名单拒绝探测账号 | `mineflayer`，实际连接需使用获准账号 |
+| 拒绝离线认证 | 离线模式返回 `MODE_NOT_AVAILABLE`，显式配置 Microsoft 认证时尝试协议端 |
+| 白名单拒绝探测账号 | 保留匹配的协议适配器，实际连接需使用获准账号 |
+| 模组服因协议或模组要求拒绝登录 | `headlessmc` |
 | 非模组服版本不兼容或其他登录失败 | `headlessmc` |
 
-跳过登录探测会缺少协议成功的证据，自动模式可能因此建议 HeadlessMC。选择该模式并不保证二进制、Java 和所需模组都已就绪。手动 `mode` 可指定后端，但无法令服务器接受它原本不支持的连接。
+关闭登录探测时，支持的原版服优先选择协议端，有明确适配标记时使用对应适配器。没有适配依据的模组服或协议版本不受支持时会建议 HeadlessMC。只根据 Ping 做出的建议会带上提示，且不会覆盖已验证的缓存。禁用 HeadlessMC 后，需要它的自动路由和手动选择都会返回 `MODE_NOT_AVAILABLE`。
 
 ## 识别与兼容边界
 
@@ -48,7 +48,7 @@ MCP ── HTTP /mcp 或 stdio ─────┴─ McAgent
 | `youer` | 识别 Youer、Mohist、Arclight 等混合端 |
 | `paper-recipe-compat` | 匹配 Paper 家族 1.20.6，规避不兼容的配方包 |
 
-部分适配会在登录探测前生效。[协议兼容层](../src/core/mineflayer-compat.js)可在解析前丢弃特定版本的 `declare_recipes` 帧，代价是丢失服务器同步的配方。Paper / Youer 1.20.6 路径有单元覆盖，缺少真实服端到端验证。
+[协议兼容层](../src/core/mineflayer-compat.js)对原版 1.21.1 修正了配方序列化器编号，只有完整解析的包才采用修正结果。可通过 `mc_state.syncedRecipeCount` 查看收到的配方数量。已有适配器仍可按需跳过不兼容的 `declare_recipes` 帧，此时使用本地或模组注册表配方。Paper / Youer 1.20.6 路径有单元覆盖，缺少真实服端到端验证。
 
 Compat 针对所有 `ConnectionType.OTHER` 连接放宽部分 NeoForge 检查，这个分类不区分机器人与其他原版协议客户端。被跳过的必需通道、数据映射、扩展枚举和功能标志不会同步给协议端。需要客户端注册表、专有界面或自定义交互时应选真实客户端。
 
@@ -56,5 +56,6 @@ Compat 针对所有 `ConnectionType.OTHER` 连接放宽部分 NeoForge 检查，
 
 - `auto` 的新探测会按 `host:port` 写入[磁盘缓存](../src/core/cache.js)，默认有效 6 小时。缓存键不包含用户名和模组版本。
 - `mc_probe` 默认重新探测，显式 `useCache:true` 才尝试读取缓存。`mc_connect` 默认优先读缓存，设 `forceProbe:true` 或 `useCache:false` 可跳过读取。
-- 按缓存连接失败会使该项失效，再做一次**实际登录探测**并重试。若只希望 Ping，请单独调用 `mc_probe` 并设 `loginProbe:false`，不要调用 `mc_connect`。
+- 读缓存时会检查客户端版本，并按当前适配器和后端配置重新判断。按缓存连接失败时，清理本次连接、让缓存失效并重新探测一次。重试继续遵守 `loginProbe:false`。要避免进服，请只调用 `mc_probe` 并关闭登录探测。
+- 同一进程的连接和断开操作按请求顺序执行。重复连接会先核实玩家仍在世界中。显式更换账号、模式、版本、认证方式或客户端模组时会重新连接。路由阶段发现新目标不可用时保留原会话，开始实际切换后原会话会断开。
 - 服务端更换模组、升级版本或修改标记后应重新探测。查 `fromCache`、`decision.probeDigest` 和 `processModel` 可以区分缓存选择、探测与实际进程。

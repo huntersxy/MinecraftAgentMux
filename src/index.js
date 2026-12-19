@@ -13,7 +13,8 @@
  */
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { loadConfig, serverConfigFor } from './config.js';
+import { loadConfig } from './config.js';
+import { formatHostPort } from './core/util.js';
 import { McAgent } from './core/agent.js';
 import { runHttpServer, runStdioServer } from './mcp/server.js';
 import { Logger } from './core/logger.js';
@@ -34,7 +35,9 @@ USAGE
       Modes: auto | mineflayer | adapted:<id> | headlessmc
 
   node src/index.js connect <host:port> [--mode <mode>] [--username <name>] [--version <ver>]
-                             [--client-mod <jar>]... [--force-probe] [--stay]
+                             [--auth offline|microsoft] [--client-mod <jar>]... [--force-probe] [--reconnect]
+                             [--no-use-cache] [--no-login-probe] [--stay]
+      Both probe and connect also accept --host <game host> --port <game port>. Set --url for the API.
       Connect through a running serve instance. Without serve, runs in-process; add --stay to keep the
       session alive until Ctrl+C, otherwise it disconnects cleanly after printing the result.
 
@@ -43,7 +46,7 @@ USAGE
 
   Navigation (unified from minecraft-agent-mux serve; same semantics as mc_goto/mc_mine/mc_follow/mc_stop/mc_path):
   node src/index.js goto <x> <y> <z> [--range N] [--goal near|xz|block] [--timeout ms] [--wait ms]
-  node src/index.js goto <x> <z> | goto --target <player|entity>
+  node src/index.js goto <x> <z> | goto <y> | goto --target <player|entity> | goto --waypoint <name> | goto --block <name>
   node src/index.js mine <block>[,<block>...] [--count N] [--all] [--radius N] [--max N]
                               [--x X --y Y --z Z] [--legit] [--timeout ms] [--wait ms]
   node src/index.js follow <player> [--type <entityType>] [--stop-distance N] [--once] [--timeout ms] [--wait ms]
@@ -65,7 +68,8 @@ function parseArgv(argv) {
     'port', 'host', 'url', 'mode', 'username', 'version', 'client-mod', 'timeout', 'probe-timeout',
     'lines', 'filter', 'render-ms', 'hmc-version', 'hmc-profile', 'hmc-jvm-args', 'login-probe',
     'wait', 'range', 'goal', 'count', 'max', 'radius', 'stop-distance', 'task-id', 'x', 'y', 'z', 'block',
-    'target', 'type', 'reason', 'stuck-ms', 'wait-ms', 'from', 'to',
+    'target', 'type', 'reason', 'stuck-ms', 'wait-ms', 'from', 'to', 'auth', 'waypoint', 'strategy',
+    'hostPort', 'host-port', 'ping-timeout', 'count-mode', 'resume-task-id',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -86,17 +90,18 @@ function parseArgv(argv) {
         val = argv[++i];
       }
       if (key === 'client-mod') {
+        if (!val) throw new AgentError('INVALID_ARGS', '--client-mod requires a jar path');
         out.multi['client-mod'] = out.multi['client-mod'] || [];
         out.multi['client-mod'].push(val);
         continue;
       }
-      if (key === 'login-probe') {
+      if (['login-probe', 'use-cache', 'force-probe', 'reconnect', 'keep-client'].includes(key)) {
         out.flags[key] = val === undefined ? true : !['false', '0', 'no', 'off'].includes(String(val).toLowerCase());
         continue;
       }
       if (val === undefined) out.flags[key] = true;
       else out.flags[key] = val;
-    } else if (a.startsWith('-') && a.length > 1) {
+    } else if (a.startsWith('-') && a.length > 1 && !Number.isFinite(Number(a))) {
       const map = { p: 'port', h: 'help', m: 'mode' };
       const key = map[a.slice(1)] || a.slice(1);
       if (takesValue.has(key) && i + 1 < argv.length) out.flags[key] = argv[++i];
@@ -108,24 +113,26 @@ function parseArgv(argv) {
   return out;
 }
 
-function looksLikeHostPort(s) {
-  return typeof s === 'string' && (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(s) || /^[^\s\/]+:\d+$/.test(s) || /^[a-zA-Z0-9.-]+$/.test(s));
-}
-
 function buildArgs(parsed) {
-  const hostPort = parsed._[0] || parsed.flags.hostPort;
+  const hostPort = parsed._[0] || parsed.flags.hostPort || parsed.flags['host-port'];
   const args = {};
   if (hostPort) args.hostPort = hostPort;
   if (parsed.flags.host) args.host = parsed.flags.host;
-  if (parsed.flags.port) args.port = Number(parsed.flags.port);
+  if (parsed.flags.port !== undefined) {
+    if (!/^\d+$/.test(parsed.flags.port)) throw new AgentError('INVALID_ARGS', 'Expected a numeric game server port');
+    args.port = Number(parsed.flags.port);
+  }
   if (parsed.flags.mode) args.mode = parsed.flags.mode;
   if (parsed.flags.username) args.username = parsed.flags.username;
   if (parsed.flags.version) args.version = parsed.flags.version;
-  if (parsed.flags['client-mod']?.length) args.clientMods = parsed.flags['client-mod'];
+  if (parsed.flags.auth) args.auth = parsed.flags.auth;
+  if (parsed.flags.reconnect) args.reconnect = true;
+  if (parsed.multi['client-mod']?.length) args.clientMods = parsed.multi['client-mod'];
   if (parsed.flags['force-probe']) args.forceProbe = true;
-  if (parsed.flags['use-cache']) args.useCache = true;
+  if (parsed.flags['use-cache'] !== undefined) args.useCache = parsed.flags['use-cache'];
   if (parsed.flags['login-probe'] !== undefined) args.loginProbe = parsed.flags['login-probe'];
   if (parsed.flags['probe-timeout']) args.probeTimeoutMs = Number(parsed.flags['probe-timeout']);
+  if (parsed.flags['ping-timeout']) args.pingTimeoutMs = Number(parsed.flags['ping-timeout']);
   if (parsed.flags.timeout) args.timeoutMs = Number(parsed.flags.timeout);
   return args;
 }
@@ -143,11 +150,15 @@ async function tryDelegate(baseUrl, method, apiPath, body, timeoutMs = 15000) {
     try {
       json = JSON.parse(text);
     } catch {
-      return null;
+      throw new AgentError('BACKEND_ERROR', `Invalid JSON from ${baseUrl}${apiPath} (HTTP ${res.status})`);
     }
     return { status: res.status, json };
-  } catch {
-    return null;
+  } catch (err) {
+    // Only an outright refusal guarantees that a local retry won't repeat a submitted action.
+    if (err.cause?.code === 'ECONNREFUSED') return null;
+    if (err instanceof AgentError) throw err;
+    throw new AgentError(err.name === 'TimeoutError' ? 'TIMEOUT' : 'BACKEND_UNAVAILABLE',
+      `Request to ${baseUrl}${apiPath} failed: ${err.message}. Check status before retrying.`);
   }
 }
 
@@ -218,13 +229,16 @@ async function main() {
   }
 
   const overrides = {};
-  if (parsed.flags.port) overrides.http = { host: parsed.flags.host || '127.0.0.1', port: Number(parsed.flags.port) };
-  if (parsed.flags.host && parsed.flags.port) overrides.http = { host: parsed.flags.host, port: Number(parsed.flags.port) };
+  if (!['probe', 'connect'].includes(command)) {
+    overrides.http = {};
+    if (parsed.flags.host) overrides.http.host = parsed.flags.host;
+    if (parsed.flags.port) overrides.http.port = Number(parsed.flags.port);
+  }
   if (parsed.flags['hmc-version']) overrides.headlessmc = { mcVersion: parsed.flags['hmc-version'] };
   const config = loadConfig(overrides);
   if (parsed.flags['hmc-profile']) config.headlessmc.profile = parsed.flags['hmc-profile'];
   if (parsed.flags['hmc-jvm-args']) config.headlessmc.jvmArgs = parsed.flags['hmc-jvm-args'];
-  const baseUrl = parsed.flags.url || `http://${config.http.host}:${config.http.port}`;
+  const baseUrl = parsed.flags.url || `http://${formatHostPort(config.http.host, config.http.port)}`;
 
   if (command === 'serve' || command === 'mcp') {
     const stdio = command === 'mcp' && (parsed.flags.stdio || !parsed.flags.http);
@@ -254,6 +268,7 @@ async function main() {
   // For all other commands, prefer a running serve instance.
   const api = async (method, p, body, timeoutMs) => {
     const r = await tryDelegate(baseUrl, method, p, body, timeoutMs);
+    if (!r && parsed.flags.url) throw new AgentError('BACKEND_UNAVAILABLE', `Cannot connect to ${baseUrl}`);
     if (!r) return null;
     if (r.json && r.json.ok === false) {
       // normalize REST error payload to CLI result shape
@@ -407,7 +422,14 @@ async function main() {
     } else if (pos.length === 2) {
       args.x = Number(pos[0]);
       args.z = Number(pos[1]);
+    } else if (pos.length === 1) {
+      args.y = Number(pos[0]);
     }
+    for (const key of ['x', 'y', 'z', 'radius']) {
+      if (parsed.flags[key] !== undefined) args[key] = numFlag(parsed.flags[key]);
+    }
+    if (parsed.flags.block) args.block = parsed.flags.block;
+    if (parsed.flags.waypoint) args.waypoint = parsed.flags.waypoint;
     if (parsed.flags.target) args.target = parsed.flags.target;
     if (parsed.flags.range !== undefined) args.range = numFlag(parsed.flags.range);
     if (parsed.flags.goal) args.goal = parsed.flags.goal;
@@ -430,6 +452,8 @@ async function main() {
     if (parsed.flags.radius !== undefined) args.radius = numFlag(parsed.flags.radius);
     if (parsed.flags.all) args.all = true;
     if (parsed.flags.legit) args.legitMine = true;
+    if (parsed.flags['count-mode']) args.countMode = parsed.flags['count-mode'];
+    if (parsed.flags['resume-task-id']) args.resumeTaskId = parsed.flags['resume-task-id'];
     if (parsed.flags.x !== undefined) args.x = numFlag(parsed.flags.x);
     if (parsed.flags.y !== undefined) args.y = numFlag(parsed.flags.y);
     if (parsed.flags.z !== undefined) args.z = numFlag(parsed.flags.z);
@@ -524,6 +548,8 @@ async function main() {
       if (parsed._[1] && Number.isFinite(Number(parsed._[1]))) toolArgs.count = Number(parsed._[1]);
       if (parsed.flags.mode) toolArgs.mode = parsed.flags.mode;
       if (parsed.flags.strategy) toolArgs.strategy = parsed.flags.strategy;
+      if (parsed.flags.count !== undefined) toolArgs.count = numFlag(parsed.flags.count);
+      if (parsed.flags.wait !== undefined) toolArgs.waitMs = numFlag(parsed.flags.wait);
     } else if (parsed._[0]) {
       toolArgs.action = parsed._[0];
       if (parsed._[1]) toolArgs.name = parsed._[1];

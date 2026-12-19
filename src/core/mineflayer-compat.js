@@ -15,10 +15,67 @@
  * packet errors remain visible and no global protocol schema is modified.
  */
 import minecraftData from 'minecraft-data';
+import protoDef from 'protodef';
 
 const installs = new WeakMap();
 const recipePacketIds = new Map();
 const unlockPacketIds = new Map();
+const recipeReaders = new WeakMap();
+
+// minecraft-data 3.120.0 lists a removed banner recipe at serializer ID 11
+// in 1.21.1. Smelting is actually ID 15. Compile just the corrected packet
+// reader once, without modifying the process-wide minecraft-protocol schema.
+function recipeReader(proto) {
+  if (recipeReaders.has(proto)) return recipeReaders.get(proto);
+  const schema = structuredClone(minecraftData('1.21.1').protocol.play.toClient.types.packet_declare_recipes);
+  const fields = schema[1].find((field) => field.name === 'recipes')?.type[1]?.type[1];
+  const mapper = fields?.find((field) => field.name === 'type')?.type[1];
+  if (mapper?.mappings?.[11] !== 'minecraft:crafting_special_banneraddpattern' ||
+      mapper.mappings[16] !== 'minecraft:smelting') return null;
+  const ids = Object.values(mapper.mappings);
+  ids.splice(11, 1);
+  mapper.mappings = Object.fromEntries(ids.entries());
+  const reader = new protoDef.Compiler.ProtoDefCompiler().readCompiler;
+  for (const key of ['string', 'Slot', 'ingredient', 'minecraft_smelting_format', 'minecraft_simple_recipe_format']) {
+    if (typeof proto.readCtx?.[key] !== 'function') return null;
+    reader.addNativeType(key, proto.readCtx[key]);
+  }
+  reader.addTypesToCompile({ packet_declare_recipes: schema });
+  const read = reader.compile(reader.generate()).packet_declare_recipes;
+  recipeReaders.set(proto, read);
+  return read;
+}
+
+export function installRecipeDecoder(client) {
+  if (client?.version !== '1.21.1') return;
+  const id = declareRecipesPacketId(client.version);
+  if (id === null) return;
+  let attached;
+  const attach = () => {
+    const parser = client.deserializer;
+    if (client.state !== 'play' || !parser?.proto || attached === parser) return;
+    const read = recipeReader(parser.proto);
+    if (!read) return;
+    attached = parser;
+    const parse = parser.parsePacketBuffer;
+    parser.parsePacketBuffer = function (buf) {
+      if (buf[0] === id) {
+        try {
+          const { size, value } = read(buf, 1);
+          if (size + 1 === buf.length) {
+            return { data: { name: 'declare_recipes', params: value }, metadata: { size: buf.length }, buffer: buf, fullBuffer: buf };
+          }
+        } catch {
+          // Unknown/custom serializers must fall through to the normal error handling.
+        }
+      }
+      return parse.call(this, buf);
+    };
+  };
+  client.on('state', attach);
+  client.once('end', () => client.off('state', attach));
+  attach();
+}
 
 function lookupPlayClientPacketId(version, packetName, cache) {
   if (cache.has(version)) return cache.get(version);

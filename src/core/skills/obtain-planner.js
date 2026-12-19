@@ -13,12 +13,30 @@
  * Outputs a clean, ordered `steps[]` array directly runnable by `mc_queue` / `mc_sequence`,
  * so AI can inspect the plan (`mode:"plan"`) or launch it asynchronously (`mode:"execute"`).
  */
-import { FUEL_ITEMS, normalizeItemName, smeltingRecipesFor } from '../smelting-data.js';
+import { chooseFuel, getDynamicModdedLogs, getDynamicModdedPlanks, normalizeItemName, smeltingRecipesFor } from '../smelting-data.js';
 
-const LOG_TYPES = ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'];
-const PLANK_TYPES = ['oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks'];
+const VANILLA_LOG_TYPES = ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'];
+const VANILLA_PLANK_TYPES = ['oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks'];
 
-const PICKAXE_TIERS = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'golden_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe'];
+function resolveWoodLists(inv = {}, containers = []) {
+  const logs = new Set([...VANILLA_LOG_TYPES, ...getDynamicModdedLogs()]);
+  const planks = new Set([...VANILLA_PLANK_TYPES, ...getDynamicModdedPlanks()]);
+  const scan = (counts) => {
+    for (const raw of Object.keys(counts || {})) {
+      const n = normalizeItemName(raw);
+      if (/_planks$/.test(n)) planks.add(n);
+      if (/_log$|_stem$/.test(n)) logs.add(n);
+    }
+  };
+  scan(inv);
+  for (const c of containers || []) scan(c?.counts);
+  return { LOG_TYPES: [...logs], PLANK_TYPES: [...planks] };
+}
+
+const LOG_TYPES = VANILLA_LOG_TYPES;
+const PLANK_TYPES = VANILLA_PLANK_TYPES;
+
+const PICKAXE_TIERS = ['wooden_pickaxe', 'golden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe'];
 
 /** Minimum pickaxe tier needed to harvest drops from a block. */
 const BLOCK_MIN_PICKAXE = {
@@ -164,7 +182,8 @@ export async function buildObtainPlan({
   }));
 
   let hasTableNearby = Boolean(nearbyWorkstations?.craftingTable);
-  let hasFurnaceNearby = Boolean(nearbyWorkstations?.furnace);
+  const stations = nearbyWorkstations.furnaces ?? (nearbyWorkstations.furnace ? [nearbyWorkstations.furnace] : []);
+  let hasFurnaceNearby = stations.some((f) => (f.name || 'furnace') === 'furnace');
   const steps = [];
   const blockers = [];
   let stepSeq = 0;
@@ -172,26 +191,55 @@ export async function buildObtainPlan({
   const pushStep = (label, tool, args) => {
     const id = `obtain_${++stepSeq}_${tool}`;
     steps.push({ id, label, tool, args });
+    return id;
   };
 
+  // Dynamic wood lists include modded planks/logs from compat-mod + anything held in inventory/chests!
+  const { LOG_TYPES: dynamicLogs, PLANK_TYPES: dynamicPlanks } = resolveWoodLists(inv, containers);
+  const expandWoodChoices = (recipe) => {
+    if (!recipe?.ingredients) return recipe;
+    return {
+      ...recipe,
+      ingredients: recipe.ingredients.map((ing) => {
+        const ch = (ing.choices || []).map(normalizeItemName);
+        if (ch.includes('oak_planks') && ch.includes('spruce_planks')) {
+          return { ...ing, choices: [...new Set([...ch, ...dynamicPlanks])] };
+        }
+        if (ch.includes('oak_log') && ch.includes('spruce_log')) {
+          return { ...ing, choices: [...new Set([...ch, ...dynamicLogs])] };
+        }
+        return ing;
+      }),
+    };
+  };
+
+  // Per-plan only: rollback can revisit the same ingredient many times, but
+  // a new server or a new request must always read its own live registry.
+  const recipes = new Map();
   const lookupRecipe = async (name) => {
     const norm = normalizeItemName(name);
+    if (recipes.has(norm)) return recipes.get(norm);
     if (recipeProvider) {
       try {
         const res = await recipeProvider(norm);
-        if (res && (res.crafting?.length || res.smelting?.length)) return res;
+        if (res && (res.crafting?.length || res.smelting?.length)) {
+          const enriched = { ...res, crafting: (res.crafting || []).map(expandWoodChoices) };
+          recipes.set(norm, enriched);
+          return enriched;
+        }
       } catch {
         /* fallback to built-in */
       }
     }
     const crafting = [];
-    if (BUILTIN_RECIPES[norm]) crafting.push({ result: norm, ...BUILTIN_RECIPES[norm] });
+    if (BUILTIN_RECIPES[norm]) crafting.push(expandWoodChoices({ result: norm, ...BUILTIN_RECIPES[norm] }));
     else if (norm.endsWith('_planks')) {
       const log = norm.replace(/_planks$/, '_log');
       crafting.push({ result: norm, resultCount: 4, requiresTable: false, ingredients: [{ choices: [log], count: 1 }] });
     }
     const smelting = smeltingRecipesFor(norm);
-    return { crafting, smelting };
+    recipes.set(norm, { crafting, smelting });
+    return recipes.get(norm);
   };
 
   const ensureCraftingTable = async (visiting, depth) => {
@@ -373,9 +421,11 @@ export async function buildObtainPlan({
         }
         return sc;
       };
-      const ranked = [...rec.crafting].sort((a, b) => scoreRecipe(a) - scoreRecipe(b));
+      const ranked = rec.crafting.map((recipe) => ({ recipe, score: scoreRecipe(recipe) }))
+        .sort((a, b) => a.score - b.score).map((entry) => entry.recipe);
 
       for (const chosenRecipe of ranked) {
+        if (!chosenRecipe.ingredients?.length) continue;
         // Snapshot simulation state so we can rollback cleanly if this recipe variant fails
         const snapInv = { ...inv };
         const snapContainers = containers.map((c) => ({ ...c, counts: { ...c.counts } }));
@@ -405,7 +455,7 @@ export async function buildObtainPlan({
         if (ok) {
           pushStep(`Craft ${ops * resultCount}x ${name}`, 'craft', {
             item: name,
-            count: ops * resultCount,
+            count: remaining,
             mode: 'execute',
             strategy: 'craft_direct',
             allowPlaceCraftingTable: true,
@@ -427,31 +477,46 @@ export async function buildObtainPlan({
 
     // 3) Try smelting recipes (e.g. iron_ingot, gold_ingot, glass, charcoal)
     if (rec.smelting?.length) {
-      const sr = rec.smelting[0];
-      const inputs = (sr.inputs || []).map(normalizeItemName).filter(Boolean);
-      if (!hasFurnaceNearby) {
-        if ((inv.furnace || 0) <= 0) {
-          const furOk = await acquire('furnace', 1, nextVisiting, depth + 1);
-          if (!furOk) return false;
+      const stock = (item) => (inv[item] || 0) + containers.reduce((sum, c) => sum + (c.counts[item] || 0), 0);
+      const choices = rec.smelting.flatMap((r) => {
+        const station = r.station || 'furnace';
+        const existing = stations.find((f) => (f.name || 'furnace') === station);
+        if (!existing && station !== 'furnace') return [];
+        const count = Math.ceil(remaining / Math.max(1, r.resultCount || 1));
+        return (r.inputs || []).map(normalizeItemName).filter(Boolean).map((input) => ({
+          input, station, existing, count, missing: Math.max(0, count - stock(input)),
+        }));
+      });
+      choices.sort((a, b) => a.missing - b.missing || Number(!!b.existing) - Number(!!a.existing));
+      const chosen = choices[0];
+      if (chosen) {
+        const { input, count, station, existing } = chosen;
+        if (!existing && !hasFurnaceNearby) {
+          if (!await acquire('furnace', 1, nextVisiting, depth + 1)) return false;
+          inv.furnace--;
+          hasFurnaceNearby = true;
         }
-        hasFurnaceNearby = true;
+        if (!await acquireChoice([input], count, nextVisiting, depth + 1)) return false;
+        const { fuel, fuelCount } = chooseFuel(count, inv, containers) || { fuel: 'coal', fuelCount: Math.ceil(count / 8) };
+        if (!await acquireChoice([fuel], fuelCount, nextVisiting, depth + 1)) return false;
+        const start = pushStep(`Smelt ${remaining}x ${name}`, 'smelt', {
+          action: 'start', item: name, input, count, fuel, fuelCount, allowPlaceFurnace: !existing,
+          ...(existing ? { x: existing.x, y: existing.y, z: existing.z } : {}),
+        });
+        // mc_wait is capped per call. Keep long batches in the queue for their
+        // full cooking time and collect from the actual furnace used by start.
+        let wait = count * (station === 'furnace' ? 10500 : 5500);
+        while (wait > 0) {
+          const ms = Math.min(60000, wait);
+          pushStep(`Wait for ${name} smelting`, 'wait', { ms });
+          wait -= ms;
+        }
+        pushStep(`Collect smelted ${name}`, 'smelt', {
+          action: 'collect', item: name, x: `$steps.${start}.pos.x`, y: `$steps.${start}.pos.y`, z: `$steps.${start}.pos.z`,
+        });
+        inv[name] = (inv[name] || 0) + remaining;
+        return true;
       }
-      if (inputs.length) {
-        const okIn = await acquireChoice(inputs, remaining, nextVisiting, depth + 1);
-        if (!okIn) return false;
-      }
-      // Ensure at least 1 fuel
-      const fuelChoices = Object.keys(FUEL_ITEMS);
-      const hasFuel = fuelChoices.some((f) => (inv[f] || 0) > 0);
-      if (!hasFuel) {
-        const okFuel = await acquireChoice(['coal', 'charcoal', ...PLANK_TYPES, ...LOG_TYPES], Math.max(1, Math.ceil(remaining / 8)), nextVisiting, depth + 1);
-        if (!okFuel) return false;
-      }
-      pushStep(`Smelt ${remaining}x ${name}`, 'smelt', { action: 'start', item: name, count: remaining });
-      pushStep(`Wait for ${remaining}x ${name} smelting`, 'wait', { ms: Math.min(60000, remaining * 10500) });
-      pushStep(`Collect smelted ${name}`, 'smelt', { action: 'collect', item: name });
-      inv[name] = (inv[name] || 0) + remaining;
-      return true;
     }
 
     blockers.push({ item: name, reason: 'NO_SOURCE', message: `No known chest stock, mine source, crafting recipe, or smelting recipe for "${name}"` });

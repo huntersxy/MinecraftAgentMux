@@ -47,6 +47,28 @@ function mkProbe({
 const registry = createDefaultRegistry();
 const config = { headlessmc: { enabled: true } };
 
+test('ping-only routing uses supported protocol versions and explicit markers without claiming a login', () => {
+  const pingOnly = (options) => decideMode({ registry, probe: mkProbe({ ...options, loginOutcome: null }), config });
+  assert.equal(pingOnly({}).mode, 'mineflayer');
+  assert.match(pingOnly({}).warning, /not tested/);
+  assert.equal(pingOnly({ modded: true, markers: ['mcagent-compat'] }).mode, 'adapted:minecraftagentmux-compat');
+  assert.equal(pingOnly({ modded: true }).mode, 'headlessmc');
+  assert.equal(pingOnly({ supported: false }).mode, 'headlessmc');
+});
+
+test('auto routing respects disabled backends, account requirements and failed matchers', () => {
+  const decide = (failureKind, auth = 'offline') => decideMode({
+    registry, auth, config: { headlessmc: { enabled: false } },
+    probe: mkProbe({ modded: true, markers: ['azalea-bridge'], loginOutcome: 'rejected', failureKind }),
+  });
+  assert.equal(decide('modded-reject').error.code, 'MODE_NOT_AVAILABLE');
+  assert.equal(decide('auth-required').error.code, 'MODE_NOT_AVAILABLE');
+  assert.equal(decide('auth-required', 'microsoft').mode, 'adapted:azalea-bridge');
+  assert.equal(decide('whitelist').mode, 'adapted:azalea-bridge');
+  const broken = new AdapterRegistry([{ id: 'broken', match() { throw new Error('broken'); } }]);
+  assert.equal(decideMode({ registry: broken, probe: mkProbe() }).mode, 'mineflayer');
+});
+
 test('auto: vanilla + protocol bot joined -> mineflayer', () => {
   const d = decideMode({ probe: mkProbe({ family: 'vanilla' }), registry, requestedMode: 'auto', config });
   assert.equal(d.mode, 'mineflayer');

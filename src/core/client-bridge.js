@@ -59,6 +59,11 @@ export class ClientBridgeClient {
       this.lastError = 'bridge descriptor missing port/token';
       return { available: false, reason: this.lastError };
     }
+    if (this.expectedPid && Number(desc.pid) !== Number(this.expectedPid)) {
+      this.reset();
+      this.lastError = 'Bridge descriptor does not belong to the selected game process';
+      return { available: false, reason: this.lastError };
+    }
     this.port = Number(desc.port);
     this.token = String(desc.token);
     this.pid = desc.pid ?? null;

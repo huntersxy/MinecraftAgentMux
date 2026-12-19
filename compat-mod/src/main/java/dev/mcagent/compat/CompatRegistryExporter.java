@@ -1,5 +1,6 @@
 package dev.mcagent.compat;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -7,6 +8,8 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -15,14 +18,23 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.MobCategory;
@@ -60,8 +72,10 @@ import org.slf4j.LoggerFactory;
  */
 public final class CompatRegistryExporter {
     private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
-    private static final int SCHEMA_VERSION = 1;
-    private static final int MAX_RECIPE_CHOICES = 8;
+    private static final int SCHEMA_VERSION = 2;
+    private static final int MAX_RECIPE_CHOICES = 128;
+
+    private record LangBundle(Map<String, String> zh, Map<String, String> en) {}
 
     public record Snapshot(
             String hash,
@@ -91,10 +105,13 @@ public final class CompatRegistryExporter {
         List<Map<String, Object>> smeltingRecipes = new ArrayList<>();
         Map<Integer, Map<String, Object>> blockByStateId = new LinkedHashMap<>();
         Map<Integer, Map<String, Object>> itemById = new LinkedHashMap<>();
+        Map<String, List<String>> tags = new LinkedHashMap<>();
 
-        exportBlocks(blocks, blockByStateId, modNamespaces);
-        exportItems(items, itemById, modNamespaces);
-        exportEntities(entities, modNamespaces);
+        LangBundle lang = loadModLangMaps(server);
+        exportBlocks(blocks, blockByStateId, modNamespaces, lang);
+        exportItems(items, itemById, modNamespaces, lang);
+        exportEntities(entities, modNamespaces, lang);
+        exportCommonItemTags(tags);
         if (server != null) {
             exportRecipes(server, craftingRecipes, smeltingRecipes, modNamespaces);
         }
@@ -108,6 +125,8 @@ public final class CompatRegistryExporter {
         counts.put("entities", entities.size());
         counts.put("craftingRecipes", craftingRecipes.size());
         counts.put("smeltingRecipes", smeltingRecipes.size());
+        counts.put("zhLangKeys", lang.zh().size());
+        counts.put("tags", tags.size());
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("ok", true);
@@ -117,6 +136,7 @@ public final class CompatRegistryExporter {
         payload.put("modVersion", McAgentCompatMod.VERSION);
         payload.put("mods", new ArrayList<>(modNamespaces));
         payload.put("counts", counts);
+        payload.put("tags", tags);
         payload.put("blocks", blocks);
         payload.put("items", items);
         payload.put("entities", entities);
@@ -166,7 +186,8 @@ public final class CompatRegistryExporter {
     private static void exportBlocks(
             List<Map<String, Object>> out,
             Map<Integer, Map<String, Object>> byStateId,
-            Set<String> modNamespaces) {
+            Set<String> modNamespaces,
+            LangBundle lang) {
         for (Block block : BuiltInRegistries.BLOCK) {
             ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
             if (key == null || "minecraft".equals(key.getNamespace())) continue;
@@ -239,7 +260,14 @@ public final class CompatRegistryExporter {
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", numericId);
                 entry.put("name", key.toString());
-                entry.put("displayName", cleanDisplayName(safeName(() -> block.getName().getString()), key.getPath()));
+                String descId = safeName(block::getDescriptionId);
+                String enName = resolveEnName(descId, safeName(() -> block.getName().getString()), key.getPath(), lang);
+                String zhName = resolveZhName(descId, key, "block", lang);
+                String desc = resolveDescription(descId, key, lang);
+                if (desc == null) desc = synthesizeBlockDesc(material, harvestTier, diggable);
+                entry.put("displayName", enName);
+                if (zhName != null) entry.put("zhName", zhName);
+                if (desc != null) entry.put("description", desc);
                 entry.put("minStateId", minState);
                 entry.put("maxStateId", maxState);
                 entry.put("defaultState", defaultStateId >= 0 ? defaultStateId : minState);
@@ -268,7 +296,8 @@ public final class CompatRegistryExporter {
     private static void exportItems(
             List<Map<String, Object>> out,
             Map<Integer, Map<String, Object>> byId,
-            Set<String> modNamespaces) {
+            Set<String> modNamespaces,
+            LangBundle lang) {
         for (Item item : BuiltInRegistries.ITEM) {
             ResourceLocation key = BuiltInRegistries.ITEM.getKey(item);
             if (key == null || "minecraft".equals(key.getNamespace())) continue;
@@ -279,7 +308,11 @@ public final class CompatRegistryExporter {
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", numericId);
                 entry.put("name", key.toString());
-                entry.put("displayName", cleanDisplayName(safeName(() -> item.getDescription().getString()), key.getPath()));
+                String descId = safeName(item::getDescriptionId);
+                String enName = resolveEnName(descId, safeName(() -> item.getDescription().getString()), key.getPath(), lang);
+                String zhName = resolveZhName(descId, key, "item", lang);
+                entry.put("displayName", enName);
+                if (zhName != null) entry.put("zhName", zhName);
                 entry.put("stackSize", item.getDefaultMaxStackSize());
                 int maxDamage = stack.getMaxDamage();
                 if (maxDamage > 0) entry.put("maxDurability", maxDamage);
@@ -329,6 +362,10 @@ public final class CompatRegistryExporter {
                     entry.put("tool", tool);
                 }
 
+                String desc = resolveDescription(descId, key, lang);
+                if (desc == null) desc = synthesizeItemDesc(fp, item instanceof ArmorItem a ? a : null, toolKind, maxDamage);
+                if (desc != null) entry.put("description", desc);
+
                 out.add(entry);
                 byId.put(numericId, entry);
             } catch (Throwable t) {
@@ -338,7 +375,7 @@ public final class CompatRegistryExporter {
         out.sort(Comparator.comparingInt(m -> ((Number) m.get("id")).intValue()));
     }
 
-    private static void exportEntities(List<Map<String, Object>> out, Set<String> modNamespaces) {
+    private static void exportEntities(List<Map<String, Object>> out, Set<String> modNamespaces, LangBundle lang) {
         for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
             ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(type);
             if (key == null || "minecraft".equals(key.getNamespace())) continue;
@@ -349,7 +386,14 @@ public final class CompatRegistryExporter {
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", numericId);
                 entry.put("name", key.toString());
-                entry.put("displayName", cleanDisplayName(safeName(() -> type.getDescription().getString()), key.getPath()));
+                String descId = safeName(type::getDescriptionId);
+                String enName = resolveEnName(descId, safeName(() -> type.getDescription().getString()), key.getPath(), lang);
+                String zhName = resolveZhName(descId, key, "entity", lang);
+                String desc = resolveDescription(descId, key, lang);
+                if (desc == null) desc = (cat == MobCategory.MONSTER) ? "模组敌对生物" : "模组生物";
+                entry.put("displayName", enName);
+                if (zhName != null) entry.put("zhName", zhName);
+                entry.put("description", desc);
                 entry.put("category", cat != null ? cat.getName() : "misc");
                 entry.put("hostile", cat == MobCategory.MONSTER);
                 entry.put("width", Math.round(type.getWidth() * 100.0) / 100.0);
@@ -517,6 +561,204 @@ public final class CompatRegistryExporter {
             if (p.length() > 1) sb.append(p.substring(1).toLowerCase(Locale.ROOT));
         }
         return sb.isEmpty() ? String.valueOf(fallbackPath) : sb.toString();
+    }
+
+    private static void exportCommonItemTags(Map<String, List<String>> out) {
+        List<TagKey<Item>> tagKeys = List.of(
+                ItemTags.PLANKS,
+                ItemTags.LOGS,
+                ItemTags.LOGS_THAT_BURN,
+                ItemTags.STONE_TOOL_MATERIALS,
+                ItemTags.STONE_CRAFTING_MATERIALS,
+                ItemTags.COALS,
+                ItemTags.WOOL
+        );
+        for (TagKey<Item> tk : tagKeys) {
+            try {
+                List<String> members = new ArrayList<>();
+                for (Holder<Item> holder : BuiltInRegistries.ITEM.getTagOrEmpty(tk)) {
+                    ResourceLocation rl = BuiltInRegistries.ITEM.getKey(holder.value());
+                    if (rl != null) members.add(formatItemName(rl));
+                }
+                if (!members.isEmpty()) {
+                    out.put(tk.location().toString(), members);
+                }
+            } catch (Throwable ignored) {
+                /* best effort */
+            }
+        }
+    }
+
+    private static LangBundle loadModLangMaps(MinecraftServer server) {
+        Map<String, String> zh = new HashMap<>();
+        Map<String, String> en = new HashMap<>();
+
+        // 1) Try NeoForge ModList files (works in dev & production jars)
+        try {
+            var modList = net.neoforged.fml.ModList.get();
+            if (modList != null) {
+                for (var mf : modList.getModFiles()) {
+                    Path filePath = mf.getFile().getFilePath();
+                    if (filePath != null && Files.isRegularFile(filePath) && filePath.toString().endsWith(".jar")) {
+                        readLangFromJar(filePath, zh, en);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            /* fallback to mods/ folder scan below */
+        }
+
+        // 2) Scan server mods/*.jar directly as fallback
+        if (server != null) {
+            Path modsDir = server.getServerDirectory().resolve("mods");
+            if (Files.isDirectory(modsDir)) {
+                try (Stream<Path> files = Files.list(modsDir)) {
+                    files.filter(p -> Files.isRegularFile(p) && p.toString().toLowerCase(Locale.ROOT).endsWith(".jar"))
+                            .forEach(p -> readLangFromJar(p, zh, en));
+                } catch (Throwable ignored) {
+                    /* best effort */
+                }
+            }
+        }
+        return new LangBundle(zh, en);
+    }
+
+    private static void readLangFromJar(Path jarPath, Map<String, String> zh, Map<String, String> en) {
+        try (ZipFile zip = new ZipFile(jarPath.toFile(), StandardCharsets.UTF_8)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry ze = entries.nextElement();
+                if (ze.isDirectory()) continue;
+                String name = ze.getName().toLowerCase(Locale.ROOT);
+                boolean isZh = name.startsWith("assets/") && name.endsWith("/lang/zh_cn.json");
+                boolean isEn = name.startsWith("assets/") && name.endsWith("/lang/en_us.json");
+                if (!isZh && !isEn) continue;
+                try (InputStream in = zip.getInputStream(ze)) {
+                    String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    JsonElement el = JsonParser.parseString(text);
+                    if (!el.isJsonObject()) continue;
+                    JsonObject obj = el.getAsJsonObject();
+                    Map<String, String> target = isZh ? zh : en;
+                    for (Map.Entry<String, JsonElement> kv : obj.entrySet()) {
+                        if (kv.getValue() != null && kv.getValue().isJsonPrimitive()) {
+                            String val = stripFormatting(kv.getValue().getAsString());
+                            if (!val.isBlank()) target.putIfAbsent(kv.getKey(), val);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    /* ignore malformed lang json */
+                }
+            }
+        } catch (Throwable ignored) {
+            /* ignore unreadable jar */
+        }
+    }
+
+    private static String stripFormatting(String s) {
+        if (s == null) return "";
+        return s.replaceAll("§[0-9a-fk-orA-FK-OR]", "").trim();
+    }
+
+    private static String resolveEnName(String descId, String raw, String fallbackPath, LangBundle lang) {
+        if (descId != null && !descId.isEmpty()) {
+            String fromMap = lang.en().get(descId);
+            if (fromMap != null && !fromMap.isBlank()) return fromMap;
+        }
+        return cleanDisplayName(stripFormatting(raw), fallbackPath);
+    }
+
+    private static String resolveZhName(String descId, ResourceLocation key, String kind, LangBundle lang) {
+        if (descId != null && !descId.isEmpty()) {
+            String direct = lang.zh().get(descId);
+            if (direct != null && !direct.isBlank()) return direct;
+        }
+        String alt = kind + "." + key.getNamespace() + "." + key.getPath();
+        String v = lang.zh().get(alt);
+        if (v != null && !v.isBlank()) return v;
+        if ("item".equals(kind)) {
+            String blk = lang.zh().get("block." + key.getNamespace() + "." + key.getPath());
+            if (blk != null && !blk.isBlank()) return blk;
+        } else if ("block".equals(kind)) {
+            String it = lang.zh().get("item." + key.getNamespace() + "." + key.getPath());
+            if (it != null && !it.isBlank()) return it;
+        }
+        return null;
+    }
+
+    private static String resolveDescription(String descId, ResourceLocation key, LangBundle lang) {
+        List<String> candidates = new ArrayList<>();
+        if (descId != null && !descId.isEmpty()) {
+            candidates.add(descId + ".desc");
+            candidates.add(descId + ".tooltip");
+            candidates.add(descId + ".description");
+        }
+        String nsPath = key.getNamespace() + "." + key.getPath();
+        candidates.add("tooltip." + nsPath);
+        candidates.add("desc." + nsPath);
+        candidates.add("item." + nsPath + ".tooltip");
+        candidates.add("block." + nsPath + ".tooltip");
+        for (String ck : candidates) {
+            String z = lang.zh().get(ck);
+            if (z != null && !z.isBlank()) return z.length() > 120 ? z.substring(0, 120) : z;
+        }
+        for (String ck : candidates) {
+            String e = lang.en().get(ck);
+            if (e != null && !e.isBlank()) return e.length() > 120 ? e.substring(0, 120) : e;
+        }
+        return null;
+    }
+
+    private static String synthesizeBlockDesc(String material, String harvestTier, boolean diggable) {
+        if (!diggable) return "不可挖掘方块";
+        if (material == null && harvestTier == null) return null;
+        String tool = switch (material != null ? material : "") {
+            case "mineable/pickaxe" -> "镐";
+            case "mineable/axe" -> "斧";
+            case "mineable/shovel" -> "锹";
+            case "mineable/hoe" -> "锄";
+            default -> "工具";
+        };
+        String tier = switch (harvestTier != null ? harvestTier : "") {
+            case "diamond" -> "钻石级以上";
+            case "iron" -> "铁级以上";
+            case "stone" -> "石级以上";
+            case "wood" -> "木级以上";
+            default -> "";
+        };
+        return "方块（推荐" + tier + tool + "）";
+    }
+
+    private static String synthesizeItemDesc(FoodProperties fp, ArmorItem armor, String toolKind, int maxDamage) {
+        List<String> parts = new ArrayList<>();
+        if (fp != null && fp.nutrition() > 0) {
+            parts.add("食物(饱食+" + fp.nutrition() + ")");
+        }
+        if (armor != null) {
+            String slotZh = switch (armor.getEquipmentSlot()) {
+                case HEAD -> "头盔";
+                case CHEST -> "胸甲";
+                case LEGS -> "护腿";
+                case FEET -> "靴子";
+                default -> "护甲";
+            };
+            parts.add(slotZh + "(护甲+" + armor.getDefense() + ")");
+        }
+        if (toolKind != null) {
+            String tk = switch (toolKind) {
+                case "pickaxe" -> "镐";
+                case "axe" -> "斧";
+                case "shovel" -> "锹";
+                case "hoe" -> "锄";
+                case "sword" -> "剑";
+                case "shield" -> "盾牌";
+                default -> toolKind;
+            };
+            parts.add(tk);
+        }
+        if (maxDamage > 0) {
+            parts.add("耐久" + maxDamage);
+        }
+        return parts.isEmpty() ? null : String.join(" · ", parts);
     }
 
     private static String sha256Hex(String input) {

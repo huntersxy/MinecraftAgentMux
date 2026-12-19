@@ -26,6 +26,7 @@ export class ActionQueue {
   constructor(agent) {
     this.agent = agent;
     this.jobId = null;
+    this.failure = null;
     this.running = false;
     this.paused = false;
     this.activeStep = null;
@@ -120,7 +121,9 @@ export class ActionQueue {
     if (!res || typeof res !== 'object') return res;
     const out = {};
     for (const k of ['ok', 'state', 'taskId', 'acquiredCount', 'mined', 'remaining', 'recommendedOption', 'stepCount', 'inspectedCount', 'withdrawn', 'deposited', 'collected', 'message']) {
+      if (k === 'state' && typeof res.state === 'object') continue;
       if (res[k] !== undefined) out[k] = res[k];
+      else if (['mined', 'remaining', 'collected'].includes(k) && res.result?.[k] !== undefined) out[k] = res.result[k];
     }
     return Object.keys(out).length ? out : { ok: res.ok !== false };
   }
@@ -217,13 +220,22 @@ export class ActionQueue {
     return { ok, result: stepResult, error: lastErr };
   }
 
+  _state() {
+    if (!this.jobId) return 'idle';
+    if (this._cancelFlag) return 'cancelled';
+    if (this.paused) return 'paused';
+    if (this.running) return 'running';
+    return this.failure ? 'failed' : 'completed';
+  }
+
   _ensureLoop() {
     if (this.running) return;
     if (!this.pending.length) return;
     if (!this.jobId) this.jobId = newId('queue');
     this.running = true;
+    this.failure = null;
     this._cancelFlag = false;
-    this.agent.idle?.notifyBusy?.();
+    this.agent.idle?.notifyBusy?.({ preempt: true });
 
     this._loopPromise = (async () => {
       try {
@@ -237,6 +249,7 @@ export class ActionQueue {
           if (this.stopOnDanger) {
             try {
               const st = await this.agent.dispatch('state', {});
+              if (this._cancelFlag || this.paused) continue;
               if (st?.dead || (typeof st?.health === 'number' && st.health <= this.dangerHealth)) {
                 this.paused = true;
                 this._addEvent('queue_paused', `Queue paused due to ${st?.dead ? 'death' : `low health (${st.health})`}`, { health: st?.health, dead: !!st?.dead });
@@ -248,6 +261,7 @@ export class ActionQueue {
             }
           }
 
+          if (this._cancelFlag || this.paused) continue;
           const step = this.pending.shift();
           if (!step) break;
           this.activeStep = step;
@@ -273,17 +287,22 @@ export class ActionQueue {
               this._addEvent('queue_paused', `Queue paused on failed step "${step.id}"`, { error: outcome.error });
               this._notifyWaiters('paused');
             } else if (step.onError !== 'continue') {
-              // Halt remaining queue on error (keep pending steps visible in event, clear or pause?)
+              this.failure = outcome.error;
               this._addEvent('queue_halted', `Queue halted on failed step "${step.id}" (${this.pending.length} pending cleared)`, { error: outcome.error });
               this.pending = [];
               break;
             }
           }
         }
+      } catch (e) {
+        const err = toAgentError(e);
+        this.failure = { code: err.code, message: err.message };
+        this.pending = [];
+        this._addEvent('queue_halted', err.message, { error: this.failure });
       } finally {
         this.running = false;
         this.activeStep = null;
-        this._addEvent('queue_idle', this._cancelFlag ? 'Queue cancelled' : 'Queue finished');
+        this._addEvent('queue_idle', `Queue ${this._state()}`, { state: this._state() });
         this._notifyWaiters('idle');
         this.agent.idle?.notifyIdle?.();
       }
@@ -293,7 +312,7 @@ export class ActionQueue {
   async _waitFor(waitMs, until = 'idle') {
     const ms = clampInt(waitMs, 0, 1800000, 0);
     if (ms <= 0) return;
-    if (until === 'idle' && !this.running) return;
+    if (!this.running || this.paused) return;
     await new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -313,6 +332,9 @@ export class ActionQueue {
 
   async handle(args = {}) {
     const action = String(args.action || 'status').toLowerCase();
+    if (this.running && this._cancelFlag && ['enqueue', 'append', 'prepend', 'insert', 'replace_pending'].includes(action)) {
+      throw new AgentError(CODES.CANCELLED, 'The previous queue is still stopping. Wait for running=false before adding more steps.');
+    }
     if (args.stopOnDanger !== undefined) this.stopOnDanger = Boolean(args.stopOnDanger);
     if (args.dangerHealth !== undefined) this.dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
 
@@ -325,6 +347,8 @@ export class ActionQueue {
         ok: true,
         action: 'status',
         jobId: this.jobId,
+        state: this._state(),
+        ...(this.failure ? { error: this.failure } : {}),
         running: this.running,
         paused: this.paused,
         activeStep: this._summarizeStep(this.activeStep),
@@ -352,10 +376,11 @@ export class ActionQueue {
       this._ensureLoop();
       if (args.waitMs > 0) await this._waitFor(args.waitMs, args.until || 'idle');
       return {
-        ok: true,
+        ok: !this.failure && !this._cancelFlag,
         action,
         jobId: this.jobId,
-        state: this.running ? (this.paused ? 'paused' : 'running') : 'completed',
+        state: this._state(),
+        ...(this.failure ? { error: this.failure } : {}),
         running: this.running,
         enqueuedCount: normalized.length,
         activeStep: this._summarizeStep(this.activeStep),

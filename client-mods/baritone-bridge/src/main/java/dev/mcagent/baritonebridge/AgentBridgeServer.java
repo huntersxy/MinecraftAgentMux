@@ -65,6 +65,8 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.PriorityQueue;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -103,12 +105,14 @@ public final class AgentBridgeServer {
         final BlockPos pos;
         final Direction face;
         final String blockBefore;
+        final String taskId;
         final long startedAt;
         final long deadline;
         final CompletableFuture<JsonObject> future = new CompletableFuture<>();
         boolean started = false;
 
-        ActiveDig(BlockPos pos, Direction face, String blockBefore, long timeoutMs) {
+        ActiveDig(BlockPos pos, Direction face, String blockBefore, long timeoutMs, String taskId) {
+            this.taskId = taskId;
             this.pos = pos;
             this.face = face;
             this.blockBefore = blockBefore;
@@ -870,6 +874,11 @@ public final class AgentBridgeServer {
         }, 10000);
     }
 
+    private record FoundBlock(int x, int y, int z, int distanceSq, String name) {}
+    // Preserve the old stable ordering of equidistant blocks (dx, dy, dz scan).
+    private static final Comparator<FoundBlock> NEAREST = Comparator.comparingInt(FoundBlock::distanceSq)
+        .thenComparingInt(FoundBlock::x).thenComparingInt(FoundBlock::y).thenComparingInt(FoundBlock::z);
+
     private JsonObject handleFindBlocks(JsonObject body) throws Exception {
         int radius = Math.max(1, Math.min(64, getInt(body, "radius", 24)));
         int maxCount = Math.max(1, Math.min(256, getInt(body, "maxCount", 32)));
@@ -888,43 +897,49 @@ public final class AgentBridgeServer {
             BlockPos base = mc.player.blockPosition();
             ClientLevel level = mc.level;
             int r2 = radius * radius;
-            List<double[]> found = new ArrayList<>();
-            List<String> foundNames = new ArrayList<>();
+            PriorityQueue<FoundBlock> closest = new PriorityQueue<>(maxCount, NEAREST.reversed());
+            Map<Block, String> names = new IdentityHashMap<>();
+            int total = 0;
             BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dy = -radius; dy <= radius; dy++) {
-                    for (int dz = -radius; dz <= radius; dz++) {
-                        int d2 = dx * dx + dy * dy + dz * dz;
-                        if (d2 > r2) continue;
+                    int xy2 = dx * dx + dy * dy;
+                    if (xy2 > r2) continue;
+                    int zLimit = (int) Math.sqrt(r2 - xy2);
+                    for (int dz = -zLimit; dz <= zLimit; dz++) {
                         mpos.set(base.getX() + dx, base.getY() + dy, base.getZ() + dz);
                         BlockState st = level.getBlockState(mpos);
                         if (st == null || st.isAir()) continue;
-                        String name = blockName(st.getBlock());
-                        if (targets.contains(name) || targets.contains(normalizeName(name))) {
-                            found.add(new double[] { mpos.getX(), mpos.getY(), mpos.getZ(), Math.sqrt(d2), foundNames.size() });
-                            foundNames.add(name);
+                        String name = names.computeIfAbsent(st.getBlock(), AgentBridgeServer::blockName);
+                        if (!targets.contains(name)) continue;
+                        total++;
+                        int d2 = xy2 + dz * dz;
+                        if (closest.size() == maxCount) {
+                            if (d2 >= closest.peek().distanceSq()) continue;
+                            closest.poll();
                         }
+                        closest.offer(new FoundBlock(mpos.getX(), mpos.getY(), mpos.getZ(), d2, name));
                     }
                 }
             }
-            found.sort(Comparator.comparingDouble(a -> a[3]));
+            List<FoundBlock> found = new ArrayList<>(closest);
+            found.sort(NEAREST);
             JsonArray arr = new JsonArray();
-            int n = Math.min(maxCount, found.size());
-            for (int i = 0; i < n; i++) {
-                double[] f = found.get(i);
+            for (FoundBlock f : found) {
                 JsonObject b = new JsonObject();
-                b.addProperty("x", (int) f[0]);
-                b.addProperty("y", (int) f[1]);
-                b.addProperty("z", (int) f[2]);
-                b.addProperty("name", foundNames.get((int) f[4]));
-                b.addProperty("distance", r2(f[3]));
+                b.addProperty("x", f.x());
+                b.addProperty("y", f.y());
+                b.addProperty("z", f.z());
+                b.addProperty("name", f.name());
+                b.addProperty("distance", r2(Math.sqrt(f.distanceSq())));
                 arr.add(b);
             }
             JsonObject out = new JsonObject();
             out.addProperty("ok", true);
             out.add("origin", blockPosObj(base));
             out.addProperty("radius", radius);
-            out.addProperty("total", found.size());
+            out.addProperty("total", total);
+            out.addProperty("truncated", total > found.size());
             out.add("blocks", arr);
             return out;
         }, 12000);
@@ -1061,6 +1076,21 @@ public final class AgentBridgeServer {
     private JsonObject handleInteract(JsonObject body) throws Exception {
         String action = getString(body, "action", "").toLowerCase(Locale.ROOT);
         switch (action) {
+            case "cancel_dig" -> {
+                String id = getString(body, "taskId", "");
+                return onClientThread(() -> {
+                    ActiveDig dig = activeDig;
+                    if (dig != null && !id.isEmpty() && id.equals(dig.taskId)) {
+                        activeDig = null;
+                        MultiPlayerGameMode gm = Minecraft.getInstance().gameMode;
+                        if (gm != null) gm.stopDestroyBlock();
+                        dig.future.complete(errObj("CANCELLED", "Selection mining cancelled"));
+                    }
+                    JsonObject res = new JsonObject();
+                    res.addProperty("ok", true);
+                    return res;
+                }, 5000);
+            }
             case "switch_hotbar" -> {
                 int slot = Math.max(0, Math.min(8, getInt(body, "slot", 0)));
                 return onClientThread(() -> {
@@ -1217,7 +1247,15 @@ public final class AgentBridgeServer {
                     }
                     Vec3 delta = mc.player.getEyePosition().subtract(center);
                     Direction face = Direction.getNearest(delta.x, delta.y, delta.z);
-                    ActiveDig dig = new ActiveDig(target, face, blockName(st.getBlock()), timeoutMs);
+                    if (activeDig != null && !activeDig.future.isDone()) {
+                        return CompletableFuture.completedFuture(errObj("ACTION_FAILED", "Another dig is already in progress"));
+                    }
+                    String expected = normalizeName(getString(body, "expectedBlock", ""));
+                    String actual = blockName(st.getBlock());
+                    if (!expected.isEmpty() && !expected.equals(actual)) {
+                        return CompletableFuture.completedFuture(errObj("ACTION_FAILED", "Target changed, expected " + expected + " but found " + actual));
+                    }
+                    ActiveDig dig = new ActiveDig(target, face, actual, timeoutMs, getString(body, "taskId", ""));
                     activeDig = dig;
                     return dig.future;
                 }, 5000);

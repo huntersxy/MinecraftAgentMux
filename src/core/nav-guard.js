@@ -18,6 +18,7 @@ export const NAV_REASONS = Object.freeze({
   DANGER_LOW_HEALTH: 'DANGER_LOW_HEALTH',
   DANGER_LAVA: 'DANGER_LAVA',
   DANGER_DROWNING: 'DANGER_DROWNING',
+  DANGER_HOSTILE: 'DANGER_HOSTILE',
   TARGET_LOST: 'TARGET_LOST',
   DISCONNECTED: 'DISCONNECTED',
   PARTIAL: 'PARTIAL',
@@ -28,7 +29,7 @@ export const NAV_REASONS = Object.freeze({
 
 export const DEFAULT_GUARD = Object.freeze({
   dangerHealth: 6, // abort when health <= this (3 hearts) before dying
-  drowningOxygen: 6, // abort when underwater air <= this
+  drowningOxygen: 8, // abort/surface when underwater air <= this (4 bubbles)
   stuckMs: 6000, // no 0.4+ block movement for this long => stuck
   maxStuckRecoveries: 3,
   progressEpsilon: 0.4,

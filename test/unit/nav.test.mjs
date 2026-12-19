@@ -16,6 +16,7 @@ import path from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 
 import { NavTaskStore, serializeTask, newTaskId } from '../../src/core/nav-store.js';
+import { miningSpec, resumeMining } from '../../src/core/mining.js';
 import {
   NAV_REASONS,
   DEFAULT_GUARD,
@@ -331,6 +332,133 @@ function bareNavigator() {
   nav.store = new NavTaskStore();
   return nav;
 }
+
+test('both mining paths validate selections and preserve filters/remaining work on resume', () => {
+  const from = { x: 1, y: 60, z: 0 }, to = { x: 5, y: 62, z: 1 };
+  for (const bad of [
+    { block: 'stone', from }, { x: 1, block: 'stone' }, { ...from, from, to },
+    { from, to, blocks: [] }, { block: 'stone', count: 0.5 },
+    { from, to: { x: 200000, y: 61, z: 1 } }, { x: null, y: 60, z: 5 },
+  ]) assert.throws(() => miningSpec(bad), { code: 'INVALID_ARGS' });
+  const store = new NavTaskStore();
+  const args = { from, to, blocks: ['minecraft:stone', 'stone'], all: true, max: 6, legitMine: true };
+  const task = store.create({ type: 'mine', args });
+  task.progress.resumeState = { remaining: 3, blacklist: ['1,60,0'] };
+  store.activate(task);
+  assert.throws(() => resumeMining({ resumeTaskId: task.taskId }, store));
+  store.finish(task, 'failed');
+  const resumed = resumeMining({ resumeTaskId: task.taskId }, store);
+  const spec = bareNavigator()._parseMineArgs(resumed.args);
+  assert.equal(spec.want, 3);
+  assert.equal(spec.all, false);
+  assert.equal(spec.legitMine, true);
+  assert.deepEqual(spec.region, { from, to });
+  assert.deepEqual(spec.blocks, ['stone']);
+  assert.ok(resumed.blacklist.has('1,60,0'));
+});
+
+test('Mineflayer candidate discovery skips the blacklist before world reads and never sorts by repeated scoring', () => {
+  const nav = bareNavigator();
+  let reads = 0;
+  nav.bot.blockAt = () => { reads++; return { name: 'stone' }; };
+  nav._scoreMineCandidate = () => assert.fail('dynamic scoring belongs in the mining loop');
+  const spec = nav._parseMineArgs({ from: { x: 0, y: 0, z: 0 }, to: { x: 49, y: 0, z: 0 }, block: 'stone' });
+  const positions = nav._findMineCandidates({ _blacklist: new Set(['0,0,0']) }, spec);
+  assert.equal(positions.length, 49);
+  assert.equal(reads, 49);
+});
+
+function miningDriver() {
+  const driver = bareDriver();
+  const calls = [];
+  const bridge = {
+    available: true, inventory: async () => ({ counts: {} }),
+    state: async () => ({ inWorld: true, health: 20, position: { x: 0.5, y: 60, z: 0.5 } }),
+    blocksAt: async ({ positions }) => ({
+      blocks: positions.map((p) => {
+        const name = p.y !== 60 || p.z !== 0 ? 'air' : p.x === 2 ? 'glass' : 'stone';
+        return { ...p, name, isAir: name === 'air', solid: name !== 'air' };
+      }),
+    }),
+    interact: async (args) => { calls.push(args); return { broken: true, blockBefore: 'stone' }; },
+  };
+  driver.backend.bridge = bridge;
+  driver._consume = async () => [];
+  driver._getState = bridge.state;
+  driver._sendAndConsume = async (cmd) => {
+    calls.push(cmd);
+    return [];
+  };
+  return { driver, bridge, calls };
+}
+
+test('Baritone selection never clears a box or digs mismatched, replaced or hazardous targets', async () => {
+  const { driver, bridge, calls } = miningDriver();
+  const args = { from: { x: 3, y: 60, z: 0 }, to: { x: 1, y: 60, z: 0 }, blocks: ['stone'], max: 1, collect: false };
+  const res = await driver.navAction({ ...args, action: 'clear_area' });
+  assert.equal(res.type, 'mine');
+  assert.equal(res.result.mined, 1);
+  assert.equal(calls[1].x, 1);
+  assert.equal(calls[1].expectedBlock, 'stone');
+  assert.equal(calls[1].taskId, res.taskId);
+  assert.equal(calls.some((cmd) => String(cmd).includes('#sel')), false);
+  const blocksAt = bridge.blocksAt;
+  for (const change of ['lava', 'gravel', 'chest']) {
+    bridge.blocksAt = async (input) => {
+      const out = await blocksAt(input);
+      if (out.blocks.length === 7) out.blocks[change === 'chest' ? 0 : 1].name = change;
+      return out;
+    };
+    const unsafe = await driver.mine(args);
+    assert.equal(unsafe.ok, false);
+    assert.equal(unsafe.result.mined, 0);
+  }
+  assert.equal(calls.filter((c) => c.action === 'dig_block').length, 1);
+  bridge.available = false;
+  await assert.rejects(driver.mine(args), { code: 'UNSUPPORTED_BY_MODE' });
+});
+
+test('mc_stop cancels the specific in-flight client dig, including when waitMs=0', async () => {
+  const { driver, bridge } = miningDriver();
+  let started, done;
+  const waiting = new Promise((resolve) => { started = resolve; });
+  bridge.interact = async (args) => {
+    if (args.action === 'dig_block') {
+      started(args.taskId);
+      return new Promise((resolve) => { done = resolve; });
+    }
+    assert.equal(args.action, 'cancel_dig');
+    assert.equal(args.taskId, await waiting);
+    done({ broken: false });
+  };
+  const job = await driver.mine({ x: 1, y: 60, z: 0, waitMs: 0 });
+  assert.equal(job.running, true);
+  assert.equal(await waiting, job.taskId);
+  const stop = await driver.stop({ taskId: job.taskId });
+  assert.equal(stop.state, 'cancelled');
+  assert.equal(driver.store.find(job.taskId).state, 'cancelled');
+});
+
+test('Baritone honors delta vs total, caps all, accepts namespaced blocks and handles immediate receipts', async () => {
+  const { driver, bridge, calls } = miningDriver();
+  let count = 4;
+  bridge.inventory = async () => ({ counts: { 'example:ore': count } });
+  driver._sendAndConsume = async (command) => {
+    calls.push(command);
+    if (!command.startsWith('#mine')) return [];
+    count = Number(command.split(' ')[1]);
+    return [{ isBaritone: true, text: '[Baritone] Have ' + count + ' valid items' }];
+  };
+  const first = await driver.mine({ blocks: ['example:ore', 'example:ore'], count: 3, timeoutMs: 1500 });
+  assert.equal(first.result.command, '#mine 7 example:ore');
+  assert.equal(first.result.mined, 3);
+  assert.equal(first.result.collected['example:ore'], 3);
+  const enough = await driver.mine({ block: 'example:ore', countMode: 'total', count: 6 });
+  assert.equal(enough.result.alreadySatisfied, true);
+  const capped = await driver.mine({ block: 'example:ore', all: true, max: 2 });
+  assert.equal(capped.result.command, '#mine 9 example:ore');
+  assert.equal(calls.filter((cmd) => cmd.startsWith('#mine')).length, 2);
+});
 
 test('mineflayer-nav: goto plan selects GoalXZ / GoalNear / GoalBlock with range fallback', () => {
   const nav = bareNavigator();

@@ -9,11 +9,15 @@ import { EventEmitter } from 'node:events';
 import mineflayer from 'mineflayer';
 import Vec3 from 'vec3';
 import { AgentError, CODES } from '../core/errors.js';
-import { flattenChat, truncate, sleep, clampInt } from '../core/util.js';
+import { minecraftAngles, movement, slotClick, waitDuration } from '../core/controls.js';
+import { flattenChat, truncate, sleep, clampInt, finishWithin } from '../core/util.js';
 import { MineflayerNavigator } from './mineflayer-nav.js';
-import { installModdedBlockCompat } from '../core/mineflayer-compat.js';
+import { searchLoadedBlocks } from './block-search.js';
+import { installModdedBlockCompat, installRecipeDecoder } from '../core/mineflayer-compat.js';
 import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
 import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata, smeltingRecipesFor } from '../core/smelting-data.js';
+import { classifyHostile, isSolidBarrierBlock, sampleBarrierPositions } from '../core/combat-tactics.js';
+import { clearDynamicLocalization, describeBlock, describeEntity, describeItem } from '../core/item-localization.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -50,7 +54,6 @@ const CAPABILITIES = Object.freeze({
 });
 
 const r3 = (n) => (typeof n === 'number' ? Math.round(n * 1000) / 1000 : n);
-const deg = (rad) => (typeof rad === 'number' ? Math.round((rad * 180 / Math.PI) * 100) / 100 : null);
 const rad = (d) => (typeof d === 'number' ? (d * Math.PI) / 180 : d);
 
 function posObj(p) {
@@ -72,10 +75,13 @@ function itemObj(item, registry = null) {
   const regDef = (item.name === 'unknown' || !item.name) && registry?.items?.[item.type] ? registry.items[item.type] : null;
   const name = regDef?.name || item.name;
   const displayName = regDef?.displayName || item.displayName || name;
+  const loc = describeItem(name, { displayName });
   return {
     slot: item.slot,
     name,
     displayName,
+    ...(loc.zhName ? { zhName: loc.zhName } : {}),
+    ...(loc.description ? { description: loc.description } : {}),
     ...(customName ? { customName } : {}),
     count: item.count,
     ...(item.maxDurability !== undefined ? { durabilityUsed: item.durabilityUsed ?? 0, maxDurability: item.maxDurability } : {}),
@@ -131,6 +137,7 @@ export class MineflayerBackend extends EventEmitter {
       spawnCount: this.spawnCount,
       lastError: this.lastError,
       lastKick: this.lastKick,
+      syncedRecipeCount: this.syncedRecipeCount ?? null,
       recipeBypass: this.recipeBypass
         ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
         : null,
@@ -147,6 +154,8 @@ export class MineflayerBackend extends EventEmitter {
     if (this.connecting) throw new AgentError(CODES.ALREADY_CONNECTED, 'A connection attempt is already in progress');
     await this.disconnect().catch(() => {});
     this.connecting = true;
+    this._ended = false;
+    this.syncedRecipeCount = null;
     this.host = host;
     this.port = port;
     this.username = username;
@@ -237,6 +246,9 @@ export class MineflayerBackend extends EventEmitter {
                   tools: handle.tools,
                   hostiles: handle.hostiles,
                   smeltingByOutput: handle.smeltingByOutput,
+                  logs: handle.logs,
+                  planks: handle.planks,
+                  tags: handle.tags,
                 });
                 events.push(`modded registry injected (${handle.summary.counts.blocks} blocks, ${handle.summary.counts.items} items, ${handle.summary.counts.craftingRecipes} recipes)`);
               }
@@ -260,11 +272,16 @@ export class MineflayerBackend extends EventEmitter {
           }
         }
 
+        if (!bot._mcAgentRecipeBypass) installRecipeDecoder(bot._client);
+        bot._client.on('declare_recipes', (packet) => {
+          this.syncedRecipeCount = packet.recipes?.length ?? null;
+        });
         bot.on('connect', () => {
           stage = 'connected';
           events.push('connect');
         });
-        bot.on('login', () => {
+        bot.once('login', () => {
+          if (settled) return;
           loginSeen = true;
           stage = 'login';
           events.push('login');
@@ -281,7 +298,7 @@ export class MineflayerBackend extends EventEmitter {
             );
           }, spawnWaitMs);
         });
-        bot.on('spawn', () => {
+        bot.once('spawn', () => {
           stage = 'spawn';
           events.push('spawn');
           finish(null, { events, stage });
@@ -304,6 +321,7 @@ export class MineflayerBackend extends EventEmitter {
           );
         });
         bot.on('error', (err) => {
+          if (settled) return;
           this.lastError = err?.message || String(err);
           events.push(`error: ${truncate(this.lastError, 200)}`);
           if (loginSeen) return; // post-login errors are usually non-fatal; spawn timer/end decide
@@ -340,18 +358,19 @@ export class MineflayerBackend extends EventEmitter {
       this.connectedAt = new Date().toISOString();
       this.lastError = null;
       this.recipeBypass = this.bot._mcAgentRecipeBypass || null;
+      this._attachPersistentListeners();
       installModdedBlockCompat(this.bot);
       // Give the client a moment to receive the spawn chunks so that an immediate
       // mc_observe sees real blocks instead of an empty world.
       try {
         if (typeof this.bot.waitForChunksToLoad === 'function') {
-          await Promise.race([this.bot.waitForChunksToLoad().catch(() => {}), sleep(8000)]);
+          await finishWithin(this.bot.waitForChunksToLoad(), 8000);
         }
       } catch {
         /* best effort */
       }
       await sleep(150);
-      this._attachPersistentListeners();
+      if (!this.connected || !this.inWorld) throw new AgentError(CODES.CONNECT_FAILED, 'Disconnected while loading spawn chunks');
       try {
         this.nav = new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
       } catch (e) {
@@ -374,14 +393,17 @@ export class MineflayerBackend extends EventEmitter {
       };
     } catch (e) {
       this.lastError = e?.message || String(e);
-      // ensure the socket is closed
+      // Keep plugin 'end' handlers installed so the physics and keepalive
+      // timers are released even when login fails in the middle of spawn.
       try {
-        this.bot?._client?.removeAllListeners?.();
-        this.bot?._client?.end?.('connect failed');
+        if (this.bot && !this.bot._client?.ended) this.bot.quit('connect failed');
+        this.bot?._client?.socket?.destroy?.();
       } catch {}
-      try {
-        this.bot?.removeAllListeners?.();
-      } catch {}
+      if (this.moddedRegistry) {
+        clearDynamicModdedMetadata();
+        clearDynamicLocalization();
+      }
+      this.moddedRegistry = null;
       this.bot = null;
       this.connected = false;
       this.inWorld = false;
@@ -411,6 +433,7 @@ export class MineflayerBackend extends EventEmitter {
       this.logger.warn('mineflayer bot kicked', this.lastKick);
     });
     bot.on('end', (reason) => {
+      this._ended = true;
       this.connected = false;
       this.inWorld = false;
       this.logger.info('mineflayer bot connection ended', String(reason || ''));
@@ -425,9 +448,47 @@ export class MineflayerBackend extends EventEmitter {
       this.logger.info('mineflayer bot died');
       this.emit('gameEvent', { type: 'death', data: { position: posObj(bot.entity?.position) } });
     });
+    let prevHealth = typeof bot.health === 'number' ? bot.health : null;
+    let lastAttackEventAt = 0;
     bot.on('health', () => {
-      if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= 6) {
-        this.emit('gameEvent', { type: 'health_low', data: { health: bot.health, food: bot.food } });
+      const hp = bot.health;
+      if (typeof hp === 'number' && typeof prevHealth === 'number' && hp < prevHealth && hp > 0) {
+        const damage = Math.round((prevHealth - hp) * 10) / 10;
+        const now = Date.now();
+        if (now - lastAttackEventAt >= 800) {
+          lastAttackEventAt = now;
+          const selfPos = bot.entity?.position;
+          let attacker = null;
+          if (selfPos) {
+            const nearby = Object.values(bot.entities || {})
+              .filter((e) => e && e !== bot.entity && e.position)
+              .map((e) => ({ e, profile: classifyHostile(e.name), d: e.position.distanceTo(selfPos) }))
+              .filter((x) => x.profile.hostile && x.d <= 16)
+              .sort((a, b) => a.d - b.d);
+            for (const cand of nearby) {
+              const probes = sampleBarrierPositions(selfPos, cand.e.position);
+              const blocked = probes.some((p) => isSolidBarrierBlock(bot.blockAt(new Vec3(p.x, p.y, p.z))));
+              if (!blocked) {
+                attacker = {
+                  id: cand.e.id,
+                  name: cand.e.name,
+                  archetype: cand.profile.archetype,
+                  distance: Math.round(cand.d * 10) / 10,
+                  position: posObj(cand.e.position),
+                };
+                break;
+              }
+            }
+          }
+          this.emit('gameEvent', {
+            type: 'under_attack',
+            data: { damage, health: hp, food: bot.food, attacker, position: posObj(selfPos) },
+          });
+        }
+      }
+      if (typeof hp === 'number') prevHealth = hp;
+      if (typeof hp === 'number' && hp > 0 && hp <= 6) {
+        this.emit('gameEvent', { type: 'health_low', data: { health: hp, food: bot.food } });
       }
     });
     bot.on('messagestr', (message, position, jsonMsg, sender) => {
@@ -484,11 +545,15 @@ export class MineflayerBackend extends EventEmitter {
     return {
       ...d,
       inWorld: !!this.inWorld && !!ent,
+      dead: bot.health === 0,
+      dimension: bot.game?.dimension ?? null,
+      gameMode: bot.game?.gameMode ?? null,
+      playerName: bot.username ?? this.username,
+      username: bot.username ?? this.username,
       uuid: bot.player?.uuid || null,
       position: posObj(pos),
       blockPosition: pos ? { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) } : null,
-      yawDeg: deg(ent?.yaw),
-      pitchDeg: deg(ent?.pitch),
+      ...minecraftAngles(ent?.yaw, ent?.pitch),
       velocity: ent?.velocity ? posObj(ent.velocity) : null,
       onGround: ent?.onGround ?? null,
       health: bot.health ?? null,
@@ -539,7 +604,7 @@ export class MineflayerBackend extends EventEmitter {
       if (out.nearbyBlocks.nonAir === 0) {
         // Chunks may still be arriving right after spawn/login; wait briefly and rescan once.
         try {
-          await Promise.race([bot.waitForChunksToLoad().catch(() => {}), sleep(2500)]);
+          await finishWithin(bot.waitForChunksToLoad(), 2500);
         } catch {
           /* ignore */
         }
@@ -550,6 +615,33 @@ export class MineflayerBackend extends EventEmitter {
     if (includeEntities) out.nearbyEntities = this._listEntities(entityRadius, 30);
     if (includeInventory) out.inventory = this._inventorySnapshot();
     if (chatLimit > 0) out.chat = this.chatLog.slice(-chatLimit);
+
+    // Surface immediate survival warnings so AI reacts on turn 1 (night/low HP/nearby hostiles)
+    const warnings = [];
+    const st = out.state;
+    const gm = String(st?.game?.gameMode || '').toLowerCase();
+    if (gm !== 'creative' && gm !== 'spectator') {
+      if (typeof st?.health === 'number' && st.health <= 8) {
+        warnings.push({ code: 'LOW_HEALTH', message: `Health is critically low (${st.health}/20)` });
+      }
+      if (typeof st?.food === 'number' && st.food <= 8) {
+        warnings.push({ code: 'LOW_FOOD', message: `Hunger is low (${st.food}/20)` });
+      }
+      if (st?.time?.isDay === false) {
+        warnings.push({ code: 'NIGHT_TIME', message: 'It is currently night — hostile mobs spawn outdoors' });
+      }
+      const hostiles = (out.nearbyEntities?.entities || []).filter((e) => classifyHostile(e.name).hostile && !classifyHostile(e.name).passiveUntilProvoked && (e.distance ?? 99) <= 14);
+      if (hostiles.length) {
+        const nearest = hostiles[0];
+        warnings.push({
+          code: 'HOSTILES_NEARBY',
+          count: hostiles.length,
+          nearest: { name: nearest.name, zhName: nearest.zhName || null, distance: nearest.distance },
+          message: `${hostiles.length} hostile(s) nearby; closest: ${nearest.zhName || nearest.name} (${nearest.distance}m)`,
+        });
+      }
+    }
+    if (warnings.length) out.warnings = warnings;
     return out;
   }
 
@@ -558,35 +650,44 @@ export class MineflayerBackend extends EventEmitter {
     const base = bot.entity.position.floored();
     const counts = {};
     const nearest = {};
+    const nearestSq = new Map();
     let scanned = 0;
     let nonAir = 0;
     const r2 = radius * radius;
     for (let dx = -radius; dx <= radius; dx++) {
       for (let dy = -radius; dy <= radius; dy++) {
-        for (let dz = -radius; dz <= radius; dz++) {
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 > r2) continue;
+        const xy2 = dx * dx + dy * dy;
+        if (xy2 > r2) continue;
+        const limit = Math.floor(Math.sqrt(r2 - xy2));
+        for (let dz = -limit; dz <= limit; dz++) {
+          const d2 = xy2 + dz * dz;
           scanned++;
-          const block = bot.blockAt(new Vec3(base.x + dx, base.y + dy, base.z + dz));
+          const block = bot.blockAt(new Vec3(base.x + dx, base.y + dy, base.z + dz), false);
           if (!block) continue;
           const name = block.name;
           if (!name || name === 'air' || name === 'cave_air' || name === 'void_air') continue;
           nonAir++;
           counts[name] = (counts[name] || 0) + 1;
-          const d = Math.sqrt(d2);
-          if (!nearest[name] || d < nearest[name].distance) {
-            nearest[name] = { x: base.x + dx, y: base.y + dy, z: base.z + dz, distance: Math.round(d * 100) / 100 };
+          if (d2 < (nearestSq.get(name) ?? Infinity)) {
+            nearestSq.set(name, d2);
+            nearest[name] = { x: base.x + dx, y: base.y + dy, z: base.z + dz, distance: Math.round(Math.sqrt(d2) * 100) / 100 };
           }
         }
       }
     }
     const sortedCounts = Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 40));
+    const labels = {};
+    for (const bName of Object.keys(sortedCounts)) {
+      const loc = describeBlock(bName);
+      if (loc.zhName) labels[bName] = loc.zhName;
+    }
     return {
       radius,
       origin: { x: base.x, y: base.y, z: base.z },
       scanned,
       nonAir,
       counts: sortedCounts,
+      labels,
       nearest,
       truncated: Object.keys(counts).length > 40,
     };
@@ -600,11 +701,15 @@ export class MineflayerBackend extends EventEmitter {
       if (!e || e === self || !e.position) continue;
       const dist = e.position.distanceTo(self.position);
       if (dist > radius) continue;
+      const eName = e.name ?? e.displayName ?? null;
+      const loc = e.player ? {} : describeEntity(eName, { displayName: e.displayName });
       list.push({
         id: e.id,
         type: e.type ?? e.kind ?? null,
-        name: e.name ?? e.displayName ?? null,
+        name: eName,
         displayName: e.displayName ?? null,
+        ...(loc.zhName ? { zhName: loc.zhName } : {}),
+        ...(loc.description ? { description: loc.description } : {}),
         username: e.username ?? null,
         position: posObj(e.position),
         distance: Math.round(dist * 100) / 100,
@@ -619,7 +724,7 @@ export class MineflayerBackend extends EventEmitter {
   _inventorySnapshot() {
     const bot = this._requireBot();
     const rawSlots = bot.inventory?.slots || [];
-    const items = (bot.inventory?.items?.() || []).map(itemObj);
+    const items = (bot.inventory?.items?.() || []).map((it) => itemObj(it, bot.registry));
     const counts = {};
     for (const it of items) counts[it.name] = (counts[it.name] || 0) + it.count;
     let emptySlots = 0;
@@ -742,32 +847,21 @@ export class MineflayerBackend extends EventEmitter {
     const lim = clampInt(maxCount, 1, 256, 32);
     const origin = bot.entity.position.floored();
     if (!ids.length) {
-      return { ok: true, backend: 'mineflayer', origin: { x: origin.x, y: origin.y, z: origin.z }, radius: radLim, total: 0, blocks: [] };
+      return { ok: true, backend: 'mineflayer', origin: { x: origin.x, y: origin.y, z: origin.z }, radius: radLim, total: 0, truncated: false, blocks: [] };
     }
-    // Query per block type when multiple types are requested so common blocks (e.g. stone)
-    // never drown out rarer targets (e.g. iron_ore, crafting_table).
-    const perTypeLimit = names.length > 1 ? Math.max(8, Math.ceil((lim * 2) / names.length)) : Math.min(256, Math.max(lim * 2, 64));
-    const seen = new Set();
-    const found = [];
-    for (const id of ids) {
-      const positions = bot.findBlocks({ matching: id, maxDistance: radLim, count: perTypeLimit }) || [];
-      for (const pos of positions) {
-        const key = `${pos.x},${pos.y},${pos.z}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const b = bot.blockAt(pos);
-        const dist = Math.round(pos.distanceTo(bot.entity.position) * 100) / 100;
-        found.push({ x: pos.x, y: pos.y, z: pos.z, name: b?.name || 'unknown', distance: dist });
-      }
-    }
-    found.sort((a, b) => a.distance - b.distance);
+    const { positions, total } = searchLoadedBlocks(bot, ids, radLim, lim, { exactTotal: true });
+    const found = positions.map((pos) => ({
+      x: pos.x, y: pos.y, z: pos.z, name: bot.blockAt(pos, false)?.name || 'unknown',
+      distance: Math.round(pos.distanceTo(origin) * 100) / 100,
+    }));
     return {
       ok: true,
       backend: 'mineflayer',
       origin: { x: origin.x, y: origin.y, z: origin.z },
       radius: radLim,
-      total: found.length,
-      blocks: found.slice(0, lim),
+      total,
+      truncated: total > lim,
+      blocks: found,
     };
   }
 
@@ -812,8 +906,20 @@ export class MineflayerBackend extends EventEmitter {
     const reg = bot.registry;
     const itemDef = reg?.itemsByName?.[wanted];
     const crafting = [];
+    // 1) Include full multi-choice modded/tag recipes first (preserves all modded planks/logs!)
+    const moddedRecs = bot._moddedRegistry?.recipesByResult?.[wanted];
+    if (Array.isArray(moddedRecs) && moddedRecs.length) {
+      for (const mr of moddedRecs) {
+        crafting.push({
+          ...mr,
+          ingredients: (mr.ingredients || []).map((ing) => ({ choices: [...(ing.choices || [])], count: ing.count })),
+        });
+      }
+    }
+    // 2) Include Mineflayer registry recipes, merging single-slot tag variants (e.g. 20 plank variants -> 1 multi-choice recipe)
     if (itemDef && reg?.recipes?.[itemDef.id]) {
       const rawRecipes = reg.recipes[itemDef.id] || [];
+      const singleList = [];
       for (let idx = 0; idx < rawRecipes.length; idx++) {
         const r = rawRecipes[idx];
         const resultCount = r.result?.count ?? 1;
@@ -842,9 +948,46 @@ export class MineflayerBackend extends EventEmitter {
         }
         const ingredients = [...grouped.entries()].map(([name, count]) => ({ choices: [name], count }));
         if (ingredients.length) {
-          crafting.push({ id: `mineflayer:${wanted}:${idx}`, result: wanted, resultCount, requiresTable, ingredients });
+          singleList.push({ id: `mineflayer:${wanted}:${idx}`, result: wanted, resultCount, requiresTable, ingredients });
         }
       }
+      // Group variants that share resultCount, requiresTable, and same count signature where only a plank/log/wood item varies
+      const mergedPlankBuckets = new Map();
+      const nonPlank = [];
+      for (const rec of singleList) {
+        const plankIdx = rec.ingredients.findIndex((i) => i.choices.length === 1 && /_planks$/.test(i.choices[0]));
+        if (plankIdx >= 0) {
+          const otherSig = rec.ingredients
+            .filter((_, i) => i !== plankIdx)
+            .map((i) => `${i.choices.join('|')}*${i.count}`)
+            .sort()
+            .join('+');
+          const key = `${rec.resultCount}:${rec.requiresTable}:${rec.ingredients[plankIdx].count}:${otherSig}`;
+          if (!mergedPlankBuckets.has(key)) {
+            mergedPlankBuckets.set(key, {
+              id: `merged:${wanted}:planks:${mergedPlankBuckets.size}`,
+              result: wanted,
+              resultCount: rec.resultCount,
+              requiresTable: rec.requiresTable,
+              ingredients: rec.ingredients.map((i) => ({ choices: [...i.choices], count: i.count })),
+              _plankIdx: plankIdx,
+            });
+          } else {
+            const b = mergedPlankBuckets.get(key);
+            const pName = rec.ingredients[plankIdx].choices[0];
+            if (!b.ingredients[b._plankIdx].choices.includes(pName)) {
+              b.ingredients[b._plankIdx].choices.push(pName);
+            }
+          }
+        } else {
+          nonPlank.push(rec);
+        }
+      }
+      for (const b of mergedPlankBuckets.values()) {
+        const { _plankIdx, ...clean } = b;
+        crafting.push(clean);
+      }
+      for (const rec of nonPlank) crafting.push(rec);
     }
     return {
       ok: true,
@@ -855,7 +998,7 @@ export class MineflayerBackend extends EventEmitter {
     };
   }
 
-  async craftAtMenu({ item, count = 1, tablePos = null } = {}) {
+  async craftAtMenu({ item, count = 1, tablePos = null, recipeId = null } = {}) {
     const bot = this._requireInWorld();
     const wanted = normalizeItemName(item);
     const times = clampInt(count, 1, 64, 1);
@@ -865,23 +1008,57 @@ export class MineflayerBackend extends EventEmitter {
     if (tablePos && Number.isFinite(Number(tablePos.x))) {
       tableBlock = bot.blockAt(new Vec3(Math.floor(tablePos.x), Math.floor(tablePos.y), Math.floor(tablePos.z)));
     }
+    if (bot.currentWindow) throw new AgentError(CODES.ACTION_FAILED, 'Close the current menu before crafting');
+    // A preceding chest window has a different state ID. Refresh window 0
+    // before putting ingredients in the 2x2 grid and after collecting output.
+    const sync = async () => {
+      if (bot._syncWindow && !await finishWithin(bot._syncWindow(bot.inventory), 5000)) {
+        throw new AgentError(CODES.TIMEOUT, 'Inventory sync timed out during crafting');
+      }
+    };
+    await sync();
+    if (bot.inventory.selectedItem) throw new AgentError(CODES.ACTION_FAILED, 'Empty the inventory cursor before crafting');
     const beforeCount = this._inventorySnapshot().counts[wanted] || 0;
-    const recipes = bot.recipesFor(itemDef.id, null, 1, tableBlock) || [];
-    if (!recipes.length) {
+    const prefix = `mineflayer:${wanted}:`;
+    const isExactRecipeId = typeof recipeId === 'string' && recipeId.startsWith(prefix);
+    const selected = isExactRecipeId
+      ? bot.recipesAll(itemDef.id, null, true)[Number(recipeId.slice(prefix.length))] : null;
+    const recipe = selected ?? bot.recipesFor(itemDef.id, null, 1, tableBlock)?.[0];
+    if (!recipe || (isExactRecipeId && !selected) || (recipe.requiresTable && !tableBlock)
+        || recipe.delta.some((d) => d.count < 0 && bot.inventory.count(d.id, d.metadata) < -d.count * times)) {
       throw new AgentError(CODES.ACTION_FAILED, `No craftable recipe for "${wanted}" with current inventory${tableBlock ? '' : ' (may need a crafting_table or missing ingredients)'}`);
     }
     let craftedOps = 0;
     for (let i = 0; i < times; i++) {
-      const avail = bot.recipesFor(itemDef.id, null, 1, tableBlock) || [];
-      if (!avail.length) break;
-      await bot.craft(avail[0], 1, tableBlock);
-      craftedOps++;
-      await this._waitTicks(2).catch(() => {});
+      // Mineflayer can keep a crafting table open for the whole batch.
+      const batch = tableBlock ? times : 1;
+      await bot.craft(recipe, batch, tableBlock);
+      // Let the result-click acknowledgements drain before asking for the
+      // authoritative inventory. Otherwise a delayed packet from the previous
+      // craft can overwrite the next click's cursor.
+      await this._waitTicks(2);
+      await sync();
+      const cursor = bot.inventory.selectedItem;
+      if (cursor?.type === itemDef.id) {
+        const win = bot.inventory;
+        const dest = win.firstEmptySlotRange(win.inventoryStart, win.inventoryEnd)
+          ?? win.items().find((it) => it.type === itemDef.id && it.count + cursor.count <= it.stackSize)?.slot;
+        if (dest != null) {
+          await bot.clickWindow(dest, 0, 0);
+          await sync();
+        }
+      }
+      if (bot.inventory.selectedItem) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Could not store crafting result safely', { carried: itemObj(bot.inventory.selectedItem) });
+      }
+      const produced = (this._inventorySnapshot().counts[wanted] || 0) - beforeCount;
+      craftedOps = Math.floor(Math.max(0, produced) / recipe.result.count);
+      if (tableBlock || craftedOps < i + 1) break;
     }
     const inv = this._inventorySnapshot();
     const afterCount = inv.counts[wanted] || 0;
     return {
-      ok: afterCount > beforeCount,
+      ok: craftedOps >= times,
       backend: 'mineflayer',
       item: wanted,
       craftOperations: craftedOps,
@@ -914,39 +1091,30 @@ export class MineflayerBackend extends EventEmitter {
   async look(args = {}) {
     const bot = this._requireInWorld();
     const ent = bot.entity;
-    const prev = { yaw: ent.yaw, pitch: ent.pitch };
+    const prev = minecraftAngles(ent.yaw, ent.pitch);
     if (Number.isFinite(args.x) && Number.isFinite(args.y) && Number.isFinite(args.z)) {
       await bot.lookAt(new Vec3(args.x, args.y, args.z), true);
     } else if (Number.isFinite(args.yaw) || Number.isFinite(args.pitch)) {
-      const yaw = Number.isFinite(args.yaw) ? rad(args.yaw) : ent.yaw;
-      const pitch = Number.isFinite(args.pitch) ? rad(args.pitch) : ent.pitch;
+      const yaw = Number.isFinite(args.yaw) ? Math.PI - rad(args.yaw) : ent.yaw;
+      const pitch = Number.isFinite(args.pitch) ? rad(-Math.max(-90, Math.min(90, args.pitch))) : ent.pitch;
       await bot.look(yaw, pitch, true);
     } else {
       throw new AgentError(CODES.INVALID_ARGS, 'Provide yaw/pitch (degrees) or x,y,z');
     }
     await this._waitTicks(1).catch(() => {});
-    return { backend: 'mineflayer', previousYawDeg: deg(prev.yaw), previousPitchDeg: deg(prev.pitch), yawDeg: deg(bot.entity.yaw), pitchDeg: deg(bot.entity.pitch), state: this.state() };
+    return { ok: true, backend: 'mineflayer', previousYawDeg: prev.yawDeg, previousPitchDeg: prev.pitchDeg, ...minecraftAngles(bot.entity.yaw, bot.entity.pitch), state: this.state() };
   }
 
   async move(args = {}) {
     const bot = this._requireInWorld();
-    const forward = Number.isFinite(args.forward) ? Math.max(-1, Math.min(1, args.forward)) : 0;
-    const strafe = Number.isFinite(args.strafe) ? Math.max(-1, Math.min(1, args.strafe)) : 0;
-    const jump = !!args.jump;
-    const sprint = !!args.sprint;
-    const sneak = !!args.sneak;
-    let ticks = clampInt(args.ticks, 1, 1200, 20);
-    if (args.durationMs !== undefined) ticks = clampInt(Math.round(Number(args.durationMs) / 50), 1, 1200, ticks);
-    if (forward === 0 && strafe === 0 && !jump) {
-      throw new AgentError(CODES.INVALID_ARGS, 'At least one of forward, strafe or jump must be non-zero/true');
-    }
+    const { ticks, durationMs, controls } = movement(args);
+    const { forward, strafe, jump, sprint, sneak } = controls;
     if (Number.isFinite(args.yaw) || Number.isFinite(args.pitch)) await this.look({ yaw: args.yaw, pitch: args.pitch });
     const start = bot.entity.position.clone();
-    const controls = [];
+    const healthBefore = bot.health ?? null;
     const set = (name, on) => {
       try {
         bot.setControlState(name, on);
-        if (on) controls.push(name);
       } catch {
         /* ignore unsupported control */
       }
@@ -970,15 +1138,24 @@ export class MineflayerBackend extends EventEmitter {
       }
     }
     const end = bot.entity.position.clone();
+    const healthAfter = bot.health ?? null;
+    const endPos = posObj(end);
+    const startPos = posObj(start);
     return {
+      ok: true,
       backend: 'mineflayer',
-      ticks,
-      controls: { forward, strafe, jump, sprint, sneak },
-      start: posObj(start),
-      end: posObj(end),
+      ticks, durationMs, controls,
+      start: startPos,
+      end: endPos,
+      position: endPos,
+      delta: { x: r3(end.x - start.x), y: r3(end.y - start.y), z: r3(end.z - start.z) },
       movedDistance: r3(start.distanceTo(end)),
       horizontalDistance: r3(Math.hypot(end.x - start.x, end.z - start.z)),
       movedUp: r3(end.y - start.y),
+      healthBefore,
+      healthAfter,
+      health: healthAfter,
+      tookDamage: typeof healthBefore === 'number' && typeof healthAfter === 'number' ? healthAfter < healthBefore : false,
       onGround: bot.entity.onGround ?? null,
       state: this.state(),
     };
@@ -1043,16 +1220,9 @@ export class MineflayerBackend extends EventEmitter {
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
         const t0 = Date.now();
         const timeoutMs = clampInt(args.timeoutMs, 500, 60000, 30000);
-        let timer;
-        try {
-          await Promise.race([
-            bot.dig(block, true),
-            new Promise((_, rej) => {
-              timer = setTimeout(() => rej(new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms`)), timeoutMs);
-            }),
-          ]);
-        } finally {
-          if (timer) clearTimeout(timer);
+        if (!await finishWithin(bot.dig(block, true), timeoutMs)) {
+          bot.stopDigging?.();
+          throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms`);
         }
         await this._waitTicks(1).catch(() => {});
         const after = bot.blockAt(target);
@@ -1142,15 +1312,10 @@ export class MineflayerBackend extends EventEmitter {
     return candidates[0].e;
   }
 
-  async click({ slot, button = 0, mode = 'left' } = {}) {
+  async click({ slot, ...args } = {}) {
     const bot = this._requireBot();
     if (!Number.isInteger(slot) || slot < 0) throw new AgentError(CODES.INVALID_ARGS, 'slot (inventory slot index) is required for mineflayer mc_click');
-    const buttonNum = clampInt(button, 0, 1, 0);
-    // mode: 'left' -> pickup(0), 'right' -> pickup(1) + right button; 'shift' -> quick move(1)
-    let modeNum = 0;
-    if (mode === 'shift' || mode === 'quick_move') modeNum = 1;
-    else if (mode === 'number_key' || mode === 'swap') modeNum = 2;
-    else if (mode === 'throw') modeNum = 4;
+    const { mode, button: buttonNum, type: modeNum } = slotClick(args);
     try {
       await bot.clickWindow(slot, buttonNum, modeNum);
     } catch (e) {
@@ -1169,13 +1334,9 @@ export class MineflayerBackend extends EventEmitter {
   }
 
   async wait({ ms, ticks } = {}) {
-    const bot = this._requireBot();
-    let waitTicks;
-    if (Number.isFinite(ticks)) waitTicks = clampInt(ticks, 1, 1200, 20);
-    else if (Number.isFinite(ms)) waitTicks = clampInt(Math.round(ms / 50), 1, 1200, 20);
-    else throw new AgentError(CODES.INVALID_ARGS, 'Provide ms or ticks');
-    await this._waitTicks(waitTicks);
-    return { backend: 'mineflayer', waitedTicks: waitTicks, state: this.state() };
+    const duration = waitDuration({ ms, ticks });
+    await this._waitTicks(duration.waitedTicks);
+    return { backend: 'mineflayer', ...duration, state: this.state() };
   }
 
   async logs({ lines = 50 } = {}) {
@@ -1240,7 +1401,7 @@ export class MineflayerBackend extends EventEmitter {
       /* ignore */
     }
     this.nav = null;
-    await new Promise((resolve) => {
+    if (!this._ended && !bot._client?.ended) await new Promise((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
@@ -1257,9 +1418,8 @@ export class MineflayerBackend extends EventEmitter {
       }
     });
     try {
-      bot.removeAllListeners?.();
-      bot._client?.removeAllListeners?.();
-      bot._client?.end?.('minecraft-agent-mux disconnect');
+      // bot.quit already called client.end. Calling it again arms a new
+      // 30-second close timer after the final 'end' event has fired.
       bot._client?.socket?.destroy?.();
     } catch {
       /* ignore */
@@ -1268,6 +1428,7 @@ export class MineflayerBackend extends EventEmitter {
     this.recipeBypass = null;
     this.moddedRegistry = null;
     clearDynamicModdedMetadata();
-    return { disconnected: true, wasConnected, username: this.username };
+    clearDynamicLocalization();
+    return { backend: this.name, disconnected: true, wasConnected, username: this.username };
   }
 }

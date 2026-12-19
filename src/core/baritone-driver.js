@@ -17,6 +17,8 @@ import { NAV_REASONS, DEFAULT_GUARD } from '../core/nav-guard.js';
 import { sleep, clampInt } from '../core/util.js';
 import { createNavConfig, mergeNavConfig, toBaritoneSetCommands } from './nav-config.js';
 import { isHostileEntityName, normalizeItemName } from './smelting-data.js';
+import { collectedItems, countHeld, miningSpec, resumeMining } from './mining.js';
+import { mineSelection } from './bridge-mining.js';
 
 const r3 = (n) => (typeof n === 'number' ? Math.round(n * 1000) / 1000 : n);
 const posObj = (p) => (p ? { x: r3(p.x), y: r3(p.y), z: r3(p.z) } : null);
@@ -152,12 +154,16 @@ export class HeadlessBaritoneDriver {
 
   async _consume(task = null) {
     const rawText = await this._readLog(600);
+    if (task && task.state !== 'running') return [];
+    // A long-running session only needs to de-duplicate the overlapping log tail.
+    if (this._seenRaw.size > 1800) this._seenRaw = new Set([...this._seenRaw].slice(-600));
     this._updateWarmupFromText(rawText);
     const out = [];
     for (const raw of rawText.split(/\r?\n/)) {
       if (!raw.trim()) continue;
       if (this._seenRaw.has(raw)) continue;
-      this._seenRaw.add(raw);
+      // A simultaneous mc_path poll must not consume the active task's receipts.
+      if (task || !this.store.active) this._seenRaw.add(raw);
       const cleaned = stripLogPrefix(raw);
       if (!/\[Baritone\]|\[CHAT\]|mc-agent Baritone bridge|mcagent-baritone-bridge/i.test(cleaned)) continue;
       const parsed = baritoneMessage(raw);
@@ -215,6 +221,7 @@ export class HeadlessBaritoneDriver {
   /** Send a Baritone/chat command and collect receipts that arrive within waitMs. */
   async _sendAndConsume(message, waitMs, task = null) {
     if (task) {
+      if (task.state !== 'running' || this.store.active !== task) return [];
       task.commands = task.commands || [];
       task.commands.push(message);
     }
@@ -236,11 +243,12 @@ export class HeadlessBaritoneDriver {
     }
   }
 
-  async _pollWarmup(timeoutMs = 90000) {
+  async _pollWarmup(timeoutMs = 90000, task = null) {
     const deadline = Date.now() + timeoutMs;
     let sentBridgeCheck = false;
     while (Date.now() < deadline) {
-      await this._consume(null);
+      if (task && task.state !== 'running') return { ready: false, status: 'cancelled' };
+      await this._consume(task);
       const b = this._baritone();
       if (b.warmupReady) return { ready: true, status: 'ready' };
       if (b.warmupStatus === 'failed') return { ready: false, status: 'failed' };
@@ -248,7 +256,7 @@ export class HeadlessBaritoneDriver {
       // If the bridge mod is not even mentioned in the log after the first pass, it is not installed.
       if (!b.bridgeLoaded && !sentBridgeCheck && Date.now() > deadline - timeoutMs + 4000) {
         sentBridgeCheck = true;
-        await this._consume(null);
+        await this._consume(task);
         if (!this._baritone().bridgeLoaded) return { ready: false, status: 'bridge_missing' };
       }
       await sleep(600);
@@ -280,6 +288,10 @@ export class HeadlessBaritoneDriver {
     const task = this.store.active;
     if (task && task.state === 'running') {
       this.store.finish(task, 'cancelled', { error: { code: CODES.CANCELLED, reason: NAV_REASONS.CANCELLED, message } });
+      if (task._digging) {
+        task._cancelDig = this.backend.bridge.interact({ action: 'cancel_dig', taskId: task.taskId }, 5000)
+          .catch((e) => this.logger?.warn?.('Could not cancel bridge dig', e.message));
+      }
       return task;
     }
     return null;
@@ -445,16 +457,18 @@ export class HeadlessBaritoneDriver {
         resolved,
       );
     }
-    const parsed = this._parseGotoArgs(resolved);
-    const tol = Number.isFinite(Number(resolved.range)) ? Math.max(0, Math.min(32, Number(resolved.range))) : 0;
+    const exact = goalMode === 'block' || goalMode === 'exact';
+    if (exact && !Number.isFinite(resolved.y)) throw new AgentError(CODES.INVALID_ARGS, 'goal="block"/"exact" requires y');
+    const parsed = this._parseGotoArgs(goalMode === 'xz' ? { ...resolved, y: undefined } : resolved);
+    const tol = exact ? 0 : clampInt(resolved.range, 0, 32, parsed.hasY ? 1 : 0);
     if (tol > 0) {
       const origArrived = parsed.arrived;
       parsed.arrived = (pos) => {
         if (origArrived(pos)) return true;
         const d = parsed.distance(pos);
-        return typeof d === 'number' && d <= tol + 0.5;
+        return typeof d === 'number' && d <= tol;
       };
-      parsed.goal = { ...parsed.goal, range: tol };
+      parsed.goal = { ...parsed.goal, kind: parsed.hasY ? 'near' : 'xz', range: tol };
     }
     const timeoutMs = clampInt(resolved.timeoutMs, 1000, 1800000, 180000);
     const waitMs = resolved.waitMs !== undefined ? clampInt(resolved.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
@@ -480,6 +494,10 @@ export class HeadlessBaritoneDriver {
         }
         if (init.dead) {
           this._fail(task, NAV_REASONS.DEATH, 'Client player is dead; respawn first', { details: { command: parsed.command } });
+          return;
+        }
+        if (parsed.arrived(init.position)) {
+          this._complete(task, { arrived: true, goal: task.goal, start: init.position, end: init.position, traveledDistance: 0 });
           return;
         }
         const startMsgs = await this._sendAndConsume(parsed.command, 700, task);
@@ -516,8 +534,9 @@ export class HeadlessBaritoneDriver {
             if (st.position) {
               task.progress.distanceToGoal = parsed.distance(st.position);
               if (parsed.arrived(st.position)) {
-                await sleep(250);
-                await this._consume(task);
+                // Baritone still targets the exact block. Stop before returning a
+                // successful near-goal, especially for chests and workstations.
+                await this._stopBaritone(task);
                 this._complete(task, {
                   arrived: true,
                   command: parsed.command,
@@ -621,7 +640,7 @@ export class HeadlessBaritoneDriver {
               this._fail(task, NAV_REASONS.DEATH, `Client player died during ${type}`);
               return;
             }
-            if (typeof st.health === 'number' && st.health <= this.guard.dangerHealth) {
+            if (goalDesc.kind !== 'invert' && typeof st.health === 'number' && st.health <= this.guard.dangerHealth) {
               await this._stopBaritone(task);
               this._fail(task, NAV_REASONS.DANGER_LOW_HEALTH, `Client health dropped to ${st.health}; stopped ${type}`);
               return;
@@ -671,231 +690,176 @@ export class HeadlessBaritoneDriver {
     const hasCoords = args.x !== undefined || args.y !== undefined || args.z !== undefined;
     const hasRegion = args.from !== undefined || args.to !== undefined || args.region !== undefined;
     if (hasCoords || hasRegion) {
-      throw new AgentError(CODES.INVALID_ARGS, 'In headlessmc (Baritone) mode mc_mine supports block name(s) and count/quantity only (Baritone #mine <quantity> <block>). Coordinate/region mining is available in mineflayer mode.', { mode: 'headlessmc', backend: 'headlessmc', capability: 'mine' });
+      throw new AgentError(CODES.INVALID_ARGS, 'Coordinate/region mining is handled separately through the client bridge.', { mode: 'headlessmc', backend: 'headlessmc', capability: 'mine' });
     }
-    let raw = args.block !== undefined ? args.block : args.blocks;
-    if (raw === undefined || raw === null) throw new AgentError(CODES.INVALID_ARGS, 'mine requires block (e.g. "oak_log" or ["stone","coal_ore"]) in headlessmc mode');
-    const arr = Array.isArray(raw) ? raw : String(raw).split(/[,\s]+/);
-    const blocks = [...new Set(arr.map((s) => String(s).trim().toLowerCase().replace(/^minecraft:/, '')).filter(Boolean))];
-    if (!blocks.length) throw new AgentError(CODES.INVALID_ARGS, 'mine requires at least one block name');
-    for (const b of blocks) {
-      if (!/^[a-z0-9_]+$/.test(b)) throw new AgentError(CODES.INVALID_ARGS, `Invalid block name "${b}"`);
-    }
-    let quantity = 1;
-    if (args.all === true || Number(args.count) === 0 || Number(args.quantity) === 0) quantity = 0;
-    else if (args.count !== undefined || args.quantity !== undefined) {
-      const q = Number(args.count ?? args.quantity);
-      if (!Number.isFinite(q) || q < 0) throw new AgentError(CODES.INVALID_ARGS, 'count must be a positive integer (0 = mine all matching blocks)');
-      quantity = Math.floor(q);
-    }
+    const { blocks, want, all } = miningSpec(args);
+    const quantity = all ? 0 : want;
     const command = `#mine ${quantity > 0 ? `${quantity} ` : ''}${blocks.join(' ')}`;
     return { blocks, quantity, command };
   }
 
   async mine(args = {}) {
     this._assertLoaded('mine');
-    // Coordinate mining when client bridge is active (unified parity with Mineflayer!)
-    const hasCoords = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z));
-    const from = args.from || args.region?.min || args.region?.from || null;
-    const to = args.to || args.region?.max || args.region?.to || null;
-    const hasRegion = !!(from && to);
-
-    if (hasCoords && this._hasBridge()) {
-      const tx = Math.floor(Number(args.x));
-      const ty = Math.floor(Number(args.y));
-      const tz = Math.floor(Number(args.z));
-      const invBefore = (await this.backend.bridge.inventory().catch(() => ({ counts: {} }))).counts || {};
-      const go = await this.goto({ x: tx, y: ty, z: tz, range: 3, timeoutMs: clampInt(args.timeoutMs, 5000, 180000, 60000) });
-      if (!go.ok) return go;
-      const dig = await this.backend.bridge.interact({ action: 'dig_block', x: tx, y: ty, z: tz, timeoutMs: 30000 });
-      await sleep(300);
-      const invAfter = (await this.backend.bridge.inventory().catch(() => ({ counts: {} }))).counts || {};
-      const collected = {};
-      for (const [k, v] of Object.entries(invAfter)) {
-        const d = v - (invBefore[k] || 0);
-        if (d > 0) collected[k] = d;
-      }
-      return {
-        ok: !!dig.broken,
-        taskId: go.taskId,
-        type: 'mine',
-        state: dig.broken ? 'completed' : 'failed',
-        result: { mined: dig.broken ? 1 : 0, minedBlocks: dig.broken ? [{ block: dig.blockBefore, pos: { x: tx, y: ty, z: tz } }] : [], collected },
-      };
-    }
-
-    if (hasRegion) {
-      // Baritone `#sel` cleararea supports box clearing natively!
-      const cmds = [
-        '#sel clear',
-        `#sel pos1 ${Math.floor(from.x)} ${Math.floor(from.y)} ${Math.floor(from.z)}`,
-        `#sel pos2 ${Math.floor(to.x)} ${Math.floor(to.y)} ${Math.floor(to.z)}`,
-        '#sel cleararea',
-      ];
-      return await this._runBaritoneGoalCommand('mine', cmds, { type: 'clear_area', from, to }, () => false, args, { completeOnIdle: true });
-    }
-
-    const parsed = this._parseMineArgs(args);
-    // Unified count semantics: default `countMode: 'delta'` adds current inventory count
-    // when bridge is available so `count: 4` mines 4 MORE items just like Mineflayer!
-    let effectiveCommand = parsed.command;
-    let effectiveQuantity = parsed.quantity;
-    let invBefore = null;
-    if (this._hasBridge()) {
-      const inv = await this.backend.bridge.inventory().catch(() => null);
-      invBefore = inv?.counts || null;
-      if (invBefore && parsed.quantity > 0 && args.countMode !== 'total') {
-        const currentTotal = parsed.blocks.reduce((sum, b) => sum + (invBefore[b] || 0), 0);
-        effectiveQuantity = currentTotal + parsed.quantity;
-        effectiveCommand = `#mine ${effectiveQuantity} ${parsed.blocks.join(' ')}`;
-      }
-    }
-    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
+    const resume = resumeMining(args, this.store);
+    args = resume.args;
+    const spec = miningSpec(args);
+    if (!this.navConfig.allowBreak) throw new AgentError(CODES.ACTION_FAILED, 'Mining is disabled by allowBreak=false');
+    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 120000);
     const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
-    const task = this._startTask('mine', { ...args, blocks: parsed.blocks, quantity: effectiveQuantity, requestedDelta: parsed.quantity }, {
-      timeoutMs,
-      goal: { type: 'mine', blocks: parsed.blocks, quantity: effectiveQuantity, requestedDelta: parsed.quantity, countMode: args.countMode || (invBefore ? 'delta' : 'total') },
-      extra: { _parsed: { ...parsed, quantity: effectiveQuantity, command: effectiveCommand }, _invBefore: invBefore, _sawMining: false, _lastProcAt: 0, _lastProgressAt: Date.now() },
+    if (spec.coords || spec.region) {
+      if (!this._hasBridge()) throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Selection mining requires the client bridge. No blocks were changed.');
+      const goal = { type: 'mine', blocks: spec.blocks, count: spec.want, all: spec.all, coords: spec.coords, region: spec.region };
+      const task = this._startTask('mine', args, { timeoutMs, goal });
+      task._runPromise = (async () => {
+        try {
+          await this._stopBaritone(task);
+          const result = await mineSelection({
+            bridge: this.backend.bridge, task, spec, config: this.navConfig, guard: this.guard,
+            blacklist: resume.blacklist,
+            move: ({ x, y, z }) => this._sendAndConsume(`#goto ${x} ${y} ${z}`, 250, task),
+            stop: () => this._stopBaritone(task),
+          });
+          if (result.remaining) {
+            this._fail(task, NAV_REASONS.PARTIAL, `Mined ${result.mined} of ${result.requested} selected blocks`, { result });
+          } else this._complete(task, result);
+        } catch (err) {
+          this._fail(task, err.details?.reason || NAV_REASONS.INTERNAL_ERROR, err.message, {
+            code: err.code ?? CODES.ACTION_FAILED, details: err.details, result: { ...task.progress },
+          });
+        }
+      })();
+      return this._finishReturn(task, waitMs);
+    }
+
+    if (spec.blocks.some((b) => this.navConfig.blocksToAvoidBreaking.includes(b))) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Mining target is protected by blocksToAvoidBreaking');
+    }
+    if (!this._hasBridge() && spec.countMode === 'delta') {
+      throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Delta mining requires a working inventory bridge. Use countMode="total" with an explicit count for Baritone-only clients.');
+    }
+    const goal = { type: 'mine', blocks: spec.blocks, count: spec.want, countMode: spec.countMode, all: spec.all };
+    const task = this._startTask('mine', args, { timeoutMs, goal });
+    task._runPromise = this._mineByName(task, spec).catch(async (err) => {
+      if (task.state !== 'running') return;
+      await this._stopBaritone(task);
+      this._fail(task, err.details?.reason || NAV_REASONS.INTERNAL_ERROR, err.message, {
+        code: err.code ?? CODES.ACTION_FAILED, result: { ...task.progress },
+      });
     });
-    task._runPromise = (async () => {
-      try {
-        await this._consume(task);
-        const warm = await this._pollWarmup(clampInt(args.warmupTimeoutMs, 5000, 180000, 90000));
-        if (!warm.ready) {
-          const reason = warm.status === 'bridge_missing' ? NAV_REASONS.WARMUP_REQUIRED : warm.status === 'baritone-absent' ? NAV_REASONS.BARITONE_UNAVAILABLE : NAV_REASONS.WARMUP_REQUIRED;
-          this._fail(task, reason, `Baritone loot/registry warm-up did not complete (${warm.status}); #mine would deadlock the client thread without the MinecraftAgentMux Baritone bridge`, {
-            details: { warmup: warm, bridgeLoaded: !!this._baritone().bridgeLoaded, bridgeJar: this._baritone().bridgeJar, command: parsed.command },
-          });
-          return;
+    return this._finishReturn(task, waitMs);
+  }
+
+  async _mineByName(task, spec) {
+    const { blocks } = spec;
+    await this._consume(task);
+    await this._stopBaritone(task);
+    if (task.state !== 'running') return;
+    const bridge = this._hasBridge() ? this.backend.bridge : null;
+    const before = bridge ? (await bridge.inventory()).counts : null;
+    if (!before && spec.countMode === 'delta') throw new AgentError(CODES.BACKEND_UNAVAILABLE, 'Missing inventory for delta mining');
+    const held = countHeld(blocks, before);
+    const quantity = spec.countMode === 'total' ? spec.want : held + spec.want;
+    const requested = Math.max(0, quantity - held);
+    const command = `#mine ${quantity} ${blocks.join(' ')}`;
+    Object.assign(task.goal, { quantity, requestedDelta: requested });
+    if (!requested) {
+      this._complete(task, { alreadySatisfied: true, requested, mined: 0, remaining: 0, collected: {} });
+      return;
+    }
+
+    // A Baritone receipt counts eligible drops, which can have different names
+    // from the target blocks. Preserve both the receipt and actual item deltas.
+    const update = async (validItems) => {
+      const after = bridge ? await bridge.inventory().catch(() => null) : null;
+      const total = validItems ?? (after?.counts ? countHeld(blocks, after.counts) : null);
+      const mined = total == null ? null : Math.max(0, total - held);
+      const remaining = mined == null ? null : Math.max(0, requested - mined);
+      const collected = before && after?.counts ? collectedItems(before, after.counts) : {};
+      const resumeState = remaining > 0 && before ? { blocks, requested, mined, remaining, blacklist: [] } : null;
+      Object.assign(task.progress, { requested, mined, remaining, collected, resumeState });
+    };
+    const finish = async (reason, line, validItems = null, code = CODES.ACTION_FAILED) => {
+      if (task.state !== 'running') return;
+      if (reason !== 'quantity_reached') await this._stopBaritone(task);
+      await update(validItems);
+      const result = {
+        ...task.progress, blocks, command, minedRequested: requested,
+        baritoneResult: { reason, line, validItems }, receipts: task.receipts.slice(-25),
+        elapsedMs: Date.now() - task._startedAtMs,
+      };
+      if (result.remaining === 0 || (spec.all && result.mined > 0 && ['process_finished', 'no_more_locations'].includes(reason))) {
+        if (spec.all) {
+          result.remaining = 0;
+          result.resumeState = null;
         }
-        task.progress.baritoneNote = 'Baritone #mine quantity is the desired total inventory count of the block(s); 0 mines all it can find.';
-        await this._stopBaritone(task);
-        // Make the scan mode explicit: Baritone persists settings in its profile,
-        // so a previous run's legitMine=true must not silently change #mine.
-        await this._sendAndConsume(`#set legitMine ${args.legitMine === true ? 'true' : 'false'}`, 450, task);
-        const init = await this._getState(3000);
-        if (!init.busy) this._progressFromState(task, init);
-        if (init.dead) {
-          this._fail(task, NAV_REASONS.DEATH, 'Client player is dead; respawn first');
-          return;
-        }
-        await this._sendAndConsume(task._parsed.command, 650, task);
-        const inspect = (msgs, now) => {
-          for (const m of msgs) {
-            if (!m.isBaritone) continue;
-            const t = m.text.replace(/^\[Baritone\]\s*/, '').trim();
-            if (/^Mining\s+\[/i.test(t)) {
-              task._sawMining = true;
-              task._sawMiningAt = now;
-              task.progress.sawMining = true;
-              task._lastProgressAt = now;
-              this.store.addEvent(task, 'baritone_mining', t);
-            } else if (/^Have\s+(\d+)\s+valid items?/i.test(t)) {
-              const validItems = Number(t.match(/^Have\s+(\d+)/i)?.[1] ?? null);
-              return { kind: 'complete', reason: 'quantity_reached', validItems, line: t };
-            } else if (/No locations for .* known, cancelling/i.test(t)) {
-              return { kind: task._sawMining && parsed.quantity === 0 ? 'complete' : 'fail', reason: task._sawMining ? 'no_more_locations' : 'NO_LOCATIONS', line: t };
-            } else if (/Unable to find any path .*canceling mine/i.test(t)) {
-              return { kind: 'fail', reason: NAV_REASONS.NO_PATH, line: t };
-            } else if (/Unable to find any path .*blacklisting/i.test(t)) {
-              this.store.addEvent(task, 'baritone_blacklist', t);
-            } else if (/Unable to mine when allowBreak is false/i.test(t)) {
-              return { kind: 'fail', reason: NAV_REASONS.INVALID_ARGS, line: t };
-            } else if (/Unknown command|Unknown block|is not a valid|Invalid/i.test(t)) {
-              return { kind: 'fail', reason: NAV_REASONS.INVALID_ARGS, line: t };
-            }
-          }
-          return null;
-        };
-        const handle = (outcome, now) => {
-          if (outcome.kind === 'complete') {
-            this._complete(task, {
-              minedRequested: parsed.quantity,
-              blocks: parsed.blocks,
-              command: parsed.command,
-              baritoneResult: { reason: outcome.reason, line: outcome.line, validItems: outcome.validItems ?? null },
-              receipts: task.receipts.slice(-25),
-              elapsedMs: now - task._startedAtMs,
-              baritoneNote: task.progress.baritoneNote,
-            });
-            return true;
-          }
-          this._fail(task, outcome.reason, outcome.line || `Baritone #mine failed (${outcome.reason})`, {
-            details: { command: parsed.command, blocks: parsed.blocks, quantity: parsed.quantity, receipts: task.receipts.slice(-25), progress: task.progress },
-            result: { command: parsed.command, blocks: parsed.blocks, receipts: task.receipts.slice(-25) },
-          });
-          return true;
-        };
-        {
-          const now = Date.now();
-          const outcome = inspect(await this._consume(task), now);
-          if (outcome) {
-            if (outcome.kind === 'fail') await this._stopBaritone(task);
-            handle(outcome, now);
-            return;
-          }
-        }
-        while (task.state === 'running') {
-          await sleep(600);
-          if (task.state !== 'running') break;
-          const now = Date.now();
-          const msgs = await this._consume(task);
-          let outcome = inspect(msgs, now);
-          if (outcome) {
-            if (outcome.kind === 'fail') await this._stopBaritone(task);
-            handle(outcome, now);
-            return;
-          }
-          const st = await this._getState(2500);
-          if (!st.busy) {
-            this._progressFromState(task, st);
-            if (st.dead) {
-              this._fail(task, NAV_REASONS.DEATH, 'Client player died during mine', { details: { command: parsed.command, receipts: task.receipts.slice(-15) } });
-              return;
-            }
-            if (typeof st.health === 'number' && st.health <= this.guard.dangerHealth) {
-              await this._stopBaritone(task);
-              this._fail(task, NAV_REASONS.DANGER_LOW_HEALTH, `Client health dropped to ${st.health} (<= ${this.guard.dangerHealth}); stopped mine to avoid death`, { details: { health: st.health, position: st.position, command: parsed.command } });
-              return;
-            }
-          }
-          // Poll Baritone process state periodically once mining has started.
-          // Give Baritone a moment to register its mine process before treating
-          // "No process in control" as a real completion signal.
-          if (task._sawMining && now - (task._sawMiningAt || now) > 2500 && now - task._lastProcAt > 2500) {
-            task._lastProcAt = now;
-            const procMsgs = await this._sendAndConsume('#proc', 350, task);
-            outcome = inspect(procMsgs, Date.now());
-            if (outcome) {
-              if (outcome.kind === 'fail') await this._stopBaritone(task);
-              handle(outcome, now);
-              return;
-            }
-            const procText = procMsgs.filter((m) => m.isBaritone).map((m) => m.text).join('\n');
-            if (/No process in control/i.test(procText) && task._sawMining) {
-              this._complete(task, {
-                minedRequested: parsed.quantity,
-                blocks: parsed.blocks,
-                command: parsed.command,
-                baritoneResult: { reason: parsed.quantity === 0 ? 'process_finished' : 'process_finished_before_quantity_log', line: 'No process in control' },
-                receipts: task.receipts.slice(-25),
-                elapsedMs: now - task._startedAtMs,
-                baritoneNote: task.progress.baritoneNote,
-              });
-              return;
-            }
-          }
-          if (Date.now() >= task._deadline) {
-            await this._stopBaritone(task);
-            this._fail(task, NAV_REASONS.TIMEOUT, `mine timed out after ${timeoutMs}ms`, { code: CODES.TIMEOUT, details: { command: parsed.command, receipts: task.receipts.slice(-20), progress: task.progress }, result: { command: parsed.command, receipts: task.receipts.slice(-20) } });
-            return;
-          }
-        }
-      } catch (e) {
-        if (task.state === 'running') this._fail(task, e?.details?.reason || NAV_REASONS.INTERNAL_ERROR, e?.message || String(e), { code: e?.code || CODES.INTERNAL_ERROR });
+        this._complete(task, result);
+      } else {
+        const partial = reason === 'process_finished' || reason === 'quantity_reached';
+        this._fail(task, partial ? NAV_REASONS.PARTIAL : reason, partial
+          ? `Baritone stopped before the requested quantity was confirmed (${result.mined ?? 'unknown'}/${requested})`
+          : line, { code, details: { command, quantity, resumeState: result.resumeState }, result });
       }
-    })();
-    return await this._finishReturn(task, waitMs);
+    };
+    task.progress.baritoneNote = 'Baritone counts eligible items. Inventory deltas can differ from the number of blocks broken.';
+    Object.assign(task.progress, { requested, remaining: requested });
+    const warmup = clampInt(task.args.warmupTimeoutMs, 5000, 180000, 90000);
+    const warm = await this._pollWarmup(Math.min(this._remainingMs(task), warmup), task);
+    if (task.state !== 'running') return;
+    if (!this._remainingMs(task)) return finish(NAV_REASONS.TIMEOUT, 'Mining timed out during warm-up', null, CODES.TIMEOUT);
+    if (!warm.ready) {
+      const reason = warm.status === 'baritone-absent' ? NAV_REASONS.BARITONE_UNAVAILABLE : NAV_REASONS.WARMUP_REQUIRED;
+      return this._fail(task, reason, `Baritone registry warm-up did not complete (${warm.status})`, { details: { warmup: warm, command } });
+    }
+    const legit = spec.legitMine ?? this.navConfig.legitMine;
+    await this._sendAndConsume(`#set legitMine ${!!legit}`, 450, task);
+    let lastProcAt = Date.now();
+    let started = false;
+    let messages = [];
+    while (task.state === 'running') {
+      for (const m of messages) {
+        if (!m.isBaritone) continue;
+        const line = m.text.replace(/^\[Baritone\]\s*/, '').trim();
+        const receipt = line.match(/^Have\s+(\d+)\s+valid items?/i);
+        if (receipt) return finish('quantity_reached', line, Number(receipt[1]));
+        if (/^Mining\s+\[/i.test(line)) {
+          task.progress.sawMining = true;
+          this.store.addEvent(task, 'baritone_mining', line);
+        } else if (/No locations for .* known, cancel/i.test(line)) {
+          return finish(spec.all ? 'no_more_locations' : NAV_REASONS.NO_LOCATIONS, line);
+        } else if (/Unable to find any path .*blacklisting/i.test(line)) {
+          this.store.addEvent(task, 'baritone_blacklist', line);
+        } else if (/Unable to mine when allowBreak is false/i.test(line)) {
+          return finish(NAV_REASONS.INVALID_ARGS, line);
+        } else if (/No process in control/i.test(line)) {
+          return finish('process_finished', line);
+        } else {
+          const error = this._findBaritoneError([m]);
+          if (error) return finish(error.reason, error.message);
+        }
+      }
+      const st = await this._getState(2500);
+      if (task.state !== 'running') return;
+      this._progressFromState(task, st);
+      if (st.dead) return finish(NAV_REASONS.DEATH, 'Client player died during mining');
+      if (st.inWorld === false) return finish(NAV_REASONS.DISCONNECTED, 'Client left the world', null, CODES.NOT_IN_WORLD);
+      if (typeof st.health === 'number' && st.health <= this.guard.dangerHealth) {
+        return finish(NAV_REASONS.DANGER_LOW_HEALTH, `Stopped mining at health ${st.health}`);
+      }
+      if (!this._remainingMs(task)) return finish(NAV_REASONS.TIMEOUT, `Mining timed out after ${task.timeoutMs}ms`, null, CODES.TIMEOUT);
+      if (!started) {
+        started = true;
+        lastProcAt = Date.now();
+        // The first read may already contain both "Mining" and "Have N valid items".
+        messages = await this._sendAndConsume(command, 650, task);
+      } else if (Date.now() - lastProcAt > 3000) {
+        lastProcAt = Date.now();
+        messages = await this._sendAndConsume('#proc', 350, task);
+        if (bridge && task.state === 'running') await update(null);
+      } else {
+        await sleep(Math.min(600, this._remainingMs(task)));
+        messages = await this._consume(task);
+      }
+    }
   }
 
   /* -------------------------------- follow ------------------------------- */
@@ -1044,7 +1008,8 @@ export class HeadlessBaritoneDriver {
     const wasRunning = !!target && target.state === 'running';
     const taskIdOut = target?.taskId || null;
     if (wasRunning) {
-      this.store.finish(target, 'cancelled', { error: { code: CODES.CANCELLED, reason: NAV_REASONS.CANCELLED, message: cancelReason || 'Navigation cancelled by mc_stop' } });
+      this._cancelActive(cancelReason || 'Navigation cancelled by mc_stop');
+      await target._cancelDig;
     }
     const loaded = !!this._baritone().loaded;
     const msgs = loaded ? await this._sendAndConsume('#stop', 500, null) : [];
@@ -1169,7 +1134,7 @@ export class HeadlessBaritoneDriver {
       }
       case 'clear_area': {
         if (!args.from || !args.to) throw new AgentError(CODES.INVALID_ARGS, 'clear_area requires from:{x,y,z} and to:{x,y,z}');
-        return await this.mine({ from: args.from, to: args.to, timeoutMs: args.timeoutMs, waitMs: args.waitMs });
+        return await this.mine({ ...args, all: true, max: args.max ?? 256 });
       }
       default:
         throw new AgentError(CODES.INVALID_ARGS, `Unknown navAction "${args.action}". Supported: explore, surface, tunnel, farm, flee, clear_area, pause, resume`);

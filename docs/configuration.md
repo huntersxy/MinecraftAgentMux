@@ -18,7 +18,16 @@ node src/index.js status --url http://127.0.0.1:8877
 
 MCP 客户端填 `http://127.0.0.1:8877/mcp`，CLI 的 `--url` 填基础地址。HTTP 会话共享同一个游戏连接。`/healthz` 仅反映服务状态，不能证明玩家已进服。
 
-找不到 HTTP 服务时，CLI 会尝试在自己的进程中执行。独立的 `connect` 输出结果后就断开，`--stay` 可保持到 Ctrl+C。后续 CLI 命令需要共享状态时，请先启动 HTTP 服务。`node src/index.js --help` 列出命令和参数。
+`probe` 和 `connect` 的 `--host`、`--port` 指游戏服。`--url` 单独指定本地控制服务。下面两条命令指向同一个游戏服，第一条只做 Ping，第二条使用运行中的服务进服。
+
+```sh
+node src/index.js probe --host 127.0.0.1 --port 25570 --no-login-probe --url http://127.0.0.1:8877
+node src/index.js connect 127.0.0.1:25570 --username AgentBot --url http://127.0.0.1:8877
+```
+
+省略 `--url` 且默认服务拒绝连接时，CLI 会在本进程中执行。独立的 `connect` 输出结果后就断开，`--stay` 可保持到 Ctrl+C。指定了 `--url`、请求超时或收到无效响应时，CLI 会报告失败，避免重复提交动作。后续命令需要共享状态时，请先启动 HTTP 服务。
+
+MCP、REST 和 CLI 都支持独立的主机与端口或 `host:port`。IPv6 带端口时使用 `[::1]:25570`。端口省略时默认为 25565，端口无效或两种写法互相冲突时返回 `INVALID_ARGS`。
 
 ## stdio
 
@@ -52,7 +61,7 @@ MCP 客户端填 `http://127.0.0.1:8877/mcp`，CLI 的 `--url` 填基础地址�
 ```
 
 - 查找顺序为小写 `host:port`、`host`、`*`，只取第一个命中的对象。`localhost` 与 `127.0.0.1` 分开匹配。
-- 对 `mode`、`username`、`version`、`auth`，优先级从高到低为调用参数、服务器条目、JSON 的 `defaults`、环境变量、内置值。未指定版本时从 Ping 推断。`headlessmc` 的 JSON 同名字段也会覆盖环境变量。嵌套对象按字段整体替换，定制时留意其余默认值。
+- 对 `mode`、`username`、`version`、`auth`，优先级从高到低为调用参数、服务器条目、JSON 的 `defaults`、环境变量、内置值。未指定版本时从 Ping 推断。`headlessmc` 的 JSON 同名字段也会覆盖环境变量。`headlessmc.env`、`headlessmc.baritone` 及导航的 `guard`、`scaffolding`、`pathfinder` 支持按字段覆盖，其余字段保留默认值。
 - 配置在启动时读取，改完需重启对应进程。JSON 解析失败会在标准错误输出警告并使用默认配置。不要在 JSON 中放注释。
 - `auth: "microsoft"` 仅供 Mineflayer 尝试。自动探测使用离线账号，可能先被在线服拒绝。在线登录未完成端到端验证。
 - 为不同整合包设置独立的 `headlessmcProfile`。`clientMods` 中的相对路径从仓库根目录计算，只指定信任的 JAR。见 [HeadlessMC 配置](headlessmc.md)。

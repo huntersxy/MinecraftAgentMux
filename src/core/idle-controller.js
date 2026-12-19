@@ -2,8 +2,9 @@
  * Autonomous Idle Behavior & Presets Controller (`IdleController`).
  *
  * Eliminates "frozen bot vacuum" whenever no explicit command or ActionQueue job
- * is running. Supports one-click curated presets (`mc_idle({ preset: "..." })`)
- * as well as fine-grained custom modes & activity mixes:
+ * is running, while giving the AI a clean master switch (`enabled: true|false`,
+ * `action: "enable"|"disable"|"on"|"off"|"toggle"|"pause"|"resume"|"stop"`) that
+ * can turn idle autonomy off and back on without losing saved configuration.
  *
  * Presets:
  *   - `survival_chill`  : Casual survival autonomy around home/anchor — rotates
@@ -24,14 +25,29 @@
  *   - `statue_safe`     : Stays put without walking away, but keeps survival
  *                         reflexes (autoEat, autoRespawn, look_around, flee danger).
  *
- * Preemption guarantee:
- *   Tracks its own lightweight idle nav tasks (`_idleTaskId`) and yields
- *   immediately (stopping only its own idle micro-task) the moment any explicit
- *   AI/user command arrives.
+ * Preemption & concurrency guarantee:
+ *   Tracks active explicit tool calls via refcount (`beginBusy`/`endBusy`),
+ *   a monotonic preemption epoch (`_epoch`), and its own lightweight idle nav
+ *   tasks (`_idleTaskId`). Yields immediately and cancels only its own idle
+ *   micro-task the moment any explicit AI/user command arrives or idle is disabled.
  */
 import { AgentError, CODES } from './errors.js';
 import { clampInt } from './util.js';
-import { BED_BLOCKS, CONTAINER_BLOCKS, FURNACE_BLOCKS, isHostileEntityName } from './smelting-data.js';
+import {
+  BED_BLOCKS,
+  FURNACE_BLOCKS,
+  foodScore,
+  isHostileEntityName,
+  normalizeItemName,
+  scoreEquipmentItem,
+} from './smelting-data.js';
+import {
+  decideEncounterAction,
+  evaluateCombatReadiness,
+  filterReachableHostiles,
+} from './combat-tactics.js';
+
+export const DEFAULT_IDLE_PRESET = 'survival_chill';
 
 const DEFAULT_GATHER_BLOCKS = Object.freeze([
   'oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log',
@@ -48,6 +64,7 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 16,
       intervalMs: 3500,
       actionCooldownMs: 7000,
+      idleDelayMs: 3000,
       autoEat: true,
       autoRespawn: true,
       autoEquip: true,
@@ -66,10 +83,12 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 12,
       intervalMs: 2500,
       actionCooldownMs: 4500,
+      idleDelayMs: 2500,
       autoEat: true,
       autoRespawn: true,
       autoEquip: true,
       autoSleep: false,
+      preferSurface: false,
       activities: ['self_defense', 'follow_player', 'collect_drops', 'look_around'],
     },
   }),
@@ -82,6 +101,7 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 12,
       intervalMs: 4000,
       actionCooldownMs: 8000,
+      idleDelayMs: 3000,
       autoEat: true,
       autoRespawn: true,
       autoEquip: true,
@@ -99,10 +119,12 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 20,
       intervalMs: 3500,
       actionCooldownMs: 6000,
+      idleDelayMs: 3000,
       autoEat: true,
       autoRespawn: true,
       autoEquip: true,
       autoSleep: false,
+      preferSurface: false,
       activities: ['self_defense', 'collect_drops', 'gather_nearby', 'collect_furnace', 'wander'],
     },
   }),
@@ -116,10 +138,12 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 10,
       intervalMs: 2000,
       actionCooldownMs: 3000,
+      idleDelayMs: 2000,
       autoEat: true,
       autoRespawn: true,
       autoEquip: true,
       autoSleep: false,
+      preferSurface: false,
       activities: ['self_defense', 'follow_player', 'look_around'],
     },
   }),
@@ -132,6 +156,7 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 28,
       intervalMs: 3500,
       actionCooldownMs: 6500,
+      idleDelayMs: 3000,
       autoEat: true,
       autoRespawn: true,
       autoEquip: true,
@@ -149,10 +174,12 @@ export const IDLE_PRESETS = Object.freeze({
       radius: 6,
       intervalMs: 3500,
       actionCooldownMs: 9000,
+      idleDelayMs: 3000,
       autoEat: true,
       autoRespawn: true,
       autoEquip: false,
       autoSleep: false,
+      preferSurface: false,
       activities: ['self_defense', 'look_around'],
     },
   }),
@@ -170,11 +197,87 @@ const SUPPORTED_ACTIVITIES = new Set([
   'look_around',
   'wander',
 ]);
+const SUPPORTED_ACTIONS = new Set([
+  'status',
+  'enable',
+  'disable',
+  'on',
+  'off',
+  'toggle',
+  'start',
+  'stop',
+  'pause',
+  'resume',
+  'presets',
+  'list_presets',
+  'set_home',
+]);
+
+const ARMOR_SLOTS = Object.freeze([
+  ['helmet', 'head'],
+  ['chestplate', 'torso'],
+  ['leggings', 'legs'],
+  ['boots', 'feet'],
+]);
+
+const BUILDING_BLOCK_RE = /leaves|log|planks|slab|stairs|fence|glass|brick|terracotta|concrete|wool|quartz|door|trapdoor|lantern|carpet|torch|bed|chest|barrel|bookshelf|wall$/i;
+const HAZARDOUS_BLOCK_RE = /lava|fire|magma|cactus|sweet_berry_bush|wither_rose|powder_snow|water/i;
+
+function posKey(pos) {
+  return `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
+}
+
+function getDimension(st) {
+  return String(st?.game?.dimension || st?.dimension || '').toLowerCase();
+}
+
+function isOverworldDimension(dim) {
+  if (!dim) return true;
+  if (dim.includes('nether') || dim.includes('the_end') || dim === 'end') return false;
+  return true;
+}
+
+function isNonSurvivalMode(st) {
+  const gm = String(st?.game?.gameMode || st?.gameMode || '').toLowerCase();
+  return gm === 'creative' || gm === 'spectator';
+}
+
+function bestPickaxeTier(inv) {
+  let best = 0;
+  for (const it of inv?.items || []) {
+    const sc = scoreEquipmentItem(it.name, 'pickaxe');
+    if (sc <= 0) continue;
+    // TIER_SCORES * 10: wooden=10, stone=20, golden=30 (cannot mine iron!), iron=40, diamond=50, netherite=60
+    const name = normalizeItemName(it.name);
+    let tier = 1;
+    if (name.startsWith('netherite_') || name.startsWith('diamond_')) tier = 4;
+    else if (name.startsWith('iron_')) tier = 3;
+    else if (name.startsWith('stone_')) tier = 2;
+    else if (name.startsWith('wooden_') || name.startsWith('golden_')) tier = 1;
+    else if (sc >= 50) tier = 4;
+    else if (sc >= 40) tier = 3;
+    else if (sc >= 20) tier = 2;
+    if (tier > best) best = tier;
+  }
+  return best;
+}
+
+function requiredPickaxeTier(blockName) {
+  const n = normalizeItemName(blockName);
+  if (/_log$|_stem$|_wood$/.test(n)) return 0;
+  if (/^(obsidian|crying_obsidian|ancient_debris)$/.test(n)) return 4;
+  if (/^(deepslate_)?(gold|redstone|diamond|emerald)_ore$/.test(n)) return 3;
+  if (/^(deepslate_)?(iron|copper|lapis)_ore$/.test(n)) return 2;
+  if (/^(deepslate_)?coal_ore$|^nether_(quartz|gold)_ore$|^(stone|cobblestone|deepslate)$/.test(n)) return 1;
+  if (/_ore$/.test(n)) return 1;
+  return 0;
+}
 
 export class IdleController {
   constructor(agent) {
     this.agent = agent;
     this.config = {
+      enabled: false,
       preset: null,
       mode: 'off', // off | follow | guard | wander | free
       target: null, // player name for follow/companion/bodyguard (null => auto nearest player in companion/bodyguard)
@@ -189,18 +292,29 @@ export class IdleController {
       preferSurface: false,
       intervalMs: 2500,
       actionCooldownMs: 6500,
+      idleDelayMs: 3000,
       gatherBlocks: [...DEFAULT_GATHER_BLOCKS],
       activities: [],
     };
+    this._savedConfig = null;
+    this._anchorDimension = null;
+    this._reanchorOnSurface = false;
     this._timer = null;
     this._ticking = false;
+    this._busyCount = 0;
+    this._epoch = 0;
     this._lastBusyAt = 0;
     this._lastActionAt = 0;
     this._lastAction = null;
     this._recentActions = [];
     this._activityCooldowns = new Map();
+    this._entityBlacklist = new Map();
+    this._provokedIds = new Map();
+    this._dropAttempts = new Map();
+    this._posCooldowns = new Map();
     this._idleTaskId = null;
     this._equippedOnce = false;
+    this._lastEatFailed = false;
   }
 
   listPresets() {
@@ -215,17 +329,135 @@ export class IdleController {
       autoRespawn: p.config.autoRespawn,
       autoEquip: p.config.autoEquip,
       autoSleep: p.config.autoSleep,
+      preferSurface: Boolean(p.config.preferSurface),
     }));
+  }
+
+  _hasBehaviorConfigured(cfg = this.config) {
+    return cfg.mode !== 'off' || Boolean(cfg.autoEat) || Boolean(cfg.autoRespawn);
+  }
+
+  _isActive() {
+    return Boolean(this.config.enabled) && this._hasBehaviorConfigured(this.config);
+  }
+
+  _snapshotConfig() {
+    return {
+      preset: this.config.preset,
+      mode: this.config.mode,
+      target: this.config.target,
+      homeWaypoint: this.config.homeWaypoint,
+      stopDistance: this.config.stopDistance,
+      radius: this.config.radius,
+      autoEat: this.config.autoEat,
+      autoRespawn: this.config.autoRespawn,
+      autoEquip: this.config.autoEquip,
+      autoSleep: this.config.autoSleep,
+      preferSurface: this.config.preferSurface,
+      intervalMs: this.config.intervalMs,
+      actionCooldownMs: this.config.actionCooldownMs,
+      idleDelayMs: this.config.idleDelayMs,
+      gatherBlocks: [...this.config.gatherBlocks],
+      activities: [...this.config.activities],
+    };
+  }
+
+  _saveConfigIfMeaningful() {
+    if (this._hasBehaviorConfigured(this.config)) {
+      this._savedConfig = this._snapshotConfig();
+    }
+  }
+
+  _restoreConfig(snap) {
+    if (!snap) return;
+    this.config.preset = snap.preset ?? null;
+    this.config.mode = snap.mode ?? 'off';
+    this.config.target = snap.target ?? null;
+    if (snap.homeWaypoint !== undefined) this.config.homeWaypoint = snap.homeWaypoint;
+    if (snap.stopDistance !== undefined) this.config.stopDistance = snap.stopDistance;
+    if (snap.radius !== undefined) this.config.radius = snap.radius;
+    this.config.autoEat = Boolean(snap.autoEat);
+    this.config.autoRespawn = Boolean(snap.autoRespawn);
+    this.config.autoEquip = Boolean(snap.autoEquip);
+    this.config.autoSleep = Boolean(snap.autoSleep);
+    this.config.preferSurface = Boolean(snap.preferSurface);
+    if (snap.intervalMs !== undefined) this.config.intervalMs = snap.intervalMs;
+    if (snap.actionCooldownMs !== undefined) this.config.actionCooldownMs = snap.actionCooldownMs;
+    if (snap.idleDelayMs !== undefined) this.config.idleDelayMs = snap.idleDelayMs;
+    if (Array.isArray(snap.gatherBlocks) && snap.gatherBlocks.length) {
+      this.config.gatherBlocks = [...snap.gatherBlocks];
+    }
+    this.config.activities = Array.isArray(snap.activities) ? [...snap.activities] : [];
+  }
+
+  _applyPresetFields(preset) {
+    this.config.preset = preset.id;
+    this.config.mode = preset.config.mode;
+    this.config.radius = preset.config.radius;
+    this.config.intervalMs = preset.config.intervalMs;
+    this.config.actionCooldownMs = preset.config.actionCooldownMs;
+    if (preset.config.idleDelayMs !== undefined) this.config.idleDelayMs = preset.config.idleDelayMs;
+    this.config.autoEat = preset.config.autoEat;
+    this.config.autoRespawn = preset.config.autoRespawn;
+    this.config.autoEquip = preset.config.autoEquip;
+    this.config.autoSleep = preset.config.autoSleep;
+    this.config.preferSurface = Boolean(preset.config.preferSurface);
+    this.config.activities = [...preset.config.activities];
+    if (preset.config.stopDistance !== undefined) this.config.stopDistance = preset.config.stopDistance;
+    this.config.anchorPos = null; // re-anchor cleanly on next tick
+    this._anchorDimension = null;
+    this._reanchorOnSurface = false;
+    this._equippedOnce = false;
+    this._lastEatFailed = false;
+    this._activityCooldowns.clear();
+  }
+
+  _getActiveBackendNav() {
+    const backend = this.agent.backend;
+    return backend?.nav?.store?.active || backend?.driver?.store?.active || null;
+  }
+
+  _getOwnedActiveTaskId() {
+    if (!this._idleTaskId) return null;
+    const active = this._getActiveBackendNav();
+    if (active && active.taskId === this._idleTaskId && active.state === 'running') {
+      return this._idleTaskId;
+    }
+    return null;
+  }
+
+  _preemptIdleTask(reason = 'Preempted by explicit command') {
+    const taskId = this._idleTaskId;
+    this._idleTaskId = null;
+    if (!taskId) return;
+    const backend = this.agent.backend;
+    const active = this._getActiveBackendNav();
+    const activeId = active?.taskId;
+    const owned = activeId && activeId === taskId;
+    if (owned && typeof backend?.stop === 'function') {
+      return Promise.resolve(backend.stop({ taskId: activeId, cancelReason: reason })).catch(() => {});
+    }
+  }
+
+  async beginBusy({ preempt = true } = {}) {
+    this._busyCount++;
+    this._epoch++;
+    this._lastBusyAt = Date.now();
+    if (preempt) {
+      await this._preemptIdleTask('Preempted by explicit command');
+    }
+  }
+
+  endBusy() {
+    this._busyCount = Math.max(0, this._busyCount - 1);
+    this._lastBusyAt = Date.now();
   }
 
   notifyBusy({ preempt = false } = {}) {
     this._lastBusyAt = Date.now();
-    if (preempt && this._idleTaskId) {
-      const activeId = this.agent.backend?.nav?.store?.active?.taskId || null;
-      if (activeId && activeId === this._idleTaskId) {
-        this.agent.backend.stop?.({ taskId: activeId, reason: 'Preempted by explicit command' }).catch(() => {});
-      }
-      this._idleTaskId = null;
+    if (preempt) {
+      this._epoch++;
+      return this._preemptIdleTask('Preempted by explicit command');
     }
   }
 
@@ -233,8 +465,121 @@ export class IdleController {
     this._lastBusyAt = Date.now();
   }
 
-  _isActive() {
-    return this.config.mode !== 'off' || this.config.autoEat || this.config.autoRespawn;
+  notifyUnderAttack(data = {}) {
+    if (data?.attacker?.id !== undefined && data.attacker.id !== null) {
+      this._provokedIds.set(data.attacker.id, Date.now() + 45000);
+    }
+    if (!this._isActive() || this._ticking) return;
+    const acts = this._effectiveActivities();
+    if (!acts.includes('self_defense')) return;
+    const reason = this._busyReason();
+    // If idle is only in post-command cooldown (e.g. right after a DANGER_LOW_HEALTH abort)
+    // or running its own casual micro-task, bypass cooldown and react immediately!
+    if (reason === 'idle_task_running') {
+      this._preemptIdleTask('Preempted by under_attack self-defense');
+      this._lastBusyAt = 0;
+      this._tick().catch(() => {});
+    } else if (reason === 'cooldown' || reason === null) {
+      this._lastBusyAt = 0;
+      this._tick().catch(() => {});
+    }
+  }
+
+  notifyRespawn() {
+    if (!this._isActive() || this._ticking) return;
+    const acts = this._effectiveActivities();
+    if (!acts.includes('self_defense')) return;
+    const reason = this._busyReason();
+    if (reason === 'cooldown' || reason === null) {
+      // Immediately check spawn area for spawn-camping hostiles after respawn!
+      this._lastBusyAt = 0;
+      this._tick().catch(() => {});
+    }
+  }
+
+  _activeProvokedSet() {
+    const now = Date.now();
+    const set = new Set();
+    for (const [id, exp] of this._provokedIds) {
+      if (now < exp) set.add(id);
+      else this._provokedIds.delete(id);
+    }
+    return set;
+  }
+
+  _busyReason() {
+    const backend = this.agent.backend;
+    if (!backend || !backend.connected) return 'disconnected';
+    if (this._busyCount > 0) return 'explicit_command';
+    if (this.agent._activeScriptCancel) return 'script_running';
+    if (this.agent.queue?.running) return 'queue_running';
+    const activeNav = backend.nav?.store?.active;
+    if (activeNav && activeNav.state === 'running') {
+      return activeNav.taskId && activeNav.taskId === this._idleTaskId ? 'idle_task_running' : 'nav_active';
+    }
+    const activeDriver = backend.driver?.store?.active;
+    if (activeDriver && activeDriver.state === 'running') {
+      return activeDriver.taskId && activeDriver.taskId === this._idleTaskId ? 'idle_task_running' : 'nav_active';
+    }
+    if (backend.bot?.currentWindow) return 'container_open';
+    const delayMs = this.config.idleDelayMs ?? 3000;
+    if (delayMs > 0 && Date.now() - this._lastBusyAt < delayMs) return 'cooldown';
+    return null;
+  }
+
+  _isAgentBusy() {
+    return this._busyReason() !== null;
+  }
+
+  _isStale(epoch) {
+    return epoch !== this._epoch || !this._isActive() || this._isAgentBusy();
+  }
+
+  _statusState() {
+    if (!this.config.enabled) {
+      return this._hasBehaviorConfigured() || this._savedConfig ? 'disabled' : 'off';
+    }
+    if (!this._isActive()) return 'off';
+    const reason = this._busyReason();
+    if (reason === 'idle_task_running') return 'running_task';
+    if (reason) return 'paused_busy';
+    return 'watching';
+  }
+
+  summary() {
+    const busyReason = this._busyReason();
+    return {
+      enabled: Boolean(this.config.enabled),
+      active: this._isActive(),
+      state: this._statusState(),
+      preset: this.config.preset,
+      mode: this.config.mode,
+      homeWaypoint: this.config.homeWaypoint,
+      busy: busyReason !== null,
+      busyReason,
+      activeIdleTaskId: this._getOwnedActiveTaskId(),
+      hasSavedConfig: Boolean(this._savedConfig || this._hasBehaviorConfigured()),
+      lastAction: this._lastAction,
+    };
+  }
+
+  _statusPayload(extra = {}) {
+    const busyReason = this._busyReason();
+    return {
+      ok: true,
+      enabled: Boolean(this.config.enabled),
+      active: this._isActive(),
+      state: this._statusState(),
+      busy: busyReason !== null,
+      busyReason,
+      activeIdleTaskId: this._getOwnedActiveTaskId(),
+      hasSavedConfig: Boolean(this._savedConfig || this._hasBehaviorConfigured()),
+      config: { ...this.config },
+      lastAction: this._lastAction,
+      recentActions: this._recentActions.slice(-8),
+      availablePresets: Object.keys(IDLE_PRESETS),
+      ...extra,
+    };
   }
 
   _ensureTimer() {
@@ -249,30 +594,94 @@ export class IdleController {
     this._timer.unref?.();
   }
 
+  async disable({ reason = 'Idle disabled' } = {}) {
+    this._saveConfigIfMeaningful();
+    const wasActive = this._isActive();
+    this.config.enabled = false;
+    this._epoch++;
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+    await this._preemptIdleTask(reason);
+    if (wasActive) {
+      this.agent.events?.emitEvent?.('idle_state', {
+        enabled: false,
+        active: false,
+        preset: this.config.preset,
+        mode: this.config.mode,
+        reason,
+      });
+    }
+  }
+
+  async enable({ autoBindHome = true } = {}) {
+    let usedDefaultPreset = false;
+    let restoredSavedConfig = false;
+    if (!this._hasBehaviorConfigured(this.config)) {
+      if (this._savedConfig && this._hasBehaviorConfigured(this._savedConfig)) {
+        this._restoreConfig(this._savedConfig);
+        restoredSavedConfig = true;
+      } else {
+        this._applyPresetFields(IDLE_PRESETS[DEFAULT_IDLE_PRESET]);
+        usedDefaultPreset = true;
+      }
+    }
+    if (this.config.mode === 'follow' && !this.config.target && !this.config.preset) {
+      throw new AgentError(CODES.INVALID_ARGS, 'idle mode="follow" requires target (player name), or use preset="companion" to auto-follow the nearest player');
+    }
+    if (autoBindHome && !this.config.homeWaypoint && this.config.mode === 'free') {
+      await this._tryAutoBindHomeWaypoint();
+    }
+    const wasActive = this._isActive();
+    this.config.enabled = true;
+    this._saveConfigIfMeaningful();
+    this._ensureTimer();
+    if (!wasActive && this._isActive()) {
+      this.agent.events?.emitEvent?.('idle_state', {
+        enabled: true,
+        active: true,
+        preset: this.config.preset,
+        mode: this.config.mode,
+        restoredSavedConfig,
+        usedDefaultPreset,
+      });
+    }
+    return { restoredSavedConfig, usedDefaultPreset };
+  }
+
   stop() {
+    this._saveConfigIfMeaningful();
+    const wasActive = this._isActive();
+    this._epoch++;
+    const preemptPromise = this._preemptIdleTask('Idle stopped');
+    this.config.enabled = false;
     this.config.preset = null;
     this.config.mode = 'off';
     this.config.autoEat = false;
     this.config.autoRespawn = false;
     this.config.autoEquip = false;
     this.config.autoSleep = false;
+    this.config.preferSurface = false;
     this.config.activities = [];
     this._equippedOnce = false;
+    this._lastEatFailed = false;
+    this._reanchorOnSurface = false;
     this._idleTaskId = null;
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;
     }
-  }
-
-  _isAgentBusy() {
-    if (!this.agent.backend || !this.agent.backend.connected) return true;
-    if (this.agent.queue?.running) return true;
-    const activeNav = this.agent.backend.nav?.store?.active;
-    if (activeNav && activeNav.state === 'running') return true;
-    if (this.agent.backend.driver?.store?.active?.state === 'running') return true;
-    if (Date.now() - this._lastBusyAt < 1800) return true;
-    return false;
+    if (wasActive) {
+      this.agent.events?.emitEvent?.('idle_state', {
+        enabled: false,
+        active: false,
+        preset: null,
+        mode: 'off',
+        reason: 'stopped',
+      });
+    }
+    return preemptPromise;
   }
 
   _onCooldown(activity, cooldownMs) {
@@ -282,6 +691,70 @@ export class IdleController {
 
   _markActivity(activity) {
     this._activityCooldowns.set(activity, Date.now());
+  }
+
+  _isEntityBlacklisted(id) {
+    if (id === undefined || id === null) return false;
+    const exp = this._entityBlacklist.get(id);
+    if (!exp) return false;
+    if (Date.now() >= exp) {
+      this._entityBlacklist.delete(id);
+      return false;
+    }
+    return true;
+  }
+
+  _blacklistEntity(id, durationMs = 20000) {
+    if (id === undefined || id === null) return;
+    this._entityBlacklist.set(id, Date.now() + durationMs);
+  }
+
+  _isPosOnCooldown(pos) {
+    const exp = this._posCooldowns.get(posKey(pos));
+    if (!exp) return false;
+    if (Date.now() >= exp) {
+      this._posCooldowns.delete(posKey(pos));
+      return false;
+    }
+    return true;
+  }
+
+  _markPosCooldown(pos, durationMs = 60000) {
+    this._posCooldowns.set(posKey(pos), Date.now() + durationMs);
+  }
+
+  _pruneTransientMaps() {
+    const now = Date.now();
+    if (this._entityBlacklist.size > 64) {
+      for (const [k, exp] of this._entityBlacklist) {
+        if (now >= exp) this._entityBlacklist.delete(k);
+      }
+    }
+    if (this._posCooldowns.size > 128) {
+      for (const [k, exp] of this._posCooldowns) {
+        if (now >= exp) this._posCooldowns.delete(k);
+      }
+    }
+    if (this._dropAttempts.size > 64) {
+      for (const [k, v] of this._dropAttempts) {
+        if (now - v.lastAt > 60000) this._dropAttempts.delete(k);
+      }
+    }
+  }
+
+  async _adoptIdleTask(res, epoch) {
+    if (!res || res.ok === false) return null;
+    const taskId = res.taskId || null;
+    if (!taskId) return null;
+    if (epoch !== this._epoch || !this._isActive() || this._busyCount > 0) {
+      const backend = this.agent.backend;
+      if (typeof backend?.stop === 'function') {
+        await Promise.resolve(backend.stop({ taskId, cancelReason: 'Preempted before idle task settled' })).catch(() => {});
+      }
+      return null;
+    }
+    this._idleTaskId = taskId;
+    return taskId;
   }
 
   _effectiveActivities() {
@@ -295,13 +768,34 @@ export class IdleController {
     return [];
   }
 
+  async _tryAutoBindHomeWaypoint() {
+    try {
+      const wp = await this.agent.skills.waypoint({ action: 'get', name: 'home' });
+      if (wp?.waypoint) {
+        this.config.homeWaypoint = 'home';
+        this.config.anchorPos = { x: wp.waypoint.x, y: wp.waypoint.y, z: wp.waypoint.z };
+        this._anchorDimension = wp.waypoint.dimension || null;
+      }
+    } catch {
+      /* no home waypoint saved yet or not connected */
+    }
+  }
+
   async _resolveAnchor(st) {
+    const dim = getDimension(st) || null;
+    if (this._anchorDimension && dim && this._anchorDimension !== dim) {
+      this.config.anchorPos = null;
+      this._anchorDimension = dim;
+    }
     if (this.config.homeWaypoint) {
       try {
         const wp = await this.agent.skills.waypoint({ action: 'get', name: this.config.homeWaypoint });
-        if (wp?.waypoint) return { x: wp.waypoint.x, y: wp.waypoint.y, z: wp.waypoint.z };
+        if (wp?.waypoint) {
+          this._anchorDimension = dim || wp.waypoint.dimension || null;
+          return { x: wp.waypoint.x, y: wp.waypoint.y, z: wp.waypoint.z, fromWaypoint: true };
+        }
       } catch {
-        /* fallback to saved anchorPos */
+        /* waypoint missing in this dimension; fall back to dimension-local anchorPos */
       }
     }
     if (!this.config.anchorPos && st?.position) {
@@ -310,84 +804,175 @@ export class IdleController {
         y: Math.round(st.position.y),
         z: Math.round(st.position.z),
       };
+      this._anchorDimension = dim;
     }
     return this.config.anchorPos || st?.position || null;
+  }
+
+  _createTickContext(acts) {
+    let entitiesPromise = null;
+    let entitiesRadius = 0;
+    let invPromise = null;
+    const maxNeededRadius = acts.includes('follow_player')
+      ? 48
+      : Math.max(12, Math.min(20, this.config.radius));
+
+    return {
+      getEntities: async (radius = 12) => {
+        if (!entitiesPromise || radius > entitiesRadius) {
+          entitiesRadius = Math.max(radius, maxNeededRadius);
+          entitiesPromise = this.agent.backend
+            .observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: entitiesRadius, chatLimit: 0 })
+            .then((obs) => {
+              const list = Array.isArray(obs?.nearbyEntities?.entities) ? obs.nearbyEntities.entities.slice() : [];
+              list.sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+              return list;
+            })
+            .catch(() => []);
+        }
+        return entitiesPromise;
+      },
+      getInventory: async () => {
+        if (!invPromise) {
+          invPromise = this.agent.backend.inventory().catch(() => null);
+        }
+        return invPromise;
+      },
+    };
   }
 
   async _tick() {
     if (this._ticking || !this._isActive() || this._isAgentBusy()) return;
     this._ticking = true;
+    const epoch = this._epoch;
     try {
+      this._pruneTransientMaps();
+      // Clear stale _idleTaskId if our previous idle task already finished
+      if (this._idleTaskId && !this._getOwnedActiveTaskId()) {
+        this._idleTaskId = null;
+      }
+
       const st = await Promise.resolve().then(() => this.agent.backend.state()).catch(() => null);
-      if (!st) return;
+      if (!st || this._isStale(epoch)) return;
 
       // 1) Auto-respawn reflex
       if (this.config.autoRespawn && st.dead) {
-        await this.agent.dispatch('interact', { action: 'respawn' }).catch(() => {});
-        this._record('auto_respawn');
+        if (!this._onCooldown('auto_respawn', 5000)) {
+          this._markActivity('auto_respawn');
+          await this.agent.backend.interact({ action: 'respawn' }).catch(() => {});
+          this._record('auto_respawn');
+        }
         return;
       }
       if (!st.inWorld || st.dead) return;
 
-      // 2) Auto-eat reflex when hungry or injured
-      if (this.config.autoEat && ((typeof st.food === 'number' && st.food <= 14) || (typeof st.health === 'number' && st.health <= 12 && st.food < 20))) {
-        const res = await this.agent.skills.inventory({ action: 'eat' }).catch(() => null);
-        if (res?.ok) {
-          this._record('auto_eat', { item: res.item, foodAfter: res.foodAfter });
+      const acts = this._effectiveActivities();
+      const tickCtx = this._createTickContext(acts);
+      const nonSurvival = isNonSurvivalMode(st);
+
+      // 1.5) Drowning survival reflex (when underwater with low oxygen)
+      if (!nonSurvival && typeof st.oxygen === 'number' && st.oxygen <= 8 && !this._onCooldown('auto_oxygen', 8000)) {
+        this._markActivity('auto_oxygen');
+        if (typeof this.agent.backend.navAction === 'function') {
+          const res = await this.agent.backend.navAction({ action: 'surface', radius: 12, timeoutMs: 12000, waitMs: 0 }).catch(() => null);
+          const taskId = await this._adoptIdleTask(res, epoch);
+          if (taskId) {
+            this._record('idle_avoid_drowning', { oxygen: st.oxygen, taskId });
+            return;
+          }
+        } else if (typeof this.agent.backend.move === 'function') {
+          await this.agent.backend.move({ jump: true, ticks: 12 }).catch(() => {});
+          this._record('idle_avoid_drowning', { oxygen: st.oxygen });
           return;
         }
       }
 
-      // 3) One-time auto-equip best armor on idle start (re-checked every 60s)
+      // 2) Auto-eat reflex when hungry or injured (with cooldown & inventory food check)
+      if (
+        !nonSurvival
+        && this.config.autoEat
+        && ((typeof st.food === 'number' && st.food <= 14) || (typeof st.health === 'number' && st.health <= 12 && (st.food ?? 20) < 20))
+        && !this._onCooldown('auto_eat', this._lastEatFailed ? 15000 : 4000)
+      ) {
+        const inv = await tickCtx.getInventory();
+        if (this._isStale(epoch)) return;
+        const hasFood = !inv || (inv.items || []).some((it) => foodScore(it.name) > 0);
+        if (!hasFood) {
+          this._lastEatFailed = true;
+          this._markActivity('auto_eat');
+        } else {
+          const res = await this.agent.skills.inventory({ action: 'eat' }).catch(() => null);
+          this._markActivity('auto_eat');
+          if (res?.ok) {
+            this._lastEatFailed = false;
+            this._record('auto_eat', { item: res.item, foodAfter: res.foodAfter });
+            return;
+          }
+          this._lastEatFailed = true;
+        }
+      }
+
+      // 3) Auto-equip best armor / upgrades on idle start (re-checked every 60s)
       if (this.config.autoEquip && (!this._equippedOnce || !this._onCooldown('auto_equip', 60000))) {
         this._equippedOnce = true;
         this._markActivity('auto_equip');
-        const inv = await this.agent.backend.inventory().catch(() => null);
-        const wornCount = (inv?.armor || []).length;
-        if (inv && wornCount < 4) {
-          const eq = await this.agent.skills.inventory({ action: 'equip', item: 'best_armor' }).catch(() => null);
-          if (eq?.equipped?.length) {
-            this._record('idle_auto_equip', { equipped: eq.equipped.map((e) => e.item) });
+        const inv = await tickCtx.getInventory();
+        if (this._isStale(epoch)) return;
+        if (inv && this._hasArmorUpgrade(inv)) {
+          const eq = await this._equipArmorUpgrades(inv, epoch);
+          if (eq.length) {
+            this._record('idle_auto_equip', { equipped: eq.map((e) => e.item) });
             return;
           }
         }
       }
 
-      const acts = this._effectiveActivities();
       if (!acts.length) return;
 
       const anchor = await this._resolveAnchor(st);
+      if (this._isStale(epoch)) return;
       const pos = st.position;
+      const dim = getDimension(st);
 
       // 4) High-priority reactive activities (self_defense, follow_player)
-      if (acts.includes('self_defense')) {
-        const didDefend = await this._trySelfDefense(st);
-        if (didDefend) return;
+      if (!nonSurvival && acts.includes('self_defense')) {
+        const didDefend = await this._trySelfDefense(st, epoch, tickCtx);
+        if (didDefend || this._isStale(epoch)) return;
       }
 
       if (acts.includes('follow_player')) {
-        const didFollow = await this._tryFollowPlayer(st);
-        if (didFollow) return;
+        const didFollow = await this._tryFollowPlayer(st, epoch, tickCtx);
+        if (didFollow || this._isStale(epoch)) return;
       }
 
-      // 4.5) Anti-caveman surface preference: if idle underground and preferSurface is on,
-      // head back to a surface home (if set) or climb up to open-sky surface instead of living in caves!
-      if (this.config.preferSurface && pos && !acts.includes('follow_player') && !this._onCooldown('auto_surface', 25000)) {
-        const underground = await this._isUnderground(st);
+      // 4.5) Anti-caveman surface preference (Overworld only): if idle underground
+      // and preferSurface is on, head back to surface home or climb up to open sky!
+      if (this.config.preferSurface && pos && isOverworldDimension(dim) && !acts.includes('follow_player') && !this._onCooldown('auto_surface', 25000)) {
+        const underground = await this._isUnderground(st, anchor);
+        if (this._isStale(epoch)) return;
+        if (!underground && this._reanchorOnSurface) {
+          this._reanchorOnSurface = false;
+          if (!this.config.homeWaypoint) {
+            this.config.anchorPos = { x: Math.round(pos.x), y: Math.round(pos.y), z: Math.round(pos.z) };
+            this._anchorDimension = dim || null;
+          }
+        }
         if (underground) {
           this._markActivity('auto_surface');
-          if (this.config.homeWaypoint && anchor && anchor.y > pos.y + 4) {
+          if (this.config.homeWaypoint && anchor?.fromWaypoint && anchor.y > pos.y + 4) {
             const res = await this.agent.backend.goto({ x: anchor.x, y: anchor.y, z: anchor.z, range: 3, timeoutMs: 25000, waitMs: 0 }).catch(() => null);
-            this._idleTaskId = res?.taskId || null;
-            this._record('idle_return_surface_home', { home: this.config.homeWaypoint, anchor });
-            return;
+            const taskId = await this._adoptIdleTask(res, epoch);
+            if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+              this._record('idle_return_surface_home', { home: this.config.homeWaypoint, anchor });
+              return;
+            }
           }
           if (typeof this.agent.backend.navAction === 'function') {
             const res = await this.agent.backend.navAction({ action: 'surface', radius: 24, timeoutMs: 30000, waitMs: 0 }).catch(() => null);
-            if (res?.taskId) {
-              this._idleTaskId = res.taskId;
-              this.config.anchorPos = null; // re-anchor once we reach the surface
-              this._record('idle_go_surface', { fromY: Math.round(pos.y), taskId: res.taskId });
+            const taskId = await this._adoptIdleTask(res, epoch);
+            if (taskId) {
+              this._reanchorOnSurface = !this.config.homeWaypoint;
+              this._record('idle_go_surface', { fromY: Math.round(pos.y), taskId });
               return;
             }
           }
@@ -399,10 +984,19 @@ export class IdleController {
         const distHome = Math.hypot(pos.x - anchor.x, pos.z - anchor.z);
         if (distHome > this.config.radius + 6 && !this._onCooldown('return_home', 15000)) {
           this._markActivity('return_home');
-          const res = await this.agent.backend.goto({ x: anchor.x, y: anchor.y, z: anchor.z, range: Math.max(3, Math.floor(this.config.radius / 2)), timeoutMs: 12000, waitMs: 0 }).catch(() => null);
-          this._idleTaskId = res?.taskId || null;
-          this._record('idle_return_home', { distanceFromHome: Math.round(distHome * 10) / 10, anchor });
-          return;
+          const res = await this.agent.backend.goto({
+            x: anchor.x,
+            y: anchor.y,
+            z: anchor.z,
+            range: Math.max(3, Math.floor(this.config.radius / 2)),
+            timeoutMs: 12000,
+            waitMs: 0,
+          }).catch(() => null);
+          const taskId = await this._adoptIdleTask(res, epoch);
+          if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+            this._record('idle_return_home', { distanceFromHome: Math.round(distHome * 10) / 10, anchor });
+            return;
+          }
         }
       }
 
@@ -410,24 +1004,32 @@ export class IdleController {
       if (Date.now() - this._lastActionAt < this.config.actionCooldownMs) return;
 
       // 7) Priority-ordered opportunistic survival chores
-      if (acts.includes('auto_sleep') && this.config.autoSleep && st.time?.isDay === false && !this._onCooldown('auto_sleep', 45000)) {
-        const slept = await this._trySleep();
-        if (slept) return;
+      const canSleepNow = st.time?.isDay === false || (typeof st.weather?.thunderState === 'number' && st.weather.thunderState > 0);
+      if (
+        acts.includes('auto_sleep')
+        && this.config.autoSleep
+        && canSleepNow
+        && !st.isSleeping
+        && isOverworldDimension(dim)
+        && !this._onCooldown('auto_sleep', 45000)
+      ) {
+        const slept = await this._trySleep(epoch);
+        if (slept || this._isStale(epoch)) return;
       }
 
       if (acts.includes('collect_drops') && !this._onCooldown('collect_drops', 10000)) {
-        const collected = await this._tryCollectDrops();
-        if (collected) return;
+        const collected = await this._tryCollectDrops(st, anchor, epoch, tickCtx);
+        if (collected || this._isStale(epoch)) return;
       }
 
       if (acts.includes('collect_furnace') && !this._onCooldown('collect_furnace', 25000)) {
-        const harvested = await this._tryCollectFurnace();
-        if (harvested) return;
+        const harvested = await this._tryCollectFurnace(epoch, tickCtx);
+        if (harvested || this._isStale(epoch)) return;
       }
 
       if (acts.includes('inspect_chest') && !this._onCooldown('inspect_chest', 40000)) {
-        const indexed = await this._tryInspectUnindexedChest();
-        if (indexed) return;
+        const indexed = await this._tryInspectUnindexedChest(epoch);
+        if (indexed || this._isStale(epoch)) return;
       }
 
       // 8) Casual variety rotation among ambient activities (gather_nearby, look_around, wander)
@@ -444,14 +1046,15 @@ export class IdleController {
       });
 
       for (const act of ordered) {
+        if (this._isStale(epoch)) return;
         if (act === 'gather_nearby' && !this._onCooldown('gather_nearby', 20000)) {
-          const ok = await this._tryGatherNearby();
+          const ok = await this._tryGatherNearby(epoch, tickCtx);
           if (ok) return;
         } else if (act === 'look_around' && !this._onCooldown('look_around', 6000)) {
-          const ok = await this._tryLookAround(st);
+          const ok = await this._tryLookAround(st, epoch, tickCtx);
           if (ok) return;
         } else if (act === 'wander' && !this._onCooldown('wander', 9000)) {
-          const ok = await this._tryWander(st, anchor);
+          const ok = await this._tryWander(st, anchor, epoch);
           if (ok) return;
         }
       }
@@ -460,127 +1063,346 @@ export class IdleController {
     }
   }
 
-  async _isUnderground(st) {
+  _findArmorUpgrades(inv) {
+    const upgrades = [];
+    const worn = inv?.armor || [];
+    const items = inv?.items || [];
+    for (const [cat, dest] of ARMOR_SLOTS) {
+      let wornBest = 0;
+      for (const w of worn) {
+        const sc = scoreEquipmentItem(w?.name, cat);
+        if (sc > wornBest) wornBest = sc;
+      }
+      let invBest = null;
+      let invBestScore = wornBest;
+      for (const it of items) {
+        const sc = scoreEquipmentItem(it?.name, cat);
+        if (sc > invBestScore) {
+          invBestScore = sc;
+          invBest = it;
+        }
+      }
+      if (invBest) {
+        upgrades.push({ item: invBest.name, destination: dest, category: cat, score: invBestScore });
+      }
+    }
+    // Also equip a shield into offhand when offhand is empty
+    const offName = normalizeItemName(inv?.offHand?.name);
+    if (!offName) {
+      const shield = items.find((it) => scoreEquipmentItem(it?.name, 'shield') > 0);
+      if (shield) {
+        upgrades.push({ item: shield.name, destination: 'offhand', category: 'shield', score: 100 });
+      }
+    }
+    return upgrades;
+  }
+
+  _hasArmorUpgrade(inv) {
+    return this._findArmorUpgrades(inv).length > 0;
+  }
+
+  async _equipArmorUpgrades(inv, epoch) {
+    const upgrades = this._findArmorUpgrades(inv);
+    if (!upgrades.length) return [];
+    const equipped = [];
+    for (const u of upgrades) {
+      if (this._isStale(epoch)) break;
+      const res = await this.agent.backend.equip({ item: u.item, destination: u.destination }).catch(() => null);
+      if (res && res.ok !== false) {
+        equipped.push(u);
+      }
+    }
+    return equipped;
+  }
+
+  async _isUnderground(st, anchor = null) {
     const pos = st?.blockPosition || (st?.position ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) } : null);
     if (!pos || typeof this.agent.backend?.blocksAt !== 'function') return false;
-    // Check if perched on a tree canopy (leaves/logs) — should come down to natural terrain!
-    const underRes = await Promise.resolve().then(() => this.agent.backend.blocksAt({ positions: [{ x: pos.x, y: pos.y - 1, z: pos.z }] })).catch(() => null);
-    const underName = String(underRes?.blocks?.[0]?.name || '');
-    if (/(leaves|log)$/.test(underName)) return true;
 
-    const checks = [];
+    // If a home waypoint is set and we're right at home (e.g. inside a house), don't treat roof as a cave!
+    if (this.config.homeWaypoint && anchor?.fromWaypoint) {
+      const distHome = Math.hypot(pos.x - anchor.x, pos.z - anchor.z);
+      if (distHome <= this.config.radius && Math.abs(pos.y - anchor.y) <= 4) {
+        return false;
+      }
+    }
+
+    // Single combined blocksAt call: index 0 is block underfoot, 1..N are overhead column
+    const checks = [{ x: pos.x, y: pos.y - 1, z: pos.z }];
     for (let dy = 2; dy <= 28; dy += 2) {
       checks.push({ x: pos.x, y: pos.y + dy, z: pos.z });
     }
     const res = await Promise.resolve().then(() => this.agent.backend.blocksAt({ positions: checks })).catch(() => null);
     const list = res?.blocks || [];
     if (!list.length) return false;
-    // Solid non-leaf ceiling blocks overhead => underground / in a cave
-    const solidOverhead = list.filter((b) => b && b.solid && !/leaves|log|planks|slab|stairs|fence|glass/.test(String(b.name || '')));
+
+    // Perched on tree canopy leaves => descend to natural ground
+    const underName = String(list[0]?.name || '');
+    if (/leaves$/i.test(underName)) return true;
+
+    // Solid non-building ceiling blocks overhead => underground / in a cave
+    const overhead = list.slice(1);
+    const solidOverhead = overhead.filter((b) => b && b.solid && !BUILDING_BLOCK_RE.test(String(b.name || '')));
     return solidOverhead.length >= 2;
   }
 
-  async _trySelfDefense(st) {
-    const obs = await this.agent.backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.min(12, this.config.radius), chatLimit: 0 }).catch(() => null);
+  async _trySelfDefense(st, epoch = this._epoch, tickCtx = null) {
+    const isBodyguard = this.config.mode === 'guard' || this.config.preset === 'bodyguard';
+    const guardRange = isBodyguard ? Math.min(12, this.config.radius) : Math.min(8, this.config.radius);
+    const entities = tickCtx
+      ? await tickCtx.getEntities(Math.max(14, Math.min(20, this.config.radius)))
+      : await this.agent.backend
+        .observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.max(14, Math.min(20, this.config.radius)), chatLimit: 0 })
+        .then((obs) => (obs?.nearbyEntities?.entities || []).slice().sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity)))
+        .catch(() => []);
+
     const botPos = st?.position || null;
-    const candidates = (obs?.nearbyEntities?.entities || []).filter((e) => isHostileEntityName(e.name) && e.distance <= Math.min(7, this.config.radius));
-    let hostile = null;
-    for (const c of candidates) {
-      // Ignore underground/overhead hostiles separated by a solid floor/ceiling (e.g. skeleton in a cave below feet)
-      if (botPos && c.position && Math.abs(c.position.y - botPos.y) > 2.2 && typeof this.agent.backend?.blocksAt === 'function') {
-        const midY = Math.floor((c.position.y + botPos.y) / 2);
-        const between = await Promise.resolve()
-          .then(() => this.agent.backend.blocksAt({ positions: [{ x: Math.floor(c.position.x), y: midY, z: Math.floor(c.position.z) }, { x: Math.floor(botPos.x), y: Math.floor(botPos.y) - 1, z: Math.floor(botPos.z) }] }))
-          .catch(() => null);
-        if ((between?.blocks || []).some((b) => b && b.solid)) continue;
-      }
-      hostile = c;
-      break;
+    const nonBlacklisted = entities.filter((e) => !this._isEntityBlacklisted(e.id));
+    const provokedIds = this._activeProvokedSet();
+    const threats = await filterReachableHostiles(nonBlacklisted, botPos, {
+      blocksAt: typeof this.agent.backend?.blocksAt === 'function' ? (a) => this.agent.backend.blocksAt(a) : null,
+      maxDistance: guardRange,
+      provokedIds,
+    });
+    if (!threats.length) return false;
+    if (epoch !== this._epoch) return false;
+
+    // Locate protected owner position in companion/bodyguard mode
+    let ownerPos = null;
+    if (this._effectiveActivities().includes('follow_player')) {
+      const selfName = String(st?.username || '').toLowerCase();
+      const owner = this.config.target
+        ? entities.find((e) => String(e.username || e.name || '').toLowerCase() === String(this.config.target).toLowerCase())
+        : entities.find((e) => (e.player || e.type === 'player') && String(e.username || e.name || '').toLowerCase() !== selfName);
+      ownerPos = owner?.position || null;
     }
-    if (!hostile) return false;
-    if (typeof st.health === 'number' && st.health <= 8) {
-      if (this._onCooldown('idle_flee', 6000)) return false;
+
+    const inv = tickCtx ? await tickCtx.getInventory() : await this.agent.backend.inventory?.().catch(() => null);
+    if (epoch !== this._epoch) return false;
+    const readiness = evaluateCombatReadiness(inv);
+
+    const decision = decideEncounterAction({
+      state: st,
+      threats,
+      readiness,
+      mode: this.config.mode,
+      preset: this.config.preset,
+      ownerPos,
+      allowFight: true,
+      guardRadius: guardRange,
+    });
+
+    if (decision.action === 'none') return false;
+
+    if (decision.action === 'flee') {
+      if (this._onCooldown('idle_flee', 5000)) return false;
       this._markActivity('idle_flee');
-      const res = await this.agent.backend.navAction({ action: 'flee', x: hostile.position?.x, y: hostile.position?.y, z: hostile.position?.z, distance: 12, waitMs: 0 }).catch(() => null);
-      this._idleTaskId = res?.taskId || null;
-      this._record('idle_flee', { threat: hostile.name, health: st.health });
+      const origin = decision.fleeOrigin || decision.primaryThreat?.entity?.position;
+      const res = await this.agent.backend.navAction({
+        action: 'flee',
+        x: origin?.x,
+        y: origin?.y,
+        z: origin?.z,
+        distance: 14,
+        waitMs: 0,
+      }).catch(() => null);
+      const taskId = await this._adoptIdleTask(res, epoch);
+      if (taskId || (res && res.ok !== false && epoch === this._epoch)) {
+        const threatName = decision.primaryThreat?.entity?.name || 'hostile';
+        this.agent.events?.emitEvent?.('hostile_encounter', {
+          action: 'flee',
+          reason: decision.reason,
+          threat: threatName,
+          threatCount: threats.length,
+          health: st.health,
+        });
+        this._record('idle_flee', {
+          threat: threatName,
+          reason: decision.reason,
+          threatCount: threats.length,
+          health: st.health,
+        });
+        return true;
+      }
+      return false;
+    }
+
+    // Engage with tailored tactical strategy (melee / kite_creeper / shield_approach)
+    const target = decision.target;
+    const res = await this.agent.skills.world({
+      action: 'combat_engage',
+      entityId: target.id,
+      kill: false,
+      maxHits: isBodyguard ? 4 : 2,
+      useShield: decision.useShield,
+      autoFlee: true,
+      dangerHealth: isBodyguard ? 6 : 8,
+    }).catch(() => null);
+
+    if (res && (res.ok || res.hits > 0 || res.fled)) {
+      this.agent.events?.emitEvent?.('hostile_encounter', {
+        action: res.fled ? 'flee' : 'engage',
+        target: target.name,
+        strategy: res.strategy || decision.strategy,
+        hits: res.hits ?? 0,
+        killed: !!res.killed,
+        fled: !!res.fled,
+      });
+      this._record(res.fled ? 'idle_flee' : 'idle_guard_attack', {
+        target: target.name,
+        entityId: target.id,
+        strategy: res.strategy || decision.strategy,
+        hits: res.hits ?? 1,
+        killed: !!res.killed,
+      });
       return true;
     }
-    await this.agent.skills.world({ action: 'combat_engage', entityId: hostile.id, kill: false, maxHits: 2 }).catch(() => {});
-    this._record('idle_guard_attack', { target: hostile.name, entityId: hostile.id });
-    return true;
+    // Back off temporarily on unreachable hostiles (e.g. behind a wall) so other idle tasks aren't starved
+    this._blacklistEntity(target.id, 20000);
+    return false;
   }
 
-  async _tryFollowPlayer(st) {
-    const obs = await this.agent.backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 48, chatLimit: 0 }).catch(() => null);
-    const entities = obs?.nearbyEntities?.entities || [];
+  async _tryFollowPlayer(st, epoch = this._epoch, tickCtx = null) {
+    if (this._onCooldown('follow_player', 2000)) return false;
+    const entities = tickCtx
+      ? await tickCtx.getEntities(48)
+      : await this.agent.backend
+        .observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 48, chatLimit: 0 })
+        .then((obs) => (obs?.nearbyEntities?.entities || []).slice().sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity)))
+        .catch(() => []);
+
+    const selfName = String(st?.username || '').toLowerCase();
     let match = null;
     if (this.config.target) {
       const key = String(this.config.target).toLowerCase();
       match = entities.find((e) => String(e.username || '').toLowerCase() === key || String(e.name || '').toLowerCase() === key);
     } else {
       // Auto-pick nearest visible player when no explicit target is set
-      match = entities.find((e) => (e.player || e.type === 'player') && e.username && e.username !== st.username);
+      match = entities.find((e) =>
+        (e.player || e.type === 'player')
+        && (e.username || e.name)
+        && String(e.username || e.name).toLowerCase() !== selfName);
     }
     if (match && match.distance > this.config.stopDistance + 1.5 && match.position) {
-      const res = await this.agent.backend.goto({ x: match.position.x, y: match.position.y, z: match.position.z, range: this.config.stopDistance, timeoutMs: 10000, waitMs: 0 }).catch(() => null);
-      this._idleTaskId = res?.taskId || null;
-      this._record('idle_follow', { target: match.username || match.name, distance: Math.round(match.distance * 10) / 10 });
-      return true;
-    }
-    return false;
-  }
-
-  async _tryCollectDrops() {
-    this._markActivity('collect_drops');
-    const obs = await this.agent.backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.min(10, this.config.radius), chatLimit: 0 }).catch(() => null);
-    const drops = (obs?.nearbyEntities?.entities || []).filter((e) => {
-      const n = String(e.name || '').toLowerCase();
-      return (n === 'item' || e.itemName) && e.distance <= 8;
-    });
-    if (!drops.length) return false;
-    const res = await this.agent.skills.inventory({ action: 'collect', radius: Math.min(10, this.config.radius), max: 3 }).catch(() => null);
-    if (res && (res.visited > 0 || Object.keys(res.collected || {}).length > 0)) {
-      this._record('idle_collect_drops', { dropsFound: drops.length, collected: res.collected || {} });
-      return true;
-    }
-    return false;
-  }
-
-  async _tryCollectFurnace() {
-    this._markActivity('collect_furnace');
-    const found = await this.agent.backend.findBlocks({ blocks: FURNACE_BLOCKS, radius: Math.min(12, this.config.radius), maxCount: 4 }).catch(() => null);
-    const furnaces = found?.blocks || [];
-    for (const f of furnaces) {
-      const status = await this.agent.skills.smelt({ action: 'status', x: f.x, y: f.y, z: f.z }).catch(() => null);
-      if (status?.output && status.output.count > 0) {
-        const col = await this.agent.skills.smelt({ action: 'collect', x: f.x, y: f.y, z: f.z }).catch(() => null);
-        if (col?.ok) {
-          this._record('idle_collect_furnace', { pos: { x: f.x, y: f.y, z: f.z }, collected: col.collected });
-          return true;
-        }
+      if (this._isStale(epoch)) return false;
+      this._markActivity('follow_player');
+      const res = await this.agent.backend.goto({
+        x: match.position.x,
+        y: match.position.y,
+        z: match.position.z,
+        range: this.config.stopDistance,
+        timeoutMs: 10000,
+        waitMs: 0,
+      }).catch(() => null);
+      const taskId = await this._adoptIdleTask(res, epoch);
+      if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+        this._record('idle_follow', { target: match.username || match.name, distance: Math.round(match.distance * 10) / 10 });
+        return true;
       }
     }
     return false;
   }
 
-  async _tryInspectUnindexedChest() {
-    this._markActivity('inspect_chest');
-    const scan = await this.agent.skills.container({ action: 'scan', radius: Math.min(16, this.config.radius), maxCount: 6 }).catch(() => null);
-    const unindexed = (scan?.containers || []).find((c) => !c.indexed);
-    if (!unindexed) return false;
-    const res = await this.agent.skills.container({ action: 'inspect', x: unindexed.pos.x, y: unindexed.pos.y, z: unindexed.pos.z }).catch(() => null);
-    if (res?.ok) {
-      this._record('idle_inspect_chest', { pos: unindexed.pos, totalItems: res.recorded?.totalItems ?? 0 });
+  async _tryCollectDrops(st, anchor, epoch, tickCtx) {
+    this._markActivity('collect_drops');
+    const inv = await tickCtx.getInventory();
+    if (this._isStale(epoch)) return false;
+    if (inv && typeof inv.emptySlots === 'number' && inv.emptySlots <= 0) return false;
+
+    const maxDist = Math.min(10, this.config.radius);
+    const entities = await tickCtx.getEntities(maxDist);
+    if (this._isStale(epoch)) return false;
+
+    const botPos = st?.position || null;
+    const drop = entities.find((e) => {
+      if (!e.position || this._isEntityBlacklisted(e.id)) return false;
+      const n = String(e.name || '').toLowerCase();
+      if (n !== 'item' && !e.itemName) return false;
+      if ((e.distance ?? Infinity) > maxDist) return false;
+      if (botPos && Math.abs(e.position.y - botPos.y) > 4) return false;
+      if (anchor && Math.hypot(e.position.x - anchor.x, e.position.z - anchor.z) > this.config.radius + 4) return false;
+      return true;
+    });
+    if (!drop) return false;
+
+    // Prevent endless retries on an unreachable drop
+    const prev = this._dropAttempts.get(drop.id);
+    const attempts = prev && (Date.now() - prev.lastAt < 30000) ? prev.count + 1 : 1;
+    this._dropAttempts.set(drop.id, { count: attempts, lastAt: Date.now() });
+    if (attempts > 2) {
+      this._blacklistEntity(drop.id, 60000);
+      return false;
+    }
+
+    // Non-blocking goto tracked via _idleTaskId so preemption is instantaneous!
+    const res = await this.agent.backend.goto({
+      x: drop.position.x,
+      y: drop.position.y,
+      z: drop.position.z,
+      range: 1,
+      timeoutMs: 5000,
+      stuckMs: 2500,
+      waitMs: 0,
+    }).catch(() => null);
+    const taskId = await this._adoptIdleTask(res, epoch);
+    if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+      this._record('idle_collect_drops', {
+        dropId: drop.id,
+        item: drop.itemName || drop.name,
+        distance: Math.round((drop.distance ?? 0) * 10) / 10,
+        ...(taskId ? { taskId } : {}),
+      });
       return true;
     }
+    this._blacklistEntity(drop.id, 45000);
     return false;
   }
 
-  async _trySleep() {
+  async _tryCollectFurnace(epoch, tickCtx) {
+    this._markActivity('collect_furnace');
+    const inv = await tickCtx.getInventory();
+    if (this._isStale(epoch)) return false;
+    if (inv && typeof inv.emptySlots === 'number' && inv.emptySlots <= 0) return false;
+
+    const found = await this.agent.backend.findBlocks({ blocks: FURNACE_BLOCKS, radius: Math.min(12, this.config.radius), maxCount: 6 }).catch(() => null);
+    if (this._isStale(epoch)) return false;
+    const furnaces = (found?.blocks || []).filter((f) => !this._isPosOnCooldown(f));
+    if (!furnaces.length) return false;
+
+    // Check at most 1 furnace per tick and open it only once (collect directly)
+    const f = furnaces[0];
+    const col = await this.agent.skills.smelt({ action: 'collect', x: f.x, y: f.y, z: f.z }).catch(() => null);
+    if (col?.ok && Object.keys(col.collected || {}).length > 0) {
+      this._markPosCooldown(f, 20000);
+      this._record('idle_collect_furnace', { pos: { x: f.x, y: f.y, z: f.z }, collected: col.collected });
+      return true;
+    }
+    // Empty or failed furnace: back off for 60s so we rotate to other furnaces
+    this._markPosCooldown(f, 60000);
+    return false;
+  }
+
+  async _tryInspectUnindexedChest(epoch) {
+    this._markActivity('inspect_chest');
+    const scan = await this.agent.skills.container({ action: 'scan', radius: Math.min(16, this.config.radius), maxCount: 8 }).catch(() => null);
+    if (this._isStale(epoch)) return false;
+    const unindexed = (scan?.containers || []).find((c) => !c.indexed && !this._isPosOnCooldown(c.pos));
+    if (!unindexed) return false;
+
+    const res = await this.agent.skills.container({ action: 'inspect', x: unindexed.pos.x, y: unindexed.pos.y, z: unindexed.pos.z, timeoutMs: 12000 }).catch(() => null);
+    if (res?.ok && (res.inspectedCount ?? 0) > 0) {
+      this._record('idle_inspect_chest', { pos: unindexed.pos, totalItems: res.inspected?.[0]?.totalItems ?? res.recorded?.totalItems ?? 0 });
+      return true;
+    }
+    // Blocked/unreachable chest: back off for 3 minutes so we try other chests instead
+    this._markPosCooldown(unindexed.pos, 180000);
+    return false;
+  }
+
+  async _trySleep(epoch) {
     this._markActivity('auto_sleep');
     const found = await this.agent.backend.findBlocks({ blocks: BED_BLOCKS, radius: Math.min(16, this.config.radius), maxCount: 2 }).catch(() => null);
-    if (!found?.blocks?.length) return false;
+    if (this._isStale(epoch) || !found?.blocks?.length) return false;
     const res = await this.agent.skills.world({ action: 'sleep', radius: Math.min(16, this.config.radius) }).catch(() => null);
     if (res?.ok) {
       this._record('idle_sleep', { bed: res.bed });
@@ -589,16 +1411,24 @@ export class IdleController {
     return false;
   }
 
-  async _tryGatherNearby() {
+  async _tryGatherNearby(epoch, tickCtx) {
     this._markActivity('gather_nearby');
-    const inv = await this.agent.backend.inventory().catch(() => null);
+    if (typeof this.agent.backend?.mine !== 'function' || typeof this.agent.backend?.findBlocks !== 'function') return false;
+    const inv = await tickCtx.getInventory();
+    if (this._isStale(epoch)) return false;
     if (inv && typeof inv.emptySlots === 'number' && inv.emptySlots <= 3) return false;
-    const blocks = Array.isArray(this.config.gatherBlocks) && this.config.gatherBlocks.length ? this.config.gatherBlocks : DEFAULT_GATHER_BLOCKS;
-    const found = await this.agent.backend.findBlocks({ blocks, radius: Math.min(14, this.config.radius), maxCount: 6 }).catch(() => null);
-    if (!found?.blocks?.length) return false;
-    const targetName = found.blocks[0].name;
+
+    const pickTier = inv ? bestPickaxeTier(inv) : 4;
+    const rawBlocks = Array.isArray(this.config.gatherBlocks) && this.config.gatherBlocks.length ? this.config.gatherBlocks : DEFAULT_GATHER_BLOCKS;
+    const harvestableBlocks = rawBlocks.filter((b) => requiredPickaxeTier(b) <= pickTier);
+    if (!harvestableBlocks.length) return false;
+
+    const found = await this.agent.backend.findBlocks({ blocks: harvestableBlocks, radius: Math.min(14, this.config.radius), maxCount: 6 }).catch(() => null);
+    if (this._isStale(epoch) || !found?.blocks?.length) return false;
+
+    const uniqueFound = [...new Set(found.blocks.map((b) => b.name).filter(Boolean))];
     const res = await this.agent.backend.mine({
-      blocks: [targetName],
+      blocks: uniqueFound,
       count: 1,
       radius: Math.min(14, this.config.radius),
       legitMine: true,
@@ -606,21 +1436,36 @@ export class IdleController {
       waitMs: 0,
       collect: true,
     }).catch(() => null);
-    if (res?.taskId) {
-      this._idleTaskId = res.taskId;
-      this._record('idle_gather_nearby', { block: targetName, taskId: res.taskId });
+    const taskId = await this._adoptIdleTask(res, epoch);
+    if (taskId) {
+      this._record('idle_gather_nearby', { block: uniqueFound[0], blocks: uniqueFound, taskId });
       return true;
     }
     return false;
   }
 
-  async _tryLookAround(st) {
+  async _tryLookAround(st, epoch, tickCtx) {
     this._markActivity('look_around');
-    const obs = await this.agent.backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 12, chatLimit: 0 }).catch(() => null);
-    const interesting = (obs?.nearbyEntities?.entities || []).find((e) => e.position && e.distance >= 1.5 && e.distance <= 10 && e.username !== st.username);
+    if (typeof this.agent.backend?.look !== 'function') return false;
+    const entities = await tickCtx.getEntities(12);
+    if (this._isStale(epoch)) return false;
+
+    const selfName = String(st?.username || '').toLowerCase();
+    const candidates = entities.filter((e) => {
+      if (!e.position) return false;
+      const dist = e.distance ?? Infinity;
+      if (dist < 1.5 || dist > 10) return false;
+      if (e.username && String(e.username).toLowerCase() === selfName) return false;
+      const n = String(e.name || '').toLowerCase();
+      if (n === 'item' || e.itemName) return false;
+      return true;
+    });
+
+    // Prefer looking at players over random mobs/entities
+    const interesting = candidates.find((e) => e.player || e.type === 'player') || candidates[0] || null;
     if (interesting) {
       await this.agent.backend.look({ x: interesting.position.x, y: interesting.position.y + 1.2, z: interesting.position.z }).catch(() => {});
-      this._record('idle_look_at', { target: interesting.username || interesting.name, distance: Math.round(interesting.distance * 10) / 10 });
+      this._record('idle_look_at', { target: interesting.username || interesting.name, distance: Math.round((interesting.distance ?? 0) * 10) / 10 });
       return true;
     }
     const yaw = Math.round((Math.random() * 360 - 180) * 10) / 10;
@@ -630,18 +1475,55 @@ export class IdleController {
     return true;
   }
 
-  async _tryWander(st, anchor) {
+  async _tryWander(st, anchor, epoch) {
     this._markActivity('wander');
     const center = anchor || st?.position;
     if (!center) return false;
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 2 + Math.random() * Math.min(6, Math.max(2, this.config.radius * 0.6));
-    const tx = Math.round(center.x + Math.cos(angle) * dist);
-    const tz = Math.round(center.z + Math.sin(angle) * dist);
-    const res = await this.agent.backend.goto({ x: tx, z: tz, goal: 'xz', range: 2, timeoutMs: 8000, waitMs: 0 }).catch(() => null);
-    this._idleTaskId = res?.taskId || null;
-    this._record('idle_wander', { target: { x: tx, z: tz } });
-    return true;
+    const botPos = st?.position || center;
+    const maxOffset = Math.min(8, Math.max(2, this.config.radius * 0.6));
+
+    // Pick a sensible candidate within leash radius and at least 2 blocks from current position
+    const candidates = [];
+    for (let i = 0; i < 4; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 2 + Math.random() * maxOffset;
+      const tx = Math.round(center.x + Math.cos(angle) * dist);
+      const tz = Math.round(center.z + Math.sin(angle) * dist);
+      if (Math.hypot(tx - botPos.x, tz - botPos.z) < 2) continue;
+      if (anchor && Math.hypot(tx - anchor.x, tz - anchor.z) > this.config.radius) continue;
+      candidates.push({ x: tx, z: tz });
+    }
+    if (!candidates.length) return false;
+
+    let chosen = candidates[0];
+    // Quick hazard avoidance if blocksAt is available
+    if (typeof this.agent.backend?.blocksAt === 'function' && Number.isFinite(botPos.y)) {
+      const y = Math.floor(botPos.y);
+      const probes = [];
+      for (const c of candidates) {
+        probes.push({ x: c.x, y, z: c.z }, { x: c.x, y: y - 1, z: c.z });
+      }
+      const res = await Promise.resolve().then(() => this.agent.backend.blocksAt({ positions: probes })).catch(() => null);
+      if (this._isStale(epoch)) return false;
+      const blocks = res?.blocks || [];
+      if (blocks.length === probes.length) {
+        const safe = candidates.find((_, idx) => {
+          const feet = blocks[idx * 2];
+          const floor = blocks[idx * 2 + 1];
+          return !HAZARDOUS_BLOCK_RE.test(String(feet?.name || '')) && !HAZARDOUS_BLOCK_RE.test(String(floor?.name || ''));
+        });
+        if (safe) chosen = safe;
+      }
+    }
+
+    if (this._isStale(epoch)) return false;
+    const res = await this.agent.backend.goto({ x: chosen.x, z: chosen.z, goal: 'xz', range: 2, timeoutMs: 8000, waitMs: 0 }).catch(() => null);
+    const taskId = await this._adoptIdleTask(res, epoch);
+    if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+      this._record('idle_wander', { target: { x: chosen.x, z: chosen.z } });
+      return true;
+    }
+    return false;
   }
 
   _record(action, data = {}) {
@@ -655,81 +1537,71 @@ export class IdleController {
 
   async handle(args = {}) {
     const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
-    if (args.action === 'presets' || args.action === 'list_presets') {
+    const action = args.action !== undefined ? String(args.action).trim().toLowerCase() : null;
+    if (action && !SUPPORTED_ACTIONS.has(action)) {
+      throw new AgentError(CODES.INVALID_ARGS, `Unknown idle action "${args.action}". Supported: ${[...SUPPORTED_ACTIONS].join(', ')}`);
+    }
+
+    if (action === 'presets' || action === 'list_presets') {
       return {
         ok: true,
         action: 'presets',
+        enabled: Boolean(this.config.enabled),
+        active: this._isActive(),
         activePreset: this.config.preset,
         presets: this.listPresets(),
       };
     }
-    if (args.action === 'set_home') {
+
+    if (action === 'set_home') {
       const saved = await this.agent.skills.waypoint({ action: 'set_home', x: args.x, y: args.y, z: args.z, note: args.note });
-      return {
-        ok: true,
+      this._anchorDimension = saved?.waypoint?.dimension || this._anchorDimension;
+      return this._statusPayload({
         action: 'set_home',
         waypoint: saved.waypoint,
-        config: { ...this.config },
-        active: this._isActive(),
-      };
+      });
     }
-    if (!keys.length || args.action === 'status') {
-      return {
-        ok: true,
-        config: { ...this.config },
-        active: this._isActive(),
-        lastAction: this._lastAction,
-        recentActions: this._recentActions.slice(-8),
-        availablePresets: Object.keys(IDLE_PRESETS),
-      };
+
+    if (!keys.length || action === 'status') {
+      return this._statusPayload({ action: 'status' });
     }
-    if (args.action === 'stop') {
-      this.stop();
-      return { ok: true, config: { ...this.config }, active: false };
+
+    if (action === 'stop') {
+      await this.stop();
+      return this._statusPayload({ action: 'stop' });
+    }
+
+    // Handle preset="off" / "none" shorthand
+    if (args.preset !== undefined) {
+      const pKey = String(args.preset || '').trim().toLowerCase();
+      if (pKey === 'off' || pKey === 'none') {
+        await this.stop();
+        return this._statusPayload({ action: 'stop' });
+      }
+    }
+
+    // Toggle fast-path when turning OFF (before mutating config)
+    const isToggleOff = action === 'toggle' && (this.config.enabled || this._isActive());
+    if (isToggleOff) {
+      await this.disable({ reason: 'Idle toggled off by AI' });
+      return this._statusPayload({ action: 'toggle', toggledTo: false });
     }
 
     // Apply named preset first, then allow any explicit fields to override it
     if (args.preset !== undefined) {
       const pKey = String(args.preset || '').trim().toLowerCase();
-      if (pKey === 'off' || pKey === 'none') {
-        this.stop();
-        return { ok: true, config: { ...this.config }, active: false };
-      }
       const preset = IDLE_PRESETS[pKey];
       if (!preset) {
         throw new AgentError(CODES.INVALID_ARGS, `Unknown idle preset "${args.preset}". Supported: ${Object.keys(IDLE_PRESETS).join(', ')}, off`);
       }
-      this.config.preset = preset.id;
-      this.config.mode = preset.config.mode;
-      this.config.radius = preset.config.radius;
-      this.config.intervalMs = preset.config.intervalMs;
-      this.config.actionCooldownMs = preset.config.actionCooldownMs;
-      this.config.autoEat = preset.config.autoEat;
-      this.config.autoRespawn = preset.config.autoRespawn;
-      this.config.autoEquip = preset.config.autoEquip;
-      this.config.autoSleep = preset.config.autoSleep;
-      this.config.preferSurface = Boolean(preset.config.preferSurface);
-      this.config.activities = [...preset.config.activities];
-      if (preset.config.stopDistance !== undefined) this.config.stopDistance = preset.config.stopDistance;
-      this.config.anchorPos = null; // re-anchor to current position on next tick
-      this._equippedOnce = false;
-      this._activityCooldowns.clear();
-      // Auto-bind saved "home" waypoint if the user/AI set one and didn't override homeWaypoint
+      this._applyPresetFields(preset);
       if (args.homeWaypoint === undefined && !this.config.homeWaypoint && preset.config.mode === 'free') {
-        try {
-          const wp = await this.agent.skills.waypoint({ action: 'get', name: 'home' });
-          if (wp?.waypoint) {
-            this.config.homeWaypoint = 'home';
-            this.config.anchorPos = { x: wp.waypoint.x, y: wp.waypoint.y, z: wp.waypoint.z };
-          }
-        } catch {
-          /* no home waypoint saved yet */
-        }
+        await this._tryAutoBindHomeWaypoint();
       }
     }
 
     if (args.mode !== undefined) {
-      const m = String(args.mode).toLowerCase();
+      const m = String(args.mode).trim().toLowerCase();
       if (!SUPPORTED_MODES.has(m)) {
         throw new AgentError(CODES.INVALID_ARGS, `Invalid idle mode "${args.mode}". Supported: ${[...SUPPORTED_MODES].join(', ')}`);
       }
@@ -737,7 +1609,10 @@ export class IdleController {
       if (args.preset === undefined) this.config.preset = null;
     }
     if (args.target !== undefined) this.config.target = args.target ? String(args.target) : null;
-    if (args.homeWaypoint !== undefined) this.config.homeWaypoint = args.homeWaypoint ? String(args.homeWaypoint) : null;
+    if (args.homeWaypoint !== undefined) {
+      this.config.homeWaypoint = args.homeWaypoint ? String(args.homeWaypoint) : null;
+      this.config.anchorPos = null;
+    }
     if (args.stopDistance !== undefined) this.config.stopDistance = clampInt(args.stopDistance, 1, 24, 4);
     if (args.radius !== undefined) this.config.radius = clampInt(args.radius, 2, 48, 12);
     if (args.autoEat !== undefined) this.config.autoEat = Boolean(args.autoEat);
@@ -747,9 +1622,14 @@ export class IdleController {
     if (args.preferSurface !== undefined) this.config.preferSurface = Boolean(args.preferSurface);
     if (args.intervalMs !== undefined) this.config.intervalMs = clampInt(args.intervalMs, 1000, 30000, 2500);
     if (args.actionCooldownMs !== undefined) this.config.actionCooldownMs = clampInt(args.actionCooldownMs, 1000, 120000, 6500);
+    if (args.idleDelayMs !== undefined) this.config.idleDelayMs = clampInt(args.idleDelayMs, 0, 60000, 3000);
     if (Array.isArray(args.activities)) {
-      const valid = args.activities.map((a) => String(a).trim().toLowerCase()).filter((a) => SUPPORTED_ACTIVITIES.has(a));
-      this.config.activities = valid;
+      const normalized = args.activities.map((a) => String(a).trim().toLowerCase());
+      const invalid = normalized.filter((a) => !SUPPORTED_ACTIVITIES.has(a));
+      if (invalid.length) {
+        throw new AgentError(CODES.INVALID_ARGS, `Unknown idle activity(s): ${invalid.join(', ')}. Supported: ${[...SUPPORTED_ACTIVITIES].join(', ')}`);
+      }
+      this.config.activities = normalized;
     }
     if (Array.isArray(args.gatherBlocks) && args.gatherBlocks.length) {
       this.config.gatherBlocks = args.gatherBlocks.map((b) => String(b).trim().toLowerCase()).filter(Boolean);
@@ -758,13 +1638,42 @@ export class IdleController {
     if (this.config.mode === 'follow' && !this.config.target && !this.config.preset) {
       throw new AgentError(CODES.INVALID_ARGS, 'idle mode="follow" requires target (player name), or use preset="companion" to auto-follow the nearest player');
     }
+
+    // Master AI switch resolution
+    const wantsDisable = action === 'disable' || action === 'off' || action === 'pause' || args.enabled === false;
+    const wantsEnable = action === 'enable' || action === 'on' || action === 'start' || action === 'resume' || action === 'toggle' || args.enabled === true;
+
+    if (wantsDisable) {
+      await this.disable({ reason: action === 'pause' ? 'Idle paused by AI' : 'Idle disabled by AI' });
+      return this._statusPayload({ action: action || 'disable' });
+    }
+
+    if (wantsEnable) {
+      const meta = await this.enable({ autoBindHome: args.homeWaypoint === undefined });
+      return this._statusPayload({
+        action: action || 'enable',
+        ...(action === 'toggle' ? { toggledTo: true } : {}),
+        ...meta,
+      });
+    }
+
+    // Implicit mode="off" without explicit enabled=true or reflex activation turns idle off
+    if (args.mode !== undefined && this.config.mode === 'off' && args.autoEat !== true && args.autoRespawn !== true) {
+      await this.disable({ reason: 'Idle mode set to off' });
+      return this._statusPayload({ action: 'disable' });
+    }
+
+    // Backward-compatible implicit activation when configuring preset/mode/reflexes
+    const implicitActivate = args.preset !== undefined
+      || (args.mode !== undefined && this.config.mode !== 'off')
+      || args.autoEat === true
+      || args.autoRespawn === true;
+
+    if (implicitActivate) {
+      this.config.enabled = true;
+    }
+    this._saveConfigIfMeaningful();
     this._ensureTimer();
-    return {
-      ok: true,
-      config: { ...this.config },
-      active: this._isActive(),
-      lastAction: this._lastAction,
-      availablePresets: Object.keys(IDLE_PRESETS),
-    };
+    return this._statusPayload();
   }
 }

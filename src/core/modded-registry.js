@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { normalizeItemName } from './smelting-data.js';
+import { setDynamicLocalization } from './item-localization.js';
 
 const VANILLA_PICKAXES_BY_TIER = {
   wood: ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'golden_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe'],
@@ -25,7 +26,7 @@ const VANILLA_AXES = ['wooden_axe', 'stone_axe', 'iron_axe', 'golden_axe', 'diam
 const VANILLA_SHOVELS = ['wooden_shovel', 'stone_shovel', 'iron_shovel', 'golden_shovel', 'diamond_shovel', 'netherite_shovel'];
 const VANILLA_HOES = ['wooden_hoe', 'stone_hoe', 'iron_hoe', 'golden_hoe', 'diamond_hoe', 'netherite_hoe'];
 
-const MAX_RECIPE_VARIANTS = 6;
+const MAX_RECIPE_VARIANTS = 64;
 
 function shortNameOf(namespaced) {
   const s = String(namespaced || '');
@@ -289,6 +290,8 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
       id,
       name,
       displayName: raw.displayName || name,
+      ...(raw.zhName ? { zhName: raw.zhName } : {}),
+      ...(raw.description ? { description: raw.description } : {}),
       stackSize: Number(raw.stackSize) || 64,
       ...(raw.maxDurability ? { maxDurability: Number(raw.maxDurability) } : {}),
     };
@@ -361,6 +364,8 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
       id,
       name,
       displayName: raw.displayName || name,
+      ...(raw.zhName ? { zhName: raw.zhName } : {}),
+      ...(raw.description ? { description: raw.description } : {}),
       hardness: typeof raw.hardness === 'number' ? raw.hardness : 1.5,
       resistance: typeof raw.hardness === 'number' && raw.hardness >= 0 ? raw.hardness * 2 : 6,
       stackSize: 64,
@@ -422,6 +427,8 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
       internalId: id,
       name,
       displayName: raw.displayName || name,
+      ...(raw.zhName ? { zhName: raw.zhName } : {}),
+      ...(raw.description ? { description: raw.description } : {}),
       width: Number(raw.width) || 0.6,
       height: Number(raw.height) || 1.8,
       type: raw.hostile ? 'hostile' : raw.category === 'creature' ? 'animal' : 'mob',
@@ -441,7 +448,13 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
   }
 
   // 4) Inject modded crafting recipes into bot.registry.recipes[resultId]
+  //    AND keep full tag-preserving multi-choice recipes in recipesByResult for craft-planner!
   let craftingRecipesInjected = 0;
+  const recipesByResult = {};
+  const idToName = (id) => {
+    const def = reg.items?.[id];
+    return def?.name ? normalizeItemName(def.name) : null;
+  };
   for (const rec of snapshot.craftingRecipes || []) {
     const resId = Number(rec.resultId);
     if (!Number.isInteger(resId) || resId <= 0) continue;
@@ -451,7 +464,107 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
     for (const v of variants) existing.push(v);
     reg.recipes[resId] = existing;
     craftingRecipesInjected++;
+
+    // Build full multi-choice planner entry (preserving every plank/log/tag alternative!)
+    const resName = normalizeItemName(rec.result || idToName(resId));
+    if (resName) {
+      const grouped = new Map();
+      let requiresTable = false;
+      const addChoiceList = (idList) => {
+        if (!Array.isArray(idList) || !idList.length) return;
+        const names = [...new Set(idList.map(idToName).filter(Boolean))];
+        if (!names.length) return;
+        const key = names.join('|');
+        const cur = grouped.get(key);
+        if (cur) cur.count += 1;
+        else grouped.set(key, { choices: names, count: 1 });
+      };
+      if (rec.type === 'shaped' && Array.isArray(rec.inShape)) {
+        const h = rec.inShape.length;
+        const w = Math.max(0, ...rec.inShape.map((row) => (Array.isArray(row) ? row.length : 0)));
+        requiresTable = h > 2 || w > 2;
+        for (const row of rec.inShape) {
+          for (const cell of row || []) addChoiceList(cell);
+        }
+      } else if (Array.isArray(rec.ingredients)) {
+        requiresTable = rec.ingredients.length > 4;
+        for (const cell of rec.ingredients) addChoiceList(cell);
+      }
+      const ingredients = [...grouped.values()];
+      if (ingredients.length) {
+        if (!recipesByResult[resName]) recipesByResult[resName] = [];
+        recipesByResult[resName].push({
+          id: `modded:${rec.id || `${resName}:${recipesByResult[resName].length}`}`,
+          result: resName,
+          resultCount: Number(rec.count) || 1,
+          requiresTable,
+          ingredients,
+        });
+      }
+    }
   }
+
+  // Extract modded tags + dynamic planks/logs so craft/obtain planners natively recognize all modded woods
+  const tags = {};
+  if (snapshot.tags && typeof snapshot.tags === 'object') {
+    for (const [k, list] of Object.entries(snapshot.tags)) {
+      if (Array.isArray(list)) {
+        tags[String(k).toLowerCase().replace(/^#/, '')] = [...new Set(list.map(normalizeItemName).filter(Boolean))];
+      }
+    }
+  }
+  const moddedPlanks = new Set(tags['minecraft:planks'] || []);
+  const moddedLogs = new Set([...(tags['minecraft:logs'] || []), ...(tags['minecraft:logs_that_burn'] || [])]);
+  for (const name of Object.keys(itemsByNameLocal)) {
+    if (/_planks$/.test(name)) moddedPlanks.add(name);
+    if (/_log$|_stem$/.test(name) && !/^stripped_/.test(shortNameOf(name))) moddedLogs.add(name);
+  }
+
+  // Ensure all vanilla #minecraft:planks recipes (stick, crafting_table, wooden_axe, chest, shield, etc.)
+  // also have concrete Mineflayer variants for every modded plank — even against legacy v1 snapshots!
+  const oakPlanksId = reg.itemsByName?.oak_planks?.id;
+  const sprucePlanksId = reg.itemsByName?.spruce_planks?.id;
+  const moddedPlankIds = [...moddedPlanks]
+    .filter((n) => n.includes(':'))
+    .map((n) => reg.itemsByName?.[n]?.id)
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (oakPlanksId && sprucePlanksId && moddedPlankIds.length) {
+    const replaceIdInShape = (shape, fromId, toId) =>
+      shape.map((row) => (Array.isArray(row) ? row.map((c) => (c === fromId ? toId : c)) : row));
+    const recipeHasId = (r, targetId) => {
+      if (Array.isArray(r.inShape)) return r.inShape.some((row) => Array.isArray(row) && row.includes(targetId));
+      if (Array.isArray(r.ingredients)) return r.ingredients.includes(targetId);
+      return false;
+    };
+    for (const [resIdStr, list] of Object.entries(reg.recipes || {})) {
+      if (!Array.isArray(list) || list.length < 2) continue;
+      const oakTemplate = list.find((r) => recipeHasId(r, oakPlanksId));
+      const hasSpruce = list.some((r) => recipeHasId(r, sprucePlanksId));
+      if (!oakTemplate || !hasSpruce) continue;
+      const existingSig = new Set(list.map((r) => JSON.stringify(r.inShape || r.ingredients)));
+      const extended = [...list];
+      for (const mpId of moddedPlankIds) {
+        const clone = Array.isArray(oakTemplate.inShape)
+          ? { inShape: replaceIdInShape(oakTemplate.inShape, oakPlanksId, mpId), result: oakTemplate.result }
+          : { ingredients: oakTemplate.ingredients.map((c) => (c === oakPlanksId ? mpId : c)), result: oakTemplate.result };
+        const sig = JSON.stringify(clone.inShape || clone.ingredients);
+        if (!existingSig.has(sig)) {
+          existingSig.add(sig);
+          extended.push(clone);
+        }
+      }
+      if (extended.length > list.length) {
+        reg.recipes[resIdStr] = extended;
+      }
+    }
+  }
+
+  // Populate unified Chinese/English localization overlay from compat-mod snapshot
+  setDynamicLocalization({
+    items: itemsByNameLocal,
+    blocks: blocksByNameLocal,
+    entities: entitiesByNameLocal,
+  });
 
   // 5) Index modded smelting/blasting/smoking recipes
   const smeltingByOutput = {};
@@ -497,6 +610,10 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
     hostiles: hostileNames,
     shortAliases: shortAliasMap,
     smeltingByOutput,
+    recipesByResult,
+    logs: [...moddedLogs],
+    planks: [...moddedPlanks],
+    tags,
     blocks: blocksByNameLocal,
     items: itemsByNameLocal,
     entities: entitiesByNameLocal,
@@ -507,8 +624,10 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
       const matches = (entry) => {
         const n = String(entry.name || '').toLowerCase();
         const dn = String(entry.displayName || '').toLowerCase();
+        const zh = String(entry.zhName || '').toLowerCase();
+        const desc = String(entry.description || '').toLowerCase();
         if (modPrefix && !n.startsWith(`${modPrefix}:`)) return false;
-        if (q && !n.includes(q) && !dn.includes(q)) return false;
+        if (q && !n.includes(q) && !dn.includes(q) && !zh.includes(q) && !desc.includes(q)) return false;
         return true;
       };
       const result = { ok: true, summary };

@@ -68,6 +68,8 @@ try {
   // --- state ---
   const state = await callTool(client, 'mc_state', {});
   const S = state.payload;
+  rec.check('mc_state: vanilla 1.21.1 recipe synchronization decoded without a packet bypass',
+    S.syncedRecipeCount > 0 && !S.recipeBypass, { recipes: S.syncedRecipeCount });
   rec.step('mc_state', S);
   rec.check('mc_state: inWorld, numeric position, username MCPBot, health in (0,20], dimension overworld, version 1.21.1', state.ok && S.inWorld === true && typeof S.position?.x === 'number' && typeof S.position?.y === 'number' && typeof S.position?.z === 'number' && S.username === 'MCPBot' && typeof S.health === 'number' && S.health > 0 && S.health <= 20 && /overworld/.test(String(S.game?.dimension)) && S.version === '1.21.1', { position: S.position, username: S.username, health: S.health, game: S.game, version: S.version });
 

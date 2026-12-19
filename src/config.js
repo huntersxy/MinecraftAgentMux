@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatHostPort } from './core/util.js';
 
 export const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -29,18 +30,20 @@ function envBool(name, fallback) {
 
 export function loadConfig(overrides = {}) {
   const root = ROOT;
-  const runDir = process.env.MC_AGENT_RUN_DIR || path.join(root, 'run');
-  const serversConfigFile = process.env.MC_AGENT_SERVERS_FILE || path.join(root, 'config', 'servers.json');
+  const runDir = overrides.runDir || process.env.MC_AGENT_RUN_DIR || path.join(root, 'run');
+  const serversConfigFile = overrides.serversConfigFile || process.env.MC_AGENT_SERVERS_FILE || path.join(root, 'config', 'servers.json');
   const serversCfg = readJson(serversConfigFile) || {};
+  const { http, headlessmc: client, navigation, probe, defaults: defaultOverrides, ...other } = overrides;
+  const clientCfg = { ...serversCfg.headlessmc, ...client };
 
-  const hmcHome = process.env.MC_AGENT_HMC_HOME || path.join(root, '.hmc-home');
+  const hmcHome = path.resolve(root, clientCfg.homeDir || process.env.MC_AGENT_HMC_HOME || '.hmc-home');
   const hmcExe = process.env.MC_AGENT_HMC_BIN || path.join(root, 'cache', 'headlessmc-mcp', 'headlessmc-mcp-windows-x64.exe');
   const hmcJar = process.env.MC_AGENT_HMC_JAR || path.join(root, 'cache', 'headlessmc-mcp', 'headlessmc-mcp.jar');
   const baritoneJar = process.env.MC_AGENT_BARITONE_JAR || path.join(root, 'cache', 'baritone', 'baritone-standalone-neoforge-1.11.3.jar');
   const baritoneBridgeJar = process.env.MC_AGENT_BARITONE_BRIDGE_JAR || path.join(root, 'client-mods', 'baritone-bridge', 'build', 'mcagent_baritone_bridge-0.1.0.jar');
   const java25 = process.env.MC_AGENT_JAVA25 || path.join(root, 'cache', 'jdk-25', 'bin', 'java.exe');
   const javaHome = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java.exe') : 'java';
-  const javaHomeDir = process.env.MC_AGENT_JAVA_HOME || process.env.JAVA_HOME || null;
+  const javaHomeDir = clientCfg.javaHome || process.env.MC_AGENT_JAVA_HOME || process.env.JAVA_HOME || null;
 
   const headlessmc = {
     enabled: envBool('MC_AGENT_HEADLESSMC_ENABLED', true),
@@ -89,16 +92,17 @@ export function loadConfig(overrides = {}) {
     },
     extraMods: (process.env.MC_AGENT_HMC_EXTRA_MODS || '').split(';').map((s) => s.trim()).filter(Boolean),
     logFile: path.join(runDir, 'logs', 'headlessmc-mcp.log'),
-    ...(serversCfg.headlessmc || {}),
   };
-  // resolve env/path values (serversCfg.headlessmc may override)
-  headlessmc.env = { ...headlessmc.env, ...(serversCfg.headlessmc?.env || {}) };
-  headlessmc.baritone = { ...headlessmc.baritone, ...(serversCfg.headlessmc?.baritone || {}) };
+  Object.assign(headlessmc, clientCfg, {
+    homeDir: hmcHome,
+    env: { ...headlessmc.env, ...serversCfg.headlessmc?.env, ...client?.env },
+    baritone: { ...headlessmc.baritone, ...serversCfg.headlessmc?.baritone, ...client?.baritone },
+  });
   if (headlessmc.baritone?.jar && !path.isAbsolute(headlessmc.baritone.jar)) headlessmc.baritone.jar = path.join(root, headlessmc.baritone.jar);
   if (headlessmc.baritone?.bridgeJar && !path.isAbsolute(headlessmc.baritone.bridgeJar)) headlessmc.baritone.bridgeJar = path.join(root, headlessmc.baritone.bridgeJar);
-  if (serversCfg.headlessmc?.command) headlessmc.command = path.isAbsolute(serversCfg.headlessmc.command) ? serversCfg.headlessmc.command : path.join(root, serversCfg.headlessmc.command);
-  if (serversCfg.headlessmc?.jar) headlessmc.jar = path.isAbsolute(serversCfg.headlessmc.jar) ? serversCfg.headlessmc.jar : path.join(root, serversCfg.headlessmc.jar);
-  if (serversCfg.headlessmc?.java) headlessmc.java = path.isAbsolute(serversCfg.headlessmc.java) ? serversCfg.headlessmc.java : path.join(root, serversCfg.headlessmc.java);
+  for (const key of ['command', 'jar', 'java', 'mcDir']) {
+    if (clientCfg[key] && !(key === 'java' && clientCfg.java === 'java')) headlessmc[key] = path.resolve(root, clientCfg[key]);
+  }
 
   const defaults = {
     mode: process.env.MC_AGENT_MODE || 'auto',
@@ -106,6 +110,7 @@ export function loadConfig(overrides = {}) {
     version: process.env.MC_AGENT_VERSION || null, // null = derive from Server List Ping
     auth: process.env.MC_AGENT_AUTH || 'offline',
     ...(serversCfg.defaults || {}),
+    ...defaultOverrides,
   };
 
   const cfg = {
@@ -121,15 +126,19 @@ export function loadConfig(overrides = {}) {
     http: {
       host: process.env.MC_AGENT_HOST || '127.0.0.1',
       port: envInt('MC_AGENT_PORT', 8767),
+      ...http,
     },
     probe: {
       timeoutMs: envInt('MC_AGENT_PING_TIMEOUT_MS', 5000),
       loginProbe: envBool('MC_AGENT_LOGIN_PROBE', true),
       probeTimeoutMs: envInt('MC_AGENT_PROBE_TIMEOUT_MS', 15000),
       spawnWaitMs: 8000,
+      ...probe,
     },
     defaults,
     navigation: {
+      ...serversCfg.navigation,
+      ...navigation,
       // High-level navigation guards shared by the Mineflayer navigator and the
       // HeadlessMC/Baritone driver. Values are conservative so a task aborts
       // before the bot/real client dies instead of looping into a death loop.
@@ -140,21 +149,23 @@ export function loadConfig(overrides = {}) {
         maxStuckRecoveries: envInt('MC_AGENT_NAV_MAX_STUCK_RECOVERIES', 3),
         damageWindowMs: envInt('MC_AGENT_NAV_DAMAGE_WINDOW_MS', 5000),
         damageWindowMax: envInt('MC_AGENT_NAV_DAMAGE_WINDOW_MAX', 9),
+        ...serversCfg.navigation?.guard, ...navigation?.guard,
       },
       scaffolding: {
         min: envInt('MC_AGENT_NAV_SCAFFOLD_MIN', 8),
         budgetMs: envInt('MC_AGENT_NAV_SCAFFOLD_BUDGET_MS', 2200),
+        ...serversCfg.navigation?.scaffolding, ...navigation?.scaffolding,
       },
       pathfinder: {
         thinkTimeoutMs: envInt('MC_AGENT_NAV_THINK_TIMEOUT_MS', 10000),
         tickTimeoutMs: envInt('MC_AGENT_NAV_TICK_TIMEOUT_MS', 50),
+        ...serversCfg.navigation?.pathfinder, ...navigation?.pathfinder,
       },
-      ...(serversCfg.navigation || {}),
     },
     servers: serversCfg.servers || {},
     headlessmc,
     version: '0.1.0',
-    ...overrides,
+    ...other,
   };
   for (const d of [cfg.runDir, cfg.logsDir, cfg.screenshotsDir, cfg.stateDir]) {
     try {
@@ -168,9 +179,10 @@ export function loadConfig(overrides = {}) {
 
 /** Per-server config lookup by "host:port". */
 export function serverConfigFor(config, host, port) {
-  const key = `${String(host).toLowerCase()}:${Number(port) || 25565}`;
-  const exact = config.servers?.[key];
+  const name = String(host).toLowerCase();
+  const key = formatHostPort(name, Number(port) || 25565);
+  const exact = config.servers?.[key] ?? config.servers?.[`${name}:${Number(port) || 25565}`];
   if (exact) return exact;
   // also accept "host" alone or "*" defaults for all servers
-  return config.servers?.[String(host).toLowerCase()] || config.servers?.['*'] || {};
+  return config.servers?.[name] || config.servers?.[`[${name}]`] || config.servers?.['*'] || {};
 }
