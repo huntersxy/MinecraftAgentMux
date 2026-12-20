@@ -24,7 +24,7 @@ import { analyzeEntrance, analyzeStandingColumn } from '../world-perception.js';
 import { renderStructureSvg } from '../structure-renderer.js';
 import { describeScene } from '../scene-observer.js';
 import { StructureBuilder } from './builder.js';
-import { isContainerWithLid, isOpenableBlock } from '../block-taxonomy.js';
+import { isContainerWithLid, isHazardBlockName, isOpenableBlock, isWorkstationBlockName } from '../block-taxonomy.js';
 import {
   BED_BLOCKS,
   CONTAINER_BLOCKS,
@@ -393,6 +393,39 @@ export class AgentSkills {
     const knownContainers = this.chestMemory.listNearby({ serverKey, dimension, origin, radius })
       .filter((c) => nearbyContRes.truncated || seenKeys.has(posKey(c.pos)));
 
+    const scope = { serverKey, dimension };
+    const mergeRememberedStations = async (liveBlocks, names, maxRememberedDistance = Math.max(radius, 64)) => {
+      const merged = [...(liveBlocks || [])];
+      const seen = new Set(merged.map((b) => posKey(b)));
+      const remembered = this.agent.memory?.findPlacements?.({ scope, names, near: origin, maxDistance: maxRememberedDistance }) || [];
+      if (!remembered.length) return merged;
+      // Verify loaded remembered stations and prune any that were broken.
+      const toCheck = remembered.filter((r) => !seen.has(posKey(r)));
+      if (!toCheck.length) return merged;
+      const checked = typeof backend.blocksAt === 'function'
+        ? await backend.blocksAt({ positions: toCheck.map((r) => ({ x: r.x, y: r.y, z: r.z })) }).catch(() => null)
+        : null;
+      const nameSet = new Set((Array.isArray(names) ? names : [names]).map(normalizeItemName));
+      for (let i = 0; i < toCheck.length; i++) {
+        const r = toCheck[i];
+        const actual = checked?.blocks?.[i] || null;
+        if (actual && actual.loaded !== false && actual.missing !== true) {
+          const actualName = normalizeItemName(actual.name || '');
+          if (!nameSet.has(actualName)) {
+            this.agent.memory?.forgetPlacementAt?.({ scope, pos: r, blockName: r.name });
+            continue;
+          }
+        }
+        seen.add(posKey(r));
+        merged.push({ x: r.x, y: r.y, z: r.z, name: r.name, distance: r.distance, remembered: true });
+      }
+      merged.sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999));
+      return merged;
+    };
+
+    const allTables = await mergeRememberedStations(nearbyTableRes.blocks || [], ['crafting_table']);
+    const allFurnaces = await mergeRememberedStations(nearbyFurnaceRes.blocks || [], FURNACE_BLOCKS);
+
     return {
       backend,
       serverKey,
@@ -404,18 +437,51 @@ export class AgentSkills {
       unindexedContainers: remainingUnindexed,
       inspectedNow,
       nearbyWorkstations: {
-        craftingTable: nearbyTableRes.blocks?.[0] || null,
-        craftingTables: nearbyTableRes.blocks || [],
-        furnace: nearbyFurnaceRes.blocks?.[0] || null,
-        furnaces: nearbyFurnaceRes.blocks || [],
+        craftingTable: allTables[0] || null,
+        craftingTables: allTables,
+        furnace: allFurnaces[0] || null,
+        furnaces: allFurnaces,
       },
     };
   }
 
-  async _placeWorkstationNearby(backend, name) {
+  async _placeWorkstationNearby(backend, name, { reuseRadius = 24 } = {}) {
+    const normName = normalizeItemName(name);
     const st = await backend.state();
     const base = st?.blockPosition;
-    if (!base) throw new AgentError(CODES.ACTION_FAILED, `Cannot place ${name}: player position unknown`);
+    if (!base) throw new AgentError(CODES.ACTION_FAILED, `Cannot place ${normName}: player position unknown`);
+    const scope = this.agent.memory?.scopeFromAgent?.(this.agent, st) || { serverKey: 'local', dimension: 'overworld' };
+
+    // Memory-assisted deduplication: before placing a new workstation, check
+    // live nearby blocks and remembered placements within `reuseRadius` so we
+    // don't litter crafting tables / furnaces every few meters.
+    if (reuseRadius > 0) {
+      const remembered = this.agent.memory?.findPlacements?.({ scope, names: [normName], near: base, maxDistance: reuseRadius }) || [];
+      if (remembered.length && typeof backend.blocksAt === 'function') {
+        const read = await backend.blocksAt({ positions: remembered.map((r) => ({ x: r.x, y: r.y, z: r.z })) }).catch(() => null);
+        for (let i = 0; i < remembered.length; i++) {
+          const r = remembered[i];
+          const actual = read?.blocks?.[i] || null;
+          if (actual && actual.loaded !== false && actual.missing !== true) {
+            if (normalizeItemName(actual.name || '') === normName) {
+              return { x: r.x, y: r.y, z: r.z, name: normName, reused: true, source: 'memory' };
+            }
+            this.agent.memory?.forgetPlacementAt?.({ scope, pos: r, blockName: normName });
+          } else {
+            return { x: r.x, y: r.y, z: r.z, name: normName, reused: true, source: 'memory' };
+          }
+        }
+      }
+      if (typeof backend.findBlocks === 'function') {
+        const existing = await backend.findBlocks({ blocks: [normName], radius: reuseRadius, maxCount: 4 }).catch(() => null);
+        const found = existing?.blocks?.[0] || null;
+        if (found) {
+          this.agent.memory?.rememberPlacement?.({ scope, blockName: normName, pos: found, kind: 'station' });
+          return { x: found.x, y: found.y, z: found.z, name: normName, reused: true, source: 'world' };
+        }
+      }
+    }
+
     // Search a small supported ring instead of only six adjacent cells. A tree
     // trunk, slope or hazard field can occupy every immediate placement spot.
     const candidates = [];
@@ -437,23 +503,26 @@ export class AgentSkills {
       const targetName = normalizeItemName(target?.name || '');
       const targetFree = target?.isAir || target?.solid === false || target?.boundingBox === 'empty'
         || /^(short_grass|dead_bush|fern|air|cave_air|void_air)$/.test(targetName);
-      const safeTarget = !/(lava|fire|magma|cactus|sweet_berry|powder_snow|wither_rose|water|door|trapdoor|fence_gate)/i.test(targetName);
+      const safeTarget = !isHazardBlockName(targetName, { includeWater: true }) && !isOpenableBlock(targetName);
       const supported = below && below.solid !== false && below.boundingBox !== 'empty';
       const fieldHazard = backend.nav?.findHazardNear?.(target);
       if (targetFree && safeTarget && supported && !fieldHazard) {
-        await backend.equip({ item: name, destination: 'hand' });
+        await backend.equip({ item: normName, destination: 'hand' });
         const placed = await backend.interact({ action: 'place_block', x: target.x, y: target.y, z: target.z, face: 'up' });
         if (placed?.placed) {
           for (let attempt = 0; attempt < 8; attempt++) {
             const confirmed = await backend.blocksAt({ positions: [{ x: target.x, y: target.y, z: target.z }] });
-            if (confirmed.blocks?.[0]?.name === name) return { x: target.x, y: target.y, z: target.z, name };
+            if (normalizeItemName(confirmed.blocks?.[0]?.name || '') === normName) {
+              this.agent.memory?.rememberPlacement?.({ scope, blockName: normName, pos: target, kind: 'station' });
+              return { x: target.x, y: target.y, z: target.z, name: normName };
+            }
             await sleep(100);
           }
-          throw new AgentError(CODES.ACTION_FAILED, `Placement of ${name} was not confirmed`, { target });
+          throw new AgentError(CODES.ACTION_FAILED, `Placement of ${normName} was not confirmed`, { target });
         }
       }
     }
-    throw new AgentError(CODES.ACTION_FAILED, `Could not find a free adjacent spot to place ${name}`);
+    throw new AgentError(CODES.ACTION_FAILED, `Could not find a free adjacent spot to place ${normName}`);
   }
 
   async _ensureCraftOutputCapacity(backend, item, requiredCount) {
@@ -1310,6 +1379,15 @@ export class AgentSkills {
         face = idx >= 0 ? FACE_OFFSETS[idx].face : 'up';
       }
       const placed = await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face });
+      const placedBlockName = normalizeItemName(
+        (typeof placed?.blockAfter === 'string' ? placed.blockAfter : placed?.blockAfter?.name)
+        || args.item || args.block || ''
+      );
+      if (placed?.placed && isWorkstationBlockName(placedBlockName)) {
+        const stNow = placed.state || await backend.state().catch(() => null);
+        const scope = this.agent.memory?.scopeFromAgent?.(this.agent, stNow) || { serverKey: 'local', dimension: 'overworld' };
+        this.agent.memory?.rememberPlacement?.({ scope, blockName: placedBlockName, pos, kind: 'station' });
+      }
       if (args.facing) {
         const after = (await backend.blocksAt({ positions: [pos] })).blocks?.[0];
         const actualFacing = after?.properties?.facing ? String(after.properties.facing).toLowerCase() : null;

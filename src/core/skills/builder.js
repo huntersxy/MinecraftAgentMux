@@ -6,9 +6,10 @@
  * `origin` may be supplied to offset relative blueprint coordinates.
  */
 import { AgentError, CODES } from '../errors.js';
-import { isAirBlockName, isHazardBlockName } from '../block-taxonomy.js';
+import { isAirBlockName, isHazardBlockName, isSafeBuildingBlockItem, isWorkstationBlockName } from '../block-taxonomy.js';
 import { clampInt } from '../util.js';
 import { normalizeItemName } from '../smelting-data.js';
+import { generateBuildPreset, listBuildPresets, validateBlueprint } from './build-presets.js';
 
 const AIR = new Set(['air', 'cave_air', 'void_air', '']);
 
@@ -95,8 +96,77 @@ export class StructureBuilder {
     return actual;
   }
 
+  async _resolveBlueprint(args = {}) {
+    if (args.preset && !args.blueprint && !args.blocks) {
+      let origin = args.origin;
+      if (!origin && [args.x, args.y, args.z].every((n) => Number.isFinite(Number(n)))) {
+        origin = { x: Number(args.x), y: Number(args.y), z: Number(args.z) };
+      }
+      if (!origin) {
+        const backend = this._backend();
+        const st = await Promise.resolve(backend.state()).catch(() => null);
+        if (!st?.position) throw new AgentError(CODES.INVALID_ARGS, 'Build preset requires origin {x,y,z} or an in-world position');
+        origin = { x: Math.floor(st.position.x) + 2, y: Math.floor(st.position.y), z: Math.floor(st.position.z) + 2 };
+      }
+      const generated = generateBuildPreset(args.preset, { ...args, ...(args.options || {}), origin });
+      return {
+        blocks: asBlueprint({ blocks: generated.blocks }),
+        meta: generated,
+      };
+    }
+    return {
+      blocks: asBlueprint(args),
+      meta: {
+        name: args.name || args.blueprint?.name || null,
+        kind: args.kind || args.blueprint?.kind || 'structure',
+        protectionMargin: args.protectionMargin ?? args.blueprint?.protectionMargin ?? 6,
+      },
+    };
+  }
+
+  async _rememberBuiltStructure(blocks, meta = {}) {
+    const memory = this.agent?.memory;
+    if (!memory?.rememberStructure) return null;
+    const solid = (blocks || []).filter((b) => !isAirBlockName(b.name));
+    if (solid.length < 4) {
+      // Even for small placements, remember any functional workstations placed.
+      const backend = this._backend();
+      const st = await Promise.resolve(backend.state()).catch(() => null);
+      const scope = memory.scopeFromAgent(this.agent, st);
+      for (const b of solid) {
+        if (isWorkstationBlockName(b.name)) {
+          memory.rememberPlacement({ scope, blockName: b.name, pos: b, kind: 'station' });
+        }
+      }
+      return null;
+    }
+    const backend = this._backend();
+    const st = await Promise.resolve(backend.state()).catch(() => null);
+    const scope = memory.scopeFromAgent(this.agent, st);
+    const bounds = {
+      minX: Math.min(...solid.map((b) => b.x)),
+      maxX: Math.max(...solid.map((b) => b.x)),
+      minY: Math.min(...solid.map((b) => b.y)),
+      maxY: Math.max(...solid.map((b) => b.y)),
+      minZ: Math.min(...solid.map((b) => b.z)),
+      maxZ: Math.max(...solid.map((b) => b.z)),
+    };
+    const stations = solid
+      .filter((b) => isWorkstationBlockName(b.name))
+      .map((b) => ({ name: b.name, pos: { x: b.x, y: b.y, z: b.z } }));
+    return memory.rememberStructure({
+      scope,
+      name: meta.name || `${meta.kind || 'structure'}_${bounds.minX}_${bounds.minZ}`,
+      kind: meta.kind || 'structure',
+      bounds,
+      margin: meta.protectionMargin ?? 6,
+      origin: meta.origin || { x: bounds.minX, y: bounds.minY, z: bounds.minZ },
+      stations,
+    });
+  }
+
   async plan(args = {}) {
-    const blocks = asBlueprint(args);
+    const { blocks, meta } = await this._resolveBlueprint(args);
     const actual = await this._read(blocks);
     const matched = [];
     const missing = [];
@@ -109,15 +179,21 @@ export class StructureBuilder {
     }
     const palette = {};
     for (const block of blocks) palette[block.name] = (palette[block.name] || 0) + 1;
+    const validation = validateBlueprint(blocks, { kind: meta.kind });
     return {
       ok: true,
       action: 'plan',
+      ...(meta.preset ? { preset: meta.preset } : {}),
+      ...(meta.name ? { name: meta.name } : {}),
+      kind: meta.kind || 'structure',
       total: blocks.length,
       matched: matched.length,
       missing: missing.length,
       mismatched: mismatched.length,
       complete: matched.length === blocks.length,
       palette,
+      materialsNeeded: materialNeeds(missing.map((m) => m.expected)),
+      validation,
       blocks,
       missingBlocks: missing.slice(0, 512),
       mismatchedBlocks: mismatched.slice(0, 512),
@@ -125,8 +201,90 @@ export class StructureBuilder {
     };
   }
 
+  async prepareSite(args = {}) {
+    const { blocks, meta } = await this._resolveBlueprint(args);
+    const backend = this._backend();
+    const solid = blocks.filter((b) => !isAirBlockName(b.name));
+    if (!solid.length) return { ok: true, action: 'prepare_site', cleared: 0, filled: 0 };
+    const minY = Math.min(...solid.map((b) => b.y));
+    const baseLayer = solid.filter((b) => b.y === minY);
+    const supportPositions = baseLayer.map((b) => ({ x: b.x, y: b.y - 1, z: b.z }));
+    const supportRead = await backend.blocksAt({ positions: supportPositions });
+    const supportBlocks = Array.isArray(supportRead) ? supportRead : (supportRead?.blocks || []);
+    const holes = supportPositions.filter((pos) => {
+      const b = supportBlocks.find((c) => c.x === pos.x && c.y === pos.y && c.z === pos.z);
+      return !b || b.solid !== true || b.boundingBox !== 'block' || isHazardBlockName(b, { includeWater: true });
+    });
+
+    let filled = 0;
+    const fillErrors = [];
+    if (holes.length) {
+      const inv = await backend.inventory?.().catch(() => null);
+      const counts = inv?.counts || {};
+      const registry = backend.bot?.registry || null;
+      const fillItem = normalizeItemName(args.fillMaterial || '')
+        || Object.entries(counts)
+          .filter(([name, count]) => Number(count) > 0 && isSafeBuildingBlockItem(name, registry))
+          .sort((a, b) => Number(b[1]) - Number(a[1]))[0]?.[0]
+        || null;
+      if (fillItem) {
+        for (const hole of holes.slice(0, clampInt(args.maxBlocks, 1, 256, 64))) {
+          try {
+            const res = await this.skills.world({ action: 'place_block', x: hole.x, y: hole.y, z: hole.z, item: fillItem });
+            if (res?.placed) filled++;
+          } catch (error) {
+            fillErrors.push({ pos: hole, error: error.message });
+          }
+        }
+      }
+    }
+
+    // Clear obstructing blocks where the blueprint expects air
+    const airTargets = blocks.filter((b) => isAirBlockName(b.name));
+    let cleared = 0;
+    if (airTargets.length) {
+      const current = await this._read(airTargets);
+      for (const target of airTargets.slice(0, clampInt(args.maxBlocks, 1, 256, 64))) {
+        const got = current.get(posKey(target));
+        if (!isAir(got)) {
+          try {
+            await backend.interact({ action: 'dig_block', x: target.x, y: target.y, z: target.z, timeoutMs: 15000 });
+            cleared++;
+          } catch {
+            /* skip non-clearable */
+          }
+        }
+      }
+    }
+
+    return {
+      ok: fillErrors.length === 0,
+      action: 'prepare_site',
+      ...(meta.preset ? { preset: meta.preset } : {}),
+      holesDetected: holes.length,
+      filled,
+      cleared,
+      fillErrors,
+    };
+  }
+
   async execute(args = {}) {
     const plan = await this.plan(args);
+    if (args.strictValidation === true && plan.validation?.errorCount > 0) {
+      return {
+        ...plan,
+        ok: false,
+        action: 'execute',
+        executed: 0,
+        verified: false,
+        error: {
+          code: CODES.INVALID_ARGS,
+          reason: 'BLUEPRINT_VALIDATION_FAILED',
+          message: `Blueprint has ${plan.validation.errorCount} structural error(s); fix them before building`,
+          details: { validation: plan.validation },
+        },
+      };
+    }
     const backend = this._backend();
     const replaceMismatched = args.replaceMismatched === true;
     const targets = [...plan.missingBlocks, ...(replaceMismatched ? plan.mismatchedBlocks : [])]
@@ -325,6 +483,15 @@ export class StructureBuilder {
       }
     }
     const final = await this.plan(args);
+    let rememberedStructure = null;
+    if (placed.length > 0 && args.rememberStructure !== false) {
+      rememberedStructure = await this._rememberBuiltStructure(final.blocks, {
+        name: args.name || final.name,
+        kind: final.kind,
+        protectionMargin: args.protectionMargin,
+        origin: args.origin,
+      }).catch(() => null);
+    }
     return {
       ok: failed.length === 0 && final.complete,
       action: 'execute',
@@ -333,15 +500,18 @@ export class StructureBuilder {
       failed,
       remaining: final.missing + final.mismatched,
       verified: final.complete,
+      ...(rememberedStructure ? { rememberedStructure: rememberedStructure.entry } : {}),
       plan: final,
     };
   }
 
   async handle(args = {}) {
     const action = String(args.action || 'plan').toLowerCase();
+    if (action === 'presets' || action === 'list_presets') return { ok: true, action: 'presets', presets: listBuildPresets() };
+    if (action === 'prepare_site' || action === 'level' || action === 'flatten') return this.prepareSite(args);
     if (action === 'plan' || action === 'verify' || action === 'inspect') return this.plan(args);
     if (action === 'execute' || action === 'build' || action === 'repair') return this.execute({ ...args, replaceMismatched: action === 'repair' || args.replaceMismatched === true });
-    throw new AgentError(CODES.INVALID_ARGS, `Unknown build action "${args.action}". Supported: plan, verify, execute, repair`);
+    throw new AgentError(CODES.INVALID_ARGS, `Unknown build action "${args.action}". Supported: presets, plan, verify, prepare_site, execute, repair`);
   }
 }
 

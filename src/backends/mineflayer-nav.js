@@ -2109,6 +2109,24 @@ export class MineflayerNavigator {
   _isLikelyPlayerStructure(pos, block = null) {
     const bot = this.bot;
     if (!bot || !pos) return false;
+    // 1) Check persistent WorldMemory protection zones (houses, pens, farms, bases)
+    if (this.worldMemory?.isProtectedFromMining) {
+      const host = this.backend?.host || this.config?.host || null;
+      const port = this.backend?.port || this.config?.port || 25565;
+      const scope = typeof this.worldMemoryScope === 'function'
+        ? this.worldMemoryScope()
+        : {
+            serverKey: host ? `${host}:${port}` : 'local',
+            dimension: bot.game?.dimension || 'overworld',
+          };
+      const check = this.worldMemory.isProtectedFromMining({
+        scope,
+        pos,
+        defaultMargin: this.navConfig?.buildProtectionMargin ?? 6,
+      });
+      if (check?.protected) return true;
+    }
+
     const target = block || bot.blockAt?.(pos);
     const tName = String(target?.name || '').toLowerCase();
     if (this._isManMadeStructureBlockName(tName)) return true;
@@ -2126,6 +2144,31 @@ export class MineflayerNavigator {
     // For logs/wood/stems: require real tree leaves above/around so we never chop log-cabin pillars
     if (/(?:_log|_wood|_stem|_hyphae)$/.test(tName) && !this._hasTreeLeavesNearby(pos)) {
       return true;
+    }
+    return false;
+  }
+
+  /**
+   * Detect whether breaking `pos` would dig straight down under the bot's feet
+   * or create an unsafe 1x1 vertical shaft.
+   */
+  _isVerticalShaftTarget(pos) {
+    const bot = this.bot;
+    const p = bot?.entity?.position;
+    if (!bot || !p || !pos) return false;
+    const footX = Math.floor(p.x);
+    const footY = Math.floor(p.y);
+    const footZ = Math.floor(p.z);
+    if (pos.x === footX && pos.z === footZ && pos.y < footY) return true;
+    if (pos.y <= footY - 2) {
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      const enclosedSides = dirs.filter(([dx, dz]) => {
+        const nb = bot.blockAt?.(pos.offset(dx, 0, dz));
+        return nb && nb.boundingBox === 'block';
+      }).length;
+      const above = bot.blockAt?.(pos.offset(0, 1, 0));
+      const openAbove = !above || above.name === 'air' || above.boundingBox === 'empty';
+      if (enclosedSides === 4 && openAbove) return true;
     }
     return false;
   }
@@ -2630,7 +2673,13 @@ export class MineflayerNavigator {
           if (!spec.coords && !spec.region && this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(pos, block)) {
             skippedStructure++;
             task._blacklist.add(k);
-            this._addEvent(task, 'structure_protect', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — likely part of a player house/structure`, { pos: posObj(pos), block: block.name });
+            this._addEvent(task, 'structure_protect', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — inside/near a player structure or protected zone`, { pos: posObj(pos), block: block.name });
+            continue;
+          }
+          if (!spec.coords && !spec.region && effectiveArgs.allowVerticalDig !== true && this.navConfig?.noVerticalShaft !== false && this._isVerticalShaftTarget(pos)) {
+            skippedHazard++;
+            task._blacklist.add(k);
+            this._addEvent(task, 'vertical_shaft_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — avoids digging a 1x1 vertical shaft straight down`, { pos: posObj(pos), block: block.name });
             continue;
           }
           task.progress.currentTarget = posObj(pos);
@@ -3151,6 +3200,66 @@ export class MineflayerNavigator {
         };
         return await this.mine({ from, to, all: true, max: Math.min(512, height * width * depth), timeoutMs: args.timeoutMs ?? 180000, waitMs: args.waitMs });
       }
+      case 'staircase_mine': {
+        const bot = this.bot;
+        const base = bot.entity.position.floored();
+        const depth = clampInt(args.depth ?? args.steps, 2, 48, 10);
+        const width = clampInt(args.width, 1, 2, 1);
+        const dirName = String(args.direction || '').toLowerCase();
+        const dirMap = { north: { dx: 0, dz: -1 }, south: { dx: 0, dz: 1 }, east: { dx: 1, dz: 0 }, west: { dx: -1, dz: 0 } };
+        let dir = dirMap[dirName];
+        if (!dir) {
+          const yaw = bot.entity.yaw || 0;
+          const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+          dir = Math.abs(fx) >= Math.abs(fz) ? { dx: Math.sign(fx) || 1, dz: 0 } : { dx: 0, dz: Math.sign(fz) || 1 };
+        }
+        if (this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(base)) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Cannot start a staircase mine inside or too close to a protected structure; move away from buildings first', {
+            reason: 'PROTECTED_BUILD_ZONE',
+            position: posObj(base),
+          });
+        }
+        const sideX = -dir.dz, sideZ = dir.dx;
+        let dug = 0;
+        let stepsDone = 0;
+        let stoppedReason = null;
+        for (let step = 1; step <= depth; step++) {
+          const stepY = base.y - step;
+          const stepPositions = [];
+          for (let w = 0; w < width; w++) {
+            const x = base.x + dir.dx * step + sideX * w;
+            const z = base.z + dir.dz * step + sideZ * w;
+            // Carve 3-block headroom at each descending step so the bot can always walk straight back out
+            for (const dy of [2, 1, 0]) stepPositions.push(new Vec3(x, stepY + dy, z));
+          }
+          const blockedByProtection = this.navConfig?.protectBuilds !== false
+            && stepPositions.some((p) => this._isLikelyPlayerStructure(p));
+          if (blockedByProtection) {
+            stoppedReason = 'PROTECTED_BUILD_ZONE';
+            break;
+          }
+          const unsafe = stepPositions.some((p) => !this._isSafeToBreak(p));
+          if (unsafe) {
+            stoppedReason = 'HAZARD_AHEAD';
+            break;
+          }
+          for (const p of stepPositions) {
+            const b = bot.blockAt(p);
+            if (!b || b.name === 'air' || b.name === 'cave_air' || MINING_SKIP_BLOCKS.has(b.name)) continue;
+            const res = await this.mine({ x: p.x, y: p.y, z: p.z, timeoutMs: 25000 });
+            if (res?.ok === false) {
+              stoppedReason = res?.error?.reason || 'STEP_DIG_FAILED';
+              break;
+            }
+            dug++;
+          }
+          if (stoppedReason) break;
+          stepsDone++;
+          // Advance onto the newly carved step
+          await this.goto({ x: base.x + dir.dx * step, y: stepY, z: base.z + dir.dz * step, range: 0.8, timeoutMs: 12000, allowBreak: false, allowPlace: false }).catch(() => null);
+        }
+        return { ok: stepsDone > 0, action: 'staircase_mine', stepsDone, requestedDepth: depth, dug, stoppedReason, direction: dir };
+      }
       case 'farm': {
         const bot = this.bot;
         const radius = clampInt(args.radius, 2, 48, 16);
@@ -3195,7 +3304,7 @@ export class MineflayerNavigator {
         return { ok: true, action: 'farm', harvested, replanted, matureFound: mature.length };
       }
       default:
-        throw new AgentError(CODES.INVALID_ARGS, `Unknown navAction "${args.action}". Supported: explore, surface, tunnel, farm, flee, clear_area, pause, resume`);
+        throw new AgentError(CODES.INVALID_ARGS, `Unknown navAction "${args.action}". Supported: explore, surface, tunnel, staircase_mine, farm, flee, clear_area, pause, resume`);
     }
   }
 

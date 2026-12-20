@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { stripMinecraftNamespace } from './block-taxonomy.js';
 
 function now() {
   return new Date().toISOString();
@@ -176,13 +177,168 @@ export class WorldMemory {
     return { file: this.file, version: this.data.version, scopes, entries: count };
   }
 
+  rememberPlacement({ scope, blockName, pos, kind = 'station', note = null } = {}) {
+    const name = stripMinecraftNamespace(blockName);
+    if (!name || !pos || ![pos.x, pos.y, pos.z].every((n) => Number.isFinite(Number(n)))) return null;
+    const p = { x: Math.floor(Number(pos.x)), y: Math.floor(Number(pos.y)), z: Math.floor(Number(pos.z)) };
+    const key = `${kind}:${name}@${p.x},${p.y},${p.z}`;
+    return this.remember({
+      scope,
+      key,
+      category: kind,
+      pos: p,
+      value: { name, pos: p, kind },
+      note: note || `Placed ${name} at (${p.x},${p.y},${p.z})`,
+    });
+  }
+
+  forgetPlacementAt({ scope, pos, blockName = null } = {}) {
+    if (!pos || ![pos.x, pos.y, pos.z].every((n) => Number.isFinite(Number(n)))) return { ok: false, removed: 0 };
+    const p = { x: Math.floor(Number(pos.x)), y: Math.floor(Number(pos.y)), z: Math.floor(Number(pos.z)) };
+    const targetName = blockName ? stripMinecraftNamespace(blockName) : null;
+    const bucket = this._scope(scope, false);
+    if (!bucket) return { ok: false, removed: 0 };
+    let removed = 0;
+    for (const [k, entry] of Object.entries(bucket.entries || {})) {
+      if (entry.category !== 'station' && entry.category !== 'placed') continue;
+      if (!entry.pos) continue;
+      if (Math.floor(entry.pos.x) === p.x && Math.floor(entry.pos.y) === p.y && Math.floor(entry.pos.z) === p.z) {
+        if (!targetName || stripMinecraftNamespace(entry.value?.name) === targetName) {
+          delete bucket.entries[k];
+          removed++;
+        }
+      }
+    }
+    if (removed) this._write();
+    return { ok: removed > 0, removed };
+  }
+
+  findPlacements({ scope, names = null, near = null, maxDistance = 64, category = 'station', limit = 32 } = {}) {
+    this._pruneExpired();
+    const bucket = this._scope(scope, false);
+    if (!bucket) return [];
+    const wanted = names ? new Set((Array.isArray(names) ? names : [names]).map(stripMinecraftNamespace).filter(Boolean)) : null;
+    const origin = near && [near.x, near.y, near.z].every((n) => Number.isFinite(Number(n)))
+      ? { x: Number(near.x), y: Number(near.y), z: Number(near.z) }
+      : null;
+    const out = [];
+    for (const entry of Object.values(bucket.entries || {})) {
+      if (category && entry.category !== category) continue;
+      const name = stripMinecraftNamespace(entry.value?.name || '');
+      if (wanted && wanted.size && !wanted.has(name)) continue;
+      const pos = entry.pos || entry.value?.pos;
+      if (!pos) continue;
+      const dist = origin ? Math.hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) : 0;
+      if (origin && Number.isFinite(maxDistance) && dist > maxDistance) continue;
+      out.push({
+        key: entry.key,
+        name,
+        x: Math.floor(pos.x),
+        y: Math.floor(pos.y),
+        z: Math.floor(pos.z),
+        pos: { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) },
+        distance: Math.round(dist * 100) / 100,
+        note: entry.note || null,
+        updatedAt: entry.updatedAt,
+        remembered: true,
+      });
+    }
+    out.sort((a, b) => a.distance - b.distance || String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    return out.slice(0, Math.max(1, Number(limit) || 32));
+  }
+
+  rememberStructure({ scope, name, kind = 'structure', bounds, margin = 6, origin = null, stations = [], note = null } = {}) {
+    if (!bounds || !['minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ'].every((k) => Number.isFinite(Number(bounds[k])))) {
+      return null;
+    }
+    const b = {
+      minX: Math.floor(Math.min(Number(bounds.minX), Number(bounds.maxX))),
+      maxX: Math.floor(Math.max(Number(bounds.minX), Number(bounds.maxX))),
+      minY: Math.floor(Math.min(Number(bounds.minY), Number(bounds.maxY))),
+      maxY: Math.floor(Math.max(Number(bounds.minY), Number(bounds.maxY))),
+      minZ: Math.floor(Math.min(Number(bounds.minZ), Number(bounds.maxZ))),
+      maxZ: Math.floor(Math.max(Number(bounds.minZ), Number(bounds.maxZ))),
+    };
+    const center = origin && [origin.x, origin.y, origin.z].every((n) => Number.isFinite(Number(n)))
+      ? { x: Math.floor(Number(origin.x)), y: Math.floor(Number(origin.y)), z: Math.floor(Number(origin.z)) }
+      : { x: Math.floor((b.minX + b.maxX) / 2), y: b.minY, z: Math.floor((b.minZ + b.maxZ) / 2) };
+    const safeMargin = Math.max(0, Math.min(32, Math.floor(Number(margin) || 6)));
+    const label = String(name || `${kind}@${center.x},${center.y},${center.z}`).trim();
+    const key = `structure:${label.toLowerCase().replace(/[^a-z0-9:_-]+/g, '_')}`;
+    for (const st of stations || []) {
+      if (st?.name && st?.pos) this.rememberPlacement({ scope, blockName: st.name, pos: st.pos, kind: 'station', note: `Inside ${label}` });
+    }
+    return this.remember({
+      scope,
+      key,
+      category: 'structure',
+      pos: center,
+      value: { name: label, kind, bounds: b, margin: safeMargin, origin: center, stations: clone(stations || []) },
+      note: note || `Protected ${kind} "${label}" (${b.minX}..${b.maxX}, ${b.minY}..${b.maxY}, ${b.minZ}..${b.maxZ}, margin=${safeMargin})`,
+    });
+  }
+
+  findStructures({ scope, kind = null, limit = 64 } = {}) {
+    this._pruneExpired();
+    const bucket = this._scope(scope, false);
+    if (!bucket) return [];
+    const list = Object.values(bucket.entries || {})
+      .filter((entry) => entry.category === 'structure' && entry.value?.bounds)
+      .filter((entry) => !kind || entry.value?.kind === kind)
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .slice(0, Math.max(1, Number(limit) || 64));
+    return clone(list.map((e) => ({ key: e.key, ...e.value, updatedAt: e.updatedAt })));
+  }
+
+  /**
+   * Check whether a coordinate falls inside any remembered structure's
+   * protection envelope (horizontal bounding box expanded by `margin`, and
+   * extending downward beneath the floor so mining never digs shafts under a house).
+   */
+  isProtectedFromMining({ scope, pos, defaultMargin = 6, depthBelow = 24 } = {}) {
+    if (!pos || ![pos.x, pos.y, pos.z].every((n) => Number.isFinite(Number(n)))) return { protected: false };
+    const x = Math.floor(Number(pos.x));
+    const y = Math.floor(Number(pos.y));
+    const z = Math.floor(Number(pos.z));
+    const structures = this.findStructures({ scope, limit: 128 });
+    for (const s of structures) {
+      const b = s.bounds;
+      if (!b) continue;
+      const m = Number.isFinite(Number(s.margin)) ? Number(s.margin) : defaultMargin;
+      if (x >= b.minX - m && x <= b.maxX + m
+        && z >= b.minZ - m && z <= b.maxZ + m
+        && y >= b.minY - depthBelow && y <= b.maxY + Math.max(4, Math.ceil(m / 2))) {
+        return { protected: true, zone: s };
+      }
+    }
+    return { protected: false };
+  }
+
   async handle(args = {}, scope = {}) {
     const action = String(args.action || 'recall').toLowerCase();
     if (action === 'remember' || action === 'save') return this.remember({ ...args, scope });
     if (action === 'recall' || action === 'get' || action === 'list') return this.recall({ ...args, scope });
     if (action === 'forget' || action === 'delete') return this.forget({ ...args, scope });
     if (action === 'snapshot') return this.snapshot({ scope: args.allScopes ? null : scope, limit: args.limit });
-    throw new Error(`Unknown memory action "${args.action}". Supported: remember, recall, forget, snapshot`);
+    if (action === 'stations' || action === 'placements') {
+      const items = this.findPlacements({
+        scope,
+        names: args.names || args.name || args.query || null,
+        near: args.position || args.pos || null,
+        maxDistance: args.radius ?? 128,
+        limit: args.limit ?? 50,
+      });
+      return { ok: true, action: 'stations', scope: normalizeScope(scope), count: items.length, stations: items };
+    }
+    if (action === 'structures' || action === 'zones') {
+      const structures = this.findStructures({ scope, kind: args.kind || null, limit: args.limit ?? 50 });
+      return { ok: true, action: 'structures', scope: normalizeScope(scope), count: structures.length, structures };
+    }
+    if (action === 'is_protected') {
+      const res = this.isProtectedFromMining({ scope, pos: args.position || args.pos, defaultMargin: args.margin ?? 6 });
+      return { ok: true, action: 'is_protected', scope: normalizeScope(scope), ...res };
+    }
+    throw new Error(`Unknown memory action "${args.action}". Supported: remember, recall, forget, snapshot, stations, structures, is_protected`);
   }
 }
 

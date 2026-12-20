@@ -50,6 +50,9 @@ const FALLING_BLOCK_RE = /(?:^|:)(?:sand|red_sand|gravel|suspicious_sand|suspici
 const OPENABLE_NAME_RE = /(?:_door|_trapdoor|_fence_gate)$/;
 const STRUCTURE_NAME_RE = /(?:_planks|_door|_trapdoor|_fence|_fence_gate|_stairs|_slab|_wall|_button|_pressure_plate|_sign|_hanging_sign|_bed|_wool|_carpet|_banner|_stained_glass|_stained_glass_pane|_terracotta|_concrete|_bricks|_tiles|_lantern|_chest|_shulker_box)$|^(?:glass|glass_pane|tinted_glass|chest|trapped_chest|ender_chest|barrel|furnace|blast_furnace|smoker|crafting_table|cartography_table|fletching_table|smithing_table|loom|stonecutter|grindstone|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|cauldron|water_cauldron|lava_cauldron|powder_snow_cauldron|composter|lectern|bookshelf|chiseled_bookshelf|jukebox|note_block|beacon|bell|torch|wall_torch|soul_torch|soul_wall_torch|lantern|soul_lantern|ladder|scaffolding|iron_bars|chain|flower_pot|painting|item_frame|glow_item_frame|armor_stand|hopper|dropper|dispenser|observer|piston|sticky_piston|redstone_lamp|repeater|comparator)$/;
 const CONTAINER_WITH_LID_RE = /(?:^|:)(?:(?:trapped_|ender_)?chest|(?:.+_)?shulker_box)$/;
+const WORKSTATION_NAME_RE = /(?:^|:)(?:crafting_table|.+_crafting_table|.+_workbench|furnace|blast_furnace|smoker|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|loom|stonecutter|grindstone|cartography_table|fletching_table|smithing_table|composter|lectern|beacon|chest|trapped_chest|ender_chest|barrel|.+_shulker_box|.+_bed)$/;
+const BED_NAME_RE = /(?:^|:)(?:.+_)?bed$/;
+const LIGHT_SOURCE_NAME_RE = /(?:^|:)(?:torch|wall_torch|soul_torch|soul_wall_torch|lantern|soul_lantern|glowstone|sea_lantern|shroomlight|jack_o_lantern|redstone_lamp|ochre_froglight|verdant_froglight|pearlescent_froglight|end_rod|campfire|soul_campfire|beacon|.+_lantern|.+_torch)$/;
 const REPLACEABLE_NAME_RE = /^(?:air|cave_air|void_air|water|flowing_water|lava|flowing_lava|snow|short_grass|tall_grass|grass|fern|large_fern|dead_bush|vine|seagrass|tall_seagrass|kelp|kelp_plant|glow_lichen|hanging_roots|crimson_roots|warped_roots|nether_sprouts|fire|soul_fire|structure_void|light)$/;
 const CROP_NAME_RE = /(?:^|:)(?:wheat|carrots|potatoes|beetroots|nether_wart|torchflower_crop|pitcher_crop|melon_stem|pumpkin_stem|sweet_berry_bush|cocoa|.+_crop)$/;
 const HAZARD_TOKEN_RE = /(?:^|_)(?:lava|fire|campfire|cactus|magma|berry_bush|powder_snow|dripstone|wither_rose|thorn|thorns|bramble|spike|spikes|barbed|acid|poison|venom|toxic)(?:$|_)/;
@@ -168,6 +171,21 @@ export function isReplaceableBlock(blockOrName) {
 export function isContainerWithLid(blockOrName) {
   const name = blockNameOf(blockOrName);
   return !!name && CONTAINER_WITH_LID_RE.test(name);
+}
+
+export function isWorkstationBlockName(blockOrName) {
+  const name = blockNameOf(blockOrName);
+  return !!name && WORKSTATION_NAME_RE.test(name);
+}
+
+export function isBedBlockName(blockOrName) {
+  const name = blockNameOf(blockOrName);
+  return !!name && BED_NAME_RE.test(name);
+}
+
+export function isLightSourceBlockName(blockOrName) {
+  const name = blockNameOf(blockOrName);
+  return !!name && LIGHT_SOURCE_NAME_RE.test(name);
 }
 
 export function isStructureBlockName(blockOrName, { extraPatterns = [] } = {}) {

@@ -87,7 +87,12 @@ export class McAgent extends EventEmitter {
     });
     this.incidents.setActiveScope(currentScope());
     backend.hazardMemory = this.incidents;
-    if (backend.nav) backend.nav.hazardMemory = this.incidents;
+    backend.worldMemory = this.memory;
+    if (backend.nav) {
+      backend.nav.hazardMemory = this.incidents;
+      backend.nav.worldMemory = this.memory;
+      backend.nav.worldMemoryScope = currentScope;
+    }
     this._disconnectNotified = false;
     const onDisc = (info) => {
       if (this.backend !== backend || this._disconnectNotified) return;

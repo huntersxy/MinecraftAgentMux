@@ -21,7 +21,9 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   hostileAvoidRadius: 12,
   dontCreateFlow: true,
   dontMineUnderFallingBlock: true,
-  protectBuilds: true, // protect player houses/structures (planks/doors/glass/chests/non-tree logs) from mining & pathfinder digging
+  protectBuilds: true, // protect player houses/structures (planks/doors/glass/chests/non-tree logs) and remembered build zones from mining & pathfinder digging
+  buildProtectionMargin: 6, // horizontal exclusion margin (blocks) around remembered houses/pens/farms
+  noVerticalShaft: true, // prevent digging 1x1 vertical shafts straight under the bot's feet during open mining
   legitMine: false,
   autoTool: true,
   digCost: 3,
@@ -45,6 +47,7 @@ const BOOL_KEYS = new Set([
   'dontCreateFlow',
   'dontMineUnderFallingBlock',
   'protectBuilds',
+  'noVerticalShaft',
   'legitMine',
   'autoTool',
 ]);
@@ -55,6 +58,7 @@ const NUM_LIMITS = {
   digCost: [0.1, 100],
   placeCost: [0.1, 100],
   dangerHealth: [0, 19],
+  buildProtectionMargin: [0, 32],
   stuckMs: [2000, 120000],
   maxStuckRecoveries: [0, 10],
 };

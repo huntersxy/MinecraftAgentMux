@@ -275,8 +275,8 @@ npm start
 | `mc_assist` | 高层意图入口（统一分派 15 类领域指令，适合小工具集配置） | `command: system\|observe\|navigate\|collect\|craft\|storage\|inventory\|build\|interact\|survive\|task\|memory\|chat\|screen\|stop`, `args` |
 | `mc_obtain` | 全科技树递归规划与后台执行 | `item`, `count`, `mode: plan\|execute`, `waitMs` |
 | `mc_craft` | 分阶段智能合成，支持可用替代材料和多个工作台回退 | `item`, `count`, `mode: plan\|execute`, `strategy`, `inspectChests` |
-| `mc_build` | 蓝图规划、逐块建造与放块后方块状态校验/修复 | `action: plan\|verify\|execute\|repair`, `blueprint`/`blocks`, `requireMaterials`, `replaceMismatched` |
-| `mc_memory` | 按服务器与维度隔离的持久记忆及事件/危险点学习记忆 | `action: remember\|recall\|forget\|snapshot\|incidents\|deaths\|recent\|candidates\|risks\|risk_at`, `key`, `value`, `position` |
+| `mc_build` | 参数化建筑预设（`starter_shelter`/`animal_pen`/`crop_farm`/`workstation_hub`/`bridge`/`staircase_entrance`）、场地平整、结构可用性校验（床净空/箱盖/栅栏门朝向/照明）与建后自动登记建筑保护区 | `action: presets\|plan\|verify\|prepare_site\|execute\|repair`, `preset`, `origin`, `blueprint`/`blocks`, `strictValidation`, `protectionMargin` |
+| `mc_memory` | 按服务器与维度隔离的持久记忆：工作站去重复用（`stations`）、建筑禁挖保护区（`structures`/`is_protected`）及事件危险记忆 | `action: remember\|recall\|forget\|snapshot\|stations\|structures\|is_protected\|incidents\|deaths\|recent\|candidates\|risks\|risk_at`, `key`, `value`, `position` |
 | `mc_container` | 箱子扫描、盘点（持久化 `ChestMemory`）、检索、存取 | `action: scan\|inspect\|search\|withdraw\|deposit`, `item`, `items`, `x,y,z` |
 | `mc_inventory` | 背包摘要、智能换装、自动进食、丢弃、捡掉落 | `action: summary\|equip\|eat\|drop\|collect`, `item`（支持 `best_armor`/`best_pickaxe`/`best_sword`/`shield`/`food`） |
 | `mc_smelt` | 熔炉规划、分量装填开烧、查进度、收成品 | `action: plan\|start\|status\|collect`, `item`, `input`, `fuel`, `count`, `fuelCount`, `x,y,z` |
