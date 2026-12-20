@@ -176,6 +176,10 @@ function renderIdleCard(dash) {
   $('idlePresetVal').textContent = cfg.preset || '自定义';
   $('idleModeVal').textContent = `${cfg.mode || 'off'} (r=${cfg.radius ?? 12})`;
   $('idleBusyVal').textContent = idle.busyReason || '空闲可行动';
+  const safetyLock = idle.safetyLock || {};
+  $('idleSafetyVal').textContent = safetyLock.active
+    ? `锁定中 · ${Math.ceil((safetyLock.remainingMs || 0) / 1000)}s`
+    : '未锁定';
   $('idleHomeVal').textContent = cfg.homeWaypoint || (cfg.anchorPos ? `${cfg.anchorPos.x},${cfg.anchorPos.y},${cfg.anchorPos.z}` : '未设置');
   $('btnIdleToggleCard').textContent = idle.active ? '关闭' : '开启';
 
@@ -407,8 +411,34 @@ function renderWorldMeta(w) {
       : '空手';
     heldEl.title = bot.heldItemDesc || '';
   }
-  $('metaBlocks').textContent = `${w?.voxelCount ?? 0} 可见方块 · ${(w?.entities || []).length} 实体`;
+  $('metaBlocks').textContent = `${w?.voxelCount ?? 0} 可见方块 · ${(w?.voxelStates || []).length} 状态块 · ${(w?.entities || []).length} 实体`;
   $('metaFps').textContent = `${viewer.fps} FPS`;
+
+  const inspectorMode = $('inspectorMode');
+  if (inspectorMode) inspectorMode.textContent = viewer.cameraMode.replace('_', ' ');
+  const bounds = $('inspectorBounds');
+  if (bounds) bounds.textContent = w?.radius ? `±${w.radius} · Y-${w.yDown ?? '?'} / Y+${w.yUp ?? '?'}` : '—';
+  const entityCount = $('inspectorEntityCount');
+  if (entityCount) entityCount.textContent = String((w?.entities || []).length);
+  const pathEl = $('inspectorPath');
+  if (pathEl) pathEl.textContent = w?.taskType ? `${w.taskType} · ${(w.path || []).length} 节点` : '空闲';
+  const goalEl = $('inspectorGoal');
+  if (goalEl) goalEl.textContent = w?.goal ? `${w.goal.x},${w.goal.y ?? '?'},${w.goal.z}` : '—';
+  const entitiesEl = $('inspectorEntities');
+  if (entitiesEl) {
+    const rows = (w?.entities || []).slice(0, 5).map((e) => {
+      const label = e.zhName || e.name || e.rawName || 'entity';
+      const p = e.position || {};
+      const d = e.distance == null ? '?' : Math.round(e.distance * 10) / 10;
+      return `${label}  ${d}m  (${Math.floor(p.x ?? 0)},${Math.floor(p.y ?? 0)},${Math.floor(p.z ?? 0)})`;
+    });
+    entitiesEl.textContent = rows.length ? rows.join('\n') : '附近没有实体';
+  }
+  const paletteEl = $('inspectorPalette');
+  if (paletteEl) {
+    const names = (w?.palette || []).slice(0, 8).map((name) => w.paletteLabels?.[name] || name);
+    paletteEl.textContent = names.length ? `方块 ${names.join(' · ')}` : '方块采样等待中…';
+  }
 }
 
 function renderDashboard(dash) {

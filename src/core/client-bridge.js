@@ -144,6 +144,11 @@ export class ClientBridgeClient {
     return this.request('POST', '/blocks/at', args, timeoutMs);
   }
 
+  /** Read a bounded voxel box in one client-thread transaction. */
+  blocksBox(args = {}, timeoutMs = 12000) {
+    return this.request('POST', '/blocks/box', args, timeoutMs);
+  }
+
   inventory(timeoutMs = 8000) {
     return this.request('GET', '/inventory', null, timeoutMs);
   }

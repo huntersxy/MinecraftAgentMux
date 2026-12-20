@@ -61,6 +61,15 @@
             <span class="ov-chip" id="ovTime">白天</span>
             <span class="ov-chip" id="ovHeld">空手</span>
           </div>
+          <div class="viewport-inspector" id="viewportInspector">
+            <div class="inspector-head"><span>实时观测</span><span id="inspectorMode">third</span></div>
+            <div class="inspector-line"><span>视野</span><strong id="inspectorBounds">—</strong></div>
+            <div class="inspector-line"><span>实体</span><strong id="inspectorEntityCount">0</strong></div>
+            <div class="inspector-line"><span>路径</span><strong id="inspectorPath">空闲</strong></div>
+            <div class="inspector-line"><span>目标</span><strong id="inspectorGoal">—</strong></div>
+            <div class="inspector-list" id="inspectorEntities">等待实时数据…</div>
+            <div class="inspector-palette" id="inspectorPalette">方块采样等待中…</div>
+          </div>
           <div class="viewport-hint">左键拖拽旋转 · 滚轮缩放</div>
         </div>
 
@@ -153,6 +162,7 @@
             <div><span class="k">预设</span><span class="v" id="idlePresetVal">—</span></div>
             <div><span class="k">模式</span><span class="v" id="idleModeVal">off</span></div>
             <div><span class="k">挂起原因</span><span class="v" id="idleBusyVal">—</span></div>
+            <div><span class="k">安全锁</span><span class="v" id="idleSafetyVal">未锁定</span></div>
             <div><span class="k">家路标</span><span class="v" id="idleHomeVal">—</span></div>
           </div>
           <div class="last-action-line" id="idleLastAction">最近动作：暂无</div>

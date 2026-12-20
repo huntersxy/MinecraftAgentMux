@@ -71,6 +71,7 @@ export function createMcpServer(agent) {
     },
     {
       instructions:
+        'Preferred interface: mc_assist groups the stable actions into system, observe, navigate, collect, craft, storage, inventory, build, interact, survive, task, memory, chat, screen and stop. Use it for normal play so the model sees a small tool surface. The legacy mc_* catalogue remains available for specialised low-level work. ' +
         'Unified Minecraft agent with protocol bots (mineflayer / adapted:<id>) and real headless NeoForge clients (headlessmc + client bridge) merged behind ONE identical tool surface — you do NOT need to write different logic for different connection modes. ' +
         'SESSION PERSISTENCE: Start with mc_status to see if a session is already active; if connected, continue directly without calling mc_connect again (calling mc_connect on the same server/user/mode reuses the active session unless reconnect=true). NEVER call mc_disconnect at the end of a turn or task — keep the bot online in-world! Only call mc_disconnect when the user explicitly asks to leave the server or finish playing. ' +
         'Unified world & interaction tools (identical in both modes): mc_state, mc_observe (blocks/entities/inventory/chat), mc_screen (open container slots + GUI), mc_look, mc_move, mc_interact (use_item/use_block/dig_block/place_block/attack_entity/switch_hotbar/equip/drop_item/respawn), mc_click (slot in all modes; elementId in GUI), mc_chat, mc_wait, mc_logs. ' +

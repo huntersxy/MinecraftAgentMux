@@ -225,6 +225,22 @@ export function installModdedBlockCompat(bot) {
       // Ensure dynamically registered solid modded blocks always expose a full-cube collision shape
       b.shapes = [[0, 0, 0, 1, 1, 1]];
     }
+    // NeoForge sends open doors with a full-cube bounding box through the
+    // vanilla protocol path.  Keep the block state for perception, while
+    // making the live physics and pathfinder treat an open door as passable.
+    if (/_door$/i.test(String(b.name || ''))) {
+      let properties = null;
+      try {
+        properties = typeof b.getProperties === 'function' ? b.getProperties() : b.properties;
+      } catch {
+        properties = b.properties;
+      }
+      if (properties?.open === true || properties?.open === 'true') {
+        b.boundingBox = 'empty';
+        b.shapes = [];
+        b.diggable = false;
+      }
+    }
     return b;
   };
   const handle = {

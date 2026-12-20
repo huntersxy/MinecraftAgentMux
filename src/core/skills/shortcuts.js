@@ -12,6 +12,7 @@
  *   - waypoint(args):  save / list / get / delete / goto
  */
 import path from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
 import { ChestMemory, posKey } from './chest-memory.js';
@@ -19,6 +20,11 @@ import { moveStack, transferItems } from './transfer.js';
 import { buildAcquirePlan } from './craft-planner.js';
 import { buildObtainPlan } from './obtain-planner.js';
 import { WaypointStore } from '../waypoints.js';
+import { analyzeEntrance, analyzeStandingColumn } from '../world-perception.js';
+import { renderStructureSvg } from '../structure-renderer.js';
+import { describeScene } from '../scene-observer.js';
+import { StructureBuilder } from './builder.js';
+import { isContainerWithLid, isOpenableBlock } from '../block-taxonomy.js';
 import {
   BED_BLOCKS,
   CONTAINER_BLOCKS,
@@ -53,6 +59,7 @@ export class AgentSkills {
     this.agent = agent;
     this.chestMemory = new ChestMemory(path.join(agent.config.stateDir, 'container-memory.json'));
     this.waypoints = new WaypointStore(path.join(agent.config.stateDir, 'waypoints.json'));
+    this.builder = new StructureBuilder(this);
   }
 
   _backend(cap = 'state') {
@@ -67,17 +74,57 @@ export class AgentSkills {
     const serverKey = `${host}:${port}`;
     const dimension = st?.game?.dimension || st?.dimension || 'overworld';
     const origin = st?.blockPosition || (st?.position ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) } : null);
-    return { backend, state: st, serverKey, dimension, origin };
+    const worldId = backend.worldIdentity?.id || st?.worldIdentity?.id || null;
+    return { backend, state: st, serverKey, dimension, origin, worldId };
   }
 
-  async _approachBlock(backend, pos, { reach = 3.6, timeoutMs = 45000 } = {}) {
+  async validateWaypointTarget(waypoint, { maxDrop = 1, scanBelow = 6 } = {}) {
+    const { backend } = await this._context();
+    if (!waypoint || ![waypoint.x, waypoint.y, waypoint.z].every((n) => Number.isFinite(Number(n)))) {
+      throw new AgentError(CODES.INVALID_ARGS, 'A waypoint with numeric x, y and z is required');
+    }
+    const x = Math.floor(Number(waypoint.x));
+    const y = Math.floor(Number(waypoint.y));
+    const z = Math.floor(Number(waypoint.z));
+    const positions = [{ x, y, z }, { x, y: y + 1, z }];
+    for (let offset = 1; offset <= Math.max(1, Math.floor(Number(scanBelow) || 6)); offset++) positions.push({ x, y: y - offset, z });
+    const sampled = await backend.blocksAt({ positions });
+    const blocks = sampled?.blocks || [];
+    const analysis = analyzeStandingColumn({ position: { x, y, z }, blocks, maxDrop, scanBelow });
+    // An unloaded destination is expected during progressive navigation. Let
+    // the navigator warm that chunk instead of rejecting it as stale.
+    if (analysis.reason === 'TARGET_CHUNK_NOT_LOADED') return { ok: true, checked: false, reason: analysis.reason, analysis };
+    return { ok: analysis.ok, checked: true, reason: analysis.reason, analysis };
+  }
+
+  async _approachBlock(backend, pos, { reach = 3.6, timeoutMs = 45000, allowPlace = false, scaffoldMin = 0, scaffoldBudgetMs = 0 } = {}) {
     const st = await backend.state();
+    const dangerHealth = backend.name === 'headlessmc' ? 10 : 6;
+    if (typeof st?.health === 'number' && st.health <= dangerHealth && st.dead !== true) {
+      throw new AgentError(CODES.ACTION_FAILED, `Refused to approach block at health ${st.health} (<= ${dangerHealth})`, {
+        reason: 'DANGER_LOW_HEALTH',
+        health: st.health,
+        dangerHealth,
+        pos,
+      });
+    }
     const cur = st?.position;
     if (cur) {
       const d = Math.hypot(cur.x - (pos.x + 0.5), (cur.y + 1.4) - (pos.y + 0.5), cur.z - (pos.z + 0.5));
       if (d <= reach) return { ok: true, alreadyInReach: true, distance: Math.round(d * 100) / 100 };
     }
-    const go = await backend.goto({ x: pos.x, y: pos.y, z: pos.z, range: Math.max(1, Math.floor(reach - 0.5)), timeoutMs });
+    // Interactions must approach through existing space. A failed approach is
+    // safer than leaving scaffolding around a house or farming area.
+    const go = await backend.goto({
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      range: Math.max(1, Math.floor(reach - 0.5)),
+      timeoutMs,
+      allowPlace,
+      scaffoldMin,
+      scaffoldBudgetMs,
+    });
     if (!go?.ok) {
       throw new AgentError(CODES.ACTION_FAILED, `Could not reach block at (${pos.x},${pos.y},${pos.z}): ${go?.error?.message || go?.error?.reason || 'navigation failed'}`, { pos, navResult: go });
     }
@@ -92,7 +139,30 @@ export class AgentSkills {
     await sleep(180);
     const cont = await backend.container();
     if (!cont?.open) {
-      throw new AgentError(CODES.ACTION_FAILED, `Container at (${pos.x},${pos.y},${pos.z}) did not open (block=${useRes?.block || block})`, { pos, container: cont });
+      const blockName = String(useRes?.block || block || '').toLowerCase();
+      let above = [];
+      if (isContainerWithLid(blockName)) {
+        const sampled = await backend.blocksAt({
+          positions: [
+            { x: pos.x, y: pos.y + 1, z: pos.z },
+            { x: pos.x, y: pos.y + 2, z: pos.z },
+          ],
+        }).catch(() => null);
+        above = (sampled?.blocks || []).filter((b) => b && !b.isAir && b.boundingBox === 'block');
+      }
+      const blockedAbove = above.length > 0;
+      throw new AgentError(
+        CODES.ACTION_FAILED,
+        blockedAbove
+          ? `Container at (${pos.x},${pos.y},${pos.z}) is blocked above by ${above[0].name}`
+          : `Container at (${pos.x},${pos.y},${pos.z}) did not open (block=${useRes?.block || block})`,
+        {
+          pos,
+          container: cont,
+          reason: blockedAbove ? 'CONTAINER_BLOCKED_ABOVE' : 'CONTAINER_NOT_OPENED',
+          ...(blockedAbove ? { blockersAbove: above } : {}),
+        },
+      );
     }
     const containerItems = (cont.slots || [])
       .filter((s) => !s.isPlayerSlot && s.item)
@@ -290,7 +360,7 @@ export class AgentSkills {
     const [inv, recRes, nearbyContRes, nearbyTableRes, nearbyFurnaceRes] = await Promise.all([
       backend.inventory(), backend.recipes({ item: targetItem }),
       backend.findBlocks({ blocks: CONTAINER_BLOCKS, radius, maxCount: 32 }),
-      backend.findBlocks({ blocks: ['crafting_table'], radius, maxCount: 1 }),
+      backend.findBlocks({ blocks: ['crafting_table'], radius, maxCount: 16 }),
       backend.findBlocks({ blocks: FURNACE_BLOCKS, radius, maxCount: 16 }),
     ]);
 
@@ -335,6 +405,7 @@ export class AgentSkills {
       inspectedNow,
       nearbyWorkstations: {
         craftingTable: nearbyTableRes.blocks?.[0] || null,
+        craftingTables: nearbyTableRes.blocks || [],
         furnace: nearbyFurnaceRes.blocks?.[0] || null,
         furnaces: nearbyFurnaceRes.blocks || [],
       },
@@ -345,28 +416,37 @@ export class AgentSkills {
     const st = await backend.state();
     const base = st?.blockPosition;
     if (!base) throw new AgentError(CODES.ACTION_FAILED, `Cannot place ${name}: player position unknown`);
-    // Look for an adjacent air block with solid support below
-    const candidates = [
-      { x: base.x + 1, y: base.y, z: base.z },
-      { x: base.x - 1, y: base.y, z: base.z },
-      { x: base.x, y: base.y, z: base.z + 1 },
-      { x: base.x, y: base.y, z: base.z - 1 },
-      { x: base.x + 1, y: base.y, z: base.z + 1 },
-      { x: base.x - 1, y: base.y, z: base.z - 1 },
-    ];
+    // Search a small supported ring instead of only six adjacent cells. A tree
+    // trunk, slope or hazard field can occupy every immediate placement spot.
+    const candidates = [];
+    for (let radius = 1; radius <= 4; radius++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          for (const dy of [-1, 0, 1]) candidates.push({ x: base.x + dx, y: base.y + dy, z: base.z + dz, distance: radius + Math.abs(dy) * 0.25 });
+        }
+      }
+    }
+    candidates.sort((a, b) => a.distance - b.distance);
     const belows = candidates.map((c) => ({ x: c.x, y: c.y - 1, z: c.z }));
     const check = await backend.blocksAt({ positions: [...candidates, ...belows] });
     const list = check.blocks || [];
     for (let i = 0; i < candidates.length; i++) {
       const target = list[i];
       const below = list[candidates.length + i];
-      if (target?.isAir && below?.solid) {
+      const targetName = normalizeItemName(target?.name || '');
+      const targetFree = target?.isAir || target?.solid === false || target?.boundingBox === 'empty'
+        || /^(short_grass|dead_bush|fern|air|cave_air|void_air)$/.test(targetName);
+      const safeTarget = !/(lava|fire|magma|cactus|sweet_berry|powder_snow|wither_rose|water|door|trapdoor|fence_gate)/i.test(targetName);
+      const supported = below && below.solid !== false && below.boundingBox !== 'empty';
+      const fieldHazard = backend.nav?.findHazardNear?.(target);
+      if (targetFree && safeTarget && supported && !fieldHazard) {
         await backend.equip({ item: name, destination: 'hand' });
         const placed = await backend.interact({ action: 'place_block', x: target.x, y: target.y, z: target.z, face: 'up' });
         if (placed?.placed) {
           for (let attempt = 0; attempt < 8; attempt++) {
-            const check = await backend.blocksAt({ x: target.x, y: target.y, z: target.z });
-            if (check.blocks?.[0]?.name === name) return { x: target.x, y: target.y, z: target.z, name };
+            const confirmed = await backend.blocksAt({ positions: [{ x: target.x, y: target.y, z: target.z }] });
+            if (confirmed.blocks?.[0]?.name === name) return { x: target.x, y: target.y, z: target.z, name };
             await sleep(100);
           }
           throw new AgentError(CODES.ACTION_FAILED, `Placement of ${name} was not confirmed`, { target });
@@ -374,6 +454,32 @@ export class AgentSkills {
       }
     }
     throw new AgentError(CODES.ACTION_FAILED, `Could not find a free adjacent spot to place ${name}`);
+  }
+
+  async _ensureCraftOutputCapacity(backend, item, requiredCount) {
+    const name = normalizeItemName(item);
+    const need = Math.max(0, Number(requiredCount) || 0);
+    if (!name || need <= 0) return { ok: true, item: name, required: need };
+    const inv = await backend.inventory();
+    const stackSize = Number(backend.bot?.registry?.itemsByName?.[name]?.stackSize)
+      || Number(backend.bot?._moddedRegistry?.items?.[name]?.stackSize)
+      || 64;
+    const mergeRoom = (inv.items || [])
+      .filter((entry) => normalizeItemName(entry.name) === name)
+      .reduce((sum, entry) => sum + Math.max(0, stackSize - (Number(entry.count) || 0)), 0);
+    const emptySlots = Math.max(0, Number(inv.emptySlots) || 0);
+    const capacity = mergeRoom + emptySlots * stackSize;
+    if (capacity < need) {
+      throw new AgentError(CODES.ACTION_FAILED, `Inventory has no room for crafted ${name}`, {
+        reason: 'INVENTORY_FULL_FOR_CRAFT',
+        item: name,
+        required: need,
+        capacity,
+        emptySlots,
+        mergeRoom,
+      });
+    }
+    return { ok: true, item: name, required: need, capacity, emptySlots, mergeRoom };
   }
 
   async craft(args = {}) {
@@ -480,43 +586,112 @@ export class AgentSkills {
           steps.push({ step: 'withdraw_materials', pos: wp.pos, requested: wp.items, withdrawn: w.withdrawn });
         }
       }
-      // Run intermediate sub-crafts first (e.g., gold_block -> gold_ingot, log -> planks -> stick)
-      let tablePos = ctx.nearbyWorkstations.craftingTable;
       const needsTable = recipe.requiresTable || (recipe.subCraftSteps || []).some((s) => s.requiresTable);
-      if (needsTable && !tablePos && allowPlaceCraftingTable && (ctx.inv.counts?.crafting_table || 0) > 0) {
+      // Run intermediate sub-crafts first (e.g., gold_block -> gold_ingot, log -> planks -> stick).
+      // An inventory table is a safer local workstation than walking to a stale
+      // table found in another vertical layer or across a hostile route. Place
+      // it beside the player first when one is available.
+      let tablePos = null;
+      let tableCandidates = [];
+      if (needsTable && allowPlaceCraftingTable && (ctx.inv.counts?.crafting_table || 0) > 0) {
         tablePos = await this._placeWorkstationNearby(ctx.backend, 'crafting_table');
         steps.push({ step: 'place_crafting_table', pos: tablePos });
+        tableCandidates = [tablePos];
+      } else {
+        tablePos = ctx.nearbyWorkstations.craftingTable;
+        tableCandidates = [...(ctx.nearbyWorkstations.craftingTables || [])];
+        if (tablePos && !tableCandidates.some((candidate) => posKey(candidate) === posKey(tablePos))) tableCandidates.unshift(tablePos);
       }
       if (needsTable && !tablePos) {
         throw new AgentError(CODES.ACTION_FAILED, `Crafting "${targetItem}" requires a crafting_table, but none was found within ${radius} blocks or in inventory`, { plan });
       }
 
-      const executeCraftOp = async (craftItem, craftOps, needsTbl, recipeId = null) => {
-        if (needsTbl && tablePos) {
-          await this._approachBlock(ctx.backend, tablePos, { reach: 3.8 });
-          if (ctx.backend.name === 'headlessmc') {
-            await ctx.backend.closeContainer().catch(() => {});
-            await ctx.backend.interact({ action: 'use_block', x: tablePos.x, y: tablePos.y, z: tablePos.z });
-            await sleep(200);
+      const executeCraftOp = async (craftItem, craftOps, needsTbl, recipeId = null, outputTarget = null, yieldCount = 1) => {
+        const requestedOps = Math.max(1, Number(craftOps) || 1);
+        const expectedOutput = outputTarget === null || outputTarget === undefined
+          ? requestedOps * Math.max(1, Number(yieldCount) || 1)
+          : Math.max(0, Number(outputTarget) || 0);
+        await this._ensureCraftOutputCapacity(ctx.backend, craftItem, expectedOutput);
+        const beforeInv = await ctx.backend.inventory();
+        const beforeItemCount = beforeInv.counts?.[normalizeItemName(craftItem)] || 0;
+        let remainingOps = requestedOps;
+        let producedTotal = 0;
+        let actualOps = 0;
+        let attempts = 0;
+        let lastResult = null;
+        while (remainingOps > 0 && attempts < 8 && (expectedOutput <= 0 || producedTotal < expectedOutput)) {
+          if (needsTbl && tablePos) {
+            let approached = false;
+            let lastApproachError = null;
+            const candidates = tableCandidates.length ? tableCandidates : [tablePos];
+            for (const candidate of candidates) {
+              try {
+                await this._approachBlock(ctx.backend, candidate, {
+                  reach: 3.8,
+                  allowPlace: true,
+                  scaffoldMin: 8,
+                  scaffoldBudgetMs: 6000,
+                });
+                tablePos = candidate;
+                approached = true;
+                break;
+              } catch (error) {
+                lastApproachError = error;
+                steps.push({
+                  step: 'skip_unreachable_workstation',
+                  pos: candidate,
+                  reason: error?.details?.reason || error?.details?.navResult?.error?.reason || error?.code || 'NAVIGATION_FAILED',
+                  message: error?.message || String(error),
+                });
+              }
+            }
+            if (!approached) throw lastApproachError || new AgentError(CODES.ACTION_FAILED, 'No reachable crafting table found', { reason: 'NO_REACHABLE_WORKSTATION' });
+            if (ctx.backend.name === 'headlessmc') {
+              await ctx.backend.closeContainer().catch(() => {});
+              await ctx.backend.interact({ action: 'use_block', x: tablePos.x, y: tablePos.y, z: tablePos.z });
+              await sleep(200);
+            }
           }
-        }
-        try {
-          return await ctx.backend.craftAtMenu({ item: craftItem, count: craftOps, tablePos: needsTbl ? tablePos : null, recipeId });
-        } finally {
-          if (needsTbl && ctx.backend.name === 'headlessmc') {
-            await ctx.backend.closeContainer().catch(() => {});
+          try {
+            lastResult = await ctx.backend.craftAtMenu({ item: craftItem, count: remainingOps, tablePos: needsTbl ? tablePos : null, recipeId });
+          } finally {
+            if (needsTbl && ctx.backend.name === 'headlessmc') {
+              await ctx.backend.closeContainer().catch(() => {});
+            }
           }
+          const afterInv = await ctx.backend.inventory();
+          const afterItemCount = afterInv.counts?.[normalizeItemName(craftItem)] || 0;
+          producedTotal = Math.max(0, afterItemCount - beforeItemCount);
+          const reportedOps = Number(lastResult?.craftOperations);
+          const observedOps = Number.isFinite(reportedOps) && reportedOps > 0
+            ? Math.floor(reportedOps)
+            : Math.floor(producedTotal / Math.max(1, Number(yieldCount) || 1));
+          if (observedOps <= 0) break;
+          const completed = Math.min(remainingOps, observedOps);
+          actualOps += completed;
+          remainingOps -= completed;
+          attempts += 1;
         }
+        return {
+          ...(lastResult || {}),
+          craftedCount: producedTotal,
+          craftOperations: actualOps,
+          requestedCraftOperations: requestedOps,
+          craftAttempts: attempts,
+          craftComplete: expectedOutput <= 0 || producedTotal >= expectedOutput,
+        };
       };
 
       for (const sub of recipe.subCraftSteps || []) {
-        const subRes = await executeCraftOp(sub.item, sub.craftOps, sub.requiresTable);
-        steps.push({ step: 'sub_craft', item: sub.item, ops: sub.craftOps, craftedCount: subRes.craftedCount });
+        const subYield = Math.max(1, Math.ceil(Number(sub.produces || 1) / Math.max(1, Number(sub.craftOps) || 1)));
+        const subRes = await executeCraftOp(sub.item, sub.craftOps, sub.requiresTable, null, sub.produces, subYield);
+        steps.push({ step: 'sub_craft', item: sub.item, ops: sub.craftOps, actualOps: subRes.craftOperations, craftedCount: subRes.craftedCount, attempts: subRes.craftAttempts });
         if (subRes.craftedCount < sub.produces) throw new AgentError(CODES.ACTION_FAILED, `Incomplete sub-craft of ${sub.item}`, { steps });
       }
 
-      const mainRes = await executeCraftOp(targetItem, recipe.craftOps, recipe.requiresTable, recipe.id);
-      steps.push({ step: 'craft', item: targetItem, ops: recipe.craftOps, craftedCount: mainRes.craftedCount, tablePos: recipe.requiresTable ? tablePos : null });
+      const requiredTargetOutput = Math.max(0, count - beforeCount);
+      const mainRes = await executeCraftOp(targetItem, recipe.craftOps, recipe.requiresTable, recipe.id, requiredTargetOutput, recipe.resultCount || 1);
+      steps.push({ step: 'craft', item: targetItem, ops: recipe.craftOps, actualOps: mainRes.craftOperations, craftedCount: mainRes.craftedCount, attempts: mainRes.craftAttempts, tablePos: recipe.requiresTable ? tablePos : null });
 
       const afterInv = await ctx.backend.inventory();
       const afterCount = afterInv.counts?.[targetItem] || 0;
@@ -705,11 +880,22 @@ export class AgentSkills {
       if (beforeCount <= 0) throw new AgentError(CODES.ACTION_FAILED, `Food item "${foodItem}" not in inventory`);
       await backend.equip({ item: foodItem, destination: 'hand' });
       const holdTicks = clampInt(args.holdTicks, 10, 100, 38);
-      await backend.interact({ action: 'use_item', holdTicks, offhand: false });
-      await sleep(150);
-      const stAfter = await backend.state();
-      const invAfter = await backend.inventory();
-      const afterCount = invAfter.counts?.[foodItem] || 0;
+      let useResult = await backend.interact({ action: 'use_item', holdTicks, offhand: false });
+      await sleep(350);
+      let stAfter = await backend.state();
+      let invAfter = await backend.inventory();
+      let afterCount = invAfter.counts?.[foodItem] || 0;
+      // HeadlessMC can deliver the food update before its inventory mirror
+      // removes the consumed stack. Prefer the authoritative hunger change and
+      // make one retry only when neither hunger nor inventory changed.
+      const firstUseChanged = (stAfter.food ?? 0) > (stBefore.food ?? 0) || afterCount < beforeCount;
+      if (!firstUseChanged && backend.name === 'headlessmc' && (stAfter.health ?? 20) > 10 && (stAfter.food ?? 20) < 20) {
+        useResult = await backend.interact({ action: 'use_item', holdTicks, offhand: false }).catch(() => useResult);
+        await sleep(350);
+        stAfter = await backend.state();
+        invAfter = await backend.inventory();
+        afterCount = invAfter.counts?.[foodItem] || 0;
+      }
       return {
         ok: afterCount < beforeCount || (stAfter.food ?? 0) > (stBefore.food ?? 0),
         action: 'eat',
@@ -719,6 +905,7 @@ export class AgentSkills {
         foodAfter: stAfter.food ?? null,
         healthBefore: stBefore.health ?? null,
         healthAfter: stAfter.health ?? null,
+        ...(useResult?.interactionResult ? { interactionResult: useResult.interactionResult } : {}),
       };
     }
 
@@ -735,8 +922,10 @@ export class AgentSkills {
       const obs = await backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: radius, chatLimit: 0 });
       const drops = (obs.nearbyEntities?.entities || []).filter((e) => normalizeItemName(e.name) === 'item' || e.itemName);
       let visited = 0;
+      const attempts = [];
       for (const drop of drops.slice(0, clampInt(args.max, 1, 16, 8))) {
         if (!drop.position) continue;
+        attempts.push({ id: drop.id ?? null, itemName: drop.itemName || null, itemCount: drop.itemCount || null, position: drop.position });
         await backend.goto({ x: drop.position.x, y: drop.position.y, z: drop.position.z, range: 1, timeoutMs: 3500, stuckMs: 2500 }).catch(() => {});
         visited++;
         await sleep(150);
@@ -747,7 +936,7 @@ export class AgentSkills {
         const d = v - (invBefore[k] || 0);
         if (d > 0) collected[k] = d;
       }
-      return { ok: true, action: 'collect', dropsFound: drops.length, visited, collected, inventory: invAfter };
+      return { ok: true, action: 'collect', dropsFound: drops.length, visited, attempts, collected, inventory: invAfter };
     }
 
     throw new AgentError(CODES.INVALID_ARGS, `Unknown inventory action "${args.action}". Supported: summary, equip, eat, drop, collect`);
@@ -757,7 +946,7 @@ export class AgentSkills {
 
   async smelt(args = {}) {
     const action = String(args.action || 'plan').toLowerCase();
-    const { backend, serverKey, dimension } = await this._context();
+    const { backend, serverKey, dimension, origin } = await this._context();
     const radius = clampInt(args.radius, 4, 48, 24);
     const explicit = ['x', 'y', 'z'].some((k) => args[k] !== undefined);
     if (explicit && ![args.x, args.y, args.z].every(Number.isFinite)) {
@@ -785,6 +974,43 @@ export class AgentSkills {
         smeltingRecipes: rec?.smelting || [],
         fuelsInInventory: fuelsInInv,
       };
+    }
+
+    // A furnace that was placed by the bot can be broken by terrain updates,
+    // an accidental cleanup or a server-side block event while it is cooking.
+    // Its contents then become item entities. Recover those entities before
+    // reporting that the furnace is simply missing. This keeps smelting from
+    // silently losing iron or fuel and also repairs stale ChestMemory entries.
+    if (!furnacePos && action === 'collect') {
+      const remembered = this.chestMemory.listNearby({ serverKey, dimension, origin, radius })
+        .filter((entry) => stations.includes(entry.block))
+        .sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity))[0] || null;
+      if (remembered) {
+        const checked = await backend.blocksAt({ positions: [remembered.pos] }).catch(() => ({ blocks: [] }));
+        const actual = checked.blocks?.[0];
+        if (actual && stations.includes(actual.name)) {
+          furnacePos = actual;
+        } else {
+          this.chestMemory.remove({ serverKey, dimension, pos: remembered.pos });
+        }
+      }
+      if (!furnacePos) {
+        const recovered = await this.inventory({ action: 'collect', radius: Math.min(radius, 16), max: 16 }).catch(() => null);
+        const collected = recovered?.collected || {};
+        const wanted = args.item ? normalizeItemName(args.item) : null;
+        const matched = !wanted || Object.prototype.hasOwnProperty.call(collected, wanted);
+        if (Object.keys(collected).length && matched) {
+          return {
+            ok: true,
+            action: 'collect',
+            pos: remembered?.pos || null,
+            collected,
+            recoveredFromDroppedStation: true,
+            stationMissing: true,
+            inventory: recovered.inventory,
+          };
+        }
+      }
     }
 
     if (!furnacePos && !explicit && action === 'start' && args.allowPlaceFurnace === true && stations.includes('furnace')) {
@@ -886,12 +1112,127 @@ export class AgentSkills {
     const action = String(args.action || '').toLowerCase();
     const backend = this._backend('state');
 
+    if (action === 'describe_scene') {
+      return describeScene(this.agent, args);
+    }
+
     if (action === 'find_blocks') {
       return await backend.findBlocks({ blocks: args.blocks ?? args.block, radius: args.radius ?? 24, maxCount: args.maxCount ?? 32 });
     }
 
     if (action === 'blocks_at') {
       return await backend.blocksAt({ positions: args.positions, x: args.x, y: args.y, z: args.z });
+    }
+
+    if (action === 'raycast') {
+      if (typeof backend.raycast !== 'function') throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'raycast is unavailable in the active backend', { capability: 'raycast', supported: false });
+      return await backend.raycast({ origin: args.origin, direction: args.direction, yaw: args.yaw, pitch: args.pitch, maxDistance: args.maxDistance });
+    }
+
+    if (action === 'region_scan') {
+      if (!args.from || !args.to || ![args.from.x, args.from.y, args.from.z, args.to.x, args.to.y, args.to.z].every((n) => Number.isFinite(Number(n)))) {
+        throw new AgentError(CODES.INVALID_ARGS, 'region_scan requires from and to coordinates');
+      }
+      const from = { x: Math.floor(Number(args.from.x)), y: Math.floor(Number(args.from.y)), z: Math.floor(Number(args.from.z)) };
+      const to = { x: Math.floor(Number(args.to.x)), y: Math.floor(Number(args.to.y)), z: Math.floor(Number(args.to.z)) };
+      const lo = { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), z: Math.min(from.z, to.z) };
+      const hi = { x: Math.max(from.x, to.x), y: Math.max(from.y, to.y), z: Math.max(from.z, to.z) };
+      const total = (hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+      const maxBlocks = clampInt(args.maxBlocks, 1, 200000, 32768);
+      if (total > maxBlocks) throw new AgentError(CODES.INVALID_ARGS, `region_scan volume ${total} exceeds maxBlocks=${maxBlocks}`, { reason: 'REGION_TOO_LARGE', total, maxBlocks });
+      const positions = [];
+      for (let y = lo.y; y <= hi.y; y++) for (let z = lo.z; z <= hi.z; z++) for (let x = lo.x; x <= hi.x; x++) positions.push({ x, y, z });
+      const blocks = [];
+      for (let i = 0; i < positions.length; i += 1024) {
+        const res = await backend.blocksAt({ positions: positions.slice(i, i + 1024) });
+        blocks.push(...(res.blocks || []));
+      }
+      return { ok: true, action, from: lo, to: hi, total, truncated: false, blocks: args.includeAir === true ? blocks : blocks.filter((b) => !b.isAir) };
+    }
+
+    if (action === 'inspect_entrance') {
+      if (![args.x, args.y, args.z].every((n) => Number.isFinite(Number(n)))) {
+        throw new AgentError(CODES.INVALID_ARGS, 'inspect_entrance requires the lower door block coordinates x, y, z');
+      }
+      const door = { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) };
+      const positions = [];
+      for (const { dx, dz } of [{ dx: 0, dz: -1 }, { dx: 0, dz: 1 }, { dx: -1, dz: 0 }, { dx: 1, dz: 0 }]) {
+        for (let y = door.y - 5; y <= door.y + 4; y++) {
+          positions.push({ x: door.x + dx, y, z: door.z + dz });
+        }
+      }
+      positions.push(
+        { x: door.x, y: door.y, z: door.z },
+        { x: door.x, y: door.y + 1, z: door.z },
+      );
+      const sampled = await backend.blocksAt({ positions });
+      return { action, ...analyzeEntrance({ door, blocks: sampled.blocks || [], maxStep: clampInt(args.maxStep, 0, 2, 1) }) };
+    }
+
+    if (action === 'render_structure') {
+      const state = await backend.state();
+      const center = {
+        x: Number.isFinite(Number(args.x)) ? Number(args.x) : state.blockPosition?.x ?? 0,
+        y: Number.isFinite(Number(args.y)) ? Number(args.y) : state.blockPosition?.y ?? 0,
+        z: Number.isFinite(Number(args.z)) ? Number(args.z) : state.blockPosition?.z ?? 0,
+      };
+      const style = args.style === 'plan' ? 'plan' : 'line3d';
+      const radius = clampInt(args.radius, 1, 16, style === 'line3d' ? 10 : 6);
+      const minY = Number.isFinite(Number(args.minY)) ? Math.floor(Number(args.minY)) : Math.floor(center.y) - (style === 'line3d' ? 6 : 1);
+      const maxY = Number.isFinite(Number(args.maxY)) ? Math.floor(Number(args.maxY)) : Math.floor(center.y) + (style === 'line3d' ? 6 : 3);
+      const positions = [];
+      for (let x = Math.floor(center.x) - radius; x <= Math.floor(center.x) + radius; x++) {
+        for (let z = Math.floor(center.z) - radius; z <= Math.floor(center.z) + radius; z++) {
+          for (let y = minY; y <= maxY; y++) positions.push({ x, y, z });
+        }
+      }
+      const sampledBlocks = [];
+      for (let i = 0; i < positions.length; i += 1024) {
+        const chunk = await backend.blocksAt({ positions: positions.slice(i, i + 1024) });
+        sampledBlocks.push(...(Array.isArray(chunk) ? chunk : (chunk?.blocks || [])));
+      }
+      const obs = await backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.max(8, radius * 2), chatLimit: 0 });
+      const rendered = renderStructureSvg({ style, center, radius, minY, maxY, blocks: sampledBlocks, entities: obs.nearbyEntities?.entities || [] });
+      const evidenceDir = this.agent.config.evidenceDir || path.join(this.agent.config.root || process.cwd(), 'evidence');
+      mkdirSync(evidenceDir, { recursive: true });
+      const file = path.join(evidenceDir, `structure-${Date.now()}.svg`);
+      writeFileSync(file, rendered.svg, 'utf8');
+      return { ok: true, action, path: file, mimeType: 'image/svg+xml', ...rendered };
+    }
+
+    if (action === 'enter_pen') {
+      if (![args.x, args.y, args.z, args.insideX, args.insideY, args.insideZ].every((n) => Number.isFinite(Number(n)))) {
+        throw new AgentError(CODES.INVALID_ARGS, 'enter_pen requires gate x,y,z and insideX,insideY,insideZ');
+      }
+      const gate = { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) };
+      const inside = { x: Number(args.insideX), y: Number(args.insideY), z: Number(args.insideZ) };
+      const beforeGate = (await backend.blocksAt({ positions: [gate] })).blocks?.[0];
+      if (!beforeGate || !isOpenableBlock(beforeGate)) {
+        throw new AgentError(CODES.ACTION_FAILED, `No openable gate or door at (${gate.x},${gate.y},${gate.z})`, { reason: 'PEN_GATE_MISSING', gate, block: beforeGate?.name || null });
+      }
+      const expectedFacing = args.expectedFacing ? String(args.expectedFacing).toLowerCase() : null;
+      const beforeFacing = String(beforeGate.properties?.facing || '').toLowerCase() || null;
+      if (expectedFacing && beforeFacing && beforeFacing !== expectedFacing) {
+        throw new AgentError(CODES.ACTION_FAILED, `Fence gate faces ${beforeFacing}, expected ${expectedFacing}`, { reason: 'PEN_GATE_WRONG_FACING', gate, expectedFacing, actualFacing: beforeFacing });
+      }
+      await this._approachBlock(backend, gate, { reach: 3.6, timeoutMs: args.timeoutMs ?? 30000 });
+      let currentGate = (await backend.blocksAt({ positions: [gate] })).blocks?.[0] || beforeGate;
+      if (currentGate.properties?.open !== true && currentGate.properties?.open !== 'true') {
+        await backend.interact({ action: 'use_block', x: gate.x, y: gate.y, z: gate.z });
+      }
+      await backend.look({ x: inside.x + 0.5, y: inside.y + 1.0, z: inside.z + 0.5 });
+      const move = await backend.move({ forward: 1, jump: true, ticks: clampInt(args.ticks, 6, 120, 24) });
+      const afterMove = await backend.state();
+      const pos = afterMove.position || {};
+      const insideDistance = Math.hypot(Number(pos.x) - (inside.x + 0.5), Number(pos.y) - inside.y, Number(pos.z) - (inside.z + 0.5));
+      const entered = insideDistance <= Number(args.insideTolerance ?? 2.0);
+      if (!entered) {
+        throw new AgentError(CODES.ACTION_FAILED, `Manual pen entry did not reach the inside point, distance=${Math.round(insideDistance * 100) / 100}`, { reason: 'PEN_ENTRY_FAILED', gate, inside, position: pos, move });
+      }
+      await backend.interact({ action: 'use_block', x: gate.x, y: gate.y, z: gate.z });
+      const afterGate = (await backend.blocksAt({ positions: [gate] })).blocks?.[0] || null;
+      const closed = afterGate?.properties?.open === false || afterGate?.properties?.open === 'false';
+      return { ok: closed, action, gate, inside, entered, insideDistance, gateBefore: beforeGate, gateAfter: afterGate, move, state: afterMove, gateClosed: closed };
     }
 
     if (action === 'modded_registry') {
@@ -906,7 +1247,7 @@ export class AgentSkills {
       }
       return {
         action: 'modded_registry',
-        ...reg.search({ query: args.query, kind: args.kind || 'all', mod: args.mod, limit: args.maxCount ?? args.limit ?? 30 }),
+        ...reg.search({ query: args.query, kind: args.kind || 'all', mod: args.mod, limit: args.maxCount ?? args.limit ?? 100 }),
       };
     }
 
@@ -951,7 +1292,16 @@ export class AgentSkills {
       if (args.item || args.block) {
         await backend.equip({ item: normalizeItemName(args.item || args.block), destination: 'hand' });
       }
-      await this._approachBlock(backend, pos, { reach: 4.0 });
+      if (args.skipApproach !== true) await this._approachBlock(backend, pos, { reach: 4.0 });
+      if (Number.isFinite(Number(args.yaw)) || Number.isFinite(Number(args.pitch))) {
+        await backend.look({ yaw: args.yaw, pitch: args.pitch ?? 0 });
+      } else if (args.facing) {
+        // Mineflayer places directional blocks opposite the view direction
+        // on this protocol path.  Use the inverse yaw so the read-back state
+        // matches the requested facing property.
+        const facingYaw = { south: 180, west: 270, north: 0, east: 90 }[String(args.facing).toLowerCase()];
+        if (facingYaw !== undefined) await backend.look({ yaw: facingYaw, pitch: args.pitch ?? 0 });
+      }
       let face = args.face || null;
       if (!face) {
         const neighborPositions = FACE_OFFSETS.map((f) => ({ x: pos.x + f.dx, y: pos.y + f.dy, z: pos.z + f.dz }));
@@ -959,7 +1309,23 @@ export class AgentSkills {
         const idx = (checked.blocks || []).findIndex((b) => b.solid);
         face = idx >= 0 ? FACE_OFFSETS[idx].face : 'up';
       }
-      return await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face });
+      const placed = await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face });
+      if (args.facing) {
+        const after = (await backend.blocksAt({ positions: [pos] })).blocks?.[0];
+        const actualFacing = after?.properties?.facing ? String(after.properties.facing).toLowerCase() : null;
+        if (actualFacing && actualFacing !== String(args.facing).toLowerCase()) {
+          throw new AgentError(CODES.ACTION_FAILED, `Placed block facing=${actualFacing}, expected=${String(args.facing).toLowerCase()}`, {
+            reason: 'PLACED_WRONG_FACING',
+            target: pos,
+            expectedFacing: String(args.facing).toLowerCase(),
+            actualFacing,
+            block: after?.name || null,
+            placement: placed,
+          });
+        }
+        return { ...placed, verifiedFacing: actualFacing || String(args.facing).toLowerCase(), blockAfter: after || placed.blockAfter };
+      }
+      return placed;
     }
 
     if (action === 'combat_engage') {
@@ -970,7 +1336,10 @@ export class AgentSkills {
         throw new AgentError(CODES.INVALID_ARGS, 'combat_engage requires type/name, entityId, or hostile=true');
       }
 
-      const radius = clampInt(args.radius, 2, 48, 20);
+      // Keep combat discovery in step with find_entities.  A mob can be
+      // returned by the shared world search at the maximum supported radius,
+      // so narrowing this value here makes a visible target look missing.
+      const radius = clampInt(args.radius, 2, 64, 20);
       const maxHits = args.kill ? clampInt(args.maxHits, 1, 40, 15) : clampInt(args.maxHits, 1, 20, 1);
       const dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
       const autoFlee = args.autoFlee !== false;
@@ -985,6 +1354,13 @@ export class AgentSkills {
         else {
           const eqAxe = await this.inventory({ action: 'equip', item: 'best_axe' }).catch(() => null);
           if (eqAxe?.item) weaponName = eqAxe.item;
+          else {
+            // A pickaxe is an emergency melee weapon when survival has not
+            // produced a sword or axe yet. Keep ranged-threat readiness based
+            // on real weapons while still preventing empty-hand attacks.
+            const eqPickaxe = await this.inventory({ action: 'equip', item: 'best_pickaxe' }).catch(() => null);
+            if (eqPickaxe?.item) weaponName = eqPickaxe.item;
+          }
         }
         if (args.useShield !== false) {
           const invNow = await backend.inventory().catch(() => null);
@@ -1004,13 +1380,44 @@ export class AgentSkills {
       let abortReason = null;
       let strategy = 'melee';
       let engagedTarget = null;
+      let navigation = null;
       let consecutiveMisses = 0;
 
       while (hits < maxHits && Date.now() < deadline) {
         const st = await backend.state();
         if (!weaponName && st?.heldItem?.name) weaponName = st.heldItem.name;
         const obs = await backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.max(radius, 20), chatLimit: 0 });
-        const entities = obs.nearbyEntities?.entities || [];
+        const observedEntities = obs.nearbyEntities?.entities || [];
+        // Mineflayer's observe snapshot may be capped or arrive before a
+        // distant entity update. Merge its direct loaded-entity index when the
+        // backend exposes it, so find_entities and combat_engage share target
+        // identity and position data.
+        const directEntityResult = typeof backend._listEntities === 'function'
+          ? backend._listEntities(Math.max(radius, 20), 128)
+          : null;
+        const directEntities = Array.isArray(directEntityResult)
+          ? directEntityResult
+          : (directEntityResult?.entities || []);
+        const byId = new Map();
+        for (const entity of [...observedEntities, ...directEntities]) {
+          if (entity?.id !== undefined && entity?.id !== null) byId.set(entity.id, entity);
+        }
+        const entities = [...byId.values()];
+
+        // A distant mob can be present in the backend entity search while the
+        // immediate observe snapshot is still catching up. Reuse the same
+        // public search path exposed by mc_world before declaring TARGET_NOT_FOUND.
+        if ((targetName || entityId !== undefined) && !entities.some((entity) => (
+          entityId !== undefined
+            ? Number(entity.id) === Number(entityId)
+            : normalizeItemName(entity.name).includes(normalizeItemName(targetName))
+        ))) {
+          const searched = await this.world({ action: 'find_entities', ...(targetName ? { type: targetName } : {}), radius, maxCount: 128 }).catch(() => null);
+          for (const entity of searched?.entities || []) {
+            if (entity?.id !== undefined && entity?.id !== null) byId.set(entity.id, entity);
+          }
+          entities.splice(0, entities.length, ...byId.values());
+        }
 
         if (typeof st.health === 'number' && st.health <= dangerHealth) {
           abortReason = 'DANGER_LOW_HEALTH';
@@ -1031,7 +1438,7 @@ export class AgentSkills {
 
         let match = null;
         if (entityId !== undefined) {
-          match = entities.find((e) => e.id === Number(entityId));
+          match = entities.find((e) => Number(e.id) === Number(entityId));
         } else if (targetName) {
           const key = normalizeItemName(targetName);
           match = entities.find((e) => normalizeItemName(e.name).includes(key));
@@ -1074,10 +1481,34 @@ export class AgentSkills {
             y: match.position.y,
             z: match.position.z,
             range: strategy === 'kite_creeper' ? 2.6 : 2,
-            timeoutMs: 6500,
-          }).catch(() => null);
-          if (go && go.ok === false && go.error?.reason === 'DANGER_LOW_HEALTH') {
-            abortReason = 'DANGER_LOW_HEALTH';
+            timeoutMs: Math.min(20000, Math.max(6500, Math.round(match.distance * 300))),
+            ...(args.allowTerrainModification === false ? {
+              allowBreak: false,
+              allowPlace: false,
+              scaffoldMin: 0,
+              scaffoldBudgetMs: 0,
+            } : {}),
+          }).catch((error) => ({
+            ok: false,
+            error: { reason: error?.details?.reason || error?.reason || 'NAVIGATION_FAILED', message: error?.message || String(error) },
+          }));
+          navigation = go ? {
+            ok: go.ok !== false,
+            running: !!go.running,
+            state: go.state || null,
+            reason: go.error?.reason || null,
+            message: go.error?.message || null,
+            details: go.error?.details || null,
+            goal: go.goal || go.result?.goal || null,
+            elapsedMs: go.elapsedMs ?? go.result?.elapsedMs ?? null,
+            position: go.position || null,
+          } : { ok: false, running: false, state: null, reason: 'NAVIGATION_FAILED', message: null, position: null };
+          if (!go?.ok || go.running) {
+            abortReason = go?.error?.reason || (go?.running ? 'NAVIGATION_TIMEOUT' : 'TARGET_UNREACHABLE');
+            if (go?.running && typeof backend.stop === 'function') {
+              await backend.stop({ taskId: go.taskId, cancelReason: 'combat navigation did not arrive' }).catch(() => {});
+              navigation.stopped = true;
+            }
             break;
           }
         }
@@ -1117,6 +1548,7 @@ export class AgentSkills {
         strategy,
         weapon: weaponName,
         shieldUsed,
+        navigation,
         hits,
         killed,
         fled,
@@ -1125,14 +1557,50 @@ export class AgentSkills {
       };
     }
 
-    throw new AgentError(CODES.INVALID_ARGS, `Unknown world action "${args.action}". Supported: find_blocks, find_entities, sleep, use_block, place_block, combat_engage`);
+    throw new AgentError(CODES.INVALID_ARGS, `Unknown world action "${args.action}". Supported: describe_scene, find_blocks, blocks_at, raycast, region_scan, inspect_entrance, render_structure, enter_pen, find_entities, sleep, use_block, place_block, combat_engage`);
+  }
+
+  /* ============================== mc_build ================================= */
+
+  async build(args = {}) {
+    return this.builder.handle(args);
   }
 
   /* ============================= mc_waypoint =============================== */
 
   async waypoint(args = {}) {
     const action = String(args.action || 'list').toLowerCase();
-    const { backend, state, serverKey, dimension } = await this._context();
+    const { backend, state, serverKey, dimension, worldId } = await this._context();
+
+    const resolveWaypoint = async (name) => {
+      const wp = this.waypoints.get({ serverKey, dimension, name });
+      if (!wp) throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${name}" not found in ${dimension}`);
+      if (worldId && !wp.worldId) {
+        throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${name}" has no world identity and cannot be used in the active save`, {
+          reason: 'WAYPOINT_WORLD_UNVERIFIED',
+          waypoint: wp,
+          activeWorldId: worldId,
+        });
+      }
+      if (wp.worldId && worldId && wp.worldId !== worldId) {
+        throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${name}" belongs to another world save`, {
+          reason: 'WAYPOINT_WORLD_MISMATCH',
+          waypoint: wp,
+          activeWorldId: worldId,
+        });
+      }
+      return wp;
+    };
+
+    const guardWaypointTarget = async (wp, name) => {
+      const checked = await this.validateWaypointTarget(wp, { maxDrop: args.maxDrop ?? 1, scanBelow: args.scanBelow ?? 6 });
+      if (checked.ok) return checked;
+      throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${name}" is not a walkable standing position`, {
+        reason: 'WAYPOINT_TARGET_INVALID',
+        waypoint: wp,
+        analysis: checked.analysis,
+      });
+    };
 
     if (action === 'list') {
       const list = this.waypoints.list({ serverKey, dimension: args.allDimensions ? null : dimension, tag: args.tag });
@@ -1143,7 +1611,7 @@ export class AgentSkills {
         ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
         : state.blockPosition || state.position;
       if (!pos) throw new AgentError(CODES.ACTION_FAILED, 'Cannot determine coordinates to set home');
-      const wp = this.waypoints.save({ serverKey, dimension, name: 'home', x: pos.x, y: pos.y, z: pos.z, tag: 'home', note: args.note || 'Home base' });
+      const wp = this.waypoints.save({ serverKey, dimension, name: 'home', x: pos.x, y: pos.y, z: pos.z, tag: 'home', note: args.note || 'Home base', worldId });
       if (this.agent?.idle) {
         this.agent.idle.config.homeWaypoint = 'home';
         this.agent.idle.config.anchorPos = { x: wp.x, y: wp.y, z: wp.z };
@@ -1152,12 +1620,17 @@ export class AgentSkills {
       return { ok: true, action: 'set_home', waypoint: wp };
     }
     if (action === 'home') {
-      const wp = this.waypoints.get({ serverKey, dimension, name: 'home' });
-      if (!wp) throw new AgentError(CODES.ACTION_FAILED, 'No "home" waypoint set yet. Call mc_waypoint({ action: "set_home" }) first.');
+      const wp = await resolveWaypoint('home').catch((error) => {
+        if (error?.message?.includes('not found')) throw new AgentError(CODES.ACTION_FAILED, 'No "home" waypoint set yet. Call mc_waypoint({ action: "set_home" }) first.');
+        throw error;
+      });
+      await guardWaypointTarget(wp, 'home');
       const navRes = await backend.goto({
         x: wp.x,
         y: wp.y,
         z: wp.z,
+        requiredY: wp.y,
+        verticalTolerance: args.verticalTolerance ?? 2,
         range: args.range ?? 2,
         timeoutMs: args.timeoutMs,
         waitMs: args.waitMs,
@@ -1170,13 +1643,27 @@ export class AgentSkills {
         ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
         : state.blockPosition || state.position;
       if (!pos) throw new AgentError(CODES.ACTION_FAILED, 'Cannot determine coordinates to save waypoint');
-      const wp = this.waypoints.save({ serverKey, dimension, name: args.name, x: pos.x, y: pos.y, z: pos.z, tag: args.tag || 'user', note: args.note || null });
+      const wp = this.waypoints.save({ serverKey, dimension, name: args.name, x: pos.x, y: pos.y, z: pos.z, tag: args.tag || 'user', note: args.note || null, worldId });
       return { ok: true, action: 'save', waypoint: wp };
     }
     if (action === 'get') {
       if (!args.name) throw new AgentError(CODES.INVALID_ARGS, 'get requires name');
       const wp = this.waypoints.get({ serverKey, dimension, name: args.name });
       if (!wp) throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${args.name}" not found in ${dimension}`);
+      if (worldId && !wp.worldId) {
+        throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${args.name}" has no world identity and cannot be used in the active save`, {
+          reason: 'WAYPOINT_WORLD_UNVERIFIED',
+          waypoint: wp,
+          activeWorldId: worldId,
+        });
+      }
+      if (wp.worldId && worldId && wp.worldId !== worldId) {
+        throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${args.name}" belongs to another world save`, {
+          reason: 'WAYPOINT_WORLD_MISMATCH',
+          waypoint: wp,
+          activeWorldId: worldId,
+        });
+      }
       return { ok: true, action: 'get', waypoint: wp };
     }
     if (action === 'delete' || action === 'remove') {
@@ -1186,9 +1673,18 @@ export class AgentSkills {
     }
     if (action === 'goto') {
       if (!args.name) throw new AgentError(CODES.INVALID_ARGS, 'goto requires name');
-      const wp = this.waypoints.get({ serverKey, dimension, name: args.name });
-      if (!wp) throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${args.name}" not found in ${dimension}`);
-      return await backend.goto({ x: wp.x, y: wp.y, z: wp.z, range: args.range ?? 1, timeoutMs: args.timeoutMs, waitMs: args.waitMs });
+      const wp = await resolveWaypoint(args.name);
+      await guardWaypointTarget(wp, args.name);
+      return await backend.goto({
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        requiredY: wp.y,
+        verticalTolerance: args.verticalTolerance ?? 2,
+        range: args.range ?? 1,
+        timeoutMs: args.timeoutMs,
+        waitMs: args.waitMs,
+      });
     }
     throw new AgentError(CODES.INVALID_ARGS, `Unknown waypoint action "${args.action}". Supported: save, list, get, delete, goto`);
   }

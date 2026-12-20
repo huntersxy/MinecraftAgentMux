@@ -1,6 +1,7 @@
 package dev.mcagent.compat;
 
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -492,10 +493,64 @@ public final class CompatRegistryExporter {
                     rec.put("outputId", resId);
                     rec.put("cookingTime", cooking.getCookingTime());
                     smeltingOut.add(rec);
+                } else {
+                    exportGenericProcessingRecipe(recipe, holder, resKey, resId, res.getCount(), resultModded, craftingOut);
                 }
             } catch (Throwable t) {
                 LOG.debug("[minecraftagentmux-compat] skipped recipe {}: {}", holder.id(), t.toString());
             }
+        }
+    }
+
+    /**
+     * Export modded machine recipes that implement the vanilla Recipe contract
+     * but are not shaped/shapeless/cooking recipes. AE2's InscriberRecipe and
+     * ChargerRecipe expose getIngredients(), so reflection keeps this compat
+     * module independent of any particular mod jar at compile time.
+     */
+    private static void exportGenericProcessingRecipe(
+            Recipe<?> recipe,
+            RecipeHolder<?> holder,
+            ResourceLocation resultKey,
+            int resultId,
+            int resultCount,
+            boolean resultModded,
+            List<Map<String, Object>> craftingOut) {
+        try {
+            Method getter = recipe.getClass().getMethod("getIngredients");
+            Object raw = getter.invoke(recipe);
+            if (!(raw instanceof Iterable<?> iterable)) return;
+
+            boolean anyModded = resultModded;
+            List<List<Integer>> ingredients = new ArrayList<>();
+            for (Object value : iterable) {
+                if (!(value instanceof Ingredient ingredient)) continue;
+                List<Integer> choices = ingredientItemIds(ingredient);
+                if (choices == null || choices.isEmpty()) continue;
+                if (hasModdedItem(choices)) anyModded = true;
+                ingredients.add(choices);
+            }
+            if (!anyModded || ingredients.isEmpty()) return;
+
+            String simple = recipe.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+            String station = simple.contains("inscriber") ? "inscriber"
+                    : simple.contains("charger") ? "charger"
+                    : simple.contains("quartz") ? "quartz_cutting"
+                    : "processing";
+            Map<String, Object> rec = new LinkedHashMap<>();
+            rec.put("id", holder.id().toString());
+            rec.put("type", "processing");
+            rec.put("station", station);
+            rec.put("resultId", resultId);
+            rec.put("result", formatItemName(resultKey));
+            rec.put("count", resultCount);
+            rec.put("ingredients", ingredients);
+            craftingOut.add(rec);
+        } catch (ReflectiveOperationException ignored) {
+            // A custom recipe without a simple ingredient accessor is still a
+            // valid server recipe. It is outside the compact protocol export.
+        } catch (Throwable t) {
+            LOG.debug("[minecraftagentmux-compat] skipped processing recipe {}: {}", holder.id(), t.toString());
         }
     }
 

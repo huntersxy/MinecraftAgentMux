@@ -2,11 +2,21 @@
 
 [返回首页](../README.md) · [配置与排错](configuration.md) · [导航示例](navigation.md)
 
-通过客户端的 `tools/list` 查看当前进程注册的工具和输入约束。以下列出主要参数，`?` 表示可选。完整定义在 [src/mcp/tools.js](../src/mcp/tools.js)。
+通过客户端的 `tools/list` 查看当前进程注册的工具和输入约束。以下列出主要参数，`?` 表示可选。完整定义在 [src/mcp/tools.js](../src/mcp/tools.js)。日常使用建议启用 `MC_AGENT_TOOLSETS=assistant`，用 `mc_assist` 处理高层意图。
 
 在 MCP、CLI 的 `tool` 子命令和 HTTP 的 `/api/tool` 中可以使用相同的工具名和参数。CLI 和 HTTP 也接受省略 `mc_` 的短名。HTTP 成功响应把结果放在 `result`，MCP 返回 `structuredContent`，CLI 直接输出结果。连接后用 `mc_status.capabilities` 确认当前后端支持的动作。
 
 ## 第一次调用
+
+高层入口可以这样开始。连接以后，后续工作通常只需要 `mc_assist`。
+
+| 工具 | 参数 | 用途 |
+| --- | --- | --- |
+| `mc_assist` | `{"command":"observe","args":{"radius":4}}` | 返回一次规划用场景观测 |
+| `mc_assist` | `{"command":"collect","args":{"item":"furnace","count":1}}` | 递归规划并执行资源获取 |
+| `mc_assist` | `{"command":"task","args":{"action":"start","goal":"obtain 1 iron_pickaxe"}}` | 创建可恢复目标并监视后台队列 |
+
+需要连接参数时使用 `mc_assist` 的 `system` 命令，或者直接使用下面的生命周期工具。
 
 | 顺序 | 参数 | 检查结果 |
 | --- | --- | --- |
@@ -15,7 +25,7 @@
 | 3. `mc_connect` | `{"hostPort":"127.0.0.1:25565","username":"AgentBot"}` | 连接参数兼容且仍在世界中时返回 `reused:true`。用 `reconnect:true` 强制重连 |
 | 4. `mc_state` | `{}` | 核对 `inWorld: true`、位置、生命值与手持物品 |
 | 5. `mc_observe` | `{"radius":8,"chatLimit":5}` | 统一读取周围方块、实体、背包与聊天 |
-| 6. `mc_craft` | `{"item":"golden_apple","count":1,"inspectChests":true}` | 规划获取方案并查看可选操作 |
+| 6. `mc_assist` | `{"command":"craft","args":{"item":"golden_apple","count":1}}` | 规划并执行合成或熔炼 |
 | （仅结束游玩时）`mc_disconnect` | `{}` | **不要在每轮任务结束后调用**，仅在明确退出服务器时断开 |
 
 ## 会话管理
@@ -53,24 +63,29 @@
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `mc_goto` | `x`、`y?`、`z` / 仅 `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"` | 统一寻路：支持坐标、指定高度、最近方块（如 `crafting_table`）、路点、玩家/实体、反向逃离 |
-| `mc_mine` | `block`/`blocks`、`count?`、`countMode?`（默认 `delta`）、`x,y,z`、`from`/`to`、`radius?`、`legitMine?` | 统一挖掘：按种类/单点/区域挖掘，自动选工具、避熔岩、捡掉落 |
+| `mc_goto` | `x`、`y?`、`z` / 仅 `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`，以及 `allowBreak?`、`allowPlace?`、`progressive?` | 统一寻路：支持坐标、指定高度、最近方块（如 `crafting_table`）、路点、玩家/实体、反向逃离。远距离目标会在区块未加载时分段预热，遇到接触危险会有限绕行。任务级 `allowBreak:false` 会连同卡住恢复一起禁止挖掘 |
+| `mc_mine` | `block`/`blocks`、`count?`、`countMode?`（默认 `delta`）、`x,y,z`、`from`/`to`、`radius?`、`legitMine?`、`allowPlace?` | 统一挖掘：按种类/单点/区域挖掘，自动选工具、避熔岩、捡掉落。结果分开记录 `mined`、`collected` 和 `uncollectedDrops`。`allowPlace:false` 会禁止临时垫块 |
 | `mc_follow` | `target` 或 `type`、`stopDistance?`、`once?` | 跟随玩家或实体 |
 | `mc_nav_config` | `allowBreak?`、`allowPlace?`、`allowParkour?`、`allowSprint?`、`canOpenDoors?`、`maxFallHeight?`、`avoidHazards?`、`avoidHostileMobs?`、`legitMine?`、`autoTool?`、`dangerHealth?` 等 | 读取或热更新 Baritone 风格寻路与避障参数（同步至 Mineflayer Movements 与真实客户端 Baritone `#set`） |
 | `mc_nav_action` | `action`: `explore` / `surface` / `tunnel` / `farm` / `flee` / `clear_area` / `pause` / `resume` | Baritone 风格高级自主导航动作 |
-| `mc_waypoint` | `action`: `save` / `list` / `get` / `delete` / `goto` | 持久化命名路点（按服务器和维度存储） |
+| `mc_waypoint` | `action`: `save` / `list` / `get` / `delete` / `goto` | 持久化命名路点。新路点记录服务器加入包里的 world identity，跨新存档时拒绝复用未验证旧路点，导航前检查两格站立空间和支撑高度 |
 | `mc_path` / `mc_stop` | `taskId?`、`probe?` / `cancelReason?` | 查询任务进度/路径，随时取消导航或运行中的脚本 |
 
 ## 智能分步快捷操作（减少思考耗时）
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `mc_craft` | `item`、`count?`、`mode?`（默认 `plan`，可选 `execute`）、`strategy?`（`auto`/`take_ready`/`craft_direct`/`withdraw_and_craft`/`smelt`/`cancel`）、`inspectChests?` | **先规划、再决策、后执行**：自动检查背包、附近箱子（含持久化箱子记忆，可选自动开箱索引）、合成配方（含子配方如金块→金锭、原木→木板→木棍）、熔炉和工作台，返回带建议调用的 `options[]`，AI 可直接选择取现成/拿材料去工作台合成/冶炼/收集缺失材料/取消 |
+| `mc_craft` | `item`、`count?`、`mode?`（默认 `plan`，可选 `execute`）、`strategy?`（`auto`/`take_ready`/`craft_direct`/`withdraw_and_craft`/`smelt`/`cancel`）、`inspectChests?` | **先规划、再决策、后执行**：自动检查背包、附近箱子（含持久化箱子记忆，可选自动开箱索引）、合成配方（含子配方如金块→金锭、原木→木板→木棍）、熔炉和工作台，返回带建议调用的 `options[]`，AI 可直接选择取现成/拿材料去工作台合成/冶炼/收集缺失材料/取消。模组配方提供原版替代材料时会优先复用背包中的可用材料，多个工作台会按距离逐个尝试，危险路线会被跳过 |
 | `mc_obtain` | `item`、`count?`、`mode?`（默认 `plan`，可选 `execute`）、`waitMs?`（执行默认 `0` 非阻塞） | **递归全科技树一键获取**（如 `furnace` 自动拆解：砍树→木板→工作台→木棍→木镐→挖圆石→合熔炉，并自动跳过背包/箱子/附近已有的步骤），执行时直接入后台队列立即返回 `jobId` |
 | `mc_container` | `action`: `scan` / `inspect` / `search` / `withdraw` / `deposit` | 附近箱子/木桶/潜影盒扫描、自动走近开箱索引（写入箱子记忆）、跨箱搜索、按清单取物/存物（支持 `allExcept` 保留清单） |
 | `mc_inventory` | `action`: `summary` / `equip` / `eat` / `drop` / `collect` | 背包总览（含最优工具/食物）、智能装备（`best_pickaxe`/`best_sword`/`best_armor`/`shield`/`food`）、自动进食、丢弃与捡起附近掉落物 |
 | `mc_smelt` | `action` 为 `plan` / `start` / `status` / `collect`，可传 `item`、`input`、`count`、`fuel`、`fuelCount`、`allowPlaceFurnace`、`x,y,z` | 装填数量见 `inputLoaded`、`fuelLoaded`。默认不自动放炉子，指定坐标时只操作该处 |
-| `mc_world` | `action`: `find_blocks` / `find_entities` / `sleep` / `use_block` / `place_block` / `combat_engage` | 方块/实体搜索（支持敌对/玩家/掉落物过滤）、找床睡觉、自动靠近交互/放置（自动选支撑面）、带低血保护的战斗 |
+| `mc_recipes` | `item` | 读取当前后端和模组注册表中的 crafting 与 smelting 配方，协议端和 headlessmc 共用 |
+| `mc_world` | `action`: `describe_scene` / `find_blocks` / `find_entities` / `sleep` / `use_block` / `place_block` / `combat_engage` | 规划用场景脉冲、方块/实体搜索、找床睡觉、自动靠近交互/放置、带低血保护的战斗。`describe_scene` 同时返回当前方块危险和 rememberedHazards，`combat_engage` 支持 64 格目标搜索，安全路径失败会返回具体原因并停止攻击 |
+| `mc_build` | `action`: `plan` / `verify` / `execute` / `repair`，`blueprint.blocks[]` | 蓝图材料预检、逐块建造、属性回读和维修 |
+| `mc_memory` | `action`: `remember` / `recall` / `forget` / `snapshot` / `incidents` / `deaths` / `candidates` / `risks` / `risk_at` | 按服务器和维度保存世界事实，并记录受伤现场、死亡窗口、伤害来源候选和已确认危险 |
+
+`GET /api/world/view` 返回的体素使用 `[x,y,z,paletteIndex]` 压缩数组，`palette` 保存方块名。它还提供实体、活动路径、目标、home 路标和危险记忆。`voxelStates` 只包含表面可见方块的状态数据，字段为相对坐标、方块名、`stateId` 和可读的方块属性，适合审计门、栅栏门、台阶、原木轴向与连接状态。危险记忆使用水平圆形范围并保留两格安全余量。
 
 ## 并行队列、实时事件、待机自主行为与自主编程
 
@@ -79,5 +94,5 @@
 | `mc_queue` | `action`: `enqueue` / `append` / `prepend` / `insert` / `replace_pending` / `status` / `pause` / `resume` / `cancel` / `wait` | **后台可热改动作队列**：第 1 步在后台跑路/挖矿时，AI 可边思考边追加/插队/替换第 2~N 步而不打断当前步；支持 `parallel[]` 与 `lookahead[]` 边走边预规划 |
 | `mc_sequence` | `steps[]`（支持 `parallel[]`/`lookahead[]`）、`background?`、`waitMs?`、`dryRun?`、`stopOnDanger?` | 一次调用串联多步操作；支持 `$prev.<path>` / `$steps.<id>.<path>` 结果引用、条件分支 `when`、并行预规划与低血量自动熔断 |
 | `mc_events` | `action`: `poll` / `wait` / `subscribe_webhook` / `unsubscribe_webhook` / `list_webhooks` | 实时游戏事件中心（聊天、死亡、低血、队列状态），支持长轮询 `wait`、HTTP SSE (`/api/events/stream`) 与 Webhook 主动推送 |
-| `mc_idle` | `enabled?`（AI 总开关）、`action`: `enable`/`disable`/`on`/`off`/`toggle`/`pause`/`resume`/`stop`/`status`/`presets`/`set_home`、`preset?`、`mode?`、`target?`、`homeWaypoint?`、`idleDelayMs?`、`autoEat?`、`autoRespawn?`、`autoEquip?`、`autoSleep?`、`preferSurface?` | AI 可随时一键开关的自主闲置模式（`disable`/`enabled:false` 保留原预设与参数，`enable`/`toggle` 一键恢复；内置 7 套预设，执行显式指令或队列时自动挂起并让出控制权） |
+| `mc_idle` | `enabled?`（AI 总开关）、`action`: `enable`/`disable`/`on`/`off`/`toggle`/`pause`/`resume`/`stop`/`status`/`presets`/`set_home`、`preset?`、`mode?`、`target?`、`homeWaypoint?`、`idleDelayMs?`、`autoEat?`、`autoRespawn?`、`autoEquip?`、`autoSleep?`、`preferSurface?` | AI 可随时一键开关的自主闲置模式，bodyguard 在主人离线的夜间还会寻找床或天然遮蔽。执行显式指令或队列时自动挂起并让出控制权，受伤事件会抢占当前导航并重新进入自卫流程 |
 | `mc_script` | `code`、`params?`、`timeoutMs?`、`maxCalls?` | 保留 AI 自行编程能力：在受控 VM 沙箱中运行异步 JS，通过统一 `mc` SDK 编排任意逻辑，协议端与真实客户端代码完全一致，可随时由 `mc_stop` 中止 |

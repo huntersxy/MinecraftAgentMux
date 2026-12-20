@@ -498,6 +498,8 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
           result: resName,
           resultCount: Number(rec.count) || 1,
           requiresTable,
+          ...(rec.station ? { station: normalizeItemName(rec.station) } : {}),
+          ...(rec.type === 'processing' ? { processing: true } : {}),
           ingredients,
         });
       }
@@ -617,10 +619,10 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
     blocks: blocksByNameLocal,
     items: itemsByNameLocal,
     entities: entitiesByNameLocal,
-    search({ query = '', kind = 'all', mod = '', limit = 30 } = {}) {
+    search({ query = '', kind = 'all', mod = '', limit = 100 } = {}) {
       const q = String(query || '').trim().toLowerCase();
       const modPrefix = String(mod || '').trim().toLowerCase();
-      const lim = Math.max(1, Math.min(200, Number(limit) || 30));
+      const lim = Math.max(1, Math.min(200, Number(limit) || 100));
       const matches = (entry) => {
         const n = String(entry.name || '').toLowerCase();
         const dn = String(entry.displayName || '').toLowerCase();
@@ -630,7 +632,7 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
         if (q && !n.includes(q) && !dn.includes(q) && !zh.includes(q) && !desc.includes(q)) return false;
         return true;
       };
-      const result = { ok: true, summary };
+      const result = { ok: true, summary, query: q, mod: modPrefix || null, limit: lim };
       if (kind === 'all' || kind === 'blocks') {
         result.blocks = Object.values(blocksByNameLocal).filter(matches).slice(0, lim);
       }

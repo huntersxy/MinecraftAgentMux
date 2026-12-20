@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { AgentError, CODES, toAgentError } from './errors.js';
 
 export const BUILTIN_TOOLS = Object.freeze([
+  { name: 'assist', mcpName: 'mc_assist', category: 'assistant', title: '高层意图入口', capability: null },
   // Lifecycle
   { name: 'status', mcpName: 'mc_status', category: 'lifecycle', title: '会话与全局状态', capability: null },
   { name: 'probe', mcpName: 'mc_probe', category: 'lifecycle', title: '服务器探测路由', capability: null },
@@ -43,8 +44,11 @@ export const BUILTIN_TOOLS = Object.freeze([
   { name: 'craft', mcpName: 'mc_craft', category: 'skills', title: '智能分阶段合成', capability: 'state' },
   { name: 'container', mcpName: 'mc_container', category: 'skills', title: '箱子记忆与存取', capability: 'state' },
   { name: 'inventory', mcpName: 'mc_inventory', category: 'skills', title: '背包换装与进食', capability: 'state' },
+  { name: 'recipes', mcpName: 'mc_recipes', category: 'skills', title: '配方查询', capability: 'recipes' },
   { name: 'smelt', mcpName: 'mc_smelt', category: 'skills', title: '熔炉自动烧炼', capability: 'state' },
   { name: 'world', mcpName: 'mc_world', category: 'skills', title: '世界搜索/战斗/睡觉', capability: 'state' },
+  { name: 'build', mcpName: 'mc_build', category: 'skills', title: '蓝图建造与验证', capability: 'state' },
+  { name: 'memory', mcpName: 'mc_memory', category: 'memory', title: '世界事实记忆', capability: null },
   // Orchestration
   { name: 'queue', mcpName: 'mc_queue', category: 'orchestration', title: '后台热编辑队列', capability: null },
   { name: 'sequence', mcpName: 'mc_sequence', category: 'orchestration', title: '多步组合流水线', capability: null },

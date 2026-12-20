@@ -10,6 +10,54 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: 
 const ACTION = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
+// Inspired by mcpfabric's toolset profiles. Keep the full catalogue available,
+// while letting small models see a focused surface without losing capabilities.
+const TOOLSET_PROFILES = Object.freeze({
+  // The preferred surface for small models and interactive agents. The old
+  // catalogue remains available through all/build/admin and direct HTTP calls.
+  assistant: new Set([
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_stop', 'mc_events', 'mc_screenshot',
+  ]),
+  play: new Set([
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
+    'mc_chat', 'mc_move', 'mc_look', 'mc_interact', 'mc_click', 'mc_wait', 'mc_logs',
+    'mc_goto', 'mc_follow', 'mc_stop', 'mc_path', 'mc_world', 'mc_waypoint',
+    'mc_craft', 'mc_container', 'mc_inventory', 'mc_smelt', 'mc_recipes', 'mc_events', 'mc_script',
+  ]),
+  build: new Set([
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
+    'mc_world', 'mc_goto', 'mc_mine', 'mc_stop', 'mc_path', 'mc_nav_config', 'mc_nav_action',
+    'mc_interact', 'mc_inventory', 'mc_craft', 'mc_container', 'mc_smelt', 'mc_recipes', 'mc_waypoint', 'mc_build', 'mc_memory', 'mc_events', 'mc_script',
+  ]),
+  admin: new Set([
+    'mc_status', 'mc_probe', 'mc_connect', 'mc_disconnect', 'mc_adapters', 'mc_cache',
+    'mc_state', 'mc_observe', 'mc_screen', 'mc_world', 'mc_chat', 'mc_events', 'mc_logs',
+    'mc_game_command', 'mc_backend_raw',
+  ]),
+  compact: new Set([
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
+    'mc_chat', 'mc_move', 'mc_look', 'mc_interact', 'mc_wait', 'mc_goto', 'mc_mine', 'mc_stop', 'mc_path',
+    'mc_world', 'mc_craft', 'mc_container', 'mc_inventory', 'mc_smelt', 'mc_recipes', 'mc_waypoint',
+    'mc_queue', 'mc_sequence', 'mc_events', 'mc_idle', 'mc_script', 'mc_obtain', 'mc_logs',
+  ]),
+});
+
+function resolveToolset(raw = process.env.MC_AGENT_TOOLSETS || 'all') {
+  const names = String(raw).split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (!names.length || names.includes('all')) return { name: 'all', allowed: null };
+  const allowed = new Set();
+  for (const name of names) {
+    const profile = TOOLSET_PROFILES[name];
+    if (profile) for (const tool of profile) allowed.add(tool);
+  }
+  if (names.includes('readonly')) {
+    // Read-only is a modifier. The catalogue annotation is evaluated when the
+    // registration is attempted, so the wrapper below filters it precisely.
+    return { name: names.join(','), allowed, readOnlyOnly: true };
+  }
+  return { name: names.join(','), allowed };
+}
+
 function stripBase64(obj) {
   if (!obj || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map(stripBase64);
@@ -91,8 +139,12 @@ function summarizeToolArgs(name, args) {
 }
 
 export function registerTools(rawServer, agent) {
+  const toolset = resolveToolset(agent.config?.toolsets || process.env.MC_AGENT_TOOLSETS || 'all');
+  agent.logger?.info?.(`MCP toolset=${toolset.name}${toolset.allowed ? ` (${toolset.allowed.size} tools before filters)` : ''}`);
   const server = {
     registerTool(name, meta, handler) {
+      if (toolset.allowed && !toolset.allowed.has(name)) return;
+      if (toolset.readOnlyOnly && meta?.annotations?.readOnlyHint !== true) return;
       return rawServer.registerTool(name, meta, async (args) => {
         const t0 = Date.now();
         const summary = summarizeToolArgs(name, args);
@@ -117,6 +169,21 @@ export function registerTools(rawServer, agent) {
       annotations: READ_ONLY,
     },
     wrap(agent, async () => jsonResult(await agent.dispatch('status'))),
+  );
+
+  server.registerTool(
+    'mc_assist',
+    {
+      title: 'High-level Minecraft assistant',
+      description:
+        'Preferred small-model entry. Use one command for one intent and put command-specific fields inside args. Commands are system, observe, navigate, collect, craft, storage, inventory, build, interact, survive, task, memory, chat, screen and stop. The assistant delegates to deterministic skills, keeps the connected session, verifies world changes and returns delegatedTool plus result. Examples: {command:"observe",args:{radius:4}}, {command:"collect",args:{item:"furnace",count:1}}, {command:"navigate",args:{action:"goto",x:10,y:64,z:-3}}, {command:"task",args:{action:"start",goal:"obtain 1 iron_pickaxe"}}. Use the legacy mc_* tools only when a low-level or specialised parameter is needed.',
+      inputSchema: {
+        command: z.enum(['system', 'observe', 'navigate', 'collect', 'craft', 'storage', 'inventory', 'build', 'interact', 'survive', 'task', 'memory', 'chat', 'screen', 'stop']),
+        args: z.record(z.string(), z.any()).optional().describe('Command-specific arguments. Keep this an object.'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('assist', args))),
   );
 
   server.registerTool(
@@ -319,6 +386,7 @@ export function registerTools(rawServer, agent) {
         jump: z.boolean().optional(),
         sprint: z.boolean().optional(),
         sneak: z.boolean().optional(),
+        allowWater: z.boolean().optional().describe('Allow swimming through water. Default false stops movement on water contact.'),
         ticks: z.number().int().min(1).max(1200).optional().describe('Duration in game ticks (20 ticks = 1s)'),
         durationMs: z.number().int().min(50).max(60000).optional().describe('Duration in milliseconds (alternative to ticks)'),
         yaw: z.number().optional().describe('Minecraft yaw before moving (0 south, 90 west)'),
@@ -358,6 +426,7 @@ export function registerTools(rawServer, agent) {
         y: z.number().optional(),
         z: z.number().optional(),
         face: z.enum(['up', 'down', 'north', 'south', 'east', 'west']).optional(),
+        facing: z.enum(['north', 'south', 'east', 'west']).optional().describe('For place_block: desired block orientation, verified after placement'),
         entityId: z.number().int().optional(),
         type: z.string().optional().describe('Entity type/name to search, e.g. pig or zombie'),
         name: z.string().optional(),
@@ -489,6 +558,15 @@ export function registerTools(rawServer, agent) {
         timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Task timeout (default 180000ms)'),
         waitMs: z.number().int().min(0).max(1800000).optional().describe('How long this tool call waits before returning state="running"'),
         stuckMs: z.number().int().min(2000).max(300000).optional().describe('No-movement threshold before stuck recovery/failure'),
+        allowBreak: z.boolean().optional().describe('Allow pathfinding to dig blocks. Set false for read-only movement.'),
+        allowPlace: z.boolean().optional().describe('Allow pathfinding to place temporary blocks. Set false for interaction approaches.'),
+        progressive: z.boolean().optional().describe('When a distant target is in unloaded chunks, walk short segments to warm the route before the final path.'),
+        progressiveStep: z.number().int().min(8).max(32).optional().describe('Horizontal distance of each progressive warmup segment.'),
+        progressiveThreshold: z.number().int().min(8).max(64).optional().describe('Stop warmup when this many horizontal blocks remain.'),
+        progressiveMaxSteps: z.number().int().min(1).max(64).optional(),
+        progressiveSegmentTimeoutMs: z.number().int().min(3000).max(30000).optional(),
+        hazardDetourRadius: z.number().int().min(4).max(16).optional().describe('Horizontal radius used for a short detour around a detected hazard.'),
+        hazardDetourTimeoutMs: z.number().int().min(4000).max(30000).optional(),
         scaffoldMin: z.number().int().min(0).max(128).optional(),
         scaffoldBudgetMs: z.number().int().min(0).max(30000).optional(),
       },
@@ -518,6 +596,7 @@ export function registerTools(rawServer, agent) {
         all: z.boolean().optional().describe('Mine all matching blocks up to max'),
         collect: z.boolean().optional().describe('Walk to dropped items (default true)'),
         legitMine: z.boolean().optional().describe('Only mine exposed/visible blocks'),
+        allowPlace: z.boolean().optional().describe('Allow temporary path scaffolding. Set false to preserve terrain while mining.'),
         resumeTaskId: z.string().optional().describe('Resume a previous partial/timed-out mc_mine task (continues remaining count & skips blacklisted unreachable positions)'),
         perBlockTimeoutMs: z.number().int().min(2000).max(30000).optional().describe('Per-block approach timeout before fast-skipping (default 8000ms)'),
         fastFailPartialMs: z.number().int().min(800).max(15000).optional().describe('Fast-fail partial/unreachable path threshold (default 2000ms)'),
@@ -644,6 +723,12 @@ export function registerTools(rawServer, agent) {
         block: z.union([z.string(), z.array(z.string())]).optional().describe('For clear_area: optional block filter'),
         blocks: z.union([z.string(), z.array(z.string())]).optional().describe('Alias for block'),
         max: z.number().int().min(1).max(512).optional(),
+        maxPathfinderClimb: z.number().int().min(1).max(64).optional().describe('For surface: skip distant pathfinder targets above this climb height'),
+        maxSteps: z.number().int().min(4).max(80).optional().describe('For surface: maximum natural staircase steps in one slice'),
+        maxPillarSteps: z.number().int().min(4).max(160).optional().describe('For surface: maximum assisted scaffold steps in one slice'),
+        allowPillar: z.boolean().optional().describe('For surface: allow legitimate scaffold placement for recovery'),
+        preferVerticalPillar: z.boolean().optional().describe('For surface: prefer a vertical pillar before assisted side steps'),
+        staircaseBudgetMs: z.number().int().min(2000).max(12000).optional().describe('For surface: time budget reserved for natural staircase attempts'),
         timeoutMs: z.number().int().min(1000).max(1800000).optional(),
         waitMs: z.number().int().min(0).max(1800000).optional(),
       },
@@ -773,24 +858,59 @@ export function registerTools(rawServer, agent) {
   );
 
   server.registerTool(
+    'mc_recipes',
+    {
+      title: 'Recipe lookup (unified)',
+      description: 'Read crafting and smelting recipes for one item from the active backend and modded registry.',
+      inputSchema: {
+        item: z.string().min(1).describe('Item name, including a mod namespace when needed, such as ae2:controller'),
+      },
+      annotations: READ_ONLY,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('recipes', args))),
+  );
+
+  server.registerTool(
     'mc_world',
     {
       title: 'World search, sleep, combat & auto-approach block actions (unified)',
       description:
-        'Unified world utility shortcuts across all modes. Actions: find_blocks (sorted coordinates), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + auto-select solid face + place), combat_engage (tactical combat: auto-equips best weapon & offhand shield, supports hostile=true auto-targeting, weapon-accurate attack cooldowns, creeper hit-and-backstep kiting, shield blocking vs ranged mobs, and low-health auto-flee).',
+        'Unified world utility shortcuts across all modes. Actions: describe_scene (one planning pulse with exact nearby block states/properties, entities, hazards, interactables and line of sight), find_blocks (sorted coordinates), blocks_at (including block properties and stateId), raycast (crosshair line-of-sight hit), region_scan (bounded cuboid with block states), inspect_entrance (door clearance, standing columns and level gap), render_structure (line3d black-background white-outline isometric render by default, or plan for a top/side audit, with pink structures, block orientation, fence connections, gate state and entities), enter_pen (open a gate, manually cross into an inside coordinate, close it, and verify the final gate state), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + optional yaw/pitch orientation + place), combat_engage (tactical combat: auto-equips best weapon & offhand shield, supports hostile=true auto-targeting, weapon-accurate attack cooldowns, creeper hit-and-backstep kiting, shield blocking vs ranged mobs, and low-health auto-flee).',
       inputSchema: {
-        action: z.enum(['find_blocks', 'blocks_at', 'modded_registry', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
+        action: z.enum(['describe_scene', 'find_blocks', 'blocks_at', 'raycast', 'region_scan', 'inspect_entrance', 'render_structure', 'enter_pen', 'modded_registry', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
         block: z.union([z.string(), z.array(z.string())]).optional(),
         blocks: z.union([z.string(), z.array(z.string())]).optional(),
         positions: z.array(z.object({ x: z.number(), y: z.number(), z: z.number() })).optional().describe('For blocks_at: list of block coordinates to inspect'),
         query: z.string().optional().describe('For modded_registry: substring search over modded block/item/entity/recipe names'),
         kind: z.enum(['all', 'blocks', 'items', 'entities', 'recipes']).optional().describe('For modded_registry: filter category'),
         mod: z.string().optional().describe('For modded_registry: filter by mod namespace, e.g. "farmersdelight"'),
-        item: z.string().optional().describe('For place_block: block item to equip & place'),
+        item: z.union([z.string(), z.boolean()]).optional().describe('For place_block: block item to equip & place; for find_entities: true to filter dropped items'),
         x: z.number().optional(),
         y: z.number().optional(),
         z: z.number().optional(),
+        from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For region_scan: one cuboid corner'),
+        to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For region_scan: opposite cuboid corner'),
+        includeAir: z.boolean().optional().describe('For region_scan: include air blocks'),
+        maxBlocks: z.number().int().min(1).max(200000).optional().describe('For region_scan: maximum volume'),
+        origin: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For raycast: ray origin'),
+        direction: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For raycast: direction vector'),
+        maxDistance: z.number().min(0.1).max(256).optional().describe('For raycast: maximum distance'),
+        yaw: z.number().optional().describe('For raycast or place_block: facing yaw'),
+        pitch: z.number().optional().describe('For raycast or place_block: facing pitch'),
         face: z.enum(['up', 'down', 'north', 'south', 'east', 'west']).optional(),
+        facing: z.enum(['north', 'south', 'east', 'west']).optional().describe('For place_block: desired block orientation, verified after placement'),
+        skipApproach: z.boolean().optional().describe('For place_block: skip automatic approach because the caller already chose a safe standing position'),
+        insideX: z.number().optional().describe('For enter_pen: inside target X'),
+        insideY: z.number().optional().describe('For enter_pen: inside target Y'),
+        insideZ: z.number().optional().describe('For enter_pen: inside target Z'),
+        expectedFacing: z.enum(['north', 'south', 'east', 'west']).optional().describe('For enter_pen: expected gate facing'),
+        insideTolerance: z.number().min(0.5).max(5).optional().describe('For enter_pen: accepted distance from inside point'),
+        ticks: z.number().int().min(6).max(120).optional().describe('For enter_pen: manual crossing duration'),
+        style: z.enum(['line3d', 'plan']).optional().describe('For render_structure: line3d (default) or plan'),
+        minY: z.number().int().optional().describe('For render_structure: minimum Y layer to sample'),
+        maxY: z.number().int().optional().describe('For render_structure: maximum Y layer to sample'),
+        maxStep: z.number().int().min(0).max(4).optional().describe('For inspect_entrance: maximum walkable step height'),
+        allowTerrainModification: z.boolean().optional().describe('For combat_engage: allow digging/placing while approaching target'),
         type: z.string().optional(),
         name: z.string().optional(),
         entityId: z.number().int().optional(),
@@ -803,12 +923,63 @@ export function registerTools(rawServer, agent) {
         maxHits: z.number().int().min(1).max(40).optional(),
         dangerHealth: z.number().min(1).max(18).optional(),
         radius: z.number().int().min(1).max(64).optional(),
-        maxCount: z.number().int().min(1).max(256).optional(),
+        yDown: z.number().int().min(1).max(6).optional().describe('For describe_scene: exact scan depth below the player'),
+        yUp: z.number().int().min(1).max(8).optional().describe('For describe_scene: exact scan height above the player'),
+        includeInventory: z.boolean().optional().describe('For describe_scene: include the inventory snapshot, default true'),
+        includeView: z.boolean().optional().describe('For describe_scene: include the compact WebUI voxel view'),
+        maxCount: z.number().int().min(1).max(200).optional().describe('For modded_registry: maximum returned entries per category, default 100'),
         timeoutMs: z.number().int().min(1000).max(120000).optional(),
       },
       annotations: ACTION,
     },
     wrap(agent, async (args) => jsonResult(await agent.dispatch('world', args))),
+  );
+
+  server.registerTool(
+    'mc_build',
+    {
+      title: 'Verified blueprint builder',
+      description:
+        'Plans, builds and verifies a local JSON blueprint. Blueprint format is {origin?:{x,y,z}, blocks:[{x,y,z,name,properties?:{facing,half,...}}]}. plan/verify only reads the world. execute places bottom-up, reads every placement back and stops on the first unverified block by default. repair can include replaceMismatched=true. Missing materials are reported before mutation in survival mode.',
+      inputSchema: {
+        action: z.enum(['plan', 'verify', 'execute', 'repair']).optional(),
+        blueprint: z.record(z.string(), z.any()).optional().describe('Blueprint object with blocks[] and optional origin/relative flag'),
+        blocks: z.array(z.record(z.string(), z.any())).optional().describe('Absolute or relative block entries'),
+        maxBlocks: z.number().int().min(1).max(4096).optional(),
+        requireMaterials: z.boolean().optional(),
+        replaceMismatched: z.boolean().optional(),
+        stopOnError: z.boolean().optional(),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('build', args))),
+  );
+
+  server.registerTool(
+    'mc_memory',
+    {
+      title: 'Scoped world memory',
+      description:
+        'Persistent facts scoped by server and dimension. Actions are remember, recall, forget, snapshot, incidents, deaths, candidates, risks and risk_at. Use it for home entrances, farm locations, dangers and project notes. It never replaces a fresh block read when exact current state matters.',
+      inputSchema: {
+        action: z.enum(['remember', 'recall', 'forget', 'snapshot', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at']).optional(),
+        key: z.string().optional(),
+        category: z.string().optional(),
+        value: z.any().optional(),
+        note: z.string().optional(),
+        pos: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+        query: z.string().optional(),
+        ttlMs: z.number().int().min(1).optional(),
+        withinMs: z.number().int().min(1).optional().describe('For deaths: lookback window in milliseconds'),
+        limit: z.number().int().min(1).max(500).optional(),
+        allScopes: z.boolean().optional(),
+        position: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For risk_at: position to check against remembered hazards'),
+        radius: z.number().min(0.1).max(32).optional().describe('For risk_at: search radius around position'),
+        minConfidence: z.number().min(0).max(1).optional().describe('For risk_at: minimum evidence confidence'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('memory', args))),
   );
 
   server.registerTool(

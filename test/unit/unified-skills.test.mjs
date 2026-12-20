@@ -95,6 +95,20 @@ test('waypoints: save, get, list, filter by tag, delete and persist on disk', ()
   }
 });
 
+test('waypoints: persist a world identity when a save belongs to a distinct world session', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-wp-world-'));
+  const file = path.join(dir, 'waypoints.json');
+  try {
+    const store = new WaypointStore(file);
+    const saved = store.save({ serverKey: '127.0.0.1:25565', dimension: 'overworld', name: 'home', x: 1, y: 64, z: 2, worldId: 'world-a' });
+    assert.equal(saved.worldId, 'world-a');
+    const reloaded = new WaypointStore(file);
+    assert.equal(reloaded.get({ serverKey: '127.0.0.1:25565', dimension: 'overworld', name: 'home' }).worldId, 'world-a');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /* ------------------------------ chest-memory ------------------------------ */
 
 test('chest-memory: records, searches by item & distance, and persists', () => {
@@ -176,6 +190,23 @@ test('craft planner ranks usable recipes ahead of recipes missing a workstation 
   });
   assert.equal(plan.recommendedOption, 'craft_direct');
   assert.equal(plan.bestRecipe.recipeIndex, 1);
+});
+
+test('craft planner reports the usable vanilla choice for a flexible modded ingredient', () => {
+  const plan = buildAcquirePlan({
+    item: 'test_tool',
+    count: 1,
+    inventoryCounts: { stick: 1 },
+    craftingRecipes: [{
+      result: 'test_tool',
+      resultCount: 1,
+      requiresTable: true,
+      ingredients: [{ choices: ['immersiveengineering:stick_treated', 'stick'], count: 2 }],
+    }],
+    nearbyWorkstations: { craftingTable: { x: 0, y: 64, z: 0 } },
+  });
+  assert.equal(plan.bestRecipe.missingMaterials[0].item, 'stick');
+  assert.ok(plan.bestRecipe.missingMaterials[0].gatherHint.mineBlocks.includes('oak_log'));
 });
 
 test('smelting requires one compatible input stack, enough fuel and the correct station', () => {
@@ -519,6 +550,41 @@ function createMockAgent(backendName = 'mineflayer') {
   return { agent, mockBackend, dir, playerInv };
 }
 
+test('smelt collect recovers drops when a remembered furnace is gone', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-smelt-recovery-'));
+  const cfg = loadConfig({ runDir: dir, logsDir: path.join(dir, 'logs'), stateDir: path.join(dir, 'state'), screenshotsDir: path.join(dir, 'shots') });
+  const agent = new McAgent({ config: cfg });
+  let pickedUp = false;
+  const backend = {
+    capabilities: () => ({ state: true, inventory: true, observe: true, goto: true, findBlocks: true, blocksAt: true }),
+    state: async () => ({ blockPosition: { x: 0, y: 64, z: 0 }, game: { dimension: 'overworld' } }),
+    findBlocks: async () => ({ ok: true, blocks: [], total: 0 }),
+    blocksAt: async ({ positions }) => ({ ok: true, blocks: positions.map((p) => ({ ...p, name: 'air', isAir: true, solid: false, boundingBox: 'empty' })) }),
+    inventory: async () => ({ ok: true, counts: pickedUp ? { iron_ingot: 1, furnace: 1 } : {}, items: [] }),
+    observe: async () => ({ nearbyEntities: { entities: [{ name: 'item', type: 'other', position: { x: 1, y: 64, z: 0 } }] } }),
+    goto: async () => { pickedUp = true; return { ok: true, state: 'completed' }; },
+  };
+  agent.backend = backend;
+  agent.session = { mode: 'mineflayer', backend: 'mineflayer', host: '127.0.0.1', port: 25565 };
+  const skills = new AgentSkills(agent);
+  skills.chestMemory.record({
+    serverKey: '127.0.0.1:25565',
+    dimension: 'overworld',
+    pos: { x: 2, y: 64, z: 2 },
+    block: 'furnace',
+    items: [{ slot: 2, name: 'iron_ingot', count: 1 }],
+  });
+  try {
+    const result = await skills.smelt({ action: 'collect', item: 'iron_ingot', radius: 8 });
+    assert.equal(result.ok, true);
+    assert.equal(result.recoveredFromDroppedStation, true);
+    assert.deepEqual(result.collected, { iron_ingot: 1, furnace: 1 });
+    assert.equal(skills.chestMemory.get({ serverKey: '127.0.0.1:25565', dimension: 'overworld', pos: { x: 2, y: 64, z: 2 } }), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 for (const backendName of ['mineflayer', 'headlessmc']) {
   test(`unified skills (${backendName}): golden_apple plan -> take_ready & withdraw_and_craft + inventory/eat/waypoint`, async () => {
     const { agent, dir, playerInv } = createMockAgent(backendName);
@@ -571,6 +637,113 @@ for (const backendName of ['mineflayer', 'headlessmc']) {
     }
   });
 }
+
+test('craft execution retries a second crafting table when the nearest route is unsafe', async () => {
+  const { agent, mockBackend, playerInv, dir } = createMockAgent('mineflayer');
+  try {
+    playerInv.golden_apple = 0;
+    playerInv.apple = 0;
+    playerInv.gold_ingot = 0;
+    playerInv.stone_pickaxe = 0;
+    playerInv.cobblestone = 3;
+    playerInv.stick = 2;
+    let gotoCalls = 0;
+    mockBackend.findBlocks = async ({ blocks }) => {
+      const set = new Set(Array.isArray(blocks) ? blocks : [blocks]);
+      if (set.has('crafting_table')) {
+        return {
+          ok: true,
+          total: 2,
+          blocks: [
+            { x: 10, y: 64, z: 2, name: 'crafting_table', distance: 8 },
+            { x: 12, y: 64, z: 2, name: 'crafting_table', distance: 10 },
+          ],
+        };
+      }
+      return { ok: true, total: 0, blocks: [] };
+    };
+    mockBackend.recipes = async ({ item }) => ({
+      ok: true,
+      item,
+      crafting: item === 'stone_pickaxe' ? [{
+        id: 'test:stone_pickaxe',
+        result: 'stone_pickaxe',
+        resultCount: 1,
+        requiresTable: true,
+        ingredients: [
+          { choices: ['cobblestone'], count: 3 },
+          { choices: ['stick'], count: 2 },
+        ],
+      }] : [],
+      smelting: [],
+    });
+    mockBackend.goto = async ({ x, y, z }) => {
+      gotoCalls++;
+      if (x === 10) return { ok: false, state: 'failed', error: { reason: 'HAZARD_PATH', message: 'unsafe table route' } };
+      return { ok: true, taskId: 'goto-second-table', state: 'completed', result: { arrived: true } };
+    };
+    mockBackend.craftAtMenu = async ({ item, count = 1 }) => {
+      playerInv[item] = (playerInv[item] || 0) + count;
+      return { ok: true, item, beforeCount: 0, afterCount: playerInv[item], craftedCount: count };
+    };
+
+    const result = await agent.dispatch('craft', {
+      item: 'stone_pickaxe',
+      count: 1,
+      mode: 'execute',
+      strategy: 'craft_direct',
+      searchRadius: 16,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.acquiredCount, 1);
+    assert.equal(gotoCalls, 2);
+    assert.ok(result.steps.some((step) => step.step === 'skip_unreachable_workstation' && step.reason === 'HAZARD_PATH'));
+    assert.equal(result.steps.at(-1).tablePos.x, 12);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('craft execution repeats a partial batch until the requested output is confirmed', async () => {
+  const { agent, mockBackend, playerInv, dir } = createMockAgent('mineflayer');
+  try {
+    playerInv.oak_planks = 8;
+    playerInv.stick = 4;
+    let calls = 0;
+    mockBackend.recipes = async ({ item }) => item === 'oak_fence'
+      ? {
+        ok: true,
+        item,
+        crafting: [{
+          id: 'test:oak_fence',
+          result: 'oak_fence',
+          resultCount: 3,
+          requiresTable: true,
+          ingredients: [
+            { choices: ['oak_planks'], count: 4 },
+            { choices: ['stick'], count: 2 },
+          ],
+        }],
+        smelting: [],
+      }
+      : { ok: true, item, crafting: [], smelting: [] };
+    mockBackend.craftAtMenu = async ({ item, count }) => {
+      assert.equal(item, 'oak_fence');
+      const ops = calls++ === 0 ? 1 : count;
+      if ((playerInv.oak_planks || 0) < 4 * ops || (playerInv.stick || 0) < 2 * ops) throw new Error('missing ingredients');
+      playerInv.oak_planks -= 4 * ops;
+      playerInv.stick -= 2 * ops;
+      playerInv.oak_fence = (playerInv.oak_fence || 0) + 3 * ops;
+      return { ok: true, item, craftOperations: ops, craftedCount: 3 * ops };
+    };
+    const result = await agent.dispatch('craft', { item: 'oak_fence', count: 6, mode: 'execute', strategy: 'craft_direct' });
+    assert.equal(result.ok, true);
+    assert.equal(result.acquiredCount, 6);
+    assert.equal(calls, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('pipeline: mc_sequence interpolates $steps/$prev, supports conditions, dryRun and low-health stop', async () => {
   const { agent, mockBackend, dir } = createMockAgent('mineflayer');
@@ -983,6 +1156,26 @@ test('idle-controller: presets, set_home, anti-caveman preferSurface, overrides,
     assert.equal(stopCalls, 1);
     assert.equal(agent.idle._idleTaskId, null);
 
+    // Damage must preempt a navigation task even when it was not tagged as an idle-owned task.
+    agent.idle.config.activities = ['self_defense', 'look_around'];
+    mockBackend.nav.store.active = { taskId: 'external-nav-1', state: 'running' };
+    const stopsBeforeDamage = stopCalls;
+    agent.idle.notifyUnderAttack({ damage: 2, health: 10, attacker: { id: 77, name: 'zombie' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(stopCalls, stopsBeforeDamage + 1);
+    mockBackend.nav.store.active = null;
+
+    // A recent death starts a temporary safety lock after the reactive defense pass.
+    agent.incidents.recordDeath({ position: { x: 2, y: 64, z: 2 } }, { scope: agent.incidents.activeScope });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    const safetyStatus = await agent.idle.handle({ action: 'status' });
+    assert.equal(safetyStatus.state, 'safety_lock');
+    assert.equal(safetyStatus.safetyLock.active, true);
+    assert.ok(safetyStatus.safetyLock.remainingMs > 0);
+    agent.idle._safetyLockUntil = 0;
+
     // 7) Companion preset works without explicit target (auto-follows nearest player)
     const comp = await agent.idle.handle({ preset: 'companion' });
     assert.equal(comp.ok, true);
@@ -1011,6 +1204,365 @@ test('idle-controller: presets, set_home, anti-caveman preferSurface, overrides,
     assert.equal(stopped.active, false);
     assert.equal(stopped.config.mode, 'off');
     assert.equal(stopped.config.preset, null);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller escapes a visible hazard before following or fighting', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let fleeArgs = null;
+  mockBackend.nav = {
+    store: { active: null },
+    findHazardNear: () => ({ name: 'biomesoplenty:tiny_cactus', pos: { x: 3, y: 64, z: 2 }, remembered: false }),
+  };
+  mockBackend.navAction = async (args) => {
+    if (args.action === 'flee') fleeArgs = args;
+    return { ok: true, taskId: 'hazard-escape-1' };
+  };
+  try {
+    await mockBackend.interact({ action: 'use_item' }); // refill food so the test reaches hazard reflex
+    await agent.idle.handle({ preset: 'bodyguard' });
+    agent.idle._preemptIdleTask('test reset');
+    agent.idle._activityCooldowns.set('auto_eat', Date.now());
+    agent.idle._activityCooldowns.set('auto_equip', Date.now());
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(fleeArgs.action, 'flee');
+    assert.equal(fleeArgs.x, 3);
+    assert.equal(fleeArgs.allowBreak, false);
+    assert.equal((await agent.idle.handle({ action: 'status' })).lastAction.action, 'idle_escape_hazard');
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller leaves a dense contact-hazard field without terrain mutation', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let fleeArgs = null;
+  let gotoArgs = null;
+  mockBackend.nav = {
+    store: { active: null },
+    findHazardNear: () => null,
+    findHazardFieldNear: () => ({
+      count: 13,
+      center: { x: 5, y: 110, z: 9 },
+      nearest: { name: 'biomesoplenty:tiny_cactus', pos: { x: 7, y: 110, z: 9 } },
+    }),
+  };
+  mockBackend.navAction = async (args) => {
+    if (args.action === 'flee') fleeArgs = args;
+    return { ok: true, taskId: 'field-escape-1' };
+  };
+  mockBackend.goto = async (args) => {
+    gotoArgs = args;
+    return { ok: true, taskId: 'field-goto-1', state: 'running' };
+  };
+  try {
+    agent.idle.config.enabled = true;
+    agent.idle.config.mode = 'guard';
+    agent.idle.config.preset = 'bodyguard';
+    agent.idle._activityCooldowns.set('auto_eat', Date.now());
+    agent.idle._activityCooldowns.set('auto_equip', Date.now());
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(fleeArgs, null);
+    assert.equal(gotoArgs.goal, 'xz');
+    assert.equal(gotoArgs.allowBreak, false);
+    assert.equal(gotoArgs.allowPlace, false);
+    assert.equal(gotoArgs.allowParkour, false);
+    assert.ok(gotoArgs.x < 5);
+    assert.equal((await agent.idle.handle({ action: 'status' })).lastAction.action, 'idle_escape_hazard_field');
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller cools down a hazard field whose escape route made no progress', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let gotoCalls = 0;
+  mockBackend.nav = {
+    store: { active: null },
+    findHazardNear: () => null,
+    findHazardFieldNear: () => ({ count: 8, center: { x: 5, y: 110, z: 9 }, nearest: null }),
+  };
+  mockBackend.goto = async () => {
+    gotoCalls += 1;
+    return { ok: true, taskId: 'field-cooldown-goto', state: 'running' };
+  };
+  mockBackend.path = async () => ({
+    task: {
+      state: 'failed',
+      error: { reason: 'TIMEOUT' },
+      result: { traveledDistance: 0 },
+    },
+  });
+  try {
+    agent.idle.config.enabled = true;
+    agent.idle.config.mode = 'guard';
+    agent.idle.config.preset = 'bodyguard';
+    agent.idle._hazardFieldCooldowns.set('5,110,9', Date.now() + 60000);
+    agent.idle._activityCooldowns.set('auto_eat', Date.now());
+    agent.idle._activityCooldowns.set('auto_equip', Date.now());
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(gotoCalls, 0);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller seeks an existing covered column at night without terrain mutation', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let gotoArgs = null;
+  mockBackend.nav = { store: { active: null }, findHazardNear: () => null };
+  mockBackend.observe = async () => ({ nearbyEntities: { entities: [] } });
+  mockBackend.blocksAt = async ({ positions }) => ({
+    ok: true,
+    blocks: positions.map((p) => {
+      if (p.y === 63) return { ...p, name: 'stone', solid: true, boundingBox: 'block' };
+      if (p.y === 66) return { ...p, name: 'stone', solid: true, boundingBox: 'block' };
+      return { ...p, name: 'air', isAir: true, solid: false, boundingBox: 'empty' };
+    }),
+  });
+  mockBackend.goto = async (args) => {
+    gotoArgs = args;
+    return { ok: true, taskId: 'cover-1' };
+  };
+  try {
+    agent.idle.config.enabled = true;
+    agent.idle.config.mode = 'guard';
+    agent.idle.config.preset = 'bodyguard';
+    const result = await agent.idle._tryNightSafety({
+      username: 'Offline',
+      position: { x: 0, y: 64, z: 0 },
+      blockPosition: { x: 2, y: 64, z: 2 },
+      time: { isDay: false },
+    }, agent.idle._epoch, { getEntities: async () => [] });
+    assert.equal(result, true);
+    assert.equal(gotoArgs.allowBreak, false);
+    assert.equal(gotoArgs.allowPlace, false);
+    assert.equal((await agent.idle.handle({ action: 'status' })).lastAction.action, 'idle_seek_cover');
+
+    gotoArgs = null;
+    const alreadySafe = await agent.idle._tryNightSafety({
+      username: 'Offline',
+      position: { x: 2, y: 64, z: 2 },
+      blockPosition: { x: 2, y: 64, z: 2 },
+      time: { isDay: false },
+    }, agent.idle._epoch, { getEntities: async () => [] });
+    assert.equal(alreadySafe, true);
+    assert.equal(gotoArgs, null);
+    assert.equal((await agent.idle.handle({ action: 'status' })).lastAction.action, 'idle_cover_already_safe');
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller night safety can run during a thunderstorm while it is daytime', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  mockBackend.nav = { store: { active: null }, findHazardNear: () => null };
+  mockBackend.observe = async () => ({ nearbyEntities: { entities: [] } });
+  mockBackend.blocksAt = async ({ positions }) => ({
+    ok: true,
+    blocks: positions.map((p) => ({ ...p, name: p.y === 63 || p.y === 66 ? 'stone' : 'air', isAir: p.y !== 63 && p.y !== 66, solid: p.y === 63 || p.y === 66, boundingBox: p.y === 63 || p.y === 66 ? 'block' : 'empty' })),
+  });
+  mockBackend.goto = async () => ({ ok: true, taskId: 'storm-cover-1' });
+  try {
+    agent.idle.config.enabled = true;
+    agent.idle.config.mode = 'guard';
+    agent.idle.config.preset = 'bodyguard';
+    const result = await agent.idle._tryNightSafety({
+      username: 'Offline',
+      position: { x: 2, y: 64, z: 2 },
+      blockPosition: { x: 2, y: 64, z: 2 },
+      time: { isDay: true },
+      weather: { thunderState: 1 },
+    }, agent.idle._epoch, { getEntities: async () => [] });
+    assert.equal(result, true);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller death safety lock blocks every ambient movement branch', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let navCalls = 0;
+  let gotoCalls = 0;
+  mockBackend.nav = {
+    store: { active: null },
+    findHazardNear: () => ({ name: 'phantom', pos: { x: 4, y: 64, z: 4 } }),
+    findHazardFieldNear: () => ({ count: 3, center: { x: 4, y: 64, z: 4 }, nearest: null }),
+  };
+  mockBackend.navAction = async () => { navCalls++; return { ok: true, taskId: 'blocked-nav' }; };
+  mockBackend.goto = async () => { gotoCalls++; return { ok: true, taskId: 'blocked-goto' }; };
+  try {
+    agent.idle.config.enabled = true;
+    agent.idle.config.mode = 'guard';
+    agent.idle.config.preset = 'bodyguard';
+    agent.idle.config.activities = ['self_defense', 'night_safety', 'look_around'];
+    agent.incidents.recordDeath({ position: { x: 2, y: 64, z: 2 } }, { scope: agent.incidents.activeScope });
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    assert.equal(navCalls, 0);
+    assert.equal(gotoCalls, 0);
+    const status = await agent.idle.handle({ action: 'status' });
+    assert.equal(status.state, 'safety_lock');
+    assert.equal(status.safetyLock.active, true);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller respawn safety leaves a contact hazard even when idle is disabled', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let gotoArgs = null;
+  mockBackend.state = async () => ({
+    inWorld: true,
+    dead: false,
+    position: { x: 0.5, y: 64, z: 0.5 },
+    blockPosition: { x: 0, y: 64, z: 0 },
+    health: 20,
+    food: 20,
+    time: { isDay: true },
+    game: { gameMode: 'survival', dimension: 'overworld' },
+  });
+  mockBackend.nav = {
+    store: { active: null },
+    findHazardNear: ({ x, z }) => (x === 0 && z === 0 ? { name: 'biomesoplenty:tiny_cactus' } : null),
+  };
+  mockBackend.blocksAt = async ({ positions }) => ({
+    ok: true,
+    blocks: positions.map((p) => {
+      if (p.y === 63) return { ...p, name: 'grass_block', solid: true, boundingBox: 'block' };
+      return { ...p, name: 'air', isAir: true, solid: false, boundingBox: 'empty' };
+    }),
+  });
+  mockBackend.goto = async (args) => {
+    gotoArgs = args;
+    return { ok: true, taskId: 'respawn-safe-1', state: 'completed', result: { arrived: true } };
+  };
+  try {
+    agent.idle.config.enabled = false;
+    agent.idle.config.mode = 'off';
+    agent.idle._safetyLockUntil = Date.now() + 120000;
+    const moved = await agent.idle._tryRespawnSafety();
+    assert.equal(moved, true);
+    assert.ok(gotoArgs);
+    assert.equal(gotoArgs.allowBreak, false);
+    assert.equal(gotoArgs.allowPlace, false);
+    assert.notDeepEqual({ x: gotoArgs.x, z: gotoArgs.z }, { x: 0, z: 0 });
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller respawn safety stays put when the current daytime column is safe', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let gotoCalls = 0;
+  mockBackend.state = async () => ({
+    inWorld: true,
+    dead: false,
+    position: { x: 0.5, y: 64, z: 0.5 },
+    blockPosition: { x: 0, y: 64, z: 0 },
+    health: 20,
+    food: 20,
+    time: { isDay: true },
+    game: { gameMode: 'survival', dimension: 'overworld' },
+  });
+  mockBackend.nav = { store: { active: null }, findHazardNear: () => null, _findReachableHostiles: () => [] };
+  mockBackend.blocksAt = async ({ positions }) => ({
+    ok: true,
+    blocks: positions.map((p) => {
+      if (p.x === 0 && p.y === 63 && p.z === 0) return { ...p, name: 'grass_block', solid: true, boundingBox: 'block' };
+      return { ...p, name: 'air', isAir: true, solid: false, boundingBox: 'empty' };
+    }),
+  });
+  mockBackend.goto = async () => { gotoCalls++; return { ok: true }; };
+  try {
+    agent.idle.config.enabled = false;
+    agent.idle.config.mode = 'off';
+    agent.idle._safetyLockUntil = Date.now() + 120000;
+    const moved = await agent.idle._tryRespawnSafety();
+    assert.equal(moved, true);
+    assert.equal(gotoCalls, 0);
+  } finally {
+    agent.idle.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle-controller seeks night cover before phantom self-defense movement', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  mockBackend.connected = true;
+  let gotoArgs = null;
+  let fleeCalls = 0;
+  mockBackend.state = async () => ({
+    inWorld: true,
+    dead: false,
+    username: 'Offline',
+    position: { x: 0, y: 64, z: 0 },
+    blockPosition: { x: 0, y: 64, z: 0 },
+    health: 20,
+    food: 20,
+    time: { isDay: false },
+    weather: { thunderState: 0 },
+    game: { gameMode: 'survival', dimension: 'overworld' },
+  });
+  mockBackend.nav = { store: { active: null }, findHazardNear: () => null };
+  mockBackend.observe = async () => ({
+    nearbyEntities: { entities: [{ id: 88, name: 'phantom', type: 'mob', position: { x: 5, y: 66, z: 2 }, distance: 3 }] },
+  });
+  mockBackend.blocksAt = async ({ positions }) => ({
+    ok: true,
+    blocks: positions.map((p) => {
+      if (p.x === 2 && p.z === 2 && (p.y === 63 || p.y === 66)) {
+        return { ...p, name: 'stone', solid: true, boundingBox: 'block' };
+      }
+      return { ...p, name: 'air', isAir: true, solid: false, boundingBox: 'empty' };
+    }),
+  });
+  mockBackend.goto = async (args) => {
+    gotoArgs = args;
+    return { ok: true, taskId: 'cover-priority-1' };
+  };
+  mockBackend.navAction = async ({ action }) => {
+    if (action === 'flee') fleeCalls++;
+    return { ok: true, taskId: `nav-${action}` };
+  };
+  try {
+    agent.idle.config.enabled = true;
+    agent.idle.config.mode = 'guard';
+    agent.idle.config.preset = 'bodyguard';
+    agent.idle.config.autoEat = false;
+    agent.idle.config.autoEquip = false;
+    agent.idle.config.activities = ['self_defense', 'night_safety'];
+    agent.idle._lastBusyAt = 0;
+    agent.idle._lastActionAt = 0;
+    await agent.idle._tick();
+    const debugStatus = await agent.idle.handle({ action: 'status' });
+    assert.ok(gotoArgs, 'night safety should choose the covered column first');
+    assert.equal(gotoArgs.allowBreak, false);
+    assert.equal(gotoArgs.allowPlace, false);
+    assert.equal(fleeCalls, 0, 'phantom self-defense must wait until cover selection fails');
+    assert.equal(debugStatus.lastAction.action, 'idle_seek_cover');
   } finally {
     agent.idle.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -1251,6 +1803,7 @@ test('idle-controller optimizations: dimension safety, vertical defense, creeper
       nearbyEntities: { entities: [{ id: 89, name: 'creeper', position: { x: 4, y: 64, z: 3 }, distance: 2.5 }] },
     });
     fleeCalls = 0;
+    agent.idle._activityCooldowns.delete('idle_flee');
     const fledCreeper = await agent.idle._trySelfDefense({ position: { x: 3, y: 64, z: 3 }, health: 20 });
     assert.equal(fledCreeper, true);
     assert.equal(fleeCalls, 1, 'close-range creeper should trigger flee instead of melee');
@@ -1338,6 +1891,7 @@ test('modded-block compat: unknown non-air modded blocks become solid non-diggab
     ['0,64,0', { stateId: 82374, type: undefined, name: '', boundingBox: 'empty', shapes: [], diggable: true }],
     ['1,64,0', { stateId: 0, type: 0, name: 'air', boundingBox: 'empty', shapes: [], diggable: false }],
     ['2,64,0', { stateId: 1, type: 1, name: 'stone', boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]], diggable: true }],
+    ['3,64,0', { stateId: 4615, type: 4615, name: 'oak_door', boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]], diggable: true, getProperties() { return { open: true, half: 'lower' }; } }],
   ]);
   const bot = {
     blockAt(pos) {
@@ -1353,6 +1907,9 @@ test('modded-block compat: unknown non-air modded blocks become solid non-diggab
   // Air and vanilla blocks remain untouched
   assert.equal(bot.blockAt({ x: 1, y: 64, z: 0 }).boundingBox, 'empty');
   assert.equal(bot.blockAt({ x: 2, y: 64, z: 0 }).name, 'stone');
+  const openDoor = bot.blockAt({ x: 3, y: 64, z: 0 });
+  assert.equal(openDoor.boundingBox, 'empty');
+  assert.deepEqual(openDoor.shapes, []);
 });
 
 test('nav-guard stuck tracker: jumping in place triggers stuck_recover instead of resetting', () => {
@@ -1396,6 +1953,35 @@ test('obtain-planner: prefers cobblestone variant over cobbled_deepslate and enf
   assert.equal(logPlan.feasible, true);
   const mineStep = logPlan.steps.find((s) => s.tool === 'mine');
   assert.equal(mineStep.args.block, 'oak_log');
+});
+
+test('obtain-planner: falls back from an unavailable dynamic wood recipe to an available log species', async () => {
+  const recipeProvider = async (item) => {
+    if (item === 'crafting_table') {
+      return {
+        crafting: [{ result: 'crafting_table', resultCount: 1, requiresTable: false, ingredients: [{ choices: ['cherry_planks'], count: 4 }] }],
+        smelting: [],
+      };
+    }
+    if (item === 'cherry_planks') {
+      return {
+        crafting: [{ result: 'cherry_planks', resultCount: 4, requiresTable: false, ingredients: [{ choices: ['cherry_log'], count: 1 }] }],
+        smelting: [],
+      };
+    }
+    return null;
+  };
+  const plan = await buildObtainPlan({
+    item: 'furnace',
+    count: 1,
+    inventoryCounts: {},
+    nearbyWorkstations: {},
+    recipeProvider,
+  });
+  assert.equal(plan.feasible, true);
+  const mineLogs = plan.steps.filter((step) => step.tool === 'mine' && String(step.args.block).includes('log'));
+  assert.equal(mineLogs.some((step) => step.args.block === 'oak_log'), true);
+  assert.equal(mineLogs.some((step) => step.args.block === 'cherry_log'), false);
 });
 
 test('navigator mining safety: prevents digging under own feet into deep drop and respects falling blocks + vein clustering', () => {

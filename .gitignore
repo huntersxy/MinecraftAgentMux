@@ -37,3 +37,5 @@ build/
 /playground/tmp/
 /playground/evidence/
 /playground/mod-metadata.json
+/playlog
+/scripts/minecraft-chat-bridge.mjs

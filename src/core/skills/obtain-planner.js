@@ -223,7 +223,15 @@ export async function buildObtainPlan({
       try {
         const res = await recipeProvider(norm);
         if (res && (res.crafting?.length || res.smelting?.length)) {
-          const enriched = { ...res, crafting: (res.crafting || []).map(expandWoodChoices) };
+          const liveCrafting = (res.crafting || []).map(expandWoodChoices);
+          // Keep a generic survival recipe beside server-provided variants.
+          // Dynamic registries often expose one wood species first, while the
+          // world may only contain another species. The generic recipe lets
+          // planning choose a locally available log or plank family.
+          const builtin = BUILTIN_RECIPES[norm]
+            ? [expandWoodChoices({ result: norm, ...BUILTIN_RECIPES[norm] })]
+            : [];
+          const enriched = { ...res, crafting: [...liveCrafting, ...builtin] };
           recipes.set(norm, enriched);
           return enriched;
         }
@@ -234,7 +242,13 @@ export async function buildObtainPlan({
     const crafting = [];
     if (BUILTIN_RECIPES[norm]) crafting.push(expandWoodChoices({ result: norm, ...BUILTIN_RECIPES[norm] }));
     else if (norm.endsWith('_planks')) {
-      const log = norm.replace(/_planks$/, '_log');
+      const log = norm === 'crimson_planks'
+        ? 'crimson_stem'
+        : norm === 'warped_planks'
+          ? 'warped_stem'
+          : norm === 'bamboo_planks'
+            ? 'bamboo_block'
+            : norm.replace(/_planks$/, '_log');
       crafting.push({ result: norm, resultCount: 4, requiresTable: false, ingredients: [{ choices: [log], count: 1 }] });
     }
     const smelting = smeltingRecipesFor(norm);

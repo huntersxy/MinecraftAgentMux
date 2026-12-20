@@ -44,6 +44,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.loading.FMLPaths;
 import org.slf4j.Logger;
@@ -52,6 +53,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -87,7 +89,7 @@ import java.util.concurrent.TimeUnit;
  * Minecraft.getInstance().execute(...).
  */
 public final class AgentBridgeServer {
-    private static final Logger LOG = LoggerFactory.getLogger("mcagent-baritone-bridge");
+    private static final Logger LOG = LoggerFactory.getLogger("mcagent-client-bridge");
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static final int CHAT_LIMIT = 300;
     private static final double MAX_REACH = 4.8;
@@ -100,6 +102,24 @@ public final class AgentBridgeServer {
 
     private volatile ActiveDig activeDig = null;
     private volatile ActiveUse activeUse = null;
+
+    private static boolean startVanillaUse(Minecraft mc) {
+        HitResult previousHit = mc.hitResult;
+        try {
+            // The bridge endpoint is a pure item-use operation. A normal
+            // right-click first tries the block under the crosshair, which can
+            // consume the action before food reaches ItemStack.use().
+            mc.hitResult = null;
+            Method method = Minecraft.class.getDeclaredMethod("startUseItem");
+            method.setAccessible(true);
+            method.invoke(mc);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        } finally {
+            mc.hitResult = previousHit;
+        }
+    }
 
     private static final class ActiveDig {
         final BlockPos pos;
@@ -125,14 +145,18 @@ public final class AgentBridgeServer {
         final InteractionHand hand;
         final int holdTicks;
         final JsonObject itemBefore;
+        final String interactionResult;
+        final boolean nativeStarted;
         final CompletableFuture<JsonObject> future = new CompletableFuture<>();
         int elapsedTicks = 0;
         boolean sawUsing = false;
 
-        ActiveUse(InteractionHand hand, int holdTicks, JsonObject itemBefore) {
+        ActiveUse(InteractionHand hand, int holdTicks, JsonObject itemBefore, String interactionResult, boolean nativeStarted) {
             this.hand = hand;
             this.holdTicks = holdTicks;
             this.itemBefore = itemBefore;
+            this.interactionResult = interactionResult;
+            this.nativeStarted = nativeStarted;
         }
     }
 
@@ -157,6 +181,7 @@ public final class AgentBridgeServer {
             server.createContext("/observe", ex -> handle(ex, this::handleObserve));
             server.createContext("/blocks/find", ex -> handle(ex, this::handleFindBlocks));
             server.createContext("/blocks/at", ex -> handle(ex, this::handleBlocksAt));
+            server.createContext("/blocks/box", ex -> handle(ex, this::handleBlocksBox));
             server.createContext("/inventory", ex -> handle(ex, this::handleInventory));
             server.createContext("/container", ex -> handle(ex, this::handleContainer));
             server.createContext("/container/click", ex -> handle(ex, this::handleContainerClick));
@@ -173,9 +198,9 @@ public final class AgentBridgeServer {
             }));
             server.start();
             writeDescriptor();
-            LOG.info("mc-agent Baritone bridge HTTP API listening on http://127.0.0.1:{}", port);
+            LOG.info("mc-agent client bridge HTTP API listening on http://127.0.0.1:{}", port);
         } catch (Throwable t) {
-            LOG.warn("mc-agent Baritone bridge HTTP API failed to start: {}", t.toString());
+            LOG.warn("mc-agent client bridge HTTP API failed to start: {}", t.toString());
         }
     }
 
@@ -192,7 +217,7 @@ public final class AgentBridgeServer {
             desc.addProperty("startedAt", Instant.now().toString());
             Files.writeString(file, GSON.toJson(desc), StandardCharsets.UTF_8);
         } catch (Throwable t) {
-            LOG.warn("mc-agent Baritone bridge could not write mcagent-bridge.json: {}", t.toString());
+            LOG.warn("mc-agent client bridge could not write mcagent-bridge.json: {}", t.toString());
         }
     }
 
@@ -261,14 +286,31 @@ public final class AgentBridgeServer {
                 use.future.complete(errObj("NOT_IN_WORLD", "Player left world during use_item"));
             } else {
                 use.elapsedTicks++;
+                ItemStack currentStack = use.hand == InteractionHand.OFF_HAND
+                    ? player.getOffhandItem()
+                    : player.getMainHandItem();
                 boolean using = player.isUsingItem();
+                // A few client/server combinations clear the local use state
+                // before the server has received the release packet. Re-issue
+                // the use packet while the requested hold is still active so
+                // food and other consumables get a complete use cycle.
+                if (!using && !currentStack.isEmpty() && use.elapsedTicks < use.holdTicks) {
+                    gm.useItem(player, use.hand);
+                    player.startUsingItem(use.hand);
+                    using = player.isUsingItem();
+                }
                 if (using) use.sawUsing = true;
-                boolean done = use.elapsedTicks >= Math.max(1, use.holdTicks)
+                boolean consumed = currentStack.isEmpty();
+                boolean done = consumed || use.elapsedTicks >= Math.max(1, use.holdTicks)
                     || (use.sawUsing && !using && use.elapsedTicks >= 2);
                 if (done) {
-                    if (player.isUsingItem()) {
-                        gm.releaseUsingItem(player);
-                    }
+                    // Send the release packet even when the local client no
+                    // longer reports an active use state. Some NeoForge
+                    // builds clear LocalPlayer.isUsingItem() immediately
+                    // after accepting useItem(), which used to leave food
+                    // acknowledged as CONSUME without completing the server
+                    // side consume action.
+                    gm.releaseUsingItem(player);
                     activeUse = null;
                     ItemStack afterStack = use.hand == InteractionHand.OFF_HAND ? player.getOffhandItem() : player.getMainHandItem();
                     JsonObject res = new JsonObject();
@@ -277,6 +319,11 @@ public final class AgentBridgeServer {
                     res.addProperty("used", true);
                     res.addProperty("holdTicks", use.holdTicks);
                     res.addProperty("elapsedTicks", use.elapsedTicks);
+                    res.addProperty("interactionResult", use.interactionResult);
+                    res.addProperty("nativeStarted", use.nativeStarted);
+                    res.addProperty("sawUsing", use.sawUsing);
+                    res.addProperty("finalUsing", player.isUsingItem());
+                    res.addProperty("useRemainingTicks", player.getUseItemRemainingTicks());
                     res.add("itemBefore", use.itemBefore);
                     res.add("itemAfter", itemObj(afterStack, use.hand == InteractionHand.OFF_HAND ? 45 : player.getInventory().selected));
                     use.future.complete(res);
@@ -965,9 +1012,12 @@ public final class AgentBridgeServer {
             JsonArray arr = new JsonArray();
             for (BlockPos pos : positions) {
                 BlockState st = mc.level.getBlockState(pos);
+                boolean loaded = mc.level.hasChunkAt(pos);
                 JsonObject bo = blockPosObj(pos);
                 String name = st != null ? blockName(st.getBlock()) : "air";
                 bo.addProperty("name", name);
+                bo.addProperty("loaded", loaded);
+                bo.addProperty("known", loaded);
                 bo.addProperty("isAir", st == null || st.isAir());
                 bo.addProperty("solid", st != null && !st.isAir() && !st.getCollisionShape(mc.level, pos).isEmpty());
                 arr.add(bo);
@@ -977,6 +1027,62 @@ public final class AgentBridgeServer {
             out.add("blocks", arr);
             return out;
         }, 5000);
+    }
+
+    /**
+     * Read a bounded voxel box for the project-owned path planner. The route is
+     * intentionally separate from /observe because a planner needs exact
+     * coordinates, including air cells, and must be able to treat an omitted
+     * cell as unknown instead of silently treating it as empty.
+     */
+    private JsonObject handleBlocksBox(JsonObject body) throws Exception {
+        if (!body.has("minX") || !body.has("maxX") || !body.has("minY") || !body.has("maxY")
+            || !body.has("minZ") || !body.has("maxZ")) {
+            return errObj("INVALID_ARGS", "minX, maxX, minY, maxY, minZ and maxZ are required");
+        }
+        int minX = (int) Math.floor(body.get("minX").getAsDouble());
+        int maxX = (int) Math.floor(body.get("maxX").getAsDouble());
+        int minY = (int) Math.floor(body.get("minY").getAsDouble());
+        int maxY = (int) Math.floor(body.get("maxY").getAsDouble());
+        int minZ = (int) Math.floor(body.get("minZ").getAsDouble());
+        int maxZ = (int) Math.floor(body.get("maxZ").getAsDouble());
+        if (maxX < minX || maxY < minY || maxZ < minZ) return errObj("INVALID_ARGS", "box maxima must be >= minima");
+        long volume = (long) (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        if (volume > 32000L) return errObj("INVALID_ARGS", "voxel box is too large (maximum 32000 cells)");
+        return onClientThread(() -> {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level == null) return errObj("NOT_IN_WORLD", "Not in a world");
+            JsonArray arr = new JsonArray();
+            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+            for (int x = minX; x <= maxX; x++) {
+                for (int y = minY; y <= maxY; y++) {
+                    for (int z = minZ; z <= maxZ; z++) {
+                        pos.set(x, y, z);
+                        BlockState st = mc.level.getBlockState(pos);
+                        boolean loaded = mc.level.hasChunkAt(pos);
+                        JsonObject bo = blockPosObj(pos);
+                        String name = st != null ? blockName(st.getBlock()) : "air";
+                        bo.addProperty("name", name);
+                        bo.addProperty("loaded", loaded);
+                        bo.addProperty("known", loaded);
+                        bo.addProperty("isAir", st == null || st.isAir());
+                        bo.addProperty("solid", st != null && !st.isAir() && !st.getCollisionShape(mc.level, pos).isEmpty());
+                        arr.add(bo);
+                    }
+                }
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("ok", true);
+            out.addProperty("minX", minX);
+            out.addProperty("maxX", maxX);
+            out.addProperty("minY", minY);
+            out.addProperty("maxY", maxY);
+            out.addProperty("minZ", minZ);
+            out.addProperty("maxZ", maxZ);
+            out.addProperty("volume", volume);
+            out.add("blocks", arr);
+            return out;
+        }, 12000);
     }
 
     private JsonObject handleContainer(JsonObject body) throws Exception {
@@ -1168,20 +1274,28 @@ public final class AgentBridgeServer {
                         return CompletableFuture.completedFuture(errObj("ACTION_FAILED", "No item held; nothing to use"));
                     }
                     JsonObject before = itemObj(stack.copy(), offhand ? 45 : 36 + mc.player.getInventory().selected);
-                    mc.gameMode.useItem(mc.player, hand);
+                    // Prefer the same native path as a real right-click. It
+                    // handles the current hit result, hand selection and item
+                    // prediction before the bridge keeps the use active.
+                    boolean nativeStarted = startVanillaUse(mc);
+                    var useResult = nativeStarted
+                        ? InteractionResult.CONSUME
+                        : mc.gameMode.useItem(mc.player, hand);
+                    if (!mc.player.isUsingItem()) mc.player.startUsingItem(hand);
                     if (holdTicks <= 0) {
                         JsonObject res = new JsonObject();
                         res.addProperty("ok", true);
                         res.addProperty("action", action);
                         res.addProperty("used", true);
                         res.addProperty("holdTicks", 0);
+                        res.addProperty("interactionResult", useResult == null ? "null" : useResult.name());
                         res.add("itemBefore", before);
                         ItemStack after = offhand ? mc.player.getOffhandItem() : mc.player.getMainHandItem();
                         JsonObject afterObj = itemObj(after, offhand ? 45 : 36 + mc.player.getInventory().selected);
                         res.add("itemAfter", afterObj != null ? afterObj : JsonNull.INSTANCE);
                         return CompletableFuture.completedFuture(res);
                     }
-                    ActiveUse u = new ActiveUse(hand, holdTicks, before);
+                    ActiveUse u = new ActiveUse(hand, holdTicks, before, useResult == null ? "null" : useResult.name(), nativeStarted);
                     activeUse = u;
                     return u.future;
                 }, 5000);
@@ -1196,26 +1310,37 @@ public final class AgentBridgeServer {
             case "use_block" -> {
                 if (!body.has("x") || !body.has("y") || !body.has("z")) return errObj("INVALID_ARGS", "x, y, z required");
                 BlockPos target = new BlockPos((int) Math.floor(body.get("x").getAsDouble()), (int) Math.floor(body.get("y").getAsDouble()), (int) Math.floor(body.get("z").getAsDouble()));
-                Direction face = parseFace(getString(body, "face", "up"));
+                String requestedFace = getString(body, "face", "");
+                Direction face = requestedFace.isBlank() ? null : parseFace(requestedFace);
                 JsonObject res = onClientThread(() -> {
                     Minecraft mc = Minecraft.getInstance();
                     if (mc.player == null || mc.level == null || mc.gameMode == null) return errObj("NOT_IN_WORLD", "Player is not in a world");
                     BlockState st = mc.level.getBlockState(target);
+                    JsonObject itemBefore = itemObj(mc.player.getMainHandItem().copy(), 36 + mc.player.getInventory().selected);
                     Vec3 center = Vec3.atCenterOf(target);
                     double dist = mc.player.getEyePosition().distanceTo(center);
                     if (dist > MAX_REACH) return errObj("ACTION_FAILED", "Target is " + r2(dist) + " blocks away; max reach is " + MAX_REACH);
                     lookAtPoint(mc.player, center.x, center.y, center.z);
-                    Vec3 hitVec = center.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-                    InteractionResult ir = mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(hitVec, face, target, false));
+                    Direction effectiveFace = face;
+                    if (effectiveFace == null) {
+                        Vec3 delta = mc.player.getEyePosition().subtract(center);
+                        effectiveFace = Direction.getNearest(delta.x, delta.y, delta.z);
+                    }
+                    Vec3 hitVec = center.add(effectiveFace.getStepX() * 0.5, effectiveFace.getStepY() * 0.5, effectiveFace.getStepZ() * 0.5);
+                    InteractionResult ir = mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(hitVec, effectiveFace, target, false));
                     mc.player.swing(InteractionHand.MAIN_HAND);
                     JsonObject o = new JsonObject();
                     o.addProperty("ok", true);
                     o.addProperty("action", action);
                     o.addProperty("used", true);
                     o.addProperty("interactionResult", ir.name());
+                    o.addProperty("effectiveFace", effectiveFace.getName());
                     o.add("target", blockPosObj(target));
                     o.addProperty("block", blockName(st.getBlock()));
                     o.addProperty("distance", r3(dist));
+                    o.add("itemBefore", itemBefore);
+                    JsonObject itemAfter = itemObj(mc.player.getMainHandItem(), 36 + mc.player.getInventory().selected);
+                    o.add("itemAfter", itemAfter != null ? itemAfter : JsonNull.INSTANCE);
                     return o;
                 }, 5000);
                 if (!res.get("ok").getAsBoolean()) return res;

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const MOD_ID = 'mcagent_baritone_bridge';
-const VERSION = '0.1.0';
+const VERSION = '0.3.0';
 const BUILD = path.join(HERE, 'build');
 const CLASSES = path.join(BUILD, 'classes');
 const OUT_JAR = path.join(BUILD, `${MOD_ID}-${VERSION}.jar`);

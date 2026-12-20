@@ -6,18 +6,22 @@
  * game client or JVM: it is a pure protocol bot talking to the server over TCP.
  */
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import mineflayer from 'mineflayer';
 import Vec3 from 'vec3';
 import { AgentError, CODES } from '../core/errors.js';
 import { minecraftAngles, movement, slotClick, waitDuration } from '../core/controls.js';
 import { flattenChat, truncate, sleep, clampInt, finishWithin } from '../core/util.js';
 import { MineflayerNavigator } from './mineflayer-nav.js';
+import { UnifiedNavigator } from '../core/unified-navigator.js';
 import { searchLoadedBlocks } from './block-search.js';
 import { installModdedBlockCompat, installRecipeDecoder } from '../core/mineflayer-compat.js';
 import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
 import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata, smeltingRecipesFor } from '../core/smelting-data.js';
 import { classifyHostile, isSolidBarrierBlock, sampleBarrierPositions } from '../core/combat-tactics.js';
 import { clearDynamicLocalization, describeBlock, describeEntity, describeItem } from '../core/item-localization.js';
+import { isWaterBlockName } from '../core/nav-guard.js';
+import { isLavaBlockName, isOpenableBlock, isReplaceableBlock } from '../core/block-taxonomy.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -88,6 +92,21 @@ function itemObj(item, registry = null) {
   };
 }
 
+function entityItemStack(entity) {
+  const metadata = entity?.metadata;
+  const candidate = metadata?.item
+    ?? metadata?.[8]
+    ?? entity?.item
+    ?? entity?.itemStack
+    ?? null;
+  return candidate && typeof candidate === 'object' ? candidate : null;
+}
+
+function isDroppedItemEntity(entity) {
+  const name = String(entity?.name || entity?.displayName || '').toLowerCase();
+  return name === 'item' || name === 'item_stack' || !!entityItemStack(entity);
+}
+
 
 
 export class MineflayerBackend extends EventEmitter {
@@ -115,6 +134,7 @@ export class MineflayerBackend extends EventEmitter {
     this.recipeBypass = null;
     this.moddedRegistry = null;
     this.nav = null;
+    this.worldIdentity = null;
   }
 
   capabilities() {
@@ -141,10 +161,11 @@ export class MineflayerBackend extends EventEmitter {
       recipeBypass: this.recipeBypass
         ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
         : null,
+      worldIdentity: this.worldIdentity,
       moddedRegistry: this.moddedRegistry?.summary || null,
       navigation: {
-        engine: 'mineflayer-pathfinder',
-        activeTaskId: this.nav?.store?.active?.taskId || null,
+        engine: this.nav?.getConfig?.().engine || 'mcagent-a-star',
+        activeTaskId: this.nav?.active?.taskId || this.nav?.store?.active?.taskId || null,
         canDig: this.nav?.movements?.canDig ?? null,
       },
     };
@@ -164,6 +185,7 @@ export class MineflayerBackend extends EventEmitter {
     this.lastKick = null;
     this.spawnCount = 0;
     this.moddedRegistry = null;
+    this.worldIdentity = null;
 
     // Pre-fetch modded registry snapshot BEFORE createBot() so bot.registry can be patched
     // before prismarine-block / prismarine-item / prismarine-recipe initialize on inject_allowed.
@@ -226,6 +248,26 @@ export class MineflayerBackend extends EventEmitter {
           return;
         }
         this.bot = bot;
+
+        const captureWorldIdentity = (packet) => {
+          const root = packet?.worldState && typeof packet.worldState === 'object' ? packet.worldState : packet || {};
+          const levelName = root.worldName ?? packet?.worldName ?? root.name ?? packet?.name ?? null;
+          const hashedSeed = root.hashedSeed ?? packet?.hashedSeed ?? null;
+          const dimensionKey = root.worldType ?? root.dimension ?? packet?.worldType ?? packet?.dimension ?? null;
+          if (levelName === null && hashedSeed === null && dimensionKey === null) return;
+          const stable = (value) => {
+            if (value === null || value === undefined) return null;
+            if (typeof value === 'bigint') return value.toString();
+            if (Array.isArray(value)) return value.map(stable);
+            if (typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, stable(v)]));
+            return value;
+          };
+          const evidence = { levelName: stable(levelName), hashedSeed: stable(hashedSeed), dimensionKey: stable(dimensionKey) };
+          const id = createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0, 20);
+          this.worldIdentity = { id, ...evidence, capturedAt: new Date().toISOString() };
+        };
+        bot._client.on('login', captureWorldIdentity);
+        bot._client.on('respawn', captureWorldIdentity);
 
         // Inject modded registry synchronously right after createBot() (before inject_allowed
         // runs prismarine-block / prismarine-item / prismarine-recipe initialization!).
@@ -372,7 +414,7 @@ export class MineflayerBackend extends EventEmitter {
       await sleep(150);
       if (!this.connected || !this.inWorld) throw new AgentError(CODES.CONNECT_FAILED, 'Disconnected while loading spawn chunks');
       try {
-        this.nav = new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+        this.nav = this._createNavigator();
       } catch (e) {
         this.logger.warn('navigation initialisation failed', e.message);
         this.nav = null;
@@ -388,6 +430,7 @@ export class MineflayerBackend extends EventEmitter {
         version: this.bot.version,
         protocolVersion: this.bot.protocolVersion,
         moddedRegistry: this.moddedRegistry?.summary || null,
+        worldIdentity: this.worldIdentity,
         spawnEvents: result.events,
         connectDurationMs: Date.now() - t0,
       };
@@ -411,6 +454,65 @@ export class MineflayerBackend extends EventEmitter {
     } finally {
       this.connecting = false;
     }
+  }
+
+  _collectDamageContext(position) {
+    const bot = this.bot;
+    if (!bot || !position) return { nearbyBlocks: [], nearbyEntities: [] };
+    const base = position.floored?.() || new Vec3(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
+    const nearbyBlocks = [];
+    const seenBlocks = new Set();
+    const offsets = [
+      [0, -1, 0], [0, 0, 0], [0, 1, 0],
+      [1, -1, 0], [-1, -1, 0], [0, -1, 1], [0, -1, -1],
+      [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+      [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
+    ];
+    for (const [dx, dy, dz] of offsets) {
+      const p = base.offset(dx, dy, dz);
+      const block = bot.blockAt?.(p);
+      if (!block || block.isAir || /^(air|cave_air|void_air)$/i.test(String(block.name || ''))) continue;
+      const key = `${p.x},${p.y},${p.z}`;
+      if (seenBlocks.has(key)) continue;
+      seenBlocks.add(key);
+      const properties = block.properties && typeof block.properties === 'object' ? block.properties : null;
+      nearbyBlocks.push({
+        name: block.name,
+        position: { x: p.x, y: p.y, z: p.z },
+        ...(block.stateId !== undefined ? { stateId: block.stateId } : {}),
+        ...(block.boundingBox ? { boundingBox: block.boundingBox } : {}),
+        ...(block.solid !== undefined ? { solid: block.solid } : {}),
+        ...(properties ? { properties } : {}),
+      });
+    }
+
+    const nearbyEntities = Object.values(bot.entities || {})
+      .filter((entity) => entity && entity !== bot.entity && entity.position)
+      .map((entity) => {
+        const distance = entity.position.distanceTo(position);
+        const profile = classifyHostile(entity.name);
+        const blocked = sampleBarrierPositions(position, entity.position)
+          .some((p) => isSolidBarrierBlock(bot.blockAt(new Vec3(p.x, p.y, p.z))));
+        return {
+          entity,
+          distance,
+          profile,
+          lineOfSight: !blocked,
+        };
+      })
+      .filter((entry) => Number.isFinite(entry.distance) && entry.distance <= 16)
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, 16)
+      .map(({ entity, distance, profile, lineOfSight }) => ({
+        id: entity.id,
+        name: entity.name || entity.displayName || entity.type || 'unknown entity',
+        type: entity.type || null,
+        position: posObj(entity.position),
+        distance: Math.round(distance * 10) / 10,
+        archetype: profile.archetype,
+        lineOfSight,
+      }));
+    return { nearbyBlocks, nearbyEntities };
   }
 
   _attachPersistentListeners() {
@@ -446,7 +548,15 @@ export class MineflayerBackend extends EventEmitter {
     });
     bot.on('death', () => {
       this.logger.info('mineflayer bot died');
-      this.emit('gameEvent', { type: 'death', data: { position: posObj(bot.entity?.position) } });
+      const deathPosition = bot.entity?.position;
+      const context = this._collectDamageContext(deathPosition);
+      this.emit('gameEvent', {
+        type: 'death',
+        data: {
+          position: posObj(deathPosition),
+          ...context,
+        },
+      });
     });
     let prevHealth = typeof bot.health === 'number' ? bot.health : null;
     let lastAttackEventAt = 0;
@@ -480,14 +590,15 @@ export class MineflayerBackend extends EventEmitter {
               }
             }
           }
+          const context = this._collectDamageContext(selfPos);
           this.emit('gameEvent', {
             type: 'under_attack',
-            data: { damage, health: hp, food: bot.food, attacker, position: posObj(selfPos) },
+            data: { damage, health: hp, food: bot.food, attacker, position: posObj(selfPos), ...context },
           });
         }
       }
       if (typeof hp === 'number') prevHealth = hp;
-      if (typeof hp === 'number' && hp > 0 && hp <= 6) {
+      if (typeof hp === 'number' && hp > 0 && hp <= 10) {
         this.emit('gameEvent', { type: 'health_low', data: { health: hp, food: bot.food } });
       }
     });
@@ -542,6 +653,17 @@ export class MineflayerBackend extends EventEmitter {
     const ent = bot.entity;
     const pos = ent?.position;
     let timeOfDay = bot.time?.timeOfDay ?? null;
+    let inWater = Boolean(ent?.isInWater);
+    if (pos && typeof bot.blockAt === 'function') {
+      try {
+        const feet = bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
+        const head = bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 1), Math.floor(pos.z)));
+        inWater = inWater || isWaterBlockName(feet?.name) || isWaterBlockName(head?.name);
+      } catch {
+        /* Keep Mineflayer's entity flag when block data is temporarily unavailable. */
+      }
+    }
+    const oxygen = inWater ? (bot.oxygenLevel ?? null) : null;
     return {
       ...d,
       inWorld: !!this.inWorld && !!ent,
@@ -559,7 +681,7 @@ export class MineflayerBackend extends EventEmitter {
       health: bot.health ?? null,
       food: bot.food ?? null,
       foodSaturation: bot.foodSaturation ?? null,
-      oxygen: bot.oxygenLevel ?? null,
+      oxygen,
       experience: bot.experience
         ? { level: bot.experience.level ?? null, points: bot.experience.points ?? null, progress: bot.experience.progress ?? null }
         : null,
@@ -621,7 +743,7 @@ export class MineflayerBackend extends EventEmitter {
     const st = out.state;
     const gm = String(st?.game?.gameMode || '').toLowerCase();
     if (gm !== 'creative' && gm !== 'spectator') {
-      if (typeof st?.health === 'number' && st.health <= 8) {
+      if (typeof st?.health === 'number' && st.health <= 10) {
         warnings.push({ code: 'LOW_HEALTH', message: `Health is critically low (${st.health}/20)` });
       }
       if (typeof st?.food === 'number' && st.food <= 8) {
@@ -703,6 +825,8 @@ export class MineflayerBackend extends EventEmitter {
       if (dist > radius) continue;
       const eName = e.name ?? e.displayName ?? null;
       const loc = e.player ? {} : describeEntity(eName, { displayName: e.displayName });
+      const droppedStack = isDroppedItemEntity(e) ? entityItemStack(e) : null;
+      const droppedItem = droppedStack ? itemObj(droppedStack, bot.registry) : null;
       list.push({
         id: e.id,
         type: e.type ?? e.kind ?? null,
@@ -715,6 +839,7 @@ export class MineflayerBackend extends EventEmitter {
         distance: Math.round(dist * 100) / 100,
         ...(e.health !== undefined ? { health: e.health } : {}),
         ...(e.player ? { player: true } : {}),
+        ...(droppedItem?.name ? { itemName: droppedItem.name, itemCount: droppedItem.count, item: droppedItem } : {}),
       });
     }
     list.sort((a, b) => a.distance - b.distance);
@@ -876,9 +1001,83 @@ export class MineflayerBackend extends EventEmitter {
       const b = bot.blockAt(new Vec3(bx, by, bz));
       const name = b?.name || 'air';
       const isAir = !b || name === 'air' || name === 'cave_air' || name === 'void_air';
-      return { x: bx, y: by, z: bz, name, isAir, solid: !isAir && b?.boundingBox === 'block' };
+      let properties = null;
+      try {
+        properties = typeof b?.getProperties === 'function' ? b.getProperties() : (b?._properties || null);
+      } catch {
+        properties = null;
+      }
+      return {
+        x: bx,
+        y: by,
+        z: bz,
+        name,
+        loaded: !!b,
+        known: !!b,
+        isAir,
+        solid: !isAir && b?.boundingBox === 'block',
+        ...(b?.boundingBox ? { boundingBox: b.boundingBox } : {}),
+        liquid: /(?:^|:)(?:water|flowing_water|lava|flowing_lava|bubble_column)$/.test(String(name).toLowerCase()),
+        ...(properties && Object.keys(properties).length ? { properties } : {}),
+        ...(Number.isInteger(b?.stateId) ? { stateId: b.stateId } : {}),
+      };
     });
     return { ok: true, backend: 'mineflayer', blocks };
+  }
+
+  async blocksBox({ minX, maxX, minY, maxY, minZ, maxZ } = {}) {
+    const bounds = { minX: Math.floor(Number(minX)), maxX: Math.floor(Number(maxX)), minY: Math.floor(Number(minY)), maxY: Math.floor(Number(maxY)), minZ: Math.floor(Number(minZ)), maxZ: Math.floor(Number(maxZ)) };
+    if (Object.values(bounds).some((v) => !Number.isFinite(v)) || bounds.maxX < bounds.minX || bounds.maxY < bounds.minY || bounds.maxZ < bounds.minZ) {
+      throw new AgentError(CODES.INVALID_ARGS, 'min/max coordinates are required for blocksBox');
+    }
+    const volume = (bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1) * (bounds.maxZ - bounds.minZ + 1);
+    if (volume > 32000) throw new AgentError(CODES.INVALID_ARGS, 'voxel box is too large (maximum 32000 cells)');
+    const positions = [];
+    for (let x = bounds.minX; x <= bounds.maxX; x++) {
+      for (let y = bounds.minY; y <= bounds.maxY; y++) {
+        for (let z = bounds.minZ; z <= bounds.maxZ; z++) positions.push({ x, y, z });
+      }
+    }
+    return { ...(await this.blocksAt({ positions })), ...bounds, volume };
+  }
+
+  async raycast({ origin, direction, yaw, pitch, maxDistance = 32 } = {}) {
+    const bot = this._requireInWorld();
+    const start = origin && [origin.x, origin.y, origin.z].every((n) => Number.isFinite(Number(n)))
+      ? new Vec3(Number(origin.x), Number(origin.y), Number(origin.z))
+      : bot.entity.position.offset(0, bot.entity.height ? bot.entity.height * 0.85 : 1.62, 0);
+    let dir;
+    if (direction && [direction.x, direction.y, direction.z].every((n) => Number.isFinite(Number(n)))) {
+      dir = new Vec3(Number(direction.x), Number(direction.y), Number(direction.z));
+    } else if (Number.isFinite(Number(yaw)) || Number.isFinite(Number(pitch))) {
+      const yawRad = Number(yaw || 0) * Math.PI / 180;
+      const pitchRad = Number(pitch || 0) * Math.PI / 180;
+      dir = new Vec3(-Math.sin(yawRad) * Math.cos(pitchRad), -Math.sin(pitchRad), Math.cos(yawRad) * Math.cos(pitchRad));
+    } else if (typeof bot.getViewDirection === 'function') {
+      dir = bot.getViewDirection();
+    } else {
+      dir = new Vec3(0, 0, 1);
+    }
+    if (dir.norm() < 1e-6) throw new AgentError(CODES.INVALID_ARGS, 'direction must not be zero');
+    const range = Math.max(0.1, Math.min(256, Number(maxDistance) || 32));
+    const hit = bot.world?.raycast?.(start, dir.normalize(), range) || null;
+    const block = hit?.position ? bot.blockAt(hit.position, false) : null;
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      origin: posObj(start),
+      direction: posObj(dir.normalize()),
+      maxDistance: range,
+      hit: block ? {
+        x: block.position.x,
+        y: block.position.y,
+        z: block.position.z,
+        name: block.name,
+        stateId: block.stateId ?? null,
+        properties: typeof block.getProperties === 'function' ? block.getProperties() : (block._properties || {}),
+        distance: r3(start.distanceTo(block.position)),
+      } : null,
+    };
   }
 
   async equip({ item, slot, destination = 'hand' } = {}) {
@@ -896,6 +1095,36 @@ export class MineflayerBackend extends EventEmitter {
     if (!targetItem) throw new AgentError(CODES.ACTION_FAILED, `Item "${item ?? slot}" not found in inventory`);
     await bot.equip(targetItem, dest);
     await this._waitTicks(1).catch(() => {});
+    if (dest === 'hand') {
+      const heldName = normalizeItemName(bot.heldItem?.name || '');
+      const wantedName = normalizeItemName(targetItem.name || item || '');
+      let confirmedName = heldName;
+      for (let attempt = 0; confirmedName !== wantedName && attempt < 6; attempt++) {
+        bot.updateHeldItem?.();
+        await this._waitTicks(1).catch(() => {});
+        confirmedName = normalizeItemName(bot.heldItem?.name || '');
+      }
+      if (confirmedName !== wantedName) {
+        throw new AgentError(CODES.ACTION_FAILED, `Server did not equip ${wantedName} in the hand`, {
+          reason: 'EQUIP_NOT_CONFIRMED',
+          requested: wantedName,
+          held: confirmedName || heldName || null,
+          sourceSlot: targetItem.slot,
+          quickBarSlot: bot.quickBarSlot ?? null,
+        });
+      }
+    } else if (dest === 'off-hand') {
+      const heldName = normalizeItemName(bot.inventory?.slots?.[45]?.name || '');
+      const wantedName = normalizeItemName(targetItem.name || item || '');
+      if (heldName !== wantedName) {
+        throw new AgentError(CODES.ACTION_FAILED, `Server did not equip ${wantedName} in the offhand`, {
+          reason: 'EQUIP_NOT_CONFIRMED',
+          requested: wantedName,
+          held: heldName || null,
+          sourceSlot: targetItem.slot,
+        });
+      }
+    }
     return { ok: true, backend: 'mineflayer', equipped: true, item: targetItem.name, destination, inventory: this._inventorySnapshot(), state: this.state() };
   }
 
@@ -1006,9 +1235,39 @@ export class MineflayerBackend extends EventEmitter {
     if (!itemDef) throw new AgentError(CODES.INVALID_ARGS, `Unknown item "${wanted}"`);
     let tableBlock = null;
     if (tablePos && Number.isFinite(Number(tablePos.x))) {
-      tableBlock = bot.blockAt(new Vec3(Math.floor(tablePos.x), Math.floor(tablePos.y), Math.floor(tablePos.z)));
+      const tableTarget = new Vec3(Math.floor(tablePos.x), Math.floor(tablePos.y), Math.floor(tablePos.z));
+      tableBlock = bot.blockAt(tableTarget);
+      const tableName = normalizeItemName(tableBlock?.name || '');
+      if (!tableBlock || (!tableName.includes('crafting_table') && !tableName.includes('workbench'))) {
+        throw new AgentError(CODES.ACTION_FAILED, `Crafting station is no longer present at (${tableTarget.x},${tableTarget.y},${tableTarget.z})`, {
+          reason: 'CRAFTING_STATION_MISSING',
+          tablePos: { x: tableTarget.x, y: tableTarget.y, z: tableTarget.z },
+          block: tableBlock?.name || null,
+        });
+      }
+      // bot.craft(recipe, ..., tableBlock) sends the crafting packets directly.
+      // Mineflayer does not enforce the in-game reach/occlusion rule for that
+      // helper, so enforce the same physical condition as use_block first.
+      const tableCenter = tableTarget.offset(0.5, 0.5, 0.5);
+      const distance = this._checkReach(bot, tableCenter);
+      this._checkLineOfSight(bot, tableCenter, [tableTarget]);
+      this.logger?.info?.('craft workstation access verified', {
+        item: wanted,
+        tablePos: { x: tableTarget.x, y: tableTarget.y, z: tableTarget.z },
+        distance: r3(distance),
+      });
     }
-    if (bot.currentWindow) throw new AgentError(CODES.ACTION_FAILED, 'Close the current menu before crafting');
+    if (bot.currentWindow) {
+      try {
+        bot.closeWindow(bot.currentWindow);
+        await this._waitTicks(1).catch(() => {});
+      } catch (error) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Could not close the current menu before crafting', {
+          menu: bot.currentWindow?.title || bot.currentWindow?.type || null,
+          cause: error?.message || String(error),
+        });
+      }
+    }
     // A preceding chest window has a different state ID. Refresh window 0
     // before putting ingredients in the 2x2 grid and after collecting output.
     const sync = async () => {
@@ -1023,16 +1282,60 @@ export class MineflayerBackend extends EventEmitter {
     const isExactRecipeId = typeof recipeId === 'string' && recipeId.startsWith(prefix);
     const selected = isExactRecipeId
       ? bot.recipesAll(itemDef.id, null, true)[Number(recipeId.slice(prefix.length))] : null;
-    const recipe = selected ?? bot.recipesFor(itemDef.id, null, 1, tableBlock)?.[0];
-    if (!recipe || (isExactRecipeId && !selected) || (recipe.requiresTable && !tableBlock)
-        || recipe.delta.some((d) => d.count < 0 && bot.inventory.count(d.id, d.metadata) < -d.count * times)) {
+    const usableAtTable = (candidate) => candidate && (!candidate.requiresTable || !!tableBlock);
+    // The mod registry may expose a recipe as modded:<namespace>:<name> while
+    // Mineflayer stores the executable recipe under its local recipe table.
+    // Keep exact Mineflayer IDs when supplied, then fall back to an executable
+    // recipe for the same result.
+    const recipesFor = bot.recipesFor(itemDef.id, null, 1, tableBlock) || [];
+    const recipesAll = bot.recipesAll(itemDef.id, null, true) || [];
+    const recipeCandidates = [];
+    const addCandidate = (candidate) => {
+      if (candidate && !recipeCandidates.includes(candidate)) recipeCandidates.push(candidate);
+    };
+    addCandidate(selected);
+    for (const candidate of recipesFor) addCandidate(candidate);
+    for (const candidate of recipesAll) addCandidate(candidate);
+    let recipe = recipeCandidates.find(usableAtTable);
+    if (!recipe || (isExactRecipeId && !selected) || (recipe.requiresTable && !tableBlock)) {
       throw new AgentError(CODES.ACTION_FAILED, `No craftable recipe for "${wanted}" with current inventory${tableBlock ? '' : ' (may need a crafting_table or missing ingredients)'}`);
     }
     let craftedOps = 0;
     for (let i = 0; i < times; i++) {
       // Mineflayer can keep a crafting table open for the whole batch.
       const batch = tableBlock ? times : 1;
-      await bot.craft(recipe, batch, tableBlock);
+      let crafted = false;
+      let lastCraftError = null;
+      const candidates = [recipe, ...recipeCandidates.filter((candidate) => candidate !== recipe)]
+        .filter((candidate) => usableAtTable(candidate));
+      for (const candidate of candidates) {
+        try {
+          await bot.craft(candidate, batch, tableBlock);
+          recipe = candidate;
+          crafted = true;
+          break;
+        } catch (error) {
+          lastCraftError = error;
+        }
+      }
+      if (!crafted) {
+        const recipeDiagnostics = candidates.map((candidate) => ({
+          requiresTable: !!candidate.requiresTable,
+          result: candidate.result?.name || candidate.result?.displayName || wanted,
+          delta: Array.isArray(candidate.delta) ? candidate.delta.map((d) => ({
+            id: d.id,
+            metadata: d.metadata ?? 0,
+            count: d.count,
+            name: bot.registry?.items?.[d.id]?.name || (bot.registry?.itemsByName
+              ? Object.values(bot.registry.itemsByName).find((item) => item.id === d.id)?.name || null
+              : null),
+          })) : [],
+        }));
+        throw new AgentError(CODES.ACTION_FAILED, `No executable recipe for "${wanted}"`, {
+          lastError: lastCraftError?.message || null,
+          recipeDiagnostics,
+        });
+      }
       // Let the result-click acknowledgements drain before asking for the
       // authoritative inventory. Otherwise a delayed packet from the previous
       // craft can overwrite the next click's cursor.
@@ -1109,9 +1412,11 @@ export class MineflayerBackend extends EventEmitter {
     const bot = this._requireInWorld();
     const { ticks, durationMs, controls } = movement(args);
     const { forward, strafe, jump, sprint, sneak } = controls;
+    const allowWater = args.allowWater === true;
     if (Number.isFinite(args.yaw) || Number.isFinite(args.pitch)) await this.look({ yaw: args.yaw, pitch: args.pitch });
     const start = bot.entity.position.clone();
     const healthBefore = bot.health ?? null;
+    let safetyAbort = null;
     const set = (name, on) => {
       try {
         bot.setControlState(name, on);
@@ -1124,10 +1429,47 @@ export class MineflayerBackend extends EventEmitter {
       if (forward < 0) set('back', true);
       if (strafe > 0) set('left', true); // positive = left (matches the old mc_move convention)
       if (strafe < 0) set('right', true);
-      if (jump) set('jump', true);
+      // Mineflayer queues a jump on the rising edge of the control state.
+      // Keeping the state true for the whole movement can leave a protocol
+      // bot standing at a one-block step when the queued jump was consumed
+      // before the collision was ready. Pulse it once now and again whenever
+      // the bot is back on the ground.
+      const pulseJump = () => {
+        if (!jump) return;
+        set('jump', true);
+        set('jump', false);
+      };
+      pulseJump();
       if (sprint) set('sprint', true);
       if (sneak) set('sneak', true);
-      await this._waitTicks(ticks);
+      let remaining = ticks;
+      while (remaining > 0) {
+        const slice = Math.min(2, remaining);
+        await this._waitTicks(slice);
+        remaining -= slice;
+        if (jump && bot.entity?.onGround && remaining > 0) pulseJump();
+        const feet = bot.entity?.position?.floored?.();
+        const feetBlock = feet ? bot.blockAt(feet) : null;
+        const headBlock = feet ? bot.blockAt(feet.offset(0, 1, 0)) : null;
+        const water = Boolean(bot.entity?.isInWater)
+          || isWaterBlockName(feetBlock?.name)
+          || isWaterBlockName(headBlock?.name);
+        const lava = ['lava', 'flowing_lava'].includes(String(feetBlock?.name || '').toLowerCase())
+          || ['lava', 'flowing_lava'].includes(String(headBlock?.name || '').toLowerCase())
+          || Boolean(bot.entity?.isInLava);
+        if (lava) {
+          safetyAbort = { reason: 'DANGER_LAVA', message: 'Movement stopped after entering lava', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null } };
+          break;
+        }
+        if (water && !allowWater) {
+          safetyAbort = { reason: 'DANGER_DROWNING', message: 'Movement stopped after entering water', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null, allowWater } };
+          break;
+        }
+        if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= 10) {
+          safetyAbort = { reason: 'DANGER_LOW_HEALTH', message: 'Movement stopped at critically low health', details: { health: bot.health } };
+          break;
+        }
+      }
     } finally {
       for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) {
         try {
@@ -1141,10 +1483,25 @@ export class MineflayerBackend extends EventEmitter {
     const healthAfter = bot.health ?? null;
     const endPos = posObj(end);
     const startPos = posObj(start);
+    if (safetyAbort) {
+      return {
+        ok: false,
+        backend: 'mineflayer',
+        ticks, durationMs, controls, allowWater,
+        aborted: true,
+        ...safetyAbort,
+        start: startPos,
+        end: endPos,
+        position: endPos,
+        healthBefore,
+        healthAfter,
+        state: this.state(),
+      };
+    }
     return {
       ok: true,
       backend: 'mineflayer',
-      ticks, durationMs, controls,
+      ticks, durationMs, controls, allowWater,
       start: startPos,
       end: endPos,
       position: endPos,
@@ -1171,6 +1528,40 @@ export class MineflayerBackend extends EventEmitter {
       });
     }
     return dist;
+  }
+
+  _checkLineOfSight(bot, target, allowed = []) {
+    const eye = bot.entity.position.offset(0, bot.entity.height ? bot.entity.height * 0.85 : 1.62, 0);
+    const delta = target.minus(eye);
+    const distance = eye.distanceTo(target);
+    const steps = Math.max(1, Math.ceil(distance / 0.2));
+    const allowedKeys = new Set(allowed.map((p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const p = eye.plus(delta.scaled(t));
+      const key = `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+      if (allowedKeys.has(key)) continue;
+      const block = bot.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), false);
+      // Mineflayer reports an open two-block door with a full block bounding
+      // box on this NeoForge server.  Its state is still passable, so do not
+      // mistake an open door for a wall while approaching the next block.
+      if (block && /_door$/i.test(String(block.name || ''))) {
+        let props = null;
+        try {
+          props = typeof block.getProperties === 'function' ? block.getProperties() : block.properties;
+        } catch {
+          props = block.properties;
+        }
+        if (props?.open === true || props?.open === 'true') continue;
+      }
+      if (block && block.boundingBox === 'block') {
+        throw new AgentError(CODES.ACTION_FAILED, `Target is occluded by ${block.name} at (${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)})`, {
+          reason: 'LINE_OF_SIGHT_BLOCKED',
+          blocker: { name: block.name, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) },
+        });
+      }
+    }
+    return true;
   }
 
   _blockVec(x, y, z) {
@@ -1204,12 +1595,60 @@ export class MineflayerBackend extends EventEmitter {
         const target = this._blockVec(args.x, args.y, args.z);
         const block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is not loaded`);
-        const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
+        const isDoor = /_door$/i.test(String(block.name || ''));
+        const hitPoint = isDoor ? target.offset(0.5, 0.25, 0.5) : target.offset(0.5, 0.5, 0.5);
+        const dist = this._checkReach(bot, hitPoint);
+        if (isDoor) await bot.lookAt(hitPoint, true).catch(() => {});
+        // A closed two-block door naturally has its upper half in the same
+        // sight line. The clicked lower half is the intended interaction
+        // target, so the generic voxel ray check would reject a valid door
+        // click when the wall behind it is solid.
+        if (!isDoor) this._checkLineOfSight(bot, hitPoint, [target]);
         const faceMap = { up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0), north: new Vec3(0, 0, -1), south: new Vec3(0, 0, 1), east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0) };
         const faceVec = typeof args.face === 'string' ? faceMap[args.face.toLowerCase()] : Array.isArray(args.face) ? new Vec3(...args.face) : undefined;
-        await bot.activateBlock(block, faceVec).catch(() => {});
+        const heldBefore = normalizeItemName(bot.heldItem?.name || '');
+        const isFluidContainer = heldBefore === 'bucket' || heldBefore === 'glass_bottle';
+        const isCollectibleFluid = isWaterBlockName(block.name) || (heldBefore === 'bucket' && (isLavaBlockName(block.name) || normalizeItemName(block.name) === 'powder_snow'));
+        const fillingContainer = isFluidContainer && isCollectibleFluid;
+        try {
+          await bot.activateBlock(block, faceVec);
+        } catch (error) {
+          throw new AgentError(CODES.ACTION_FAILED, `Could not interact with ${block.name}: ${error.message}`, { reason: 'INTERACTION_REJECTED', block: block.name, target: posObj(target) });
+        }
         await this._waitTicks(4);
-        return { backend: 'mineflayer', action, used: true, target: posObj(target), block: block.name, distance: r3(dist), screen: await this.screen(), container: await this.container(), state: this.state() };
+        // Fluid-container use needs an inventory post-condition. Retry once
+        // with a centered hit point, then fail loudly if the held item did not
+        // change from the empty container.
+        if (fillingContainer && normalizeItemName(bot.heldItem?.name || '') === heldBefore) {
+          await bot.lookAt(hitPoint, true).catch(() => {});
+          bot.activateItem();
+          await this._waitTicks(4);
+        }
+        const heldAfterInteraction = normalizeItemName(bot.heldItem?.name || '');
+        const containerFilled = fillingContainer && heldAfterInteraction !== heldBefore;
+        if (fillingContainer && !containerFilled) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Fluid container interaction was not confirmed by the inventory state', {
+            reason: 'BUCKET_FILL_NOT_CONFIRMED',
+            block: block.name,
+            target: posObj(target),
+            heldItem: itemObj(bot.heldItem, bot.registry),
+          });
+        }
+        const after = bot.blockAt(target);
+        let afterProperties = null;
+        try {
+          afterProperties = typeof after?.getProperties === 'function' ? after.getProperties() : (after?.properties || null);
+        } catch {
+          afterProperties = after?.properties || null;
+        }
+        return {
+          backend: 'mineflayer', action, used: true, target: posObj(target), block: block.name, distance: r3(dist),
+          blockAfter: after?.name || null,
+          properties: afterProperties,
+          ...(isOpenableBlock(block) ? { opened: afterProperties?.open === true || afterProperties?.open === 'true' } : {}),
+          ...(fillingContainer ? { filled: containerFilled, heldItemAfter: itemObj(bot.heldItem, bot.registry) } : {}),
+          screen: await this.screen(), container: await this.container(), state: this.state(),
+        };
       }
       case 'dig_block':
       case 'break_block': {
@@ -1218,6 +1657,7 @@ export class MineflayerBackend extends EventEmitter {
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is not loaded`);
         if (block.name === 'air' || block.name === 'cave_air') throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is already air`);
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
+        this._checkLineOfSight(bot, target.offset(0.5, 0.5, 0.5), [target]);
         const t0 = Date.now();
         const timeoutMs = clampInt(args.timeoutMs, 500, 60000, 30000);
         if (!await finishWithin(bot.dig(block, true), timeoutMs)) {
@@ -1226,7 +1666,8 @@ export class MineflayerBackend extends EventEmitter {
         }
         await this._waitTicks(1).catch(() => {});
         const after = bot.blockAt(target);
-        return { backend: 'mineflayer', action, broken: after?.name === 'air' || after?.name !== block.name, blockBefore: block.name, blockAfter: after?.name ?? null, target: posObj(target), distance: r3(dist), elapsedMs: Date.now() - t0, state: this.state() };
+        const broken = after?.name === 'air' || after?.name !== block.name;
+        return { ok: broken, backend: 'mineflayer', action, broken, blockBefore: block.name, blockAfter: after?.name ?? null, target: posObj(target), distance: r3(dist), elapsedMs: Date.now() - t0, state: this.state() };
       }
       case 'place_block': {
         const target = this._blockVec(args.x, args.y, args.z);
@@ -1237,16 +1678,20 @@ export class MineflayerBackend extends EventEmitter {
         const reference = bot.blockAt(target.minus(faceVec));
         const dest = bot.blockAt(target);
         if (!reference || reference.name === 'air') throw new AgentError(CODES.ACTION_FAILED, `Support block at ${target.minus(faceVec)} is missing/air`);
-        if (dest && dest.name !== 'air' && dest.name !== 'cave_air' && !dest.boundingBox?.toString?.().includes('empty')) {
-          // allow replaceable blocks like grass/snow
-          if (!/grass|snow|fern|vine|water|seagrass/.test(dest.name)) throw new AgentError(CODES.ACTION_FAILED, `Target at ${target} is occupied by ${dest.name}`);
+        if (dest && !isReplaceableBlock(dest)) {
+          throw new AgentError(CODES.ACTION_FAILED, `Target at ${target} is occupied by ${dest.name}`);
         }
         if (!bot.heldItem) throw new AgentError(CODES.ACTION_FAILED, 'No block item held in main hand');
-        this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
+        // Aim at the lower part of the destination.  A valid block placed
+        // beneath a solid upper wall block used to look occluded because the
+        // center ray crossed that upper block first.
+        const hitPoint = target.offset(0.5, 0.25, 0.5);
+        this._checkReach(bot, hitPoint);
+        this._checkLineOfSight(bot, hitPoint, [target, target.minus(faceVec)]);
         await bot.placeBlock(reference, faceVec);
         await this._waitTicks(2);
         const after = bot.blockAt(target);
-        return { backend: 'mineflayer', action, placed: !!after && after.name !== 'air', target: posObj(target), face: faceName, blockAfter: after?.name ?? null, heldItemAfter: itemObj(bot.heldItem), state: this.state() };
+        return { backend: 'mineflayer', action, placed: !!after && after.name !== 'air', target: posObj(target), face: faceName, blockAfter: after?.name ?? null, heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
       }
       case 'attack_entity': {
         const radius = clampInt(args.radius, 1, 32, 8);
@@ -1264,7 +1709,7 @@ export class MineflayerBackend extends EventEmitter {
         const slot = clampInt(args.slot, 0, 8, 0);
         bot.setQuickBarSlot(slot);
         await this._waitTicks(1);
-        return { backend: 'mineflayer', action, slot, heldItem: itemObj(bot.heldItem), state: this.state() };
+        return { backend: 'mineflayer', action, slot, heldItem: itemObj(bot.heldItem, bot.registry), state: this.state() };
       }
       case 'respawn': {
         bot.respawn();
@@ -1275,10 +1720,10 @@ export class MineflayerBackend extends EventEmitter {
         const item = bot.heldItem;
         if (!item) throw new AgentError(CODES.ACTION_FAILED, 'No item held to drop');
         const all = !!args.all;
-        if (all) bot.tossStack(item);
-        else bot.toss(item.type, null, 1);
+        if (all) await bot.tossStack(item);
+        else await bot.toss(item.type, null, 1);
         await this._waitTicks(2);
-        return { backend: 'mineflayer', action, dropped: true, all, itemBefore: itemObj(item), heldItemAfter: itemObj(bot.heldItem), state: this.state() };
+        return { backend: 'mineflayer', action, dropped: true, all, itemBefore: itemObj(item, bot.registry), heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
       }
       case 'equip': {
         return await this.equip({ item: args.item, slot: args.slot, destination: args.destination || 'hand' });
@@ -1348,10 +1793,18 @@ export class MineflayerBackend extends EventEmitter {
 
   _requireNav() {
     this._requireInWorld();
-    if (!this.nav || this.nav.bot !== this.bot) {
-      this.nav = new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+    if (!this.nav || (this.nav instanceof MineflayerNavigator && this.nav.bot !== this.bot)) {
+      this.nav = this._createNavigator();
     }
     return this.nav;
+  }
+
+  _createNavigator() {
+    const engine = String(this.config.navigation?.engine || process.env.MC_AGENT_NAV_ENGINE || 'mcagent-a-star').toLowerCase();
+    if (engine === 'mineflayer-pathfinder' || engine === 'legacy') {
+      return new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+    }
+    return new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
   }
 
   async goto(args = {}) {

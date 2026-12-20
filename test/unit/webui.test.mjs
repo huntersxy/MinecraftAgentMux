@@ -69,6 +69,9 @@ function attachMockWorldBackend(agent) {
       entity: { position: { x: 10.5, y: 64.0, z: 20.5 } },
       blockAt: (v) => {
         const name = blockAtFn(v.x, v.y, v.z);
+        if (name === 'crafting_table') {
+          return { name, stateId: 4242, getProperties: () => ({ facing: 'north' }) };
+        }
         return { name };
       },
     },
@@ -148,6 +151,8 @@ test('world-view: surface-culled voxel extraction encodes exposed blocks, entiti
     assert.ok(view.palette.includes('grass_block'));
     assert.ok(view.palette.includes('crafting_table'));
     assert.ok(view.palette.includes('water'));
+    assert.ok(view.voxelStates.some((block) => block.name === 'crafting_table'
+      && block.stateId === 4242 && block.properties?.facing === 'north'));
 
     // Verify buried center block (10,62,20) => rel (0,-2,0) was culled!
     const hasBuriedCenter = (() => {
@@ -169,6 +174,22 @@ test('world-view: surface-culled voxel extraction encodes exposed blocks, entiti
     assert.deepEqual(view.goal, { x: 14, y: 64, z: 20 });
     assert.equal(view.home?.name, 'home');
     assert.equal(view.home?.x, 10);
+
+    agent.incidents.recordDamage({
+      damage: 2,
+      health: 16,
+      position: { x: 12, y: 64, z: 20 },
+      attacker: { id: 77, name: 'zombie', position: { x: 12, y: 64, z: 20 } },
+    }, { scope: agent.incidents.activeScope });
+    agent.incidents.recordDamage({
+      damage: 2,
+      health: 14,
+      position: { x: 16, y: 64, z: 26 },
+      attacker: { id: 78, name: 'skeleton', position: { x: 16, y: 64, z: 26 } },
+    }, { scope: agent.incidents.activeScope });
+    const withHazard = await captureWorldView(agent, { radius: 4, yDown: 4, yUp: 3 });
+    assert.equal(withHazard.hazards.some((hazard) => hazard.sourceName === 'zombie'), true);
+    assert.equal(withHazard.hazards.some((hazard) => hazard.sourceName === 'skeleton'), false);
   } finally {
     agent.idle.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -188,6 +209,7 @@ test('tool-monitor & webui HTTP routes: built-in status, custom tool CRUD/run, d
     assert.equal(htmlRes.status, 200);
     assert.match(htmlRes.headers.get('content-type') || '', /text\/html/);
     const html = await htmlRes.text();
+    assert.match(html, /idleSafetyVal/);
     assert.match(html, /voxelCanvas/);
     assert.match(html, /内置工具状态/);
     assert.match(html, /自定义工具状态/);

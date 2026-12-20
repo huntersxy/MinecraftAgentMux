@@ -18,6 +18,7 @@ import {
 test('combat-tactics: mob classification, weapon cooldowns, and readiness scoring', () => {
   assert.equal(classifyHostile('creeper').archetype, 'explosive');
   assert.equal(classifyHostile('skeleton').archetype, 'ranged');
+  assert.equal(classifyHostile('phantom').archetype, 'ranged');
   assert.equal(classifyHostile('warden').archetype, 'extreme');
   assert.equal(classifyHostile('enderman').passiveUntilProvoked, true);
   assert.equal(classifyHostile('zombie').archetype, 'melee');
@@ -65,6 +66,14 @@ test('combat-tactics: 3D barrier filtering blocks cave & wall mobs while keeping
   // If enderman IS provoked, it becomes a valid threat
   const withProvoked = await filterReachableHostiles(entities, botPos, { blockAt, maxDistance: 10, provokedIds: new Set([4]) });
   assert.ok(withProvoked.some((r) => r.entity.id === 4));
+
+  const withBlockedWall = await filterReachableHostiles(entities, botPos, { blockAt, maxDistance: 10, includeBlocked: true });
+  assert.equal(withBlockedWall.find((r) => r.entity.id === 1)?.blocked, true, 'self-defense may retain a same-height hostile behind a wall');
+
+  const remembered = await filterReachableHostiles([
+    { id: 99, name: 'examplemod:thorn_beast', position: { x: 2, y: 64, z: 1 }, distance: 2.2 },
+  ], botPos, { blockAt: () => null, maxDistance: 10, knownHostile: (name) => name === 'examplemod:thorn_beast' });
+  assert.equal(remembered[0].profile.archetype, 'remembered_hostile');
 });
 
 test('combat-tactics: multi-threat flee centroid & tactical decisions (extreme, creeper, swarm, ranged, bodyguard)', () => {
@@ -114,6 +123,27 @@ test('combat-tactics: multi-threat flee centroid & tactical decisions (extreme, 
   assert.equal(dSkel.strategy, 'shield_approach');
   assert.equal(dSkel.useShield, true);
 
+  const naked = evaluateCombatReadiness({ items: [], armor: [], offHand: null });
+  const pillager = { entity: { id: 15, name: 'pillager', position: { x: 6, y: 64, z: 0 } }, profile: classifyHostile('pillager'), distance: 6 };
+  const dPillager = decideEncounterAction({ state: { health: 20, position: botPos }, threats: [pillager], readiness: naked });
+  assert.equal(dPillager.action, 'flee');
+  assert.equal(dPillager.reason, 'undergeared_ranged_threat');
+
+  const phantom = { entity: { id: 17, name: 'phantom', position: { x: 6, y: 68, z: 0 } }, profile: classifyHostile('phantom'), distance: 6 };
+  const dPhantom = decideEncounterAction({ state: { health: 20, position: botPos }, threats: [phantom], readiness: naked });
+  assert.equal(dPhantom.action, 'flee');
+  assert.equal(dPhantom.reason, 'undergeared_ranged_threat');
+
+  const distantPhantom = { entity: { id: 18, name: 'phantom', position: { x: 24, y: 72, z: 0 } }, profile: classifyHostile('phantom'), distance: 24 };
+  const dDistantPhantom = decideEncounterAction({ state: { health: 20, position: botPos }, threats: [distantPhantom], readiness: naked });
+  assert.equal(dDistantPhantom.action, 'flee', 'an unarmed phantom must trigger retreat before it reaches melee range');
+  assert.equal(dDistantPhantom.reason, 'undergeared_ranged_threat');
+
+  const blockedZombie = { entity: { id: 16, name: 'zombie', position: { x: 2, y: 60, z: 0 } }, profile: classifyHostile('zombie'), distance: 4.5, blocked: true };
+  const dBlocked = decideEncounterAction({ state: { health: 20, position: botPos }, threats: [blockedZombie], readiness: naked, guardRadius: 8 });
+  assert.equal(dBlocked.action, 'flee');
+  assert.equal(dBlocked.reason, 'blocked_hostile_nearby');
+
   // 6) Bodyguard prioritizes mob attacking owner over slightly closer mob near bot
   const ownerPos = { x: 6, y: 64, z: 0 };
   const mobNearBot = { entity: { id: 21, name: 'zombie', position: { x: -4, y: 64, z: 0 } }, profile: classifyHostile('zombie'), distance: 4 };
@@ -141,6 +171,8 @@ test('combat_engage & idle under_attack: creeper kiting, shield raise, low-healt
   const interactLog = [];
   const equipLog = [];
   const fleeLog = [];
+  let gotoResult = { ok: true, taskId: 'g-1', state: 'completed' };
+  let noSword = false;
 
   const mockBackend = {
     name: 'mineflayer',
@@ -155,18 +187,24 @@ test('combat_engage & idle under_attack: creeper kiting, shield raise, low-healt
       position: { x: 0, y: 64, z: 0 }, blockPosition: { x: 0, y: 64, z: 0 },
       heldItem: { name: 'iron_sword' }, game: { gameMode: 'survival', dimension: 'overworld' },
     }),
-    observe: async () => ({ nearbyEntities: { entities } }),
+    observe: async ({ entityRadius } = {}) => ({
+      nearbyEntities: {
+        entities: entities.filter((entity) => entityRadius === undefined || entity.distance === undefined || entity.distance <= entityRadius),
+      },
+    }),
     inventory: async () => ({
       ok: true,
       armor: [{ name: 'iron_chestplate' }],
       offHand: null,
-      items: [{ name: 'iron_sword', count: 1 }, { name: 'shield', count: 1 }],
-      counts: { iron_sword: 1, shield: 1 },
+      items: noSword
+        ? [{ name: 'stone_pickaxe', count: 1 }, { name: 'shield', count: 1 }]
+        : [{ name: 'iron_sword', count: 1 }, { name: 'shield', count: 1 }],
+      counts: noSword ? { stone_pickaxe: 1, shield: 1 } : { iron_sword: 1, shield: 1 },
       emptySlots: 30,
     }),
     equip: async (a) => { equipLog.push(a); return { ok: true, ...a }; },
     look: async () => ({ ok: true }),
-    goto: async () => ({ ok: true, taskId: 'g-1', state: 'completed' }),
+    goto: async () => gotoResult,
     move: async (a) => { moveLog.push(a); return { ok: true }; },
     interact: async (a) => {
       interactLog.push(a);
@@ -184,6 +222,34 @@ test('combat_engage & idle under_attack: creeper kiting, shield raise, low-healt
   agent.session = { mode: 'mineflayer', backend: 'mineflayer', host: '127.0.0.1', port: 25565, username: 'CombatBot' };
 
   try {
+    // 0) A target at the public 64-block search limit must remain reachable
+    // through combat_engage as well.
+    entities = [{ id: 99, name: 'chicken', position: { x: 57, y: 64, z: 0 }, distance: 57.5 }];
+    const farRes = await agent.skills.world({ action: 'combat_engage', type: 'chicken', radius: 64, maxHits: 1, autoEquip: false });
+    assert.equal(farRes.ok, true);
+    assert.equal(farRes.target.id, 99);
+
+    // A failed route must stop the engagement before attempting a distant hit.
+    gotoResult = { ok: false, state: 'failed', error: { reason: 'NO_PATH', message: 'no safe route' } };
+    interactLog.length = 0;
+    const blockedRes = await agent.skills.world({ action: 'combat_engage', type: 'chicken', radius: 64, maxHits: 1, autoEquip: false });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.abortReason, 'NO_PATH');
+    assert.equal(blockedRes.hits, 0);
+    assert.equal(interactLog.some((i) => i.action === 'attack_entity'), false);
+    gotoResult = { ok: true, taskId: 'g-1', state: 'completed' };
+
+    // A stone pickaxe is the emergency melee fallback when no sword or axe exists.
+    noSword = true;
+    health = 20;
+    entities = [{ id: 100, name: 'zombie', position: { x: 2.5, y: 64, z: 0 }, distance: 2.5 }];
+    equipLog.length = 0;
+    const pickaxeRes = await agent.skills.world({ action: 'combat_engage', entityId: 100, maxHits: 1, autoEquip: true });
+    assert.equal(pickaxeRes.ok, true);
+    assert.equal(pickaxeRes.weapon, 'stone_pickaxe');
+    assert.ok(equipLog.some((e) => e.item === 'stone_pickaxe'));
+    noSword = false;
+
     // 1) Creeper kiting + hostile=true auto-targeting
     entities = [{ id: 101, name: 'creeper', position: { x: 2.5, y: 64, z: 0 }, distance: 2.5 }];
     const creeperRes = await agent.skills.world({ action: 'combat_engage', hostile: true, maxHits: 1 });

@@ -14,12 +14,12 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, copyFileSync, statSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, copyFileSync, statSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { AgentError, CODES } from '../core/errors.js';
 import { movement, slotClick, waitDuration } from '../core/controls.js';
 import { sleep, truncate, clampInt, flattenChat } from '../core/util.js';
-import { HeadlessBaritoneDriver } from '../core/baritone-driver.js';
+import { UnifiedNavigator } from '../core/unified-navigator.js';
 import { ClientBridgeClient } from '../core/client-bridge.js';
 import { normalizeItemName, smeltingRecipesFor } from '../core/smelting-data.js';
 import { describeItem } from '../core/item-localization.js';
@@ -155,7 +155,7 @@ export class HeadlessMcBackend {
   _bridgeCapable() {
     if (this.bridge?.available) return true;
     if (this.instance || this.connected) return !!this.baritone.bridgeLoaded;
-    if (this.baritone.install && this.baritone.enabled && this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) return true;
+    if (this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) return true;
     try {
       return readdirSync(path.join(this._profileDir(), 'mods')).some((f) => /mcagent_baritone_bridge.*\.jar$/i.test(f));
     } catch {
@@ -164,11 +164,12 @@ export class HeadlessMcBackend {
   }
 
   capabilities() {
-    const nav = this._baritoneCapable();
-    const mine = nav && this._baritoneMineCapable();
     const br = this._bridgeCapable();
-    // stop/path are always available in headlessmc mode: stopping is safe even
-    // when Baritone is absent, and mc_path degrades to client state + a note.
+    // Navigation is project-owned. The bridge supplies exact world reads and
+    // movement/interact primitives. Legacy Baritone flags remain diagnostics.
+    const nav = br;
+    const mine = br;
+    const legacyBaritone = this._baritoneCapable();
     return {
       ...CAPABILITIES,
       look: br,
@@ -185,7 +186,9 @@ export class HeadlessMcBackend {
       path: true,
       navConfig: nav,
       navAction: nav,
-      baritone: nav,
+      customNavigator: nav,
+      navigationEngine: 'mcagent-a-star',
+      baritone: legacyBaritone,
       clientBridge: br,
     };
   }
@@ -327,12 +330,24 @@ export class HeadlessMcBackend {
   _prepareExtraMods() {
     const modsDir = path.join(this._profileDir(), 'mods');
     mkdirSync(modsDir, { recursive: true });
+    if (this.baritone.enabled === false || this.baritone.install === false) {
+      for (const file of readdirSync(modsDir)) {
+        if (!/^baritone-.*\.jar$/i.test(file)) continue;
+        try {
+          rmSync(path.join(modsDir, file), { force: true });
+          this.logger.info('removed legacy Baritone client jar from profile', { file });
+        } catch (error) {
+          this.logger.warn('could not remove legacy Baritone client jar', { file, error: error.message });
+        }
+      }
+    }
     const specs = [...(this.extraMods || [])];
-    // Auto-install the official Baritone NeoForge mod jar into the client profile.
+    // Install only the project-owned client bridge. The legacy Baritone jar is
+    // intentionally excluded from the normal client profile.
     if (this.baritone.enabled !== false && this.baritone.install !== false && this.baritone.jar && existsSync(this.baritone.jar)) {
       specs.push(this.baritone.jar);
     }
-    if (this.baritone.enabled !== false && this.baritone.install !== false && this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) {
+    if (this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) {
       specs.push(this.baritone.bridgeJar);
     }
     const copied = [];
@@ -639,7 +654,8 @@ export class HeadlessMcBackend {
   prepareRejoin(decision, serverConfig) {
     this.decision = decision;
     this.serverConfig = serverConfig;
-    this.extraMods = [...(this.hmc.extraMods || []), ...(serverConfig.clientMods || [])];
+    this.baseExtraMods = [...(this.hmc.extraMods || []), ...(serverConfig.clientMods || [])];
+    this.extraMods = [...this.baseExtraMods];
     this.lastError = null;
     this.connectedAt = null;
     this.bridge.reset();
@@ -648,7 +664,9 @@ export class HeadlessMcBackend {
   async connect({ host, port = 25565, clientMods = [], timeoutMs } = {}) {
     this.host = host;
     this.port = port;
-    if (clientMods?.length) this.extraMods.push(...clientMods);
+    this.extraMods = clientMods?.length
+      ? [...new Set([...this.baseExtraMods, ...clientMods])]
+      : [...this.baseExtraMods];
     this.driver = null;
     const t0 = Date.now();
     const inst = await this._ensureInstance();
@@ -804,7 +822,7 @@ export class HeadlessMcBackend {
       } else {
         this.baritone.lastError = 'Baritone mod was not found in the client startup log (missing/incompatible jar?)';
       }
-      this.baritone.bridgeLoaded = /mc-agent Baritone bridge v|mc-agent-baritone-bridge|mcagent_baritone_bridge/i.test(text);
+      this.baritone.bridgeLoaded = /mc-agent Baritone bridge v|mc-agent client bridge|mc-agent-baritone-bridge|mcagent_baritone_bridge/i.test(text);
       if (/warm-up READY|warm-up skipped|warm-up failed|server level stub initialised/i.test(text)) {
         this.baritone.warmupReady = /warm-up READY|server level stub initialised/i.test(text);
         this.baritone.warmupStatus = this.baritone.warmupReady ? 'ready' : /warm-up skipped/i.test(text) ? 'baritone-absent' : 'failed';
@@ -1096,6 +1114,12 @@ export class HeadlessMcBackend {
     return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
   }
 
+  async blocksBox(args = {}) {
+    const br = await this._requireBridge('findBlocks');
+    const res = await br.blocksBox(args);
+    return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
+  }
+
   async equip(args = {}) {
     const br = await this._requireBridge('interact');
     const res = await br.interact({ action: 'equip', item: args.item, slot: args.slot, destination: args.destination || 'hand' });
@@ -1337,7 +1361,7 @@ export class HeadlessMcBackend {
 
   _requireDriver() {
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running; connect first', { mode: 'headlessmc', backend: 'headlessmc' });
-    if (!this.driver) this.driver = new HeadlessBaritoneDriver({ backend: this, logger: this.logger, config: this.config });
+    if (!this.driver) this.driver = new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
     return this.driver;
   }
 
@@ -1403,7 +1427,7 @@ export class HeadlessMcBackend {
     // A profile may have been running before this attempt. Only stop a JVM we launched.
     if (this.launchInfo) return this.disconnect({ shutdown: true });
     await this.client?.close().catch(() => {});
-    await this.transport?.close?.();
+    await this.transport?.close?.().catch(() => {});
     this.bridge.reset();
   }
 
@@ -1413,7 +1437,9 @@ export class HeadlessMcBackend {
     const keep = !shutdown && (keepClient || this.hmc.keepClientOnDisconnect);
     try {
       if (this.driver) {
-        if (this.driver.store.active && this.driver.store.active.state === 'running') {
+        if (typeof this.driver.stop === 'function') {
+          await this.driver.stop({ cancelReason: 'Client disconnecting' }).catch(() => {});
+        } else if (this.driver.store?.active?.state === 'running') {
           const task = this.driver._cancelActive('Client disconnecting');
           await task?._cancelDig;
           await this.driver._sendAndConsume('#stop', 350, null).catch(() => {});

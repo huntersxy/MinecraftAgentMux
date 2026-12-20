@@ -24,6 +24,25 @@ function isOpaqueName(name) {
   return !TRANSPARENT_BLOCK_RE.test(name);
 }
 
+function compactBlockState(block) {
+  if (!block) return null;
+  let rawProperties = block.properties;
+  if ((!rawProperties || typeof rawProperties !== 'object') && typeof block.getProperties === 'function') {
+    try {
+      rawProperties = block.getProperties();
+    } catch {
+      rawProperties = null;
+    }
+  }
+  const properties = rawProperties && typeof rawProperties === 'object'
+    ? Object.fromEntries(Object.entries(rawProperties).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value)))
+    : null;
+  const result = {};
+  if (Number.isInteger(block.stateId)) result.stateId = block.stateId;
+  if (properties && Object.keys(properties).length) result.properties = properties;
+  return Object.keys(result).length ? result : null;
+}
+
 function classifyEntity(e) {
   if (e.player || e.type === 'player') return 'player';
   const n = normalizeItemName(e.name);
@@ -60,10 +79,11 @@ function extractHomeWaypoint(agent, dimension) {
   }
 }
 
-function encodeSurfaceGrid({ grid, sizeX, sizeY, sizeZ, radius, yDown }) {
+function encodeSurfaceGrid({ grid, stateGrid, sizeX, sizeY, sizeZ, radius, yDown }) {
   const palette = [];
   const paletteIndex = new Map();
   const voxels = [];
+  const voxelStates = [];
   const idx = (ix, iy, iz) => (iy * sizeZ + iz) * sizeX + ix;
 
   const isNeighborOpaque = (ix, iy, iz) => {
@@ -96,10 +116,20 @@ function encodeSurfaceGrid({ grid, sizeX, sizeY, sizeZ, radius, yDown }) {
           paletteIndex.set(name, pi);
         }
         voxels.push(ix - radius, iy - yDown, iz - radius, pi);
+        const blockState = stateGrid?.[idx(ix, iy, iz)];
+        if (blockState) {
+          voxelStates.push({
+            x: ix - radius,
+            y: iy - yDown,
+            z: iz - radius,
+            name,
+            ...blockState,
+          });
+        }
       }
     }
   }
-  return { palette, voxels };
+  return { palette, voxels, voxelStates };
 }
 
 export async function captureWorldView(agent, args = {}) {
@@ -114,7 +144,9 @@ export async function captureWorldView(agent, args = {}) {
       palette: [],
       voxels: [],
       voxelCount: 0,
+      voxelStates: [],
       entities: [],
+      hazards: [],
       path: [],
       goal: null,
       home: null,
@@ -132,7 +164,9 @@ export async function captureWorldView(agent, args = {}) {
       palette: [],
       voxels: [],
       voxelCount: 0,
+      voxelStates: [],
       entities: [],
+      hazards: [],
       path: [],
       goal: null,
       home: null,
@@ -153,6 +187,7 @@ export async function captureWorldView(agent, args = {}) {
   const sizeY = yDown + yUp + 1;
   const sizeZ = radius * 2 + 1;
   const grid = new Array(sizeX * sizeY * sizeZ).fill('');
+  const stateGrid = new Array(sizeX * sizeY * sizeZ).fill(null);
   const idx = (ix, iy, iz) => (iy * sizeZ + iz) * sizeX + ix;
 
   if (isDirectMineflayer) {
@@ -172,7 +207,9 @@ export async function captureWorldView(agent, args = {}) {
           if (!b || !b.name) continue;
           const name = normalizeItemName(b.name);
           if (!isAirName(name)) {
-            grid[idx(dx + radius, iy, dz + radius)] = name;
+            const cell = idx(dx + radius, iy, dz + radius);
+            grid[cell] = name;
+            stateGrid[cell] = compactBlockState(b);
           }
         }
       }
@@ -198,13 +235,15 @@ export async function captureWorldView(agent, args = {}) {
         const iy = b.y - oy + yDown;
         const iz = b.z - oz + radius;
         if (ix >= 0 && ix < sizeX && iy >= 0 && iy < sizeY && iz >= 0 && iz < sizeZ) {
-          grid[idx(ix, iy, iz)] = name;
+          const cell = idx(ix, iy, iz);
+          grid[cell] = name;
+          stateGrid[cell] = compactBlockState(b);
         }
       }
     }
   }
 
-  const { palette, voxels } = encodeSurfaceGrid({ grid, sizeX, sizeY, sizeZ, radius, yDown });
+  const { palette, voxels, voxelStates } = encodeSurfaceGrid({ grid, stateGrid, sizeX, sizeY, sizeZ, radius, yDown });
 
   // Entities around the bot
   const entityRadius = Math.max(radius + 6, 18);
@@ -245,6 +284,29 @@ export async function captureWorldView(agent, args = {}) {
   const dimension = st.game?.dimension || st.dimension || 'overworld';
   const { path, goal, taskType } = extractActivePath(backend);
   const home = extractHomeWaypoint(agent, dimension);
+  const incidentScope = agent.incidents?.activeScope || null;
+  const rememberedHazards = typeof agent.incidents?.activeHazards === 'function'
+    ? agent.incidents.activeHazards({ scope: incidentScope, limit: 100 }) || []
+    : typeof agent.incidents?.recent === 'function'
+      ? agent.incidents.recent({ scope: incidentScope, limit: 100 }).hazards || []
+    : [];
+  const hazards = rememberedHazards
+    .map((hazard) => ({
+      ...hazard,
+      distance: Math.hypot(
+        Number(hazard.position?.x || 0) - st.position.x,
+        Number(hazard.position?.y || 0) - st.position.y,
+        Number(hazard.position?.z || 0) - st.position.z,
+      ),
+    }))
+    .filter((hazard) => hazard.position
+      && Math.hypot(
+        Number(hazard.position.x) - st.position.x,
+        Number(hazard.position.z) - st.position.z,
+      ) <= radius + 2
+      && Math.abs(hazard.position.y - st.position.y) <= Math.max(yDown, yUp) + 3)
+    .sort((a, b) => a.distance - b.distance)
+    .slice(0, 64);
 
   return {
     ok: true,
@@ -278,7 +340,9 @@ export async function captureWorldView(agent, args = {}) {
     paletteLabels,
     voxels,
     voxelCount: voxels.length / 4,
+    voxelStates,
     entities,
+    hazards,
     path,
     goal,
     taskType,

@@ -568,11 +568,13 @@ export function buildOfflineDemoWorld(tSec = 0) {
     },
     palette,
     voxels,
+    voxelStates: [],
     voxelCount: voxels.length / 4,
     entities: [
       { id: 1, name: 'DemoPlayer', kind: 'player', position: { x: -1.6, y: 64, z: 2.8 }, distance: 3.1 },
       { id: 2, name: 'cow', zhName: '牛', kind: 'passive', position: { x: 3.5, y: 64, z: 4.1 }, distance: 4.7 },
     ],
+    hazards: [],
     path: [],
     goal: null,
     home: { x: 0, y: 64, z: 0, name: 'home' },
@@ -698,8 +700,8 @@ export class VoxelViewer {
     this.cameraMode = mode;
     if (mode === 'third_person') {
       this.orbitYawOffset = 0;
-      this.orbitPitch = 0.4;
-      this.camDist = 9.0;
+      this.orbitPitch = 0.52;
+      this.camDist = 8.4;
     } else if (mode === 'top_down') {
       this.orbitPitch = 1.28;
       this.camDist = 16.0;
@@ -953,6 +955,30 @@ export class VoxelViewer {
     }
 
     // Active Pathfinder Path Nodes
+    // Remembered incident hazards
+    for (const hazard of w.hazards || []) {
+      if (!hazard?.position) continue;
+      const hx = hazard.position.x - ox;
+      const hy = hazard.position.y - oy + 0.55;
+      const hz = hazard.position.z - oz;
+      if (Math.abs(hx) > 22 || Math.abs(hz) > 22 || Math.abs(hy) > 18) continue;
+      const pulse = 0.72 + 0.28 * Math.sin(nowSec * 4.5);
+      pushRotatedBox(dyn, hx + 0.5, hy, hz + 0.5, 0.28, 0.28, 0.28, nowSec * 1.7, pulse, hex(0xff8a1f));
+      if ((hazard.distance ?? 99) <= 14) {
+        const label = hazard.sourceName || 'hazard';
+        const count = Number(hazard.count) > 1 ? ` ×${hazard.count}` : '';
+        labels.push({
+          x: hx + 0.5,
+          y: hy + 0.55,
+          z: hz + 0.5,
+          text: `危险 ${label}${count}`,
+          color: '#fdba74',
+          bg: 'rgba(54, 24, 8, 0.86)',
+        });
+      }
+    }
+
+    // Active Pathfinder Path Nodes
     for (const node of w.path || []) {
       const px = node.x - ox + 0.5;
       const py = node.y - oy + 0.14;
@@ -1023,6 +1049,7 @@ export class VoxelViewer {
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
     ctx.save();
+    this._drawObservationGrid(ctx, viewProj, w, h, dpr);
     ctx.font = `600 ${Math.round(11 * dpr)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1072,6 +1099,42 @@ export class VoxelViewer {
       const dy = -Math.cos(rel) * (cr - 7 * dpr);
       ctx.fillStyle = d.c;
       ctx.fillText(d.l, cx + dx, cy + dy);
+    }
+    ctx.restore();
+  }
+
+  _drawObservationGrid(ctx, viewProj, w, h, dpr) {
+    const pos = this.smoothPos;
+    if (!pos) return;
+    const radius = 6;
+    const y = pos[1] + 0.015;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.18)';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.58)';
+    ctx.lineWidth = Math.max(1, dpr * 0.75);
+    ctx.font = `500 ${Math.round(9 * dpr)}px "Segoe UI", system-ui, sans-serif`;
+    for (let i = -radius; i <= radius; i++) {
+      const a = projectPoint(viewProj, pos[0] - radius, y, pos[2] + i, w, h);
+      const b = projectPoint(viewProj, pos[0] + radius, y, pos[2] + i, w, h);
+      if (a && b) {
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+      const c = projectPoint(viewProj, pos[0] + i, y, pos[2] - radius, w, h);
+      const d = projectPoint(viewProj, pos[0] + i, y, pos[2] + radius, w, h);
+      if (c && d) {
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+      }
+    }
+    const bot = projectPoint(viewProj, pos[0], pos[1] + 0.04, pos[2], w, h);
+    if (bot) {
+      ctx.strokeStyle = '#67e8f9';
+      ctx.lineWidth = 2 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(bot.x - 7 * dpr, bot.y); ctx.lineTo(bot.x + 7 * dpr, bot.y);
+      ctx.moveTo(bot.x, bot.y - 7 * dpr); ctx.lineTo(bot.x, bot.y + 7 * dpr);
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(`${Math.floor(this.world?.bot?.position?.x ?? 0)},${Math.floor(this.world?.bot?.position?.y ?? 0)},${Math.floor(this.world?.bot?.position?.z ?? 0)}`, bot.x + 12 * dpr, bot.y - 9 * dpr);
     }
     ctx.restore();
   }

@@ -49,6 +49,16 @@ export const RANGED_THREATS = new Set([
   'shulker',
   'breeze',
   'drowned',
+  'phantom',
+]);
+
+export const AERIAL_THREATS = new Set([
+  'phantom',
+  'ghast',
+  'blaze',
+  'vex',
+  'ender_dragon',
+  'wither',
 ]);
 
 export const HEAVY_MELEE_THREATS = new Set([
@@ -83,7 +93,8 @@ export function classifyHostile(entityName) {
     return { name, hostile: true, passiveUntilProvoked: false, archetype: 'explosive', baseThreat: 2.5 };
   }
   if (RANGED_THREATS.has(name)) {
-    return { name, hostile: true, passiveUntilProvoked: false, archetype: 'ranged', baseThreat: 1.45 };
+    const aerial = AERIAL_THREATS.has(name);
+    return { name, hostile: true, passiveUntilProvoked: false, archetype: 'ranged', aerial, fleeDistance: aerial ? 32 : 16, baseThreat: 1.45 };
   }
   if (HEAVY_MELEE_THREATS.has(name)) {
     return { name, hostile: true, passiveUntilProvoked: false, archetype: 'heavy_melee', baseThreat: 1.6 };
@@ -209,7 +220,7 @@ export function sampleBarrierPositions(botPos, targetPos) {
   // 3D ray interior samples (eye -> target chest) at <=1 block intervals so 1-block walls are never skipped
   const dist = Math.hypot(tx - bx, ty - by, tz - bz);
   if (dist > 1.5) {
-    const steps = Math.min(14, Math.max(1, Math.ceil(dist)));
+    const steps = Math.min(40, Math.max(1, Math.ceil(dist)));
     for (let i = 1; i <= steps; i++) {
       const t = i / (steps + 1);
       const sx = bx + (tx - bx) * t;
@@ -233,21 +244,25 @@ export function isSolidBarrierBlock(block) {
  * Filter candidate hostiles, excluding those behind solid walls/floors/ceilings
  * using either a synchronous block reader (Mineflayer) or async `blocksAt`.
  */
-export async function filterReachableHostiles(entities, botPos, { blocksAt = null, blockAt = null, maxDistance = 12, includeProvoked = false, provokedIds = null } = {}) {
+export async function filterReachableHostiles(entities, botPos, { blocksAt = null, blockAt = null, maxDistance = 12, includeProvoked = false, provokedIds = null, knownHostile = null, includeBlocked = false } = {}) {
   const raw = (entities || [])
     .map((e) => {
       if (!e?.position) return null;
       const profile = classifyHostile(e.name);
-      if (!profile.hostile) return null;
+      const remembered = typeof knownHostile === 'function' && Boolean(knownHostile(e.name, e));
+      if (!profile.hostile && !remembered) return null;
+      const effectiveProfile = remembered && !profile.hostile
+        ? { ...profile, hostile: true, passiveUntilProvoked: false, archetype: 'remembered_hostile', baseThreat: 1.1 }
+        : profile;
       const isProvoked = includeProvoked || (provokedIds && provokedIds.has(e.id));
-      if (profile.passiveUntilProvoked && !isProvoked) return null;
+      if (effectiveProfile.passiveUntilProvoked && !isProvoked) return null;
       const dist = typeof e.distance === 'number'
         ? e.distance
         : botPos
           ? Math.hypot(e.position.x - botPos.x, e.position.y - botPos.y, e.position.z - botPos.z)
           : Infinity;
       if (dist > maxDistance) return null;
-      return { entity: e, profile, distance: dist };
+      return { entity: e, profile: effectiveProfile, distance: dist, remembered };
     })
     .filter(Boolean)
     .sort((a, b) => a.distance - b.distance);
@@ -276,7 +291,9 @@ export async function filterReachableHostiles(entities, botPos, { blocksAt = nul
         blocked = true;
       }
     }
-    if (!blocked) reachable.push(item);
+    const verticalGap = Math.abs(Number(item.entity?.position?.y) - Number(botPos?.y));
+    const retainBlocked = includeBlocked && Number.isFinite(verticalGap) && verticalGap <= 2.2;
+    if (!blocked || retainBlocked) reachable.push({ ...item, blocked });
   }
   return reachable;
 }
@@ -336,11 +353,7 @@ export function decideEncounterAction({
 
   const baseFleeHp = fleeHealth !== null && fleeHealth !== undefined
     ? fleeHealth
-    : isBodyguard
-      ? 7
-      : ready.readinessScore < 25
-        ? 10
-        : 8;
+    : 10;
 
   // Score each threat by urgency (proximity to bot + proximity to protected owner + archetype)
   const ranked = threats.map((t) => {
@@ -355,6 +368,7 @@ export function decideEncounterAction({
   const closeThreats = ranked.filter((t) => t.distance <= 6.5);
   const closeCreeper = ranked.find((t) => t.profile.archetype === 'explosive' && (t.distance <= 4.2 || (health <= 12 && t.distance <= 5.5)));
   const extremeThreat = ranked.find((t) => t.profile.archetype === 'extreme' && t.distance <= Math.max(10, guardRadius));
+  const blockedCloseThreat = ranked.find((t) => t.blocked && t.distance <= Math.max(5.5, guardRadius * 0.75));
   const outnumbered = closeThreats.length >= 3 || (closeThreats.length >= 2 && !isBodyguard && (health <= 13 || ready.readinessScore < 25));
 
   const fleeOrigin = computeFleeOrigin(state?.position, closeThreats.length ? closeThreats : ranked);
@@ -366,11 +380,21 @@ export function decideEncounterAction({
   if (closeCreeper) {
     return { action: 'flee', reason: 'creeper_proximity', primaryThreat: closeCreeper, fleeOrigin, threats: ranked };
   }
+  if (blockedCloseThreat) {
+    return { action: 'flee', reason: 'blocked_hostile_nearby', primaryThreat: blockedCloseThreat, fleeOrigin, threats: ranked };
+  }
   if (health <= baseFleeHp) {
     return { action: 'flee', reason: 'low_health', primaryThreat: primary, fleeOrigin, threats: ranked };
   }
   if (outnumbered) {
     return { action: 'flee', reason: 'outnumbered', primaryThreat: primary, fleeOrigin, threats: ranked };
+  }
+  // A ranged attacker can repeatedly damage an unarmed bot before it reaches
+  // melee range. Preserve survival when the bot has neither a weapon nor a
+  // shield, even at full health.
+  const rangedFleeDistance = Number(primary.profile.fleeDistance) || (primary.profile.aerial ? 32 : 16);
+  if (primary.profile.archetype === 'ranged' && !ready.bestWeapon && !ready.hasShield && primary.distance <= rangedFleeDistance) {
+    return { action: 'flee', reason: 'undergeared_ranged_threat', primaryThreat: primary, fleeOrigin, threats: ranked };
   }
   if (!allowFight) {
     if (primary.distance <= 5.5) {

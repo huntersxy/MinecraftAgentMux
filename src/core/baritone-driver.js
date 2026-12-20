@@ -72,6 +72,14 @@ export class HeadlessBaritoneDriver {
     this.logger = logger;
     this.config = config || {};
     this.guard = { ...DEFAULT_GUARD, ...(config?.navigation?.guard || config?.navGuard || {}) };
+    // A real client can take another hit between two HMC state polls. Keep a
+    // wider headless safety margin than the protocol bot so long Baritone
+    // routes stop before the three-heart boundary becomes a death screen.
+    this.guard.dangerHealth = Math.max(
+      10,
+      Number(config?.navigation?.headlessDangerHealth) || 0,
+      Number(this.guard.dangerHealth) || DEFAULT_GUARD.dangerHealth,
+    );
     this.navConfig = createNavConfig({
       dangerHealth: this.guard.dangerHealth,
       stuckMs: this.guard.stuckMs,

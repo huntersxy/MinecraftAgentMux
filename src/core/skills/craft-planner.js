@@ -153,7 +153,10 @@ function evaluateOneRecipe({ recipe, desiredCount, inventoryCounts, containerEnt
     let containers = cloneContainers(entries);
     const withdrawals = [], subCraftSteps = [], missingMaterials = [], breakdown = [];
     for (const { index, choices, need } of ingredients) {
-      const item = choices[0] || 'unknown';
+      // Flexible modded ingredients often list a namespaced substitute before
+      // the vanilla item. Report the choice that was actually available, then
+      // fall back to the vanilla-looking choice for a useful gather hint.
+      const item = choices.find((choice) => !choice.includes(':')) || choices[0] || 'unknown';
       const alloc = allocateMaterial(choices, need, inv, containers, withdrawals);
       let missing = alloc.remaining;
       if (missing && allowSubCraft) {
@@ -191,10 +194,11 @@ function evaluateOneRecipe({ recipe, desiredCount, inventoryCounts, containerEnt
       }
       const fromInventory = alloc.usedFromInv.reduce((s, u) => s + u.count, 0);
       const fromContainers = alloc.usedFromContainers.reduce((s, u) => s + u.count, 0);
-      breakdown[index] = { item, choices, need, fromInventory, fromContainers, missing };
+      const reportedItem = alloc.usedFromInv[0]?.item || alloc.usedFromContainers[0]?.item || item;
+      breakdown[index] = { item: reportedItem, choices, need, fromInventory, fromContainers, missing };
       if (missing) missingMaterials.push({
-        item, choices, need, haveInInventory: fromInventory, haveInContainers: fromContainers,
-        missing, gatherHint: gatherHintFor(item),
+        item: reportedItem, choices, need, haveInInventory: fromInventory, haveInContainers: fromContainers,
+        missing, gatherHint: gatherHintFor(reportedItem),
       });
     }
     return { withdrawPlan: groupWithdrawals(withdrawals), subCraftSteps, ingredients: breakdown, missingMaterials };
@@ -205,6 +209,8 @@ function evaluateOneRecipe({ recipe, desiredCount, inventoryCounts, containerEnt
   if (!canCraftFromInventory && containerEntries.length) plan = allocate(containerEntries);
   return {
     id: recipe.id || null, result: normalizeItemName(recipe.result), resultCount, craftOps,
+    station: recipe.station || null,
+    processing: recipe.processing === true,
     willProduce: craftOps * resultCount,
     requiresTable: !!recipe.requiresTable || plan.subCraftSteps.some((s) => s.requiresTable),
     canCraftFromInventory,
@@ -265,18 +271,25 @@ function collectDynamicWoodSets(inventoryCounts, containerEntries) {
   return { planks: [...planks], logs: [...logs] };
 }
 
+function logSourcesForPlank(plankName) {
+  if (plankName === 'crimson_planks') return ['crimson_stem', 'stripped_crimson_stem', 'crimson_hyphae'];
+  if (plankName === 'warped_planks') return ['warped_stem', 'stripped_warped_stem', 'warped_hyphae'];
+  if (plankName === 'bamboo_planks') return ['bamboo_block', 'stripped_bamboo_block'];
+  const log = plankName.replace(/_planks$/, '_log');
+  const wood = plankName.replace(/_planks$/, '_wood');
+  const stripped = plankName.includes(':')
+    ? `${plankName.slice(0, plankName.indexOf(':') + 1)}stripped_${plankName.slice(plankName.indexOf(':') + 1).replace(/_planks$/, '_log')}`
+    : `stripped_${log}`;
+  return [log, stripped, wood];
+}
+
 function buildDynamicSubRecipes(subRecipesMap, inventoryCounts, containerEntries) {
   const { planks, logs } = collectDynamicWoodSets(inventoryCounts, containerEntries);
   const out = { ...BUILTIN_SUB_RECIPES, ...(subRecipesMap || {}) };
   out.stick = [{ resultCount: 4, requiresTable: false, ingredients: [{ choices: planks, count: 2 }] }];
   for (const p of planks) {
     if (!out[p] && p.endsWith('_planks')) {
-      const log = p.replace(/_planks$/, '_log');
-      const wood = p.replace(/_planks$/, '_wood');
-      const stripped = p.includes(':')
-        ? `${p.slice(0, p.indexOf(':') + 1)}stripped_${p.slice(p.indexOf(':') + 1).replace(/_planks$/, '_log')}`
-        : `stripped_${log}`;
-      out[p] = [{ resultCount: 4, requiresTable: false, ingredients: [{ choices: [log, stripped, wood], count: 1 }] }];
+      out[p] = [{ resultCount: 4, requiresTable: false, ingredients: [{ choices: logSourcesForPlank(p), count: 1 }] }];
     }
   }
   return { subRecipes: out, planks, logs };
@@ -354,7 +367,8 @@ export function buildAcquirePlan({
     };
   });
 
-  const ready = (r) => r.canCraftWithContainers && (!r.requiresTable || !!nearestCraftingTable || (allowPlaceCraftingTable && hasCraftingTableInInventory));
+  const ready = (r) => !r.processing && r.canCraftWithContainers
+    && (!r.requiresTable || !!nearestCraftingTable || (allowPlaceCraftingTable && hasCraftingTableInInventory));
   evaluatedRecipes.sort((a, b) => {
     if (ready(a) !== ready(b)) return ready(a) ? -1 : 1;
     if (a.canCraftFromInventory !== b.canCraftFromInventory) return a.canCraftFromInventory ? -1 : 1;
@@ -406,13 +420,15 @@ export function buildAcquirePlan({
       id: 'craft_direct',
       label: `Craft ${desiredCount}x ${targetItem} directly from inventory`,
       feasible: tableReady,
-      summary: bestRecipe.requiresTable
-        ? (nearestCraftingTable
-            ? `All ingredients in inventory; craft at nearby crafting_table (${nearestCraftingTable.x},${nearestCraftingTable.y},${nearestCraftingTable.z}).`
-            : hasCraftingTableInInventory
-              ? 'All ingredients in inventory; place crafting_table from inventory and craft.'
-              : 'All ingredients in inventory, but a crafting_table is required (none nearby or in inventory).')
-        : 'All ingredients in inventory; craft in 2x2 inventory grid.',
+      summary: bestRecipe.processing
+        ? `Ingredients available, but requires processing station (${bestRecipe.station || bestRecipe.recipeType || 'machine'}).`
+        : bestRecipe.requiresTable
+          ? (nearestCraftingTable
+              ? `All ingredients in inventory; craft at nearby crafting_table (${nearestCraftingTable.x},${nearestCraftingTable.y},${nearestCraftingTable.z}).`
+              : hasCraftingTableInInventory
+                ? 'All ingredients in inventory; place crafting_table from inventory and craft.'
+                : 'All ingredients in inventory, but a crafting_table is required (none nearby or in inventory).')
+          : 'All ingredients in inventory; craft in 2x2 inventory grid.',
       suggestedCall: {
         tool: 'mc_craft',
         args: { item: targetItem, count: desiredCount, mode: 'execute', strategy: 'craft_direct', recipeIndex: bestRecipe.recipeIndex },

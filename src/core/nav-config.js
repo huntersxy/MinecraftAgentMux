@@ -17,7 +17,8 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   maxFallHeight: 3,
   avoidHazards: true,
   avoidHostileMobs: true,
-  hostileAvoidRadius: 6,
+  // Give ranged mobs enough space to be detected before they start firing.
+  hostileAvoidRadius: 12,
   dontCreateFlow: true,
   dontMineUnderFallingBlock: true,
   protectBuilds: true, // protect player houses/structures (planks/doors/glass/chests/non-tree logs) from mining & pathfinder digging
@@ -25,7 +26,8 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   autoTool: true,
   digCost: 3,
   placeCost: 20,
-  dangerHealth: 6,
+  // Keep the navigation default aligned with the direct-interaction guard.
+  dangerHealth: 10,
   stuckMs: 6000,
   maxStuckRecoveries: 3,
   blocksToAvoidBreaking: [],
@@ -61,6 +63,16 @@ export function createNavConfig(overrides = {}) {
   return mergeNavConfig(DEFAULT_NAV_CONFIG, overrides).config;
 }
 
+function parseBool(v) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === '') return false;
+    if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+  }
+  return Boolean(v);
+}
+
 export function mergeNavConfig(current = DEFAULT_NAV_CONFIG, patch = {}) {
   const next = { ...DEFAULT_NAV_CONFIG, ...(current || {}) };
   const changed = {};
@@ -69,7 +81,7 @@ export function mergeNavConfig(current = DEFAULT_NAV_CONFIG, patch = {}) {
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue;
     if (BOOL_KEYS.has(k)) {
-      const b = Boolean(v);
+      const b = parseBool(v);
       if (next[k] !== b) changed[k] = b;
       next[k] = b;
     } else if (NUM_LIMITS[k]) {
@@ -82,8 +94,11 @@ export function mergeNavConfig(current = DEFAULT_NAV_CONFIG, patch = {}) {
       }
     } else if (k === 'blocksToAvoidBreaking' && Array.isArray(v)) {
       const cleaned = [...new Set(v.map((s) => String(s || '').trim().toLowerCase().replace(/^minecraft:/, '')).filter(Boolean))];
+      const prev = Array.isArray(next[k]) ? next[k] : [];
+      if (prev.length !== cleaned.length || prev.some((item, idx) => item !== cleaned[idx])) {
+        changed[k] = cleaned;
+      }
       next[k] = cleaned;
-      changed[k] = cleaned;
     }
   }
   return { config: next, changed };

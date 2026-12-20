@@ -313,6 +313,36 @@ html, body {
   font-family: var(--mono);
   color: #dbeafe;
 }
+.viewport-inspector {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: min(238px, 42%);
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(7, 12, 20, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  color: #dbeafe;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+.inspector-head {
+  display: flex;
+  justify-content: space-between;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  color: #f8fafc;
+  font-weight: 700;
+}
+.inspector-head span:last-child { color: #67e8f9; }
+.inspector-line { display: flex; justify-content: space-between; gap: 8px; color: #94a3b8; }
+.inspector-line strong { color: #f8fafc; font-weight: 600; text-align: right; }
+.inspector-list { margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(148, 163, 184, 0.16); color: #fcd34d; white-space: pre-line; }
+.inspector-palette { margin-top: 6px; color: #a5b4fc; white-space: normal; overflow: hidden; max-height: 30px; }
 .viewport-hint {
   position: absolute;
   left: 10px;
@@ -780,4 +810,5 @@ select:focus, input:focus, textarea:focus {
 @media (max-width: 1080px) {
   .main-grid, .split-2 { grid-template-columns: 1fr; }
   .viewport-stage { height: 340px; }
+  .viewport-inspector { width: 205px; }
 }

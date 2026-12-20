@@ -14,7 +14,7 @@ export const SEQUENCE_ALLOWED_TOOLS = new Set([
   'state', 'observe', 'screen', 'chat', 'move', 'look', 'interact', 'click',
   'set_text', 'press_key', 'wait', 'logs',
   'goto', 'mine', 'follow', 'stop', 'path', 'nav_config', 'nav_action',
-  'craft', 'obtain', 'container', 'inventory', 'smelt', 'world', 'waypoint',
+  'craft', 'obtain', 'container', 'inventory', 'smelt', 'world', 'build', 'memory', 'waypoint',
   'events', 'idle',
 ]);
 
@@ -385,6 +385,8 @@ export async function runScript(agent, args = {}) {
     inventory: (a = {}) => callTool('inventory', a),
     smelt: (a = {}) => callTool('smelt', a),
     world: (a = {}) => callTool('world', a),
+    build: (a = {}) => callTool('build', a),
+    memory: (a = {}) => callTool('memory', a),
     waypoint: (a = {}) => callTool('waypoint', a),
     events: (a = {}) => callTool('events', a),
     idle: (a = {}) => callTool('idle', a),

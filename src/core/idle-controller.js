@@ -46,6 +46,11 @@ import {
   evaluateCombatReadiness,
   filterReachableHostiles,
 } from './combat-tactics.js';
+import {
+  isHazardBlockName,
+  isOpenableBlock,
+  isSafeBuildingBlockItem,
+} from './block-taxonomy.js';
 
 export const DEFAULT_IDLE_PRESET = 'survival_chill';
 
@@ -70,7 +75,7 @@ export const IDLE_PRESETS = Object.freeze({
       autoEquip: true,
       autoSleep: true,
       preferSurface: true,
-      activities: ['self_defense', 'collect_drops', 'collect_furnace', 'auto_sleep', 'gather_nearby', 'look_around', 'wander'],
+      activities: ['self_defense', 'collect_drops', 'collect_furnace', 'auto_sleep', 'look_around'],
     },
   }),
   companion: Object.freeze({
@@ -106,7 +111,7 @@ export const IDLE_PRESETS = Object.freeze({
       autoRespawn: true,
       autoEquip: true,
       autoSleep: true,
-      preferSurface: true,
+      preferSurface: false,
       activities: ['self_defense', 'collect_drops', 'collect_furnace', 'inspect_chest', 'auto_sleep', 'look_around', 'wander'],
     },
   }),
@@ -144,7 +149,7 @@ export const IDLE_PRESETS = Object.freeze({
       autoEquip: true,
       autoSleep: false,
       preferSurface: false,
-      activities: ['self_defense', 'follow_player', 'look_around'],
+      activities: ['self_defense', 'follow_player', 'night_safety', 'look_around'],
     },
   }),
   explorer: Object.freeze({
@@ -193,6 +198,7 @@ const SUPPORTED_ACTIVITIES = new Set([
   'collect_furnace',
   'inspect_chest',
   'auto_sleep',
+  'night_safety',
   'gather_nearby',
   'look_around',
   'wander',
@@ -301,6 +307,12 @@ export class IdleController {
     this._reanchorOnSurface = false;
     this._timer = null;
     this._ticking = false;
+    this._pendingUnderAttack = null;
+    this._safetyLockUntil = 0;
+    this._lastSafetyLockRecordAt = 0;
+    this._hazardFieldCooldowns = new Map();
+    this._hazardFieldDirections = new Map();
+    this._respawnSafetyPromise = null;
     this._busyCount = 0;
     this._epoch = 0;
     this._lastBusyAt = 0;
@@ -469,9 +481,22 @@ export class IdleController {
     if (data?.attacker?.id !== undefined && data.attacker.id !== null) {
       this._provokedIds.set(data.attacker.id, Date.now() + 45000);
     }
-    if (!this._isActive() || this._ticking) return;
+    if (!this._isActive()) return;
     const acts = this._effectiveActivities();
     if (!acts.includes('self_defense')) return;
+    if (this._ticking) {
+      this._pendingUnderAttack = data;
+      const active = this._getActiveBackendNav();
+      const owned = this._getOwnedActiveTaskId();
+      if (owned) {
+        this._preemptIdleTask('Preempted by under_attack self-defense');
+      } else if (active?.taskId && typeof this.agent.backend?.stop === 'function') {
+        Promise.resolve(this.agent.backend.stop({ taskId: active.taskId, cancelReason: 'Preempted by under_attack self-defense' })).catch(() => {});
+      }
+      this._epoch++;
+      this._lastBusyAt = 0;
+      return;
+    }
     const reason = this._busyReason();
     // If idle is only in post-command cooldown (e.g. right after a DANGER_LOW_HEALTH abort)
     // or running its own casual micro-task, bypass cooldown and react immediately!
@@ -479,6 +504,17 @@ export class IdleController {
       this._preemptIdleTask('Preempted by under_attack self-defense');
       this._lastBusyAt = 0;
       this._tick().catch(() => {});
+    } else if (reason === 'nav_active') {
+      const active = this._getActiveBackendNav();
+      const backend = this.agent.backend;
+      this._idleTaskId = null;
+      this._epoch++;
+      this._lastBusyAt = 0;
+      Promise.resolve(
+        active?.taskId && typeof backend?.stop === 'function'
+          ? backend.stop({ taskId: active.taskId, cancelReason: 'Preempted by under_attack self-defense' })
+          : null,
+      ).catch(() => {}).finally(() => this._tick().catch(() => {}));
     } else if (reason === 'cooldown' || reason === null) {
       this._lastBusyAt = 0;
       this._tick().catch(() => {});
@@ -486,6 +522,11 @@ export class IdleController {
   }
 
   notifyRespawn() {
+    this._refreshDeathSafetyLock();
+    // Respawn safety is allowed even when idle autonomy is paused.  A death
+    // can return the bot onto a cactus or another contact hazard, and waiting
+    // in place would immediately repeat the incident.
+    if (this._safetyLockUntil > Date.now()) this._tryRespawnSafety().catch(() => {});
     if (!this._isActive() || this._ticking) return;
     const acts = this._effectiveActivities();
     if (!acts.includes('self_defense')) return;
@@ -495,6 +536,186 @@ export class IdleController {
       this._lastBusyAt = 0;
       this._tick().catch(() => {});
     }
+  }
+
+  /**
+   * Build a tiny two-block-high emergency cover when respawn has no safe
+   * column to walk to. This is deliberately local and bounded. It uses only a
+   * block already in the inventory and leaves the side opposite the nearest
+   * hostile open so the bot can escape later.
+   */
+  async _buildEmergencyRespawnCover(st, base, nearbyHostiles = []) {
+    const backend = this.agent.backend;
+    if (!backend || typeof backend.interact !== 'function' || typeof backend.blocksAt !== 'function') return false;
+    const inv = await backend.inventory?.().catch(() => null);
+    const counts = inv?.counts || {};
+    const registry = backend.bot?.registry || null;
+    const material = Object.entries(counts)
+      .filter(([name, count]) => Number(count) > 0 && isSafeBuildingBlockItem(name, registry))
+      .sort((a, b) => Number(b[1]) - Number(a[1]))[0]?.[0];
+    if (!material) return false;
+
+    const nearest = nearbyHostiles
+      .map((threat) => threat?.entity?.position || threat?.position)
+      .filter((p) => Number.isFinite(Number(p?.x)) && Number.isFinite(Number(p?.z)))
+      .sort((a, b) => Math.hypot(a.x - st.position.x, a.z - st.position.z) - Math.hypot(b.x - st.position.x, b.z - st.position.z))[0];
+    const tx = nearest ? Number(nearest.x) - (base.x + 0.5) : 1;
+    const tz = nearest ? Number(nearest.z) - (base.z + 0.5) : 0;
+    const primary = Math.abs(tx) >= Math.abs(tz)
+      ? [tx >= 0 ? 1 : -1, 0]
+      : [0, tz >= 0 ? 1 : -1];
+    const side = primary[0] ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+    const directions = [primary, ...side];
+    const positions = [];
+    for (const [dx, dz] of directions) {
+      positions.push(
+        { x: base.x + dx, y: base.y - 1, z: base.z + dz },
+        { x: base.x + dx, y: base.y, z: base.z + dz },
+        { x: base.x + dx, y: base.y + 1, z: base.z + dz },
+      );
+    }
+    const read = await backend.blocksAt({ positions }).catch(() => null);
+    const blockMap = new Map((read?.blocks || []).map((block) => [`${block.x},${block.y},${block.z}`, block]));
+    const isAir = (block) => !block || block.isAir || block.solid === false || block.boundingBox === 'empty';
+    const isHazard = (block) => isHazardBlockName(block, { includeWater: true });
+    let built = 0;
+    await backend.equip({ item: material, destination: 'hand' }).catch(() => {});
+    for (const [dx, dz] of directions) {
+      const floor = blockMap.get(`${base.x + dx},${base.y - 1},${base.z + dz}`);
+      if (!floor || isAir(floor) || isHazard(floor)) continue;
+      for (const y of [base.y, base.y + 1]) {
+        const target = blockMap.get(`${base.x + dx},${y},${base.z + dz}`);
+        if (target && !isAir(target)) {
+          if (!isHazard(target)) built++;
+          continue;
+        }
+        const placed = await backend.interact({ action: 'place_block', x: base.x + dx, y, z: base.z + dz, face: 'up' }).catch(() => null);
+        if (placed?.placed || placed?.blockAfter === material) built++;
+      }
+    }
+    if (built < 2) return false;
+    this._record('idle_respawn_cover', { material, blocks: built, base: { x: base.x, y: base.y, z: base.z }, hostile: nearest ? { x: nearest.x, z: nearest.z } : null });
+    this.agent.events?.emitEvent?.('idle_action', { action: 'idle_respawn_cover', material, blocks: built, position: base });
+    return true;
+  }
+
+  async _tryRespawnSafety() {
+    if (this._respawnSafetyPromise) return this._respawnSafetyPromise;
+    this._respawnSafetyPromise = (async () => {
+      const backend = this.agent.backend;
+      const st = await backend?.state?.().catch(() => null);
+      if (!st?.inWorld || st.dead || typeof backend?.blocksAt !== 'function') return false;
+      const base = st.blockPosition || (st.position
+        ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) }
+        : null);
+      if (!base) return false;
+
+      const nearbyHostiles = typeof backend.nav?._findReachableHostiles === 'function'
+        ? backend.nav._findReachableHostiles(16)
+        : [];
+      const recentDeaths = typeof this.agent.incidents?.recentDeaths === 'function'
+        ? this.agent.incidents.recentDeaths({ scope: this.agent.incidents.activeScope, withinMs: 120000, limit: 20 })
+        : [];
+      const recentCombatDeath = recentDeaths.some((death) => death?.sourceKind === 'entity' || death?.details?.lastDamage?.sourceKind === 'entity');
+      if (recentCombatDeath && await this._buildEmergencyRespawnCover(st, base, nearbyHostiles)) return true;
+
+      const candidates = [{ x: base.x, y: base.y, z: base.z, distance: 0 }];
+      for (let radius = 1; radius <= 6; radius++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          for (let dz = -radius; dz <= radius; dz++) {
+            if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+            for (const dy of [-1, 0, 1]) {
+              candidates.push({
+                x: base.x + dx,
+                y: base.y + dy,
+                z: base.z + dz,
+                distance: Math.hypot(dx, dz) + Math.abs(dy) * 0.5,
+              });
+            }
+          }
+        }
+      }
+      candidates.sort((a, b) => a.distance - b.distance);
+      const selected = candidates.slice(0, 360);
+      const positions = [];
+      for (const c of selected) {
+        positions.push(
+          { x: c.x, y: c.y - 1, z: c.z },
+          { x: c.x, y: c.y, z: c.z },
+          { x: c.x, y: c.y + 1, z: c.z },
+          { x: c.x, y: c.y + 2, z: c.z },
+        );
+      }
+      const read = await backend.blocksAt({ positions }).catch(() => null);
+      const blocks = read?.blocks || [];
+      const contactHazard = (block) => isHazardBlockName(block, { includeWater: true });
+      const airLike = (block) => !block || block.isAir || block.solid === false || block.boundingBox === 'empty';
+      const safeFloor = (block) => block && !airLike(block) && !contactHazard(block) && block.boundingBox !== 'empty';
+      const safeSpace = (block) => airLike(block) && !contactHazard(block);
+      let chosen = null;
+      let openFallback = null;
+      for (let i = 0; i + 3 < blocks.length; i += 4) {
+        const c = selected[i / 4];
+        const floor = blocks[i];
+        const feet = blocks[i + 1];
+        const head = blocks[i + 2];
+        const roof = blocks[i + 3];
+        if (!c || !safeFloor(floor) || !safeSpace(feet) || !safeSpace(head)) continue;
+        const remembered = backend.nav?.findHazardNear?.({ x: c.x, y: c.y, z: c.z });
+        // A remembered incident is a reason to wait for a different plan.
+        // Re-entering the same column after a respawn caused repeated deaths
+        // from skeletons and modded contact blocks.
+        if (remembered) continue;
+        const hostileNearby = nearbyHostiles.some((threat) => {
+          const p = threat?.entity?.position;
+          return p && Math.hypot((c.x + 0.5) - p.x, (c.z + 0.5) - p.z) <= 16;
+        });
+        if (hostileNearby) continue;
+        const night = st.time?.isDay === false || (st.weather?.thunderState ?? 0) > 0;
+        const covered = safeFloor(roof);
+        if (night && covered) {
+          chosen = c;
+          break;
+        }
+        if (!night && !openFallback) openFallback = c;
+      }
+      // A roof is the preferred respawn refuge.  When terrain has no nearby
+      // cover, leaving contact hazards is still safer than waiting on spawn.
+      if (!chosen) chosen = openFallback;
+      if (!chosen) {
+        return await this._buildEmergencyRespawnCover(st, base, nearbyHostiles);
+      }
+      if (chosen.distance === 0 && st.position
+        && Math.hypot(st.position.x - (chosen.x + 0.5), st.position.z - (chosen.z + 0.5)) <= 1.5
+        && Math.abs(st.position.y - chosen.y) <= 1.5) return true;
+      const result = await backend.goto({
+        x: chosen.x,
+        y: chosen.y,
+        z: chosen.z,
+        range: 1,
+        requiredY: chosen.y,
+        verticalTolerance: 1,
+        timeoutMs: 10000,
+        waitMs: 8000,
+        allowBreak: false,
+        allowPlace: false,
+        allowParkour: false,
+        allowSprint: false,
+        scaffoldMin: 0,
+        scaffoldBudgetMs: 0,
+      }).catch(() => null);
+      if (result?.ok !== false) {
+        this.agent.events?.emitEvent?.('idle_action', {
+          action: 'idle_respawn_safety_move',
+          position: { x: chosen.x, y: chosen.y, z: chosen.z },
+        });
+        return true;
+      }
+      return false;
+    })().finally(() => {
+      this._respawnSafetyPromise = null;
+    });
+    return this._respawnSafetyPromise;
   }
 
   _activeProvokedSet() {
@@ -527,6 +748,26 @@ export class IdleController {
     return null;
   }
 
+  _refreshDeathSafetyLock() {
+    const incidents = this.agent.incidents;
+    if (typeof incidents?.recentDeaths !== 'function') return [];
+    const deaths = incidents.recentDeaths({ scope: incidents.activeScope, withinMs: 120000, limit: 20 });
+    if (!deaths.length) return deaths;
+    const now = Date.now();
+    if (this._safetyLockUntil <= now) {
+      this._safetyLockUntil = now + 120000;
+      if (this._lastSafetyLockRecordAt < now - 5000) {
+        this._lastSafetyLockRecordAt = now;
+        this._record('idle_safety_lock', {
+          durationMs: 120000,
+          deaths: deaths.length,
+          latestSource: deaths[0]?.sourceName || 'unknown',
+        });
+      }
+    }
+    return deaths;
+  }
+
   _isAgentBusy() {
     return this._busyReason() !== null;
   }
@@ -543,7 +784,17 @@ export class IdleController {
     const reason = this._busyReason();
     if (reason === 'idle_task_running') return 'running_task';
     if (reason) return 'paused_busy';
+    if (this._safetyLockUntil > Date.now()) return 'safety_lock';
     return 'watching';
+  }
+
+  _safetyLockSummary() {
+    const remainingMs = Math.max(0, this._safetyLockUntil - Date.now());
+    return {
+      active: remainingMs > 0,
+      until: remainingMs > 0 ? new Date(this._safetyLockUntil).toISOString() : null,
+      remainingMs,
+    };
   }
 
   summary() {
@@ -558,6 +809,7 @@ export class IdleController {
       busy: busyReason !== null,
       busyReason,
       activeIdleTaskId: this._getOwnedActiveTaskId(),
+      safetyLock: this._safetyLockSummary(),
       hasSavedConfig: Boolean(this._savedConfig || this._hasBehaviorConfigured()),
       lastAction: this._lastAction,
     };
@@ -572,6 +824,7 @@ export class IdleController {
       state: this._statusState(),
       busy: busyReason !== null,
       busyReason,
+      safetyLock: this._safetyLockSummary(),
       activeIdleTaskId: this._getOwnedActiveTaskId(),
       hasSavedConfig: Boolean(this._savedConfig || this._hasBehaviorConfigured()),
       config: { ...this.config },
@@ -735,6 +988,11 @@ export class IdleController {
         if (now >= exp) this._posCooldowns.delete(k);
       }
     }
+    if (this._hazardFieldDirections.size > 64) {
+      for (const key of this._hazardFieldDirections.keys()) {
+        if (!this._hazardFieldCooldowns.has(key)) this._hazardFieldDirections.delete(key);
+      }
+    }
     if (this._dropAttempts.size > 64) {
       for (const [k, v] of this._dropAttempts) {
         if (now - v.lastAt > 60000) this._dropAttempts.delete(k);
@@ -755,6 +1013,43 @@ export class IdleController {
     }
     this._idleTaskId = taskId;
     return taskId;
+  }
+
+  _hazardFieldKey(field) {
+    const center = field?.center || {};
+    return `${Math.round(Number(center.x) || 0)},${Math.round(Number(center.y) || 0)},${Math.round(Number(center.z) || 0)}`;
+  }
+
+  _watchHazardFieldEscape(taskId, fieldKey) {
+    if (!taskId || !fieldKey || typeof this.agent.backend?.path !== 'function') return;
+    const timer = setTimeout(async () => {
+      try {
+        const snapshot = await this.agent.backend.path({ taskId, probe: true });
+        const task = snapshot?.task || null;
+        const reason = task?.error?.reason || task?.error?.details?.reason || null;
+        const traveled = Number(task?.result?.traveledDistance);
+        const failed = task?.state === 'failed'
+          || (task?.state === 'completed' && Number.isFinite(traveled) && traveled < 1);
+        if (!failed) return;
+        this._hazardFieldCooldowns.set(fieldKey, Date.now() + 15000);
+        this._record('idle_hazard_field_route_blocked', {
+          fieldKey,
+          taskId,
+          reason: reason || 'NO_PROGRESS',
+          state: task?.state || null,
+          traveledDistance: Number.isFinite(traveled) ? traveled : null,
+        });
+        if (this._hazardFieldCooldowns.size > 64) {
+          const now = Date.now();
+          for (const [key, until] of this._hazardFieldCooldowns) {
+            if (until <= now) this._hazardFieldCooldowns.delete(key);
+          }
+        }
+      } catch {
+        /* The navigation task may have been superseded or the backend may be gone. */
+      }
+    }, 17000);
+    timer.unref?.();
   }
 
   _effectiveActivities() {
@@ -791,10 +1086,32 @@ export class IdleController {
       try {
         const wp = await this.agent.skills.waypoint({ action: 'get', name: this.config.homeWaypoint });
         if (wp?.waypoint) {
+          const validation = await this.agent.skills.validateWaypointTarget(wp.waypoint).catch(() => ({ ok: true, checked: false }));
+          if (validation.ok === false) {
+            this._record('idle_home_waypoint_invalid', {
+              name: this.config.homeWaypoint,
+              reason: validation.reason || validation.analysis?.reason || 'WAYPOINT_TARGET_INVALID',
+              analysis: validation.analysis || null,
+            });
+            this.config.homeWaypoint = null;
+            this.config.anchorPos = null;
+            return st?.position || null;
+          }
           this._anchorDimension = dim || wp.waypoint.dimension || null;
           return { x: wp.waypoint.x, y: wp.waypoint.y, z: wp.waypoint.z, fromWaypoint: true };
         }
-      } catch {
+      } catch (error) {
+        const reason = error?.details?.reason;
+        if (reason === 'WAYPOINT_WORLD_MISMATCH' || reason === 'WAYPOINT_WORLD_UNVERIFIED') {
+          this._record('idle_home_waypoint_unusable', {
+            name: this.config.homeWaypoint,
+            reason,
+            waypoint: error.details?.waypoint || null,
+          });
+          this.config.homeWaypoint = null;
+          this.config.anchorPos = null;
+          return st?.position || null;
+        }
         /* waypoint missing in this dimension; fall back to dimension-local anchorPos */
       }
     }
@@ -866,6 +1183,17 @@ export class IdleController {
       }
       if (!st.inWorld || st.dead) return;
 
+      this._refreshDeathSafetyLock();
+
+      // A recent death is a hard stop for all ambient movement.  Keep only
+      // respawn above this point.  Hazard escape and follow logic used to run
+      // before the safety lock, which could send a freshly respawned bot back
+      // into the same hostile area.
+      if (this._safetyLockUntil > Date.now()) {
+        await this._tryRespawnSafety().catch(() => {});
+        return;
+      }
+
       const acts = this._effectiveActivities();
       const tickCtx = this._createTickContext(acts);
       const nonSurvival = isNonSurvivalMode(st);
@@ -933,12 +1261,126 @@ export class IdleController {
       if (this._isStale(epoch)) return;
       const pos = st.position;
       const dim = getDimension(st);
+      const nightOrStorm = st.time?.isDay === false || (typeof st.weather?.thunderState === 'number' && st.weather.thunderState > 0);
 
-      // 4) High-priority reactive activities (self_defense, follow_player)
+      // Seek cover before any night-time hazard escape or combat decision.
+      // Open-ground fleeing is especially unsafe against phantoms because the
+      // next pass can arrive before the bot reaches a second waypoint.
+      if (!nonSurvival && acts.includes('night_safety') && nightOrStorm && !this._onCooldown('night_safety', 20000)) {
+        const didSeekCover = await this._tryNightSafety(st, epoch, tickCtx);
+        if (didSeekCover || this._isStale(epoch)) return;
+      }
+
+      // 4) Move away from a remembered or currently visible contact hazard
+      // before following a player or engaging a mob. The navigator performs
+      // the exact same block-ring and incident-memory check for planned paths.
+      if (!nonSurvival && pos && !this._onCooldown('hazard_escape', 2500)) {
+        const hazard = this.agent.backend.nav?.findHazardNear?.(pos);
+        if (hazard) {
+          this._markActivity('hazard_escape');
+          const res = await Promise.resolve(this.agent.backend.navAction?.({
+            action: 'flee',
+            x: hazard.pos?.x,
+            y: hazard.pos?.y,
+            z: hazard.pos?.z,
+            distance: 7,
+            timeoutMs: 12000,
+            waitMs: 0,
+            allowBreak: false,
+            allowPlace: false,
+            scaffoldMin: 0,
+            scaffoldBudgetMs: 0,
+          })).catch(() => null);
+          const taskId = await this._adoptIdleTask(res, epoch);
+          if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+            this._record('idle_escape_hazard', {
+              hazard: hazard.name || 'environmental hazard',
+              position: hazard.pos || null,
+              remembered: Boolean(hazard.remembered),
+              taskId: taskId || null,
+            });
+            return;
+          }
+        }
+      }
+
+      // Leave a dense contact-hazard field before ordinary follow/defense
+      // logic pulls the bot through it. The path still cannot dig or place.
+      if (!nonSurvival && pos && !this._onCooldown('hazard_field_escape', 10000)) {
+        const field = this.agent.backend.nav?.findHazardFieldNear?.(pos, 8);
+        const fieldKey = field ? this._hazardFieldKey(field) : null;
+        const fieldBlockedUntil = fieldKey ? (this._hazardFieldCooldowns.get(fieldKey) || 0) : 0;
+        if (field && fieldBlockedUntil <= Date.now()) {
+          this._markActivity('hazard_field_escape');
+          const dx = Number(pos.x) - Number(field.center?.x ?? pos.x);
+          const dz = Number(pos.z) - Number(field.center?.z ?? pos.z);
+          const length = Math.hypot(dx, dz) || 1;
+          const directionAttempt = fieldKey ? (this._hazardFieldDirections.get(fieldKey) || 0) : 0;
+          const baseAngle = Math.atan2(dz / length, dx / length);
+          const angle = baseAngle + directionAttempt * (Math.PI / 2);
+          if (fieldKey) this._hazardFieldDirections.set(fieldKey, (directionAttempt + 1) % 4);
+          const escapeTarget = {
+            x: Math.round((Number(pos.x) + Math.cos(angle) * 14) * 2) / 2,
+            z: Math.round((Number(pos.z) + Math.sin(angle) * 14) * 2) / 2,
+          };
+          const res = typeof this.agent.backend.goto === 'function'
+            ? await Promise.resolve(this.agent.backend.goto({
+              ...escapeTarget,
+              goal: 'xz',
+              range: 2,
+              timeoutMs: 16000,
+              waitMs: 0,
+              allowBreak: false,
+              allowPlace: false,
+              allowParkour: false,
+              allowSprint: false,
+              maxFallHeight: 2,
+              progressive: true,
+              progressiveStep: 10,
+              progressiveThreshold: 12,
+              hazardDetourRadius: 10,
+              scaffoldMin: 0,
+              scaffoldBudgetMs: 0,
+            })).catch(() => null)
+            : await Promise.resolve(this.agent.backend.navAction?.({
+              action: 'flee',
+              x: field.center?.x,
+              y: field.center?.y,
+              z: field.center?.z,
+              distance: 12,
+              timeoutMs: 16000,
+              waitMs: 0,
+              allowBreak: false,
+              allowPlace: false,
+              scaffoldMin: 0,
+              scaffoldBudgetMs: 0,
+            })).catch(() => null);
+          const taskId = await this._adoptIdleTask(res, epoch);
+          if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
+            if (taskId) this._watchHazardFieldEscape(taskId, fieldKey);
+            this._record('idle_escape_hazard_field', {
+              count: field.count,
+              center: field.center,
+              fieldKey,
+              nearest: field.nearest || null,
+              target: escapeTarget,
+              taskId: taskId || null,
+            });
+            return;
+          }
+        }
+      }
+
+      // 4.5) High-priority reactive activities (self_defense, follow_player)
       if (!nonSurvival && acts.includes('self_defense')) {
         const didDefend = await this._trySelfDefense(st, epoch, tickCtx);
         if (didDefend || this._isStale(epoch)) return;
       }
+
+      // After a recent death, keep the bot in place after the reactive safety
+      // checks. This prevents follow, night travel, and ambient movement from
+      // immediately returning to a spawn-camping hazard.
+      if (this._safetyLockUntil > Date.now()) return;
 
       if (acts.includes('follow_player')) {
         const didFollow = await this._tryFollowPlayer(st, epoch, tickCtx);
@@ -960,7 +1402,7 @@ export class IdleController {
         if (underground) {
           this._markActivity('auto_surface');
           if (this.config.homeWaypoint && anchor?.fromWaypoint && anchor.y > pos.y + 4) {
-            const res = await this.agent.backend.goto({ x: anchor.x, y: anchor.y, z: anchor.z, range: 3, timeoutMs: 25000, waitMs: 0 }).catch(() => null);
+            const res = await this.agent.backend.goto({ x: anchor.x, y: anchor.y, z: anchor.z, requiredY: anchor.y, verticalTolerance: 2, range: 3, timeoutMs: 25000, waitMs: 0, allowBreak: false, allowPlace: false, scaffoldMin: 0, scaffoldBudgetMs: 0 }).catch(() => null);
             const taskId = await this._adoptIdleTask(res, epoch);
             if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
               this._record('idle_return_surface_home', { home: this.config.homeWaypoint, anchor });
@@ -988,9 +1430,15 @@ export class IdleController {
             x: anchor.x,
             y: anchor.y,
             z: anchor.z,
+            requiredY: anchor.y,
+            verticalTolerance: 2,
             range: Math.max(3, Math.floor(this.config.radius / 2)),
             timeoutMs: 12000,
             waitMs: 0,
+            allowBreak: false,
+            allowPlace: false,
+            scaffoldMin: 0,
+            scaffoldBudgetMs: 0,
           }).catch(() => null);
           const taskId = await this._adoptIdleTask(res, epoch);
           if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
@@ -1060,6 +1508,11 @@ export class IdleController {
       }
     } finally {
       this._ticking = false;
+      if (this._pendingUnderAttack) {
+        const pending = this._pendingUnderAttack;
+        this._pendingUnderAttack = null;
+        queueMicrotask(() => this.notifyUnderAttack(pending));
+      }
     }
   }
 
@@ -1148,11 +1601,15 @@ export class IdleController {
 
   async _trySelfDefense(st, epoch = this._epoch, tickCtx = null) {
     const isBodyguard = this.config.mode === 'guard' || this.config.preset === 'bodyguard';
-    const guardRange = isBodyguard ? Math.min(12, this.config.radius) : Math.min(8, this.config.radius);
+    const night = st?.time?.isDay === false || (typeof st?.weather?.thunderState === 'number' && st.weather.thunderState > 0);
+    const guardRange = isBodyguard
+      ? Math.min(night ? 24 : 12, Math.max(12, this.config.radius))
+      : Math.min(8, this.config.radius);
+    const scanRange = isBodyguard && night ? Math.max(32, guardRange) : Math.max(14, Math.min(20, this.config.radius));
     const entities = tickCtx
-      ? await tickCtx.getEntities(Math.max(14, Math.min(20, this.config.radius)))
+      ? await tickCtx.getEntities(scanRange)
       : await this.agent.backend
-        .observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: Math.max(14, Math.min(20, this.config.radius)), chatLimit: 0 })
+        .observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: scanRange, chatLimit: 0 })
         .then((obs) => (obs?.nearbyEntities?.entities || []).slice().sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity)))
         .catch(() => []);
 
@@ -1163,6 +1620,8 @@ export class IdleController {
       blocksAt: typeof this.agent.backend?.blocksAt === 'function' ? (a) => this.agent.backend.blocksAt(a) : null,
       maxDistance: guardRange,
       provokedIds,
+      knownHostile: (name) => this.agent.backend?.hazardMemory?.isKnownEntityHostile?.(name),
+      includeBlocked: true,
     });
     if (!threats.length) return false;
     if (epoch !== this._epoch) return false;
@@ -1196,6 +1655,7 @@ export class IdleController {
 
     if (decision.action === 'flee') {
       if (this._onCooldown('idle_flee', 5000)) return false;
+      if (typeof this.agent.backend?.navAction !== 'function') return false;
       this._markActivity('idle_flee');
       const origin = decision.fleeOrigin || decision.primaryThreat?.entity?.position;
       const res = await this.agent.backend.navAction({
@@ -1205,6 +1665,10 @@ export class IdleController {
         z: origin?.z,
         distance: 14,
         waitMs: 0,
+        allowBreak: false,
+        allowPlace: false,
+        scaffoldMin: 0,
+        scaffoldBudgetMs: 0,
       }).catch(() => null);
       const taskId = await this._adoptIdleTask(res, epoch);
       if (taskId || (res && res.ok !== false && epoch === this._epoch)) {
@@ -1236,7 +1700,8 @@ export class IdleController {
       maxHits: isBodyguard ? 4 : 2,
       useShield: decision.useShield,
       autoFlee: true,
-      dangerHealth: isBodyguard ? 6 : 8,
+      dangerHealth: 10,
+      allowTerrainModification: false,
     }).catch(() => null);
 
     if (res && (res.ok || res.hits > 0 || res.fled)) {
@@ -1293,6 +1758,10 @@ export class IdleController {
         range: this.config.stopDistance,
         timeoutMs: 10000,
         waitMs: 0,
+        allowBreak: false,
+        allowPlace: false,
+        scaffoldMin: 0,
+        scaffoldBudgetMs: 0,
       }).catch(() => null);
       const taskId = await this._adoptIdleTask(res, epoch);
       if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
@@ -1343,6 +1812,10 @@ export class IdleController {
       timeoutMs: 5000,
       stuckMs: 2500,
       waitMs: 0,
+      allowBreak: false,
+      allowPlace: false,
+      scaffoldMin: 0,
+      scaffoldBudgetMs: 0,
     }).catch(() => null);
     const taskId = await this._adoptIdleTask(res, epoch);
     if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
@@ -1406,6 +1879,108 @@ export class IdleController {
     const res = await this.agent.skills.world({ action: 'sleep', radius: Math.min(16, this.config.radius) }).catch(() => null);
     if (res?.ok) {
       this._record('idle_sleep', { bed: res.bed });
+      return true;
+    }
+    return false;
+  }
+
+  async _tryNightSafety(st, epoch = this._epoch, tickCtx = null) {
+    const entities = tickCtx
+      ? await tickCtx.getEntities(48)
+      : await this.agent.backend.observe({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: 48, chatLimit: 0 })
+        .then((obs) => (obs?.nearbyEntities?.entities || []))
+        .catch(() => []);
+    if (this._isStale(epoch)) return false;
+    const selfName = String(st?.username || '').toLowerCase();
+    const ownerKey = String(this.config.target || '').toLowerCase();
+    const ownerOnline = entities.some((entity) => {
+      if (!(entity?.player || entity?.type === 'player' || entity?.username)) return false;
+      const name = String(entity.username || entity.name || '').toLowerCase();
+      if (!name || name === selfName) return false;
+      return ownerKey ? name === ownerKey : true;
+    });
+    if (ownerOnline) return false;
+    // Rate-limit the world scan even when no covered position is available.
+    this._markActivity('night_safety');
+
+    if (!this._onCooldown('auto_sleep', 45000)) {
+      const slept = await this._trySleep(epoch);
+      if (slept || this._isStale(epoch)) return slept;
+    }
+
+    const base = st?.blockPosition || (st?.position
+      ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) }
+      : null);
+    if (!base || typeof this.agent.backend?.blocksAt !== 'function') return false;
+    const candidates = [];
+    for (let radius = 0; radius <= 8; radius++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          for (const dy of [-2, -1, 0, 1, 2]) {
+            candidates.push({ x: base.x + dx, y: base.y + dy, z: base.z + dz, distance: Math.hypot(dx, dz) + Math.abs(dy) * 0.25 });
+          }
+        }
+      }
+    }
+    candidates.sort((a, b) => a.distance - b.distance);
+    // Include nearby tree canopies and shallow overhangs. The scan is batched
+    // and rate-limited by `night_safety`, so a wider read avoids missing cover
+    // that is several blocks away without causing a per-tick world query.
+    const selected = candidates.slice(0, 600);
+    const positions = [];
+    for (const candidate of selected) {
+      positions.push(
+        { x: candidate.x, y: candidate.y - 1, z: candidate.z },
+        { x: candidate.x, y: candidate.y, z: candidate.z },
+        { x: candidate.x, y: candidate.y + 1, z: candidate.z },
+        { x: candidate.x, y: candidate.y + 2, z: candidate.z },
+      );
+    }
+    const res = await Promise.resolve(this.agent.backend.blocksAt({ positions })).catch(() => null);
+    if (this._isStale(epoch)) return false;
+    const blocks = res?.blocks || [];
+    const isAirLike = (block) => !block || block.isAir || block.solid === false || block.boundingBox === 'empty';
+    const isPassable = (block) => isAirLike(block) && !isOpenableBlock(block) && !isHazardBlockName(block, { includeWater: true });
+    const isSolidSafe = (block) => block && !isAirLike(block) && block.solid !== false && block.boundingBox !== 'empty'
+      && !isHazardBlockName(block, { includeWater: true });
+    let chosen = null;
+    for (let i = 0; i + 3 < blocks.length; i += 4) {
+      const candidate = selected[i / 4];
+      const floor = blocks[i];
+      const feet = blocks[i + 1];
+      const head = blocks[i + 2];
+      const roof = blocks[i + 3];
+      if (!candidate || !isSolidSafe(floor) || !isPassable(feet) || !isPassable(head) || !isSolidSafe(roof)) continue;
+      const localHazard = this.agent.backend.nav?.findHazardNear?.({ x: candidate.x, y: candidate.y, z: candidate.z });
+      if (localHazard) continue;
+      chosen = candidate;
+      break;
+    }
+    if (!chosen) return false;
+    const current = st?.position;
+    if (current && Math.hypot(current.x - (chosen.x + 0.5), current.z - (chosen.z + 0.5)) <= 1.5
+      && Math.abs(current.y - chosen.y) <= 1.5) {
+      this._record('idle_cover_already_safe', { position: { x: chosen.x, y: chosen.y, z: chosen.z } });
+      return true;
+    }
+    const gotoResult = await this.agent.backend.goto({
+      x: chosen.x,
+      y: chosen.y,
+      z: chosen.z,
+      range: 1,
+      requiredY: chosen.y,
+      verticalTolerance: 1,
+      timeoutMs: 12000,
+      waitMs: 0,
+      allowBreak: false,
+      allowPlace: false,
+      scaffoldMin: 0,
+      scaffoldBudgetMs: 0,
+    }).catch(() => null);
+    const taskId = await this._adoptIdleTask(gotoResult, epoch);
+    if (taskId || (gotoResult && gotoResult.ok !== false && !this._isStale(epoch))) {
+      this._record('idle_seek_cover', { position: { x: chosen.x, y: chosen.y, z: chosen.z }, taskId: taskId || null });
       return true;
     }
     return false;
@@ -1507,17 +2082,20 @@ export class IdleController {
       if (this._isStale(epoch)) return false;
       const blocks = res?.blocks || [];
       if (blocks.length === probes.length) {
-        const safe = candidates.find((_, idx) => {
+        const safe = candidates.find((c, idx) => {
           const feet = blocks[idx * 2];
           const floor = blocks[idx * 2 + 1];
-          return !HAZARDOUS_BLOCK_RE.test(String(feet?.name || '')) && !HAZARDOUS_BLOCK_RE.test(String(floor?.name || ''));
+          if (isHazardBlockName(feet, { includeWater: true }) || isHazardBlockName(floor, { includeWater: true })) return false;
+          if (this.agent.backend.nav?.findHazardNear?.({ x: c.x, y, z: c.z })) return false;
+          return true;
         });
-        if (safe) chosen = safe;
+        if (!safe) return false;
+        chosen = safe;
       }
     }
 
     if (this._isStale(epoch)) return false;
-    const res = await this.agent.backend.goto({ x: chosen.x, z: chosen.z, goal: 'xz', range: 2, timeoutMs: 8000, waitMs: 0 }).catch(() => null);
+    const res = await this.agent.backend.goto({ x: chosen.x, z: chosen.z, goal: 'xz', range: 2, timeoutMs: 8000, waitMs: 0, allowBreak: false, allowPlace: false, scaffoldMin: 0, scaffoldBudgetMs: 0 }).catch(() => null);
     const taskId = await this._adoptIdleTask(res, epoch);
     if (taskId || (res && res.ok !== false && !this._isStale(epoch))) {
       this._record('idle_wander', { target: { x: chosen.x, z: chosen.z } });

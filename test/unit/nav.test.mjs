@@ -32,6 +32,7 @@ import { parseBaritoneLogLine, HeadlessBaritoneDriver } from '../../src/core/bar
 import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
 import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
 import { AgentError } from '../../src/core/errors.js';
+import Vec3 from 'vec3';
 
 /* ------------------------------- nav-store -------------------------------- */
 
@@ -119,17 +120,24 @@ test('nav-guard: danger detection covers death, lava, drowning, low health and d
   assert.equal(evaluateDanger({ feetBlock: 'water', oxygen: 3 }).reason, NAV_REASONS.DANGER_DROWNING);
   assert.equal(evaluateDanger({ inWater: true, oxygen: 18 }), null);
   assert.equal(evaluateDanger({ health: 5 }).reason, NAV_REASONS.DANGER_LOW_HEALTH);
-  assert.equal(evaluateDanger({ health: 7 }), null);
+  assert.equal(evaluateDanger({ health: 11 }), null);
   assert.equal(evaluateDanger({ health: 12, damageWindow: { lost: 11 } }).reason, NAV_REASONS.DANGER_LOW_HEALTH);
   assert.equal(evaluateDanger({ health: 12, damageWindow: { lost: 2 } }), null);
   // Guard overrides are honoured
   assert.equal(evaluateDanger({ health: 9 }, { dangerHealth: 10 }).reason, NAV_REASONS.DANGER_LOW_HEALTH);
-  assert.equal(isLavaBlockName('minecraft:lava'), false, 'block names are normalized before this call');
+  assert.equal(isLavaBlockName('minecraft:lava'), true, 'minecraft: namespace is normalized automatically');
+  assert.equal(isLavaBlockName('modid:lavastone'), false);
   assert.equal(isLavaBlockName('lava'), true);
   assert.equal(isWaterBlockName('water'), true);
   assert.equal(isWaterBlockName('bubble_column'), true);
   assert.equal(isWaterBlockName('stone'), false);
   assert.ok(DEFAULT_GUARD.dangerHealth > 0);
+});
+
+test('nav-guard: water avoidance aborts even when oxygen telemetry is unavailable', () => {
+  const danger = evaluateDanger({ feetBlock: 'water', oxygen: null }, { ...DEFAULT_GUARD, avoidWater: true });
+  assert.equal(danger.reason, NAV_REASONS.DANGER_DROWNING);
+  assert.equal(danger.details.avoidWater, true);
 });
 
 test('nav-guard: stuck tracker reports moving / busy / waiting / recover / limit', () => {
@@ -357,6 +365,11 @@ test('both mining paths validate selections and preserve filters/remaining work 
   assert.ok(resumed.blacklist.has('1,60,0'));
 });
 
+test('mining spec preserves explicit no-placement traversal', () => {
+  const spec = bareNavigator()._parseMineArgs({ block: 'stone', count: 1, allowPlace: false });
+  assert.equal(spec.allowPlace, false);
+});
+
 test('Mineflayer candidate discovery skips the blacklist before world reads and never sorts by repeated scoring', () => {
   const nav = bareNavigator();
   let reads = 0;
@@ -366,6 +379,25 @@ test('Mineflayer candidate discovery skips the blacklist before world reads and 
   const positions = nav._findMineCandidates({ _blacklist: new Set(['0,0,0']) }, spec);
   assert.equal(positions.length, 49);
   assert.equal(reads, 49);
+});
+
+test('Mineflayer mining reports buried matches when legitMine filters every candidate', () => {
+  const nav = bareNavigator();
+  nav.bot.blockAt = (pos) => ({ name: 'stone', position: pos });
+  nav._isExposedBlock = () => false;
+  const spec = nav._parseMineArgs({ from: { x: 0, y: 0, z: 0 }, to: { x: 1, y: 0, z: 0 }, block: 'stone', legitMine: true });
+  const task = { _blacklist: new Set() };
+  assert.deepEqual(nav._findMineCandidates(task, spec), []);
+  assert.equal(task._candidateStats.matching, 2);
+  assert.equal(task._candidateStats.filteredByLegitMine, 2);
+});
+
+test('Mineflayer mining collection deltas omit consumed inventory items', () => {
+  const nav = bareNavigator();
+  assert.deepEqual(nav._inventoryDelta({ dirt: 5, cobblestone: 2 }, { dirt: 1, cobblestone: 3, iron_ore: 1 }), {
+    cobblestone: 1,
+    iron_ore: 1,
+  });
 });
 
 function miningDriver() {
@@ -485,6 +517,208 @@ test('mineflayer-nav: goto plan selects GoalXZ / GoalNear / GoalBlock with range
   assert.throws(() => nav._buildGotoPlan({ x: 1, z: 2, goal: 'block' }), (e) => e.code === 'INVALID_ARGS' && /requires y/.test(e.message));
 });
 
+test('mineflayer-nav: opens a closed door aligned with the goal before planning', async () => {
+  const nav = bareNavigator();
+  nav.navConfig = { canOpenDoors: true };
+  nav.bot.entity.position = { x: -23.3, y: 112, z: 1.7 };
+  let open = false;
+  let activated = 0;
+  nav.bot.blockAt = (pos) => {
+    if (pos.x === -24 && pos.y === 112 && pos.z === 2) {
+      return {
+        name: 'oak_door',
+        properties: { half: 'lower', open, facing: 'south' },
+      };
+    }
+    if (pos.x === -26 && pos.y === 112 && pos.z === 3) {
+      return {
+        name: 'oak_door',
+        properties: { half: 'lower', open: false, facing: 'west' },
+      };
+    }
+    return { name: 'air', properties: {} };
+  };
+  nav.bot.lookAt = async () => {};
+  nav.bot.activateBlock = async () => { activated += 1; open = true; };
+  const events = [];
+  nav._addEvent = (_task, type, message, data) => events.push({ type, message, data });
+  const task = { state: 'running', goal: { kind: 'near', x: -24, y: 112, z: 3 } };
+  const result = await nav._openDoorForGoal(task);
+  assert.equal(result.opened, true);
+  assert.equal(activated, 1);
+  assert.equal(events[0].type, 'door_opened_for_path');
+});
+
+test('mineflayer-nav: closes a door it opened when the destination remains in reach', async () => {
+  const nav = bareNavigator();
+  let open = true;
+  let activated = 0;
+  nav.bot.entity.position = new Vec3(-23.5, 112, 3.5);
+  nav.bot.entity.height = 1.62;
+  nav.bot.blockAt = () => ({ name: 'oak_door', properties: { open, half: 'lower', facing: 'south' } });
+  nav.bot.lookAt = async () => {};
+  nav.bot.activateBlock = async () => { activated += 1; open = false; };
+  const events = [];
+  nav._addEvent = (_task, type, message, data) => events.push({ type, message, data });
+  const task = {
+    state: 'running',
+    _openedDoors: [{ block: 'oak_door', position: { x: -24, y: 112, z: 2 } }],
+  };
+  const result = await nav._closeOpenedDoors(task);
+  assert.equal(result.closed.length, 1);
+  assert.equal(result.leftOpen.length, 0);
+  assert.equal(activated, 1);
+  assert.equal(events[0].type, 'door_closed_after_path');
+});
+
+test('mineflayer-nav: progressive goto warms distant unloaded routes before the final goal', async () => {
+  const nav = bareNavigator();
+  const plan = nav._buildGotoPlan({ x: 50, z: 0 });
+  const task = {
+    state: 'running',
+    _goal: plan.goal,
+    _deadline: Date.now() + 30000,
+  };
+  const segments = [];
+  nav._addEvent = () => {};
+  nav._driveToGoal = async (_task, goal) => {
+    segments.push(goal.constructor.name);
+    nav.bot.entity.position.x = goal.x + 0.5;
+    nav.bot.entity.position.z = goal.z + 0.5;
+    return { ok: true };
+  };
+  const result = await nav._driveProgressivelyToGoal(task, plan, { progressiveStep: 12, progressiveThreshold: 8 });
+  assert.equal(result.ok, true);
+  assert.equal(result.progressive, true);
+  assert.ok(result.warmupSteps >= 3);
+  assert.equal(segments.at(-1), 'GoalXZ');
+  assert.ok(Math.hypot(50 - nav.bot.entity.position.x, nav.bot.entity.position.z) <= 1);
+});
+
+test('mineflayer-nav: hazard detour selects a safe waypoint before resuming the distant goal', async () => {
+  const nav = bareNavigator();
+  nav.bot.entity.position = { x: 0.5, y: 64, z: 0.5 };
+  nav.bot.blockAt = () => ({ name: 'air' });
+  const plan = nav._buildGotoPlan({ x: 40, z: 0 });
+  const task = { state: 'running', _goal: plan.goal, _deadline: Date.now() + 30000 };
+  const seen = [];
+  nav._addEvent = () => {};
+  nav._driveToGoal = async (_task, goal) => {
+    seen.push({ x: goal.x, z: goal.z });
+    nav.bot.entity.position.x = goal.x + 0.5;
+    nav.bot.entity.position.z = goal.z + 0.5;
+    return { ok: true };
+  };
+  const result = await nav._driveAroundHazard(task, plan, { progressiveStep: 12, progressiveThreshold: 8 }, {
+    name: 'biomesoplenty:tiny_cactus',
+    pos: { x: 16, y: 64, z: 0 },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.hazardDetour, true);
+  assert.ok(seen.length >= 2);
+  assert.ok(seen[0].x !== 16 || seen[0].z !== 0);
+  assert.ok(Math.hypot(40 - nav.bot.entity.position.x, nav.bot.entity.position.z) <= 1);
+});
+
+test('mineflayer-nav: stuck recovery respects a per-task allowBreak=false override', async () => {
+  const nav = bareNavigator();
+  let digs = 0;
+  nav.navConfig = { allowBreak: true, autoTool: false, blocksToAvoidBreaking: [], protectBuilds: false };
+  nav._isSafeToBreak = () => true;
+  nav._isLikelyPlayerStructure = () => false;
+  nav.bot.entity.yaw = 0;
+  nav.bot.entity.position.floored = () => ({ x: 0, y: 64, z: 0 });
+  nav.bot.pathfinder = { setGoal() {}, setMovements() {} };
+  nav.bot.clearControlStates = () => {};
+  nav.bot.setControlState = () => {};
+  nav.bot.blockAt = () => ({ name: 'stone', boundingBox: 'block' });
+  nav.bot.dig = async () => { digs += 1; return true; };
+  const task = {
+    state: 'running',
+    _recovering: false,
+    _lastPath: null,
+    _stuck: { attempts: 1 },
+    _currentGoal: null,
+    _allowBreakOverride: false,
+  };
+  nav._recoverStuck(task);
+  await new Promise((resolve) => setTimeout(resolve, 550));
+  assert.equal(digs, 0);
+});
+
+test('mineflayer-nav: hazard field scan sees contact hazards above the standing level', () => {
+  const nav = bareNavigator();
+  nav.bot.entity.position = { x: -2.5, y: 109, z: -3.5 };
+  nav.bot.blockAt = (pos) => {
+    if (pos.y === 112 && new Set(['1,-1', '2,2', '2,0', '3,1']).has(`${pos.x},${pos.z}`)) {
+      return { name: 'biomesoplenty:tiny_cactus' };
+    }
+    return { name: 'air' };
+  };
+  const field = nav.findHazardFieldNear(nav.bot.entity.position, 8);
+  assert.ok(field);
+  assert.equal(field.count, 4);
+  assert.equal(field.nearest.name, 'biomesoplenty:tiny_cactus');
+});
+
+test('mineflayer-nav: surface detection never calls a water block already on the surface', () => {
+  const nav = bareNavigator();
+  nav.bot.entity.position = { x: 0.5, y: 64, z: 0.5, isInWater: true };
+  nav.bot.blockAt = (pos) => {
+    if (pos.y === 63) return { name: 'stone', boundingBox: 'block' };
+    if (pos.y === 64) return { name: 'water', boundingBox: 'empty' };
+    return { name: 'air', boundingBox: 'empty' };
+  };
+  nav._isSkyOpen = () => true;
+  assert.equal(nav._isAlreadyOnSurface({ x: 0, y: 64, z: 0 }), false);
+  nav.bot.entity.isInWater = false;
+  assert.equal(nav._isAlreadyOnSurface({ x: 0, y: 64, z: 0 }), false, 'current water block remains unsafe');
+});
+
+test('mineflayer-nav: path hazard ring treats live water as unsafe before entering it', () => {
+  const nav = bareNavigator();
+  nav.bot.blockAt = (pos) => pos.x === 1 && pos.y === 64 && pos.z === 0
+    ? { name: 'water', boundingBox: 'liquid' }
+    : { name: 'air', boundingBox: 'empty' };
+  const hazard = nav._hazardNearPathNode({ x: 0, y: 64, z: 0 });
+  assert.equal(hazard.name, 'water');
+});
+
+test('mineflayer-nav: drowning recovery chooses a nearby dry standing block', () => {
+  const nav = bareNavigator();
+  nav.bot.entity.position = { x: 0.5, y: 64, z: 0.5 };
+  nav.bot.blockAt = (pos) => {
+    if (pos.x === 1 && pos.y === 63 && pos.z === 0) return { name: 'stone', boundingBox: 'block' };
+    if (pos.x === 1 && (pos.y === 64 || pos.y === 65) && pos.z === 0) return { name: 'air', boundingBox: 'empty' };
+    if (pos.x === 0 && pos.y === 63 && pos.z === 0) return { name: 'stone', boundingBox: 'block' };
+    return { name: 'water', boundingBox: 'empty' };
+  };
+  assert.deepEqual(nav._findDryEscapeGoal(nav.bot.entity.position, 3), { x: 1, y: 64, z: 0 });
+});
+
+test('mineflayer-nav: surface scan does not treat liquid as headroom', () => {
+  const nav = bareNavigator();
+  assert.equal(nav._isPassableSurfaceSpace({ name: 'air', boundingBox: 'empty' }), true);
+  assert.equal(nav._isPassableSurfaceSpace({ name: 'water', boundingBox: 'liquid' }), false);
+  assert.equal(nav._isPassableSurfaceSpace({ name: 'water', boundingBox: 'empty' }), false);
+  assert.equal(nav._isPassableSurfaceSpace({ name: 'lava', boundingBox: 'liquid' }), false);
+});
+
+test('mineflayer-nav: surface recovery gives slow bare-hand stone digging enough time', () => {
+  const nav = bareNavigator();
+  assert.equal(nav._surfaceDigTimeoutMs({ name: 'stone' }, null), 15000);
+  assert.equal(nav._surfaceDigTimeoutMs({ name: 'dirt' }, null), 8000);
+  assert.equal(nav._surfaceDigTimeoutMs({ name: 'stone' }, { name: 'stone_pickaxe' }), 5000);
+});
+
+test('mineflayer-nav: successful path completes when goal condition is already satisfied', () => {
+  const nav = bareNavigator();
+  nav.bot.entity.position.floored = () => ({ x: 4, y: 64, z: -2 });
+  const goal = { isEnd: (position) => position.x === 4 && position.z === -2 };
+  assert.equal(nav._goalSatisfied(goal), true);
+  assert.equal(nav._goalSatisfied({ isEnd: () => false }), false);
+});
+
 test('mineflayer-nav: mine argument validation (blocks / coords / region / counts)', () => {
   const nav = bareNavigator();
   const byBlock = nav._parseMineArgs({ block: 'oak_log', count: 4, radius: 16 });
@@ -580,20 +814,22 @@ function fakeHmcConfig(root, overrides = {}) {
   };
 }
 
-test('headlessmc capabilities: goto/follow/stop/path require Baritone, mine additionally requires the bridge', () => {
+test('headlessmc capabilities: custom navigation requires the client bridge and ignores a Baritone-only jar', () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'mcagent-nav-'));
   try {
     const cfg = fakeHmcConfig(root);
     const be = new HeadlessMcBackend({ config: cfg, logger: { warn() {}, info() {} } });
-    // No jar anywhere yet: Baritone navigation is not promised.
+    // No bridge is available yet, so project-owned navigation is not promised.
     assert.equal(be.capabilities().goto, false);
     assert.equal(be.capabilities().mine, false);
 
-    // Configured + present Baritone jar: navigation promised, mine still gated on the bridge.
+    // A legacy Baritone jar alone must not enable navigation anymore.
     writeFileSync(cfg.headlessmc.baritone.jar, 'jar');
-    assert.equal(be.capabilities().goto, true);
+    assert.equal(be.capabilities().goto, false);
     assert.equal(be.capabilities().mine, false);
+    assert.equal(be.capabilities().baritone, true);
     writeFileSync(cfg.headlessmc.baritone.bridgeJar, 'jar');
+    assert.equal(be.capabilities().goto, true);
     assert.equal(be.capabilities().mine, true);
 
     // A launched-but-not-loaded client must not claim navigation.
@@ -604,15 +840,16 @@ test('headlessmc capabilities: goto/follow/stop/path require Baritone, mine addi
     assert.equal(be.capabilities().mine, false);
     be.baritone.loaded = true;
     be.baritone.bridgeLoaded = false;
-    assert.equal(be.capabilities().goto, true);
+    assert.equal(be.capabilities().goto, false);
     assert.equal(be.capabilities().mine, false);
     be.baritone.bridgeLoaded = true;
     assert.equal(be.capabilities().mine, true);
 
-    // Disabled via config wins over everything.
+    // Disabling the legacy Baritone switch leaves the project bridge enabled.
     const off = new HeadlessMcBackend({ config: fakeHmcConfig(root, { baritone: { enabled: false, jar: cfg.headlessmc.baritone.jar, bridgeJar: cfg.headlessmc.baritone.bridgeJar } }), logger: { warn() {}, info() {} } });
-    assert.equal(off.capabilities().goto, false);
-    assert.equal(off.capabilities().mine, false);
+    assert.equal(off.capabilities().goto, true);
+    assert.equal(off.capabilities().mine, true);
+    assert.equal(off.capabilities().baritone, false);
     assert.equal(off.capabilities().move, true, 'non-navigation capabilities are untouched');
   } finally {
     rmSync(root, { recursive: true, force: true });

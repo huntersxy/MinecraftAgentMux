@@ -56,7 +56,7 @@ export function miningSpec(args) {
   }
   return {
     blocks, coords, region, all, want, countMode: args.countMode ?? 'delta',
-    radius: clampInt(args.radius, 2, 128, 32), collect: args.collect !== false, legitMine: args.legitMine,
+    radius: clampInt(args.radius, 2, 128, 32), collect: args.collect !== false, legitMine: args.legitMine, allowPlace: args.allowPlace,
   };
 }
 

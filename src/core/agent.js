@@ -25,6 +25,10 @@ import { EventHub } from './event-hub.js';
 import { IdleController } from './idle-controller.js';
 import { ToolMonitor } from './tool-monitor.js';
 import { normalizeChatArgs } from './text-encoding.js';
+import { WorldMemory } from './world-memory.js';
+import { GoalManager } from './goal-manager.js';
+import { dispatchAssistant } from './assistant.js';
+import { IncidentMemory } from './incident-memory.js';
 
 function normalizeTarget(args = {}) {
   const endpoints = [args?.host, args?.hostPort].filter((v) => v != null && v !== '').map((v) => parseHostPort(v, null));
@@ -67,6 +71,9 @@ export class McAgent extends EventEmitter {
     this.queue = new ActionQueue(this);
     this.idle = new IdleController(this);
     this.tools = new ToolMonitor(this);
+    this.memory = new WorldMemory(path.join(config.stateDir, 'world-memory.json'));
+    this.incidents = new IncidentMemory(path.join(config.stateDir, 'incident-memory.json'));
+    this.goals = new GoalManager(this, path.join(config.stateDir, 'goals.json'));
     this._activeScriptCancel = null;
     this._hmcEventPoller = null;
   }
@@ -74,6 +81,13 @@ export class McAgent extends EventEmitter {
   _bindBackendEvents(backend) {
     this._unbindBackendEvents();
     if (!backend) return;
+    const currentScope = () => ({
+      serverKey: this.session?.host ? `${this.session.host}:${this.session.port || 25565}` : 'local',
+      dimension: backend.bot?.game?.dimension || 'overworld',
+    });
+    this.incidents.setActiveScope(currentScope());
+    backend.hazardMemory = this.incidents;
+    if (backend.nav) backend.nav.hazardMemory = this.incidents;
     this._disconnectNotified = false;
     const onDisc = (info) => {
       if (this.backend !== backend || this._disconnectNotified) return;
@@ -86,6 +100,12 @@ export class McAgent extends EventEmitter {
     if (typeof backend.on === 'function') {
       const onGameEvent = ({ type, data }) => {
         this.events.emitEvent(type, data);
+        const scope = currentScope();
+        this.incidents.setActiveScope(scope);
+        const botName = this.session?.username || backend.username || this.config?.defaults?.username || 'AgentBot';
+        if (type === 'chat') this.incidents.observeChat(data, { username: botName, scope, position: backend.bot?.entity?.position });
+        if (type === 'under_attack') this.incidents.recordDamage(data, { scope });
+        if (type === 'death') this.incidents.recordDeath(data, { scope });
         if (type === 'under_attack') {
           this.idle?.notifyUnderAttack?.(data);
         } else if (type === 'respawn') {
@@ -124,7 +144,7 @@ export class McAgent extends EventEmitter {
             if (st.dead && !dead) this.events.emitEvent('death', { position: st.position });
             if (!st.dead && dead) this.events.emitEvent('respawn', { position: st.position });
             dead = !!st.dead;
-            const low = st.health > 0 && st.health <= 6;
+            const low = st.health > 0 && st.health <= 10;
             if (low && !lowHealth) this.events.emitEvent('health_low', { health: st.health, food: st.food });
             lowHealth = low;
           }
@@ -146,6 +166,18 @@ export class McAgent extends EventEmitter {
         }
       }, 1500);
       this._hmcEventPoller.unref?.();
+    }
+
+    // Local shared-play servers can opt into a persistent survival reflex. The
+    // preset is applied after the world is ready, so it resumes after an MCP
+    // restart without making public or explicitly configured servers wander.
+    const idleDefaults = this._serverCfg(this.session?.host, this.session?.port)?.idle || this.config.idle;
+    if (idleDefaults?.enabled) {
+      const timer = setTimeout(() => {
+        if (this.backend !== backend || !backend.connected || !backend.inWorld) return;
+        this.idle.handle({ ...idleDefaults, action: 'enable' }).catch((error) => this.logger.debug?.(`default idle enable failed: ${error.message}`));
+      }, 700);
+      timer.unref?.();
     }
   }
 
@@ -531,6 +563,7 @@ export class McAgent extends EventEmitter {
 
   async shutdown() {
     return this._changeSession(async () => {
+      await this.goals?.shutdown?.().catch?.(() => {});
       const res = await this._disconnect({ silent: true });
       const retained = [...this._keptClients.values()];
       this._keptClients.clear();
@@ -650,10 +683,17 @@ export class McAgent extends EventEmitter {
     };
 
     if (tool === 'status') return this.status();
+    if (tool === 'assist') return dispatchAssistant(this, args);
+    if (tool === 'goals') return this.goals.handle(args);
+    if (tool === 'memory') {
+      const scope = await this._memoryScope();
+      if (['incidents', 'deaths', 'candidates', 'risks', 'risk_at'].includes(String(args.action || '').toLowerCase())) return this.incidents.handle(args, scope);
+      return this.memory.handle(args, scope);
+    }
 
     // Track explicit physical/skill tool execution with refcount & preempt any background idle micro-task
     const action = String(args.action || '').toLowerCase();
-    const isBusyTool = ['goto', 'mine', 'follow', 'stop', 'move', 'interact', 'look', 'click', 'set_text', 'press_key', 'nav_action', 'sequence', 'script', 'game_command', 'raw'].includes(tool)
+    const isBusyTool = ['goto', 'mine', 'follow', 'stop', 'move', 'interact', 'look', 'click', 'set_text', 'press_key', 'nav_action', 'sequence', 'script', 'game_command', 'raw', 'build'].includes(tool)
       || (tool === 'queue' && action && !['status', 'wait'].includes(action))
       || (tool === 'craft' && (args.mode === 'execute' || (!args.mode && args.strategy && args.strategy !== 'plan') || args.inspectChests || args.inspectUnindexedChests))
       || (tool === 'obtain' && (args.mode === 'execute' || args.inspectChests))
@@ -682,8 +722,13 @@ export class McAgent extends EventEmitter {
       if (tool === 'obtain') return attachCtx(await this.skills.obtain(args));
       if (tool === 'container') return attachCtx(await this.skills.container(args));
       if (tool === 'inventory') return attachCtx(await this.skills.inventory(args));
+      if (tool === 'recipes') {
+        const backend = this._requireCapability('recipes');
+        return attachCtx(await backend.recipes(args));
+      }
       if (tool === 'smelt') return attachCtx(await this.skills.smelt(args));
       if (tool === 'world') return attachCtx(await this.skills.world(args));
+      if (tool === 'build') return attachCtx(await this.skills.build(args));
       if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
       if (tool === 'sequence') return attachCtx(await runSequence(this, args));
       if (tool === 'script') return attachCtx(await runScript(this, args));
@@ -695,7 +740,15 @@ export class McAgent extends EventEmitter {
       }
       if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
         const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
-        effectiveArgs = { ...args, x: wpRes.waypoint.x, y: wpRes.waypoint.y, z: wpRes.waypoint.z };
+        await this.skills.validateWaypointTarget(wpRes.waypoint);
+        effectiveArgs = {
+          ...args,
+          x: wpRes.waypoint.x,
+          y: wpRes.waypoint.y,
+          z: wpRes.waypoint.z,
+          requiredY: wpRes.waypoint.y,
+          verticalTolerance: args.verticalTolerance ?? 2,
+        };
       }
       if (tool === 'stop' && typeof this._activeScriptCancel === 'function') {
         try {
@@ -736,6 +789,22 @@ export class McAgent extends EventEmitter {
       if (typeof backend[method] !== 'function') {
         throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
       }
+      // Food, potions and other consumables are the recovery path when health
+      // is low. Keep that action available while blocking world mutation and
+      // attacks until the bot has recovered.
+      if (tool === 'interact' && !['respawn', 'switch_hotbar', 'equip', 'drop_item'].includes(action)
+        && ['use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity'].includes(action)) {
+        const safetyState = await backend.state().catch(() => null);
+        const dangerHealth = 10;
+        if (typeof safetyState?.health === 'number' && safetyState.health <= dangerHealth && safetyState.dead !== true) {
+          throw new AgentError(CODES.ACTION_FAILED, `Refused ${action} at health ${safetyState.health} (<= ${dangerHealth})`, {
+            reason: 'DANGER_LOW_HEALTH',
+            health: safetyState.health,
+            dangerHealth,
+            action,
+          });
+        }
+      }
       const result = await backend[method](effectiveArgs);
       if (tool === 'stop' && this.idle && (!args.taskId || args.taskId === this.idle._idleTaskId)) {
         this.idle._idleTaskId = null;
@@ -768,6 +837,9 @@ export class McAgent extends EventEmitter {
       },
       lastConnectError: this.lastConnectError || null,
       idle: this.idle?.summary?.() || null,
+      goals: this.goals?.summary?.() || null,
+      memory: this.memory?.summary?.() || null,
+      incidents: this.incidents?.summary?.() || null,
     };
     const { backend, session } = this;
     if (!backend || !session) return base;
@@ -782,7 +854,7 @@ export class McAgent extends EventEmitter {
     const warnings = [];
     const gm = String(bs?.game?.gameMode || bs?.gameMode || '').toLowerCase();
     if (connected && !!(bs.inWorld ?? backend.inWorld) && gm !== 'creative' && gm !== 'spectator') {
-      if (typeof bs.health === 'number' && bs.health <= 8) {
+      if (typeof bs.health === 'number' && bs.health <= 10) {
         warnings.push({ code: 'LOW_HEALTH', level: 'critical', message: `Health is critically low (${bs.health}/20)` });
       }
       if (typeof bs.food === 'number' && bs.food <= 8) {
@@ -807,6 +879,19 @@ export class McAgent extends EventEmitter {
       lastProbeDigest: session.decision?.probeDigest || null,
       idle: this.idle?.summary?.() || null,
     };
+  }
+
+  async _memoryScope(state = null) {
+    let st = state;
+    if (!st && this.backend?.state) {
+      try {
+        const result = this.backend.state();
+        st = result && typeof result.then === 'function' ? await result : result;
+      } catch {
+        st = null;
+      }
+    }
+    return this.memory.scopeFromAgent(this, st);
   }
 
   _exists(p) {

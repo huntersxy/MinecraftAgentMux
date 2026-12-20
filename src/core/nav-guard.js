@@ -19,6 +19,7 @@ export const NAV_REASONS = Object.freeze({
   DANGER_LAVA: 'DANGER_LAVA',
   DANGER_DROWNING: 'DANGER_DROWNING',
   DANGER_HOSTILE: 'DANGER_HOSTILE',
+  HAZARD_PATH: 'HAZARD_PATH',
   TARGET_LOST: 'TARGET_LOST',
   DISCONNECTED: 'DISCONNECTED',
   PARTIAL: 'PARTIAL',
@@ -28,8 +29,13 @@ export const NAV_REASONS = Object.freeze({
 });
 
 export const DEFAULT_GUARD = Object.freeze({
-  dangerHealth: 6, // abort when health <= this (3 hearts) before dying
+  // Stop with half a health bar left.  Ranged mobs and modded damage sources
+  // can remove the last few hearts between two observations.
+  dangerHealth: 10,
   drowningOxygen: 8, // abort/surface when underwater air <= this (4 bubbles)
+  // Navigation may opt into swimming with allowWater. The normal route guard
+  // uses this flag to reject water before oxygen telemetry becomes available.
+  avoidWater: false,
   stuckMs: 6000, // no 0.4+ block movement for this long => stuck
   maxStuckRecoveries: 3,
   progressEpsilon: 0.4,
@@ -39,16 +45,9 @@ export const DEFAULT_GUARD = Object.freeze({
   drowningEscapeMs: 5000,
 });
 
-const LAVA_BLOCKS = new Set(['lava', 'flowing_lava']);
-const WATER_BLOCKS = new Set(['water', 'flowing_water', 'bubble_column']);
+import { isLavaBlockName, isWaterBlockName } from './block-taxonomy.js';
 
-export function isLavaBlockName(name) {
-  return LAVA_BLOCKS.has(String(name || '').toLowerCase());
-}
-
-export function isWaterBlockName(name) {
-  return WATER_BLOCKS.has(String(name || '').toLowerCase());
-}
+export { isLavaBlockName, isWaterBlockName };
 
 /**
  * Evaluate immediate dangers from a snapshot of the bot's surroundings.
@@ -57,14 +56,18 @@ export function isWaterBlockName(name) {
 export function evaluateDanger(snapshot = {}, guard = DEFAULT_GUARD) {
   const g = { ...DEFAULT_GUARD, ...guard };
   const { dead, health, oxygen, inLava, inWater, feetBlock, headBlock, damageWindow } = snapshot;
-  if (dead) {
+  if (dead || (typeof health === 'number' && health <= 0)) {
     return { kind: 'death', reason: NAV_REASONS.DEATH, message: 'Bot died during the navigation task' };
   }
   if (inLava || isLavaBlockName(feetBlock) || isLavaBlockName(headBlock)) {
     return { kind: 'lava', reason: NAV_REASONS.DANGER_LAVA, message: 'Bot is in lava', details: { health, feetBlock, headBlock } };
   }
-  if ((inWater || isWaterBlockName(feetBlock) || isWaterBlockName(headBlock)) && typeof oxygen === 'number' && oxygen <= g.drowningOxygen) {
-    return { kind: 'drowning', reason: NAV_REASONS.DANGER_DROWNING, message: `Bot is drowning (oxygen=${oxygen})`, details: { oxygen, health } };
+  const waterContact = inWater || isWaterBlockName(feetBlock) || isWaterBlockName(headBlock);
+  if (waterContact && (g.avoidWater || (typeof oxygen === 'number' && oxygen <= g.drowningOxygen))) {
+    const message = g.avoidWater
+      ? 'Bot entered water while water avoidance is active'
+      : `Bot is drowning (oxygen=${oxygen})`;
+    return { kind: 'drowning', reason: NAV_REASONS.DANGER_DROWNING, message, details: { oxygen, health, avoidWater: !!g.avoidWater } };
   }
   if (typeof health === 'number' && health <= g.dangerHealth) {
     return { kind: 'low_health', reason: NAV_REASONS.DANGER_LOW_HEALTH, message: `Bot health is critically low (${health} <= ${g.dangerHealth})`, details: { health } };
@@ -95,6 +98,7 @@ export function updateStuckTracker(tracker, { pos, now = Date.now(), busy = fals
   const g = { ...DEFAULT_GUARD, ...guard };
   if (!pos) return { status: 'unknown' };
   const p = { x: Number(pos.x), y: Number(pos.y), z: Number(pos.z) };
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return { status: 'unknown' };
   if (!tracker.lastPos) {
     tracker.lastPos = p;
     tracker.lastProgressAt = now;

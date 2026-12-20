@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Vec3 from 'vec3';
 import net from 'node:net';
 import { loadConfig, serverConfigFor } from '../../src/config.js';
 import { McAgent } from '../../src/core/agent.js';
@@ -236,6 +237,51 @@ test('Mineflayer and real-client controls share native angles, click buttons and
     assert.equal(result.waitedMs, 50);
     assert.equal(result.waitedTicks, 1);
   }
+});
+
+test('Mineflayer state clears stale oxygen on land and retains it in water', async (t) => {
+  const { config } = fixture(t);
+  const mf = new MineflayerBackend({ config, logger });
+  mf.connected = mf.inWorld = true;
+  mf.bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, isInWater: false },
+    health: 20,
+    food: 20,
+    oxygenLevel: 0,
+    time: { timeOfDay: 1000, age: 1000, day: 0 },
+    game: { gameMode: 'survival', dimension: 'overworld' },
+    blockAt: (pos) => ({ name: pos.y === 63 ? 'grass_block' : 'air', boundingBox: pos.y === 63 ? 'block' : 'empty' }),
+    entities: {},
+    players: {},
+  };
+  assert.equal((await mf.state()).oxygen, null);
+  mf.bot.entity.isInWater = true;
+  mf.bot.blockAt = () => ({ name: 'water', boundingBox: 'empty' });
+  assert.equal((await mf.state()).oxygen, 0);
+});
+
+test('Mineflayer movement stops on water contact unless swimming is explicitly allowed', async (t) => {
+  const { config } = fixture(t);
+  const mf = new MineflayerBackend({ config, logger });
+  mf.connected = mf.inWorld = true;
+  mf.bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, isInWater: false },
+    health: 20,
+    food: 20,
+    waitForTicks: async () => {
+      mf.bot.entity.isInWater = true;
+    },
+    setControlState() {},
+    blockAt: () => ({ name: 'water', boundingBox: 'empty' }),
+    time: { timeOfDay: 1000, age: 1000, day: 0 },
+    game: { gameMode: 'survival', dimension: 'overworld' },
+    entities: {},
+    players: {},
+  };
+  const stopped = await mf.move({ forward: 1, ticks: 4 });
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.reason, 'DANGER_DROWNING');
+  assert.equal(stopped.aborted, true);
 });
 
 test('a stale bridge descriptor cannot route actions to another game process', async (t) => {
