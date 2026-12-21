@@ -10,6 +10,8 @@ const state = {
   builtinCat: 'all',
   builtinSearch: '',
   usedOnly: false,
+  customFilter: 'all',
+  customSearch: '',
   eventFilter: 'all',
   worldRadius: 9,
   worldRefreshMs: 1500,
@@ -17,7 +19,17 @@ const state = {
   dashTimer: null,
   sse: null,
   editingCustomName: null,
+  runningCustomName: null,
 };
+
+const DEFAULT_CT_CODE = `const st = await mc.state();
+if (st.food < 16) await mc.inventory({ action: 'eat' });
+return { ok: true, pos: st.blockPosition, food: st.food };`;
+
+const DEFAULT_CT_STEPS = `[
+  { "id": "st", "tool": "state" },
+  { "id": "obs", "tool": "observe", "args": { "radius": 8 } }
+]`;
 
 const viewer = new VoxelViewer($('voxelCanvas'), $('hudCanvas'));
 
@@ -288,27 +300,46 @@ function renderBuiltinTools(dash) {
 
 function renderCustomTools(dash) {
   const tools = dash.tools || { custom: [], customRuns: [] };
-  const list = tools.custom || [];
-  $('badgeCustom').textContent = `${list.length}`;
+  const allList = tools.custom || [];
+  $('badgeCustom').textContent = `${allList.length}`;
 
-  if (!list.length) {
+  const q = state.customSearch.trim().toLowerCase();
+  const list = allList.filter((t) => {
+    const enabled = t.enabled !== false;
+    if (state.customFilter === 'script' && t.toolKind !== 'script') return false;
+    if (state.customFilter === 'sequence' && t.toolKind !== 'sequence') return false;
+    if (state.customFilter === 'enabled' && !enabled) return false;
+    if (state.customFilter === 'disabled' && enabled) return false;
+    if (q) {
+      const hay = `${t.name} ${t.title || ''} ${t.description || ''} ${(t.tags || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!allList.length) {
     $('customToolGrid').innerHTML = `
       <div class="tool-card">
         <div class="tc-name">尚未注册自定义工具</div>
         <div class="tc-title">点击右上角“+ 新建自定义工具”可创建持久化 JS 脚本或 Sequence 流水线工具，并随时查看状态或一键执行。</div>
       </div>
     `;
+  } else if (!list.length) {
+    $('customToolGrid').innerHTML = '<div class="muted">没有匹配的自定义工具</div>';
   } else {
     $('customToolGrid').innerHTML = list.map((t) => {
-      const stLabel = t.status === 'running' ? '运行中' : t.status === 'ok' ? '正常' : t.status === 'error' ? '异常' : '待命';
+      const enabled = t.enabled !== false;
+      const stLabel = !enabled ? '已停用' : t.status === 'running' ? '运行中' : t.status === 'ok' ? '正常' : t.status === 'error' ? '异常' : '待命';
       const tags = (t.tags || []).map((g) => `<span class="inv-chip">#${esc(g)}</span>`).join('');
+      const schemaKeys = Object.keys(t.paramsSchema || {});
+      const hasRequired = schemaKeys.some((k) => t.paramsSchema[k]?.required);
       return `
-        <div class="tool-card ${t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : ''}">
+        <div class="tool-card ${t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : ''}" style="${enabled ? '' : 'opacity:0.65'}">
           <div class="tc-top">
             <span class="tc-name">custom:${esc(t.name)}</span>
-            <span class="status-dot st-${esc(t.status)}">${stLabel}</span>
+            <span class="status-dot st-${enabled ? esc(t.status) : 'idle'}">${stLabel}</span>
           </div>
-          <div class="tc-title">${esc(t.title)} · [${esc(t.toolKind)}]</div>
+          <div class="tc-title">${esc(t.title)} · [${esc(t.toolKind)}]${schemaKeys.length ? ` · 参数: ${esc(schemaKeys.join(', '))}` : ''}</div>
           ${t.description ? `<div class="muted">${esc(t.description)}</div>` : ''}
           <div class="tc-metrics">
             <span>调用 ${t.calls}</span>
@@ -318,7 +349,10 @@ function renderCustomTools(dash) {
           ${tags ? `<div class="chip-wrap">${tags}</div>` : ''}
           ${t.lastError ? `<div class="tc-err" title="${esc(t.lastError)}">ERR: ${esc(t.lastError)}</div>` : ''}
           <div class="tc-actions">
-            <button class="btn btn-xs btn-primary" data-run-custom="${esc(t.name)}">运行</button>
+            <button class="btn btn-xs btn-primary" data-run-custom="${esc(t.name)}" ${enabled ? '' : 'disabled'}>${hasRequired ? '带参运行' : '运行'}</button>
+            <button class="btn btn-xs" data-run-modal-custom="${esc(t.name)}" ${enabled ? '' : 'disabled'}>参数</button>
+            <button class="btn btn-xs" data-validate-custom="${esc(t.name)}">校验</button>
+            <button class="btn btn-xs" data-toggle-custom="${esc(t.name)}" data-enabled="${enabled ? '1' : '0'}">${enabled ? '停用' : '启用'}</button>
             <button class="btn btn-xs" data-edit-custom="${esc(t.name)}">编辑</button>
             <button class="btn btn-xs btn-danger-ghost" data-del-custom="${esc(t.name)}">删除</button>
           </div>
@@ -716,13 +750,101 @@ function bindEvents() {
     }
   });
 
+  // Custom tool filters
+  document.querySelectorAll('#customFilterPills .f-pill').forEach((p) => {
+    p.addEventListener('click', () => {
+      state.customFilter = p.dataset.cfilter || 'all';
+      document.querySelectorAll('#customFilterPills .f-pill').forEach((x) => x.classList.toggle('active', x === p));
+      if (state.dashboard) renderCustomTools(state.dashboard);
+    });
+  });
+  $('inpCustomSearch')?.addEventListener('input', (e) => {
+    state.customSearch = e.target.value;
+    if (state.dashboard) renderCustomTools(state.dashboard);
+  });
+
   // Custom tool modal & card actions
   const syncKindFields = () => {
     const isSeq = $('ctKind').value === 'sequence';
     $('ctCodeWrap').classList.toggle('hidden', isSeq);
     $('ctStepsWrap').classList.toggle('hidden', !isSeq);
+    $('ctTimeoutWrap')?.classList.toggle('hidden', isSeq);
+    $('ctMaxCallsWrap')?.classList.toggle('hidden', isSeq);
   };
   $('ctKind').addEventListener('change', syncKindFields);
+
+  const buildDraftPayload = () => {
+    const kind = $('ctKind').value;
+    const defaultArgsText = $('ctDefaultArgs')?.value?.trim() || '{}';
+    const paramsSchemaText = $('ctParamsSchema')?.value?.trim() || '{}';
+    const payload = {
+      name: $('ctName').value.trim(),
+      title: $('ctTitle').value.trim() || $('ctName').value.trim(),
+      description: $('ctDesc').value.trim(),
+      kind,
+      tags: $('ctTags').value.split(',').map((s) => s.trim()).filter(Boolean),
+      defaultArgs: JSON.parse(defaultArgsText),
+      paramsSchema: JSON.parse(paramsSchemaText),
+    };
+    const timeoutVal = $('ctTimeoutMs')?.value?.trim();
+    const maxCallsVal = $('ctMaxCalls')?.value?.trim();
+    if (timeoutVal) payload.timeoutMs = Number(timeoutVal);
+    if (maxCallsVal) payload.maxCalls = Number(maxCallsVal);
+    if (kind === 'script') {
+      payload.code = $('ctCode').value;
+    } else {
+      payload.steps = JSON.parse($('ctSteps').value);
+    }
+    return payload;
+  };
+
+  $('btnValidateDraft')?.addEventListener('click', async () => {
+    const box = $('ctDraftStatus');
+    try {
+      const payload = buildDraftPayload();
+      const res = await api('POST', '/api/custom-tools/validate', payload);
+      const warnText = res.warnings?.length ? ` · 提示: ${res.warnings.join('; ')}` : '';
+      box.textContent = `校验通过 (${res.kind})${res.preview ? ` · ${res.preview.totalSteps} 步` : ' · 语法正确'}${warnText}`;
+      box.className = 'draft-status ok';
+    } catch (err) {
+      box.textContent = `校验失败: ${err.message}`;
+      box.className = 'draft-status err';
+    }
+  });
+
+  $('btnExportCustomTools')?.addEventListener('click', async () => {
+    try {
+      const data = await api('GET', '/api/custom-tools/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `custom-tools-${Date.now()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast(`已导出 ${data.count || 0} 个自定义工具`);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
+  $('btnImportCustomTools')?.addEventListener('click', () => $('importCustomFile')?.click());
+  $('importCustomFile')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api('POST', '/api/custom-tools/import', parsed);
+      const errDetail = res.errors?.length ? ` (${res.errors[0].name}: ${res.errors[0].error})` : '';
+      toast(`导入完成：成功 ${res.imported?.length || 0}，跳过 ${res.skipped?.length || 0}，失败 ${res.errors?.length || 0}${errDetail}`, res.errors?.length ? 'err' : 'ok');
+      await fetchDashboard();
+    } catch (err) {
+      toast(`导入失败: ${err.message}`, 'err');
+    } finally {
+      e.target.value = '';
+    }
+  });
 
   $('btnNewCustomTool').addEventListener('click', () => {
     state.editingCustomName = null;
@@ -732,7 +854,14 @@ function bindEvents() {
     $('ctTitle').value = '';
     $('ctDesc').value = '';
     $('ctTags').value = '';
+    if ($('ctTimeoutMs')) $('ctTimeoutMs').value = '';
+    if ($('ctMaxCalls')) $('ctMaxCalls').value = '';
+    if ($('ctDefaultArgs')) $('ctDefaultArgs').value = '{}';
+    if ($('ctParamsSchema')) $('ctParamsSchema').value = '{}';
+    $('ctCode').value = DEFAULT_CT_CODE;
+    $('ctSteps').value = DEFAULT_CT_STEPS;
     $('ctKind').value = 'script';
+    if ($('ctDraftStatus')) $('ctDraftStatus').className = 'draft-status hidden';
     syncKindFields();
     $('customToolModal').classList.remove('hidden');
   });
@@ -740,19 +869,7 @@ function bindEvents() {
   $('customToolForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      const kind = $('ctKind').value;
-      const payload = {
-        name: $('ctName').value.trim(),
-        title: $('ctTitle').value.trim() || $('ctName').value.trim(),
-        description: $('ctDesc').value.trim(),
-        kind,
-        tags: $('ctTags').value.split(',').map((s) => s.trim()).filter(Boolean),
-      };
-      if (kind === 'script') {
-        payload.code = $('ctCode').value;
-      } else {
-        payload.steps = JSON.parse($('ctSteps').value);
-      }
+      const payload = buildDraftPayload();
       await api('POST', '/api/custom-tools', payload);
       $('customToolModal').classList.add('hidden');
       toast(`已保存自定义工具 custom:${payload.name}`);
@@ -762,19 +879,155 @@ function bindEvents() {
     }
   });
 
+  const openRunCustomModal = (def) => {
+    state.runningCustomName = def.name;
+    $('runCustomTitle').textContent = `运行 custom:${def.name} (${def.toolKind})`;
+    $('runCustomDesc').textContent = def.description || def.title || '';
+    const schema = def.paramsSchema || {};
+    const defaults = def.defaultArgs || {};
+    const keys = Object.keys(schema);
+    if (!keys.length) {
+      $('runCustomSchemaFields').innerHTML = '<div class="muted">此工具未声明 paramsSchema，可在下方输入原始 JSON 参数直接运行。</div>';
+    } else {
+      $('runCustomSchemaFields').innerHTML = keys.map((k) => {
+        const rule = schema[k] || {};
+        const initVal = defaults[k] !== undefined ? defaults[k] : rule.default;
+        const reqBadge = rule.required ? ' *' : '';
+        const metaHint = [rule.type || 'any', rule.description || ''].filter(Boolean).join(' · ');
+        if (Array.isArray(rule.enum) && rule.enum.length) {
+          const opts = rule.enum.map((v) => `<option value="${esc(v)}" ${String(initVal) === String(v) ? 'selected' : ''}>${esc(v)}</option>`).join('');
+          return `<label class="field"><span>${esc(k)}${reqBadge} (${esc(metaHint)})</span><select data-param-key="${esc(k)}" data-param-type="${esc(rule.type || 'string')}">${opts}</select></label>`;
+        }
+        if (rule.type === 'boolean') {
+          return `<label class="field"><span>${esc(k)}${reqBadge} (${esc(metaHint)})</span><select data-param-key="${esc(k)}" data-param-type="boolean"><option value="true" ${initVal === true ? 'selected' : ''}>true</option><option value="false" ${initVal !== true ? 'selected' : ''}>false</option></select></label>`;
+        }
+        if (rule.type === 'number') {
+          const minAttr = rule.min !== undefined ? `min="${esc(rule.min)}"` : '';
+          const maxAttr = rule.max !== undefined ? `max="${esc(rule.max)}"` : '';
+          return `<label class="field"><span>${esc(k)}${reqBadge} (${esc(metaHint)})</span><input type="number" step="any" ${minAttr} ${maxAttr} data-param-key="${esc(k)}" data-param-type="number" value="${initVal !== undefined ? esc(initVal) : ''}" ${rule.required ? 'required' : ''} /></label>`;
+        }
+        const strVal = initVal !== undefined ? (typeof initVal === 'object' ? JSON.stringify(initVal) : String(initVal)) : '';
+        return `<label class="field"><span>${esc(k)}${reqBadge} (${esc(metaHint)})</span><input type="text" data-param-key="${esc(k)}" data-param-type="${esc(rule.type || 'string')}" value="${esc(strVal)}" ${rule.required ? 'required' : ''} /></label>`;
+      }).join('');
+    }
+    $('runCustomRawJson').value = '{}';
+    $('runCustomOutput').textContent = '';
+    $('runCustomOutput').className = 'run-output hidden';
+    $('runCustomModal').classList.remove('hidden');
+  };
+
+  const collectRunModalParams = () => {
+    const params = {};
+    $('runCustomSchemaFields').querySelectorAll('[data-param-key]').forEach((el) => {
+      const key = el.dataset.paramKey;
+      const type = el.dataset.paramType;
+      const raw = el.value;
+      if (raw === '' && type !== 'string') return;
+      if (type === 'number') {
+        if (raw !== '') params[key] = Number(raw);
+      } else if (type === 'boolean') {
+        params[key] = raw === 'true';
+      } else if (type === 'object' || type === 'array') {
+        if (raw.trim()) params[key] = JSON.parse(raw);
+      } else if (raw !== '') {
+        params[key] = raw;
+      }
+    });
+    const rawText = $('runCustomRawJson').value.trim();
+    if (rawText && rawText !== '{}') {
+      const extra = JSON.parse(rawText);
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra)) {
+        throw new Error('原始参数必须是 JSON 对象');
+      }
+      Object.assign(params, extra);
+    }
+    return params;
+  };
+
+  $('btnRunCustomValidate')?.addEventListener('click', async () => {
+    if (!state.runningCustomName) return;
+    const out = $('runCustomOutput');
+    try {
+      const params = collectRunModalParams();
+      const res = await api('POST', `/api/custom-tools/${encodeURIComponent(state.runningCustomName)}/validate`, params);
+      out.textContent = JSON.stringify(res, null, 2);
+      out.className = 'run-output';
+      toast(`custom:${state.runningCustomName} 校验通过`);
+    } catch (err) {
+      out.textContent = `校验失败: ${err.message}`;
+      out.className = 'run-output err';
+      toast(err.message, 'err');
+    }
+  });
+
+  $('runCustomForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.runningCustomName) return;
+    const btn = $('btnRunCustomExec');
+    const out = $('runCustomOutput');
+    btn.disabled = true;
+    btn.textContent = '执行中…';
+    try {
+      const params = collectRunModalParams();
+      const res = await api('POST', `/api/custom-tools/${encodeURIComponent(state.runningCustomName)}/run`, params);
+      out.textContent = JSON.stringify(res, null, 2);
+      out.className = res?.ok === false ? 'run-output err' : 'run-output';
+      toast(`custom:${state.runningCustomName} ${res?.ok === false ? '执行返回失败' : '执行完成'}`, res?.ok === false ? 'err' : 'ok');
+      await fetchDashboard();
+    } catch (err) {
+      out.textContent = `执行失败: ${err.message}`;
+      out.className = 'run-output err';
+      toast(`custom:${state.runningCustomName} 失败: ${err.message}`, 'err');
+      await fetchDashboard();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '执行';
+    }
+  });
+
   $('customToolGrid').addEventListener('click', async (e) => {
     const runName = e.target.dataset?.runCustom;
+    const runModalName = e.target.dataset?.runModalCustom;
+    const validateName = e.target.dataset?.validateCustom;
+    const toggleName = e.target.dataset?.toggleCustom;
     const editName = e.target.dataset?.editCustom;
     const delName = e.target.dataset?.delCustom;
-    if (runName) {
+    if (runModalName) {
+      const def = (state.dashboard?.tools?.custom || []).find((t) => t.name === runModalName);
+      if (def) openRunCustomModal(def);
+    } else if (runName) {
+      const def = (state.dashboard?.tools?.custom || []).find((t) => t.name === runName);
+      const schema = def?.paramsSchema || {};
+      const hasRequired = Object.keys(schema).some((k) => schema[k]?.required && def?.defaultArgs?.[k] === undefined && schema[k]?.default === undefined);
+      if (def && hasRequired) {
+        openRunCustomModal(def);
+        return;
+      }
       try {
         toast(`正在运行 custom:${runName}…`);
-        await api('POST', `/api/custom-tools/${encodeURIComponent(runName)}/run`, {});
-        toast(`custom:${runName} 执行完成`);
+        const res = await api('POST', `/api/custom-tools/${encodeURIComponent(runName)}/run`, {});
+        const preview = JSON.stringify(res?.result ?? res).slice(0, 140);
+        toast(`custom:${runName} ${res?.ok === false ? '返回失败' : '执行完成'}: ${preview}`, res?.ok === false ? 'err' : 'ok');
         await fetchDashboard();
       } catch (err) {
         toast(`custom:${runName} 失败: ${err.message}`, 'err');
         await fetchDashboard();
+      }
+    } else if (validateName) {
+      try {
+        const res = await api('POST', `/api/custom-tools/${encodeURIComponent(validateName)}/validate`, {});
+        toast(`custom:${validateName} 校验通过 (${res.kind})`);
+      } catch (err) {
+        toast(`custom:${validateName} 校验失败: ${err.message}`, 'err');
+      }
+    } else if (toggleName) {
+      try {
+        const nextEnabled = e.target.dataset.enabled !== '1';
+        await api('PATCH', `/api/custom-tools/${encodeURIComponent(toggleName)}`, { enabled: nextEnabled });
+        toast(`custom:${toggleName} 已${nextEnabled ? '启用' : '停用'}`);
+        await fetchDashboard();
+      } catch (err) {
+        toast(err.message, 'err');
       }
     } else if (editName) {
       const def = (state.dashboard?.tools?.custom || []).find((t) => t.name === editName);
@@ -786,12 +1039,18 @@ function bindEvents() {
       $('ctTitle').value = def.title || '';
       $('ctDesc').value = def.description || '';
       $('ctTags').value = (def.tags || []).join(', ');
+      if ($('ctTimeoutMs')) $('ctTimeoutMs').value = def.timeoutMs ?? '';
+      if ($('ctMaxCalls')) $('ctMaxCalls').value = def.maxCalls ?? '';
+      if ($('ctDefaultArgs')) $('ctDefaultArgs').value = JSON.stringify(def.defaultArgs || {}, null, 2);
+      if ($('ctParamsSchema')) $('ctParamsSchema').value = JSON.stringify(def.paramsSchema || {}, null, 2);
       $('ctKind').value = def.toolKind || 'script';
-      if (def.code) $('ctCode').value = def.code;
-      if (def.steps) $('ctSteps').value = JSON.stringify(def.steps, null, 2);
+      $('ctCode').value = def.code || DEFAULT_CT_CODE;
+      $('ctSteps').value = def.steps ? JSON.stringify(def.steps, null, 2) : DEFAULT_CT_STEPS;
+      if ($('ctDraftStatus')) $('ctDraftStatus').className = 'draft-status hidden';
       syncKindFields();
       $('customToolModal').classList.remove('hidden');
     } else if (delName) {
+      if (!window.confirm(`确定要删除自定义工具 custom:${delName} 吗？`)) return;
       try {
         await api('DELETE', `/api/custom-tools/${encodeURIComponent(delName)}`);
         toast(`已删除 custom:${delName}`);

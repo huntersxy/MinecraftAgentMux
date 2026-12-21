@@ -150,3 +150,18 @@ export function clampInt(value, min, max, fallback) {
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
 }
+
+/**
+ * Read backend.state() whether the backend implements it synchronously
+ * (Mineflayer protocol bot) or returns a promise (HeadlessMC / bridges).
+ * Never throws: callers use this for best-effort context or safety checks.
+ */
+export async function readBackendState(backend, fallback = null) {
+  if (!backend || typeof backend.state !== 'function') return fallback;
+  try {
+    const result = await Promise.resolve().then(() => backend.state());
+    return result ?? fallback;
+  } catch {
+    return fallback;
+  }
+}

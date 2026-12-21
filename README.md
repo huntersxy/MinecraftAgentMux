@@ -289,7 +289,8 @@ npm start
 | `mc_sequence` | 可组合多步流水线（支持 `$steps.<id>.*` 插值、条件分支、并行、后台运行） | `steps`, `background`, `waitMs`, `dryRun`, `dangerHealth` |
 | `mc_events` | 游戏实时事件轮询、长轮询等待与 Webhook 推送 | `action: poll\|wait\|subscribe_webhook\|unsubscribe_webhook\|list_webhooks`, `sinceId`, `types`, `filter` |
 | `mc_idle` | AI 可开关的自主闲置模式、7 套预设、自定义活动、一键设家和受伤抢占自卫 | `enabled`, `action: enable\|disable\|toggle\|stop\|status\|presets\|set_home`, `preset`, `homeWaypoint`, `preferSurface`, `idleDelayMs`, `radius`, `activities`, `gatherBlocks` |
-| `mc_script` | 沙盒异步 JS 脚本（访问完整 `mc.*` SDK） | `code`, `params`, `timeoutMs`, `maxCalls` |
+| `mc_script` | 沙盒异步 JS 脚本（访问完整 `mc.*` SDK 与 `mc.runCustom`） | `code`, `params`, `timeoutMs`, `maxCalls` |
+| `mc_custom_tool` | 持久化自定义工具全生命周期管理（注册/编辑/启停/参数校验/预检/运行/导入导出 JSON 包） | `action: list\|get\|register\|update\|enable\|disable\|delete\|validate\|run\|export\|import`, `name`, `kind`, `code`/`steps`, `paramsSchema`, `defaultArgs`, `params` |
 
 ### 底层交互与聊天（必要时微操）
 | 工具 | 用途 | 关键参数 |

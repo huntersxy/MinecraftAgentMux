@@ -139,7 +139,7 @@ export function loadConfig(overrides = {}) {
     navigation: {
       ...serversCfg.navigation,
       ...navigation,
-      engine: process.env.MC_AGENT_NAV_ENGINE || navigation?.engine || serversCfg.navigation?.engine || 'mcagent-a-star',
+      engine: process.env.MC_AGENT_NAV_ENGINE || navigation?.engine || serversCfg.navigation?.engine || 'mineflayer-pathfinder',
       // High-level navigation guards shared by the Mineflayer navigator and the
       // HeadlessMC/Baritone driver. Values are conservative so a task aborts
       // before the bot/real client dies instead of looping into a death loop.

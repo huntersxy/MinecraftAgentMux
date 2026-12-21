@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { AgentError, CODES } from '../errors.js';
-import { clampInt, sleep } from '../util.js';
+import { clampInt, readBackendState, sleep } from '../util.js';
 import { ChestMemory, posKey } from './chest-memory.js';
 import { moveStack, transferItems } from './transfer.js';
 import { buildAcquirePlan } from './craft-planner.js';
@@ -1384,7 +1384,7 @@ export class AgentSkills {
         || args.item || args.block || ''
       );
       if (placed?.placed && isWorkstationBlockName(placedBlockName)) {
-        const stNow = placed.state || await backend.state().catch(() => null);
+        const stNow = placed.state || await readBackendState(backend);
         const scope = this.agent.memory?.scopeFromAgent?.(this.agent, stNow) || { serverKey: 'local', dimension: 'overworld' };
         this.agent.memory?.rememberPlacement?.({ scope, blockName: placedBlockName, pos, kind: 'station' });
       }

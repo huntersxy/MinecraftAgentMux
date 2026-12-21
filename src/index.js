@@ -53,7 +53,7 @@ USAGE
   node src/index.js nav-stop [--task-id <id>] [--reason <text>]
   node src/index.js path [--task-id <id>] [--no-probe]
   node src/index.js tool <toolName> [<jsonArgs>]
-      Call any unified tool through minecraft-agent-mux serve (e.g. craft, container, inventory, smelt, world, waypoint, nav_config, nav_action, sequence, script).
+      Call any unified tool through minecraft-agent-mux serve (e.g. craft, container, inventory, smelt, world, waypoint, nav_config, nav_action, sequence, script, custom_tool).
 
   Global options: --url http://127.0.0.1:8767 (server to delegate to), --json (pretty JSON, default on)
 ENVIRONMENT (MC_AGENT_* names are kept as legacy-compatible environment variables)
@@ -532,7 +532,7 @@ async function main() {
     return;
   }
 
-  if (['craft', 'obtain', 'queue', 'events', 'idle', 'container', 'inventory', 'smelt', 'world', 'waypoint', 'nav-config', 'nav-action', 'sequence', 'script'].includes(command)) {
+  if (['craft', 'obtain', 'queue', 'events', 'idle', 'container', 'inventory', 'smelt', 'world', 'waypoint', 'nav-config', 'nav-action', 'sequence', 'script', 'custom-tool', 'custom_tool'].includes(command)) {
     const toolName = command.replace(/-/g, '_');
     let toolArgs = {};
     if (parsed._.length && parsed._[0].trim().startsWith('{')) {

@@ -121,6 +121,13 @@ export async function dispatchAssistant(agent, raw = {}) {
       delegatedArgs = { ...args, action: action.replace('_queue', '') };
     } else if (action === 'sequence') {
       delegatedTool = 'sequence';
+    } else if (action === 'custom_tool' || action === 'custom') {
+      delegatedTool = 'custom_tool';
+      delegatedArgs = unwrapDelegatedArgs(args, true);
+      if (!delegatedArgs.action) delegatedArgs.action = delegatedArgs.name ? 'run' : 'list';
+    } else if (action === 'script') {
+      delegatedTool = 'script';
+      delegatedArgs = unwrapDelegatedArgs(args, false);
     } else {
       throw new AgentError(CODES.INVALID_ARGS, `task action "${action}" is not supported`);
     }

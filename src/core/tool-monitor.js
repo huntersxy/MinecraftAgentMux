@@ -9,10 +9,12 @@
  *  - Records ad-hoc `mc_script` and `mc_sequence` runs alongside registered
  *    custom tools so all programmable workflows have full observability.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import { AgentError, CODES, toAgentError } from './errors.js';
+import { SEQUENCE_ALLOWED_TOOLS, normalizeToolName } from './skills/pipeline.js';
 
 export const BUILTIN_TOOLS = Object.freeze([
   { name: 'assist', mcpName: 'mc_assist', category: 'assistant', title: '高层意图入口', capability: null },
@@ -55,6 +57,7 @@ export const BUILTIN_TOOLS = Object.freeze([
   { name: 'events', mcpName: 'mc_events', category: 'orchestration', title: '实时事件总线', capability: null },
   { name: 'idle', mcpName: 'mc_idle', category: 'orchestration', title: '自主闲置模式', capability: null },
   { name: 'script', mcpName: 'mc_script', category: 'orchestration', title: '沙盒 JS 脚本', capability: null },
+  { name: 'custom_tool', mcpName: 'mc_custom_tool', category: 'orchestration', title: '自定义工具管理与运行', capability: null },
   // Low-level Controls
   { name: 'chat', mcpName: 'mc_chat', category: 'controls', title: '聊天与服务端指令', capability: 'chat' },
   { name: 'move', mcpName: 'mc_move', category: 'controls', title: '底层移动控制', capability: 'move' },
@@ -142,7 +145,12 @@ export class ToolMonitor {
       for (const item of list) {
         if (!item?.name || !CUSTOM_NAME_RE.test(item.name)) continue;
         if (item.kind !== 'script' && item.kind !== 'sequence') continue;
-        this.customTools.set(item.name, item);
+        const normalized = {
+          ...item,
+          enabled: item.enabled !== false,
+          paramsSchema: this._normalizeParamsSchema(item.paramsSchema),
+        };
+        this.customTools.set(item.name, normalized);
         this.customMetrics.set(item.name, emptyMetric({
           name: item.name,
           mcpName: `custom:${item.name}`,
@@ -161,20 +169,95 @@ export class ToolMonitor {
     try {
       mkdirSync(path.dirname(this.storeFile), { recursive: true });
       const payload = {
-        version: 1,
+        version: 2,
         updatedAt: new Date().toISOString(),
         tools: [...this.customTools.values()],
       };
-      writeFileSync(this.storeFile, JSON.stringify(payload, null, 2), 'utf8');
+      const tmp = `${this.storeFile}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+      renameSync(tmp, this.storeFile);
     } catch (e) {
       this.agent?.logger?.warn?.('failed to persist custom tools', e.message);
     }
   }
 
-  registerCustomTool(spec = {}) {
-    const name = String(spec.name || '').trim();
-    if (!CUSTOM_NAME_RE.test(name)) {
-      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool name must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/');
+  _normalizeParamsSchema(schema) {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return {};
+    const allowedTypes = new Set(['string', 'number', 'boolean', 'object', 'array', 'any']);
+    const out = {};
+    for (const [key, spec] of Object.entries(schema)) {
+      const k = String(key || '').trim();
+      if (!k) continue;
+      if (typeof spec === 'string') {
+        out[k] = { type: allowedTypes.has(spec) ? spec : 'any', required: false };
+      } else if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+        const type = allowedTypes.has(String(spec.type || 'any').toLowerCase()) ? String(spec.type || 'any').toLowerCase() : 'any';
+        const enumVals = Array.isArray(spec.enum) && spec.enum.length
+          ? spec.enum.filter((v) => v !== undefined).slice(0, 50)
+          : null;
+        const min = spec.min !== undefined && spec.min !== null && spec.min !== '' && Number.isFinite(Number(spec.min)) ? Number(spec.min) : null;
+        const max = spec.max !== undefined && spec.max !== null && spec.max !== '' && Number.isFinite(Number(spec.max)) ? Number(spec.max) : null;
+        out[k] = {
+          type,
+          required: spec.required === true,
+          ...(spec.default !== undefined ? { default: spec.default } : {}),
+          ...(spec.description ? { description: String(spec.description).trim().slice(0, 200) } : {}),
+          ...(enumVals ? { enum: enumVals } : {}),
+          ...(min !== null ? { min } : {}),
+          ...(max !== null ? { max } : {}),
+        };
+      }
+    }
+    return out;
+  }
+
+  _validateSequenceStep(st, pathLabel, depth = 0) {
+    if (depth > 3) {
+      throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel} exceeds max nesting depth`);
+    }
+    if (!st || typeof st !== 'object' || Array.isArray(st)) {
+      throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel} must be an object`);
+    }
+    if (Array.isArray(st.parallel)) {
+      if (!st.parallel.length) {
+        throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel}.parallel must be a non-empty array`);
+      }
+      for (let j = 0; j < st.parallel.length; j++) {
+        this._validateSequenceStep(st.parallel[j], `${pathLabel}.parallel[${j}]`, depth + 1);
+      }
+      return;
+    }
+    if (!st.tool || typeof st.tool !== 'string') {
+      throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel} must specify "tool" or "parallel"`);
+    }
+    const rawTool = st.tool.trim();
+    if (rawTool.startsWith('custom:')) {
+      const targetName = rawTool.slice('custom:'.length).trim();
+      if (!CUSTOM_NAME_RE.test(targetName)) {
+        throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel} references invalid custom tool "${rawTool}"`);
+      }
+    } else {
+      const norm = normalizeToolName(rawTool);
+      if (!SEQUENCE_ALLOWED_TOOLS.has(norm)) {
+        throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel} uses unsupported or disallowed tool "${st.tool}"`, { allowed: [...SEQUENCE_ALLOWED_TOOLS] });
+      }
+    }
+    if (st.lookahead !== undefined) {
+      if (!Array.isArray(st.lookahead)) {
+        throw new AgentError(CODES.INVALID_ARGS, `Sequence step ${pathLabel}.lookahead must be an array`);
+      }
+      for (let j = 0; j < st.lookahead.length; j++) {
+        this._validateSequenceStep(st.lookahead[j], `${pathLabel}.lookahead[${j}]`, depth + 1);
+      }
+    }
+  }
+
+  validateCustomToolDefinition(spec = {}) {
+    if (spec.defaultArgs !== undefined && (spec.defaultArgs === null || typeof spec.defaultArgs !== 'object' || Array.isArray(spec.defaultArgs))) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool defaultArgs must be a JSON object');
+    }
+    if (spec.paramsSchema !== undefined && (spec.paramsSchema === null || typeof spec.paramsSchema !== 'object' || Array.isArray(spec.paramsSchema))) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool paramsSchema must be a JSON object');
     }
     const kind = String(spec.kind || (spec.code ? 'script' : spec.steps ? 'sequence' : '')).toLowerCase();
     if (kind !== 'script' && kind !== 'sequence') {
@@ -187,9 +270,78 @@ export class ToolMonitor {
       if (spec.code.length > 32768) {
         throw new AgentError(CODES.INVALID_ARGS, 'Custom script code exceeds 32KB limit');
       }
-    } else if (!Array.isArray(spec.steps) || !spec.steps.length || spec.steps.length > 50) {
-      throw new AgentError(CODES.INVALID_ARGS, 'Custom sequence tool requires 1..50 "steps"');
+      try {
+        // Syntax-only compile check (does not execute user code)
+        new vm.Script(`(async () => {\n${spec.code}\n})`);
+      } catch (err) {
+        throw new AgentError(CODES.INVALID_ARGS, `Custom script syntax error: ${err.message}`);
+      }
+    } else {
+      if (!Array.isArray(spec.steps) || !spec.steps.length || spec.steps.length > 50) {
+        throw new AgentError(CODES.INVALID_ARGS, 'Custom sequence tool requires 1..50 "steps"');
+      }
+      for (let i = 0; i < spec.steps.length; i++) {
+        this._validateSequenceStep(spec.steps[i], `${i}`, 0);
+      }
     }
+    return { ok: true, kind };
+  }
+
+  resolveCustomToolParams(def, rawParams = {}) {
+    if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool params must be an object');
+    }
+    const schema = this._normalizeParamsSchema(def?.paramsSchema);
+    const schemaDefaults = {};
+    for (const [k, rule] of Object.entries(schema)) {
+      if (rule && rule.default !== undefined) schemaDefaults[k] = rule.default;
+    }
+    const merged = { ...schemaDefaults, ...(def?.defaultArgs || {}), ...rawParams };
+    for (const [k, rule] of Object.entries(schema)) {
+      const val = merged[k];
+      if (rule.required && (val === undefined || val === null || val === '')) {
+        throw new AgentError(CODES.INVALID_ARGS, `Custom tool "${def.name || 'draft'}" requires parameter "${k}"`);
+      }
+      if (val === undefined || val === null) continue;
+      if (rule.type === 'number') {
+        const n = Number(val);
+        if (!Number.isFinite(n)) throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be a number`);
+        if (rule.min !== undefined && n < rule.min) {
+          throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be >= ${rule.min}`);
+        }
+        if (rule.max !== undefined && n > rule.max) {
+          throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be <= ${rule.max}`);
+        }
+        merged[k] = n;
+      } else if (rule.type === 'boolean') {
+        if (typeof val === 'string') {
+          const low = val.trim().toLowerCase();
+          if (low === 'true' || low === '1') merged[k] = true;
+          else if (low === 'false' || low === '0') merged[k] = false;
+          else throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be a boolean`);
+        } else if (typeof val !== 'boolean') {
+          throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be a boolean`);
+        }
+      } else if (rule.type === 'string') {
+        if (typeof val !== 'string') merged[k] = String(val);
+      } else if (rule.type === 'array') {
+        if (!Array.isArray(val)) throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be an array`);
+      } else if (rule.type === 'object') {
+        if (typeof val !== 'object' || Array.isArray(val)) throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be an object`);
+      }
+      if (Array.isArray(rule.enum) && rule.enum.length && !rule.enum.includes(merged[k])) {
+        throw new AgentError(CODES.INVALID_ARGS, `Parameter "${k}" must be one of: ${rule.enum.join(', ')}`);
+      }
+    }
+    return merged;
+  }
+
+  registerCustomTool(spec = {}) {
+    const name = String(spec.name || '').trim();
+    if (!CUSTOM_NAME_RE.test(name)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool name must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/');
+    }
+    const { kind } = this.validateCustomToolDefinition(spec);
 
     const existing = this.customTools.get(name);
     const now = new Date().toISOString();
@@ -198,8 +350,16 @@ export class ToolMonitor {
       title: String(spec.title || name).trim().slice(0, 80),
       description: String(spec.description || '').trim().slice(0, 400),
       kind,
+      enabled: spec.enabled !== undefined ? Boolean(spec.enabled) : (existing?.enabled ?? true),
       ...(kind === 'script' ? { code: spec.code } : { steps: spec.steps }),
       defaultArgs: spec.defaultArgs && typeof spec.defaultArgs === 'object' && !Array.isArray(spec.defaultArgs) ? spec.defaultArgs : {},
+      paramsSchema: this._normalizeParamsSchema(spec.paramsSchema ?? existing?.paramsSchema),
+      ...(spec.timeoutMs !== undefined && spec.timeoutMs !== null && spec.timeoutMs !== '' && Number.isFinite(Number(spec.timeoutMs))
+        ? { timeoutMs: Math.max(1000, Math.min(300000, Math.floor(Number(spec.timeoutMs)))) }
+        : {}),
+      ...(spec.maxCalls !== undefined && spec.maxCalls !== null && spec.maxCalls !== '' && Number.isFinite(Number(spec.maxCalls))
+        ? { maxCalls: Math.max(1, Math.min(500, Math.floor(Number(spec.maxCalls)))) }
+        : {}),
       tags: Array.isArray(spec.tags) ? spec.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8) : [],
       createdAt: existing?.createdAt || now,
       updatedAt: now,
@@ -217,8 +377,56 @@ export class ToolMonitor {
       this.customMetrics.get(name).title = record.title;
     }
     this._saveCustomTools();
-    this.agent?.events?.emitEvent?.('custom_tool_updated', { action: existing ? 'updated' : 'created', name, kind });
+    this.agent?.events?.emitEvent?.('custom_tool_updated', { action: existing ? 'updated' : 'created', name, kind, enabled: record.enabled });
     return record;
+  }
+
+  updateCustomTool(name, patch = {}) {
+    const key = String(name || '').trim();
+    const existing = this.customTools.get(key);
+    if (!existing) throw new AgentError(CODES.INVALID_ARGS, `Unknown custom tool "${key}"`);
+    return this.registerCustomTool({
+      ...existing,
+      ...patch,
+      name: key,
+    });
+  }
+
+  setCustomToolEnabled(name, enabled) {
+    return this.updateCustomTool(name, { enabled: Boolean(enabled) });
+  }
+
+  exportCustomTools(names = null) {
+    const filter = Array.isArray(names) && names.length ? new Set(names.map((n) => String(n).trim())) : null;
+    const tools = [...this.customTools.values()].filter((t) => !filter || filter.has(t.name));
+    return {
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      count: tools.length,
+      tools,
+    };
+  }
+
+  importCustomTools(payload = {}, { overwrite = true } = {}) {
+    const list = Array.isArray(payload) ? payload : Array.isArray(payload?.tools) ? payload.tools : null;
+    if (!list) throw new AgentError(CODES.INVALID_ARGS, 'Import payload must be an array or { tools: [...] }');
+    const imported = [];
+    const skipped = [];
+    const errors = [];
+    for (const item of list) {
+      const name = String(item?.name || '').trim();
+      if (!overwrite && name && this.customTools.has(name)) {
+        skipped.push(name);
+        continue;
+      }
+      try {
+        const rec = this.registerCustomTool(item);
+        imported.push(rec.name);
+      } catch (e) {
+        errors.push({ name: name || '(unnamed)', error: e.message });
+      }
+    }
+    return { ok: errors.length === 0, imported, skipped, errors, total: list.length };
   }
 
   unregisterCustomTool(name) {
@@ -401,9 +609,13 @@ export class ToolMonitor {
       return {
         ...serializeMetric(m),
         toolKind: def.kind,
+        enabled: def.enabled !== false,
         description: def.description,
         tags: def.tags,
         defaultArgs: def.defaultArgs,
+        paramsSchema: def.paramsSchema || {},
+        timeoutMs: def.timeoutMs ?? null,
+        maxCalls: def.maxCalls ?? null,
         code: def.code || null,
         steps: def.steps || null,
         createdAt: def.createdAt,

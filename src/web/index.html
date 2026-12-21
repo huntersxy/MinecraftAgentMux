@@ -247,8 +247,18 @@
       <!-- TAB 2: Custom Tools & Extensions -->
       <div class="tab-panel" id="tab-custom">
         <div class="toolbar">
-          <div class="toolbar-title">已注册自定义工具（持久化至 run/state/custom-tools.json）</div>
+          <div class="filter-pills" id="customFilterPills">
+            <button class="f-pill active" data-cfilter="all">全部</button>
+            <button class="f-pill" data-cfilter="script">script</button>
+            <button class="f-pill" data-cfilter="sequence">sequence</button>
+            <button class="f-pill" data-cfilter="enabled">已启用</button>
+            <button class="f-pill" data-cfilter="disabled">已停用</button>
+          </div>
           <div class="toolbar-right">
+            <input type="search" id="inpCustomSearch" class="search-input" placeholder="搜索自定义工具名 / 标签…" />
+            <button class="btn btn-sm" id="btnExportCustomTools">导出 JSON</button>
+            <button class="btn btn-sm" id="btnImportCustomTools">导入 JSON</button>
+            <input type="file" id="importCustomFile" accept=".json,application/json" class="hidden" />
             <button class="btn btn-sm btn-primary" id="btnNewCustomTool">+ 新建自定义工具</button>
           </div>
         </div>
@@ -367,10 +377,30 @@
           <span>说明</span>
           <input type="text" id="ctDesc" placeholder="描述这个自定义工具的用途" />
         </label>
-        <label class="field">
-          <span>标签 (逗号分隔)</span>
-          <input type="text" id="ctTags" placeholder="survival, camp" />
-        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>标签 (逗号分隔)</span>
+            <input type="text" id="ctTags" placeholder="survival, camp" />
+          </label>
+          <label class="field" id="ctTimeoutWrap">
+            <span>超时 timeoutMs (可选, 1000-300000)</span>
+            <input type="number" id="ctTimeoutMs" min="1000" max="300000" step="1000" placeholder="默认 60000" />
+          </label>
+          <label class="field" id="ctMaxCallsWrap">
+            <span>最大调用 maxCalls (可选, 1-500)</span>
+            <input type="number" id="ctMaxCalls" min="1" max="500" step="1" placeholder="默认 100" />
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>默认参数 defaultArgs (JSON 对象)</span>
+            <textarea id="ctDefaultArgs" rows="3" spellcheck="false">{}</textarea>
+          </label>
+          <label class="field">
+            <span>参数约束 paramsSchema (JSON 对象)</span>
+            <textarea id="ctParamsSchema" rows="3" spellcheck="false">{}</textarea>
+          </label>
+        </div>
         <label class="field" id="ctCodeWrap">
           <span>异步 JS 代码体（可使用 mc.* SDK 与 args）</span>
           <textarea id="ctCode" rows="8" spellcheck="false">const st = await mc.state();
@@ -378,15 +408,43 @@ if (st.food &lt; 16) await mc.inventory({ action: 'eat' });
 return { ok: true, pos: st.blockPosition, food: st.food };</textarea>
         </label>
         <label class="field hidden" id="ctStepsWrap">
-          <span>流水线 steps JSON 数组</span>
+          <span>流水线 steps JSON 数组（支持 $params.* / $steps.* / custom:*）</span>
           <textarea id="ctSteps" rows="8" spellcheck="false">[
   { "id": "st", "tool": "state" },
   { "id": "obs", "tool": "observe", "args": { "radius": 8 } }
 ]</textarea>
         </label>
+        <div id="ctDraftStatus" class="draft-status hidden"></div>
         <div class="modal-foot">
+          <button type="button" class="btn" id="btnValidateDraft">预检校验</button>
+          <div class="spacer"></div>
           <button type="button" class="btn" data-close="customToolModal">取消</button>
           <button type="submit" class="btn btn-primary">保存自定义工具</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Run Custom Tool Modal -->
+  <div class="modal-backdrop hidden" id="runCustomModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="runCustomTitle">运行自定义工具</h3>
+        <button class="btn btn-xs" data-close="runCustomModal">✕</button>
+      </div>
+      <form id="runCustomForm" class="modal-body">
+        <div id="runCustomDesc" class="muted"></div>
+        <div id="runCustomSchemaFields" class="schema-fields"></div>
+        <label class="field">
+          <span>额外 / 原始参数 (JSON 对象，可选，优先级高于表单项)</span>
+          <textarea id="runCustomRawJson" rows="3" spellcheck="false">{}</textarea>
+        </label>
+        <pre id="runCustomOutput" class="run-output hidden"></pre>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="btnRunCustomValidate">预检 (Validate)</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn" data-close="runCustomModal">关闭</button>
+          <button type="submit" class="btn btn-primary" id="btnRunCustomExec">执行</button>
         </div>
       </form>
     </div>

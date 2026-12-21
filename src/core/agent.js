@@ -8,6 +8,7 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig, serverConfigFor } from '../config.js';
 import { Logger } from './logger.js';
 import { AdapterRegistry, genericMarkerAdapter } from './adapters.js';
@@ -17,7 +18,7 @@ import { decideMode, describeDecision, parseRequestedMode } from './router.js';
 import { MineflayerBackend } from '../backends/mineflayer.js';
 import { HeadlessMcBackend } from '../backends/headlessmc.js';
 import { AgentError, CODES, toAgentError } from './errors.js';
-import { parseHostPort, nowIso } from './util.js';
+import { parseHostPort, nowIso, readBackendState } from './util.js';
 import { AgentSkills } from './skills/shortcuts.js';
 import { runSequence, runScript } from './skills/pipeline.js';
 import { ActionQueue } from './skills/queue.js';
@@ -380,7 +381,7 @@ export class McAgent extends EventEmitter {
     const req = this._requested({ ...args, ...target, args });
     const t0 = Date.now();
     if (this._canReuseActiveSession({ ...target, req, args })) {
-      const state = await Promise.resolve().then(() => this.backend.state()).catch(() => null);
+      const state = await readBackendState(this.backend);
       if (state?.inWorld && state.connected !== false && this.backend.connected) {
         this.lastConnectError = null;
         return this._connectResult({ reused: true, info: { state }, duration: Date.now() - t0 });
@@ -603,21 +604,31 @@ export class McAgent extends EventEmitter {
     return backend;
   }
 
-  async runCustomTool(name, params = {}) {
+  async runCustomTool(name, params = {}, { allowDisabled = false } = {}) {
     const def = this.tools.getCustomTool(name);
     if (!def) {
       throw new AgentError(CODES.INVALID_ARGS, `Unknown custom tool "${name}"`);
     }
-    if (!params || typeof params !== 'object' || Array.isArray(params)) {
-      throw new AgentError(CODES.INVALID_ARGS, 'Custom tool params must be an object');
+    if (def.enabled === false && !allowDisabled) {
+      throw new AgentError(CODES.ACTION_FAILED, `Custom tool "${def.name}" is disabled; enable it before running`, { name: def.name, enabled: false });
     }
-    const mergedParams = { ...(def.defaultArgs || {}), ...params };
-    return await this.tools.track(
+    const stackStore = this._customToolStackStore || (this._customToolStackStore = new AsyncLocalStorage());
+    const stack = stackStore.getStore() || [];
+    if (stack.includes(def.name)) {
+      throw new AgentError(CODES.ACTION_FAILED, `Circular custom tool invocation detected: ${[...stack, def.name].join(' -> ')}`);
+    }
+    if (stack.length >= 4) {
+      throw new AgentError(CODES.ACTION_FAILED, `Custom tool nesting depth limit (4) exceeded: ${[...stack, def.name].join(' -> ')}`);
+    }
+    const mergedParams = this.tools.resolveCustomToolParams(def, params);
+    const nextStack = [...stack, def.name];
+    return await stackStore.run(nextStack, async () => await this.tools.track(
       def.name,
       mergedParams,
       async () => {
         let busyAcquired = false;
-        if (this.idle?.beginBusy) {
+        const isTopLevel = stack.length === 0;
+        if (isTopLevel && this.idle?.beginBusy) {
           await this.idle.beginBusy({ preempt: true });
           busyAcquired = true;
         }
@@ -626,12 +637,13 @@ export class McAgent extends EventEmitter {
             return await runScript(this, {
               code: def.code,
               params: mergedParams,
-              timeoutMs: mergedParams.timeoutMs,
-              maxCalls: mergedParams.maxCalls,
+              timeoutMs: mergedParams.timeoutMs ?? def.timeoutMs,
+              maxCalls: mergedParams.maxCalls ?? def.maxCalls,
             });
           }
           return await runSequence(this, {
             steps: def.steps,
+            params: mergedParams,
             background: mergedParams.background,
             waitMs: mergedParams.waitMs,
             dryRun: mergedParams.dryRun,
@@ -643,7 +655,111 @@ export class McAgent extends EventEmitter {
         }
       },
       { kind: 'custom', source: 'custom' },
-    );
+    ));
+  }
+
+  async handleCustomTool(args = {}) {
+    const action = String(args.action || 'list').trim().toLowerCase();
+    if (action === 'list') {
+      let list = this.tools.listCustomTools();
+      if (args.tag) {
+        const tag = String(args.tag).trim().toLowerCase();
+        list = list.filter((t) => (t.tags || []).some((x) => x.toLowerCase() === tag));
+      }
+      if (args.kind) {
+        const kind = String(args.kind).trim().toLowerCase();
+        list = list.filter((t) => t.kind === kind);
+      }
+      if (args.enabled !== undefined) {
+        const want = typeof args.enabled === 'string'
+          ? !['false', '0', 'no', 'off'].includes(args.enabled.trim().toLowerCase())
+          : Boolean(args.enabled);
+        list = list.filter((t) => (t.enabled !== false) === want);
+      }
+      if (args.search || args.q) {
+        const q = String(args.search || args.q).trim().toLowerCase();
+        list = list.filter((t) => (
+          t.name.toLowerCase().includes(q)
+          || (t.title || '').toLowerCase().includes(q)
+          || (t.description || '').toLowerCase().includes(q)
+          || (t.tags || []).some((g) => g.toLowerCase().includes(q))
+        ));
+      }
+      return { ok: true, action: 'list', count: list.length, tools: list };
+    }
+    if (action === 'get' || action === 'inspect') {
+      const def = this.tools.getCustomTool(args.name);
+      if (!def) throw new AgentError(CODES.INVALID_ARGS, `Unknown custom tool "${args.name}"`);
+      const snap = this.tools.snapshot().custom.find((c) => c.name === def.name) || null;
+      return { ok: true, action: 'get', tool: def, metrics: snap };
+    }
+    if (action === 'register' || action === 'save' || action === 'create') {
+      const tool = this.tools.registerCustomTool(args.tool && typeof args.tool === 'object' ? args.tool : args);
+      return { ok: true, action: 'register', tool };
+    }
+    if (action === 'update') {
+      const patch = args.patch && typeof args.patch === 'object' ? args.patch : args;
+      const tool = this.tools.updateCustomTool(args.name, patch);
+      return { ok: true, action: 'update', tool };
+    }
+    if (action === 'enable' || action === 'disable') {
+      const tool = this.tools.setCustomToolEnabled(args.name, action === 'enable');
+      return { ok: true, action, tool };
+    }
+    if (action === 'delete' || action === 'unregister' || action === 'remove') {
+      const deleted = this.tools.unregisterCustomTool(args.name);
+      return { ok: deleted, action: 'delete', name: String(args.name || '').trim(), deleted };
+    }
+    if (action === 'validate' || action === 'dry_run') {
+      const hasInlineSpec = args.tool !== undefined || args.code !== undefined || args.steps !== undefined;
+      let def;
+      if (args.name && !hasInlineSpec) {
+        def = this.tools.getCustomTool(args.name);
+        if (!def) throw new AgentError(CODES.INVALID_ARGS, `Unknown custom tool "${args.name}"`);
+      } else {
+        const base = args.name ? (this.tools.getCustomTool(args.name) || {}) : {};
+        def = { ...base, ...(args.tool && typeof args.tool === 'object' ? args.tool : args) };
+      }
+      const check = this.tools.validateCustomToolDefinition(def);
+      const mergedParams = this.tools.resolveCustomToolParams(def, args.params || {});
+      if (check.kind === 'sequence') {
+        const preview = await runSequence(this, { steps: def.steps, params: mergedParams, dryRun: true });
+        const warnings = [];
+        const checkRefs = (steps) => {
+          for (const s of steps || []) {
+            if (typeof s.tool === 'string' && s.tool.startsWith('custom:')) {
+              const refName = s.tool.slice('custom:'.length).trim();
+              const target = this.tools.getCustomTool(refName);
+              if (!target) warnings.push(`Referenced custom tool "${s.tool}" is not registered yet`);
+              else if (target.enabled === false) warnings.push(`Referenced custom tool "${s.tool}" is currently disabled`);
+            }
+            if (Array.isArray(s.parallel)) checkRefs(s.parallel);
+            if (Array.isArray(s.lookahead)) checkRefs(s.lookahead);
+          }
+        };
+        checkRefs(def.steps);
+        return {
+          ok: true,
+          action: 'validate',
+          name: def.name || null,
+          kind: check.kind,
+          params: mergedParams,
+          preview,
+          ...(warnings.length ? { warnings } : {}),
+        };
+      }
+      return { ok: true, action: 'validate', name: def.name || null, kind: check.kind, params: mergedParams, syntaxOk: true };
+    }
+    if (action === 'run' || action === 'execute') {
+      return await this.runCustomTool(args.name, args.params || {}, { allowDisabled: args.allowDisabled === true });
+    }
+    if (action === 'export') {
+      return { ok: true, action: 'export', ...this.tools.exportCustomTools(args.names || null) };
+    }
+    if (action === 'import') {
+      return { action: 'import', ...this.tools.importCustomTools(args.payload ?? args.tools ?? args, { overwrite: args.overwrite !== false }) };
+    }
+    throw new AgentError(CODES.INVALID_ARGS, `Unknown custom_tool action "${args.action}". Supported: list, get, register, update, enable, disable, delete, validate, run, export, import`);
   }
 
   async dispatch(tool, args = {}) {
@@ -737,6 +853,7 @@ export class McAgent extends EventEmitter {
       if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
       if (tool === 'sequence') return attachCtx(await runSequence(this, args));
       if (tool === 'script') return attachCtx(await runScript(this, args));
+      if (tool === 'custom_tool') return attachCtx(await this.handleCustomTool(args));
 
       // Resolve named waypoint in goto transparently across all backends
       let effectiveArgs = args;
@@ -799,7 +916,7 @@ export class McAgent extends EventEmitter {
       // attacks until the bot has recovered.
       if (tool === 'interact' && !['respawn', 'switch_hotbar', 'equip', 'drop_item'].includes(action)
         && ['use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity'].includes(action)) {
-        const safetyState = await backend.state().catch(() => null);
+        const safetyState = await readBackendState(backend);
         const dangerHealth = 10;
         if (typeof safetyState?.health === 'number' && safetyState.health <= dangerHealth && safetyState.dead !== true) {
           throw new AgentError(CODES.ACTION_FAILED, `Refused ${action} at health ${safetyState.health} (<= ${dangerHealth})`, {

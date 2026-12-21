@@ -27,7 +27,7 @@ const TOOLSET_PROFILES = Object.freeze({
   build: new Set([
     'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
     'mc_world', 'mc_goto', 'mc_mine', 'mc_stop', 'mc_path', 'mc_nav_config', 'mc_nav_action',
-    'mc_interact', 'mc_inventory', 'mc_craft', 'mc_container', 'mc_smelt', 'mc_recipes', 'mc_waypoint', 'mc_build', 'mc_memory', 'mc_events', 'mc_script',
+    'mc_interact', 'mc_inventory', 'mc_craft', 'mc_container', 'mc_smelt', 'mc_recipes', 'mc_waypoint', 'mc_build', 'mc_memory', 'mc_events', 'mc_script', 'mc_custom_tool',
   ]),
   admin: new Set([
     'mc_status', 'mc_probe', 'mc_connect', 'mc_disconnect', 'mc_adapters', 'mc_cache',
@@ -1188,6 +1188,41 @@ export function registerTools(rawServer, agent) {
       annotations: ACTION,
     },
     wrap(agent, async (args) => jsonResult(await agent.dispatch('script', args))),
+  );
+
+  server.registerTool(
+    'mc_custom_tool',
+    {
+      title: 'Persistent custom tool registry & runner',
+      description:
+        'Manage and execute reusable persistent custom tools (sandboxed JS `script` or parameterized `$params.*` `sequence` pipelines) stored in `<stateDir>/custom-tools.json`. Actions: list, get, register, update, enable, disable, delete, validate (syntax check / sequence dry-run), run, export, import.',
+      inputSchema: {
+        action: z.enum(['list', 'get', 'register', 'update', 'enable', 'disable', 'delete', 'validate', 'run', 'export', 'import']).optional(),
+        name: z.string().optional().describe('Custom tool name (matches /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)'),
+        names: z.array(z.string()).optional().describe('For export: optional subset of tool names'),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        kind: z.enum(['script', 'sequence']).optional(),
+        enabled: z.boolean().optional(),
+        code: z.string().optional().describe('For kind=script: async JS body with mc.* SDK and args'),
+        steps: z.array(z.record(z.string(), z.any())).optional().describe('For kind=sequence: 1..50 pipeline steps (supports $params.*, $steps.*, $prev.*)'),
+        defaultArgs: z.record(z.string(), z.any()).optional().describe('Default runtime arguments merged before execution'),
+        paramsSchema: z.record(z.string(), z.any()).optional().describe('Declarative parameter schema: { key: { type, required, default, description, enum, min, max } }'),
+        params: z.record(z.string(), z.any()).optional().describe('For run/validate: runtime parameters passed to the tool'),
+        patch: z.record(z.string(), z.any()).optional().describe('For update: partial fields to merge into an existing custom tool'),
+        tags: z.array(z.string()).optional(),
+        tag: z.string().optional().describe('For list: filter by tag'),
+        search: z.string().optional().describe('For list: substring filter across name/title/description/tags'),
+        timeoutMs: z.number().int().min(1000).max(300000).optional(),
+        maxCalls: z.number().int().min(1).max(500).optional(),
+        allowDisabled: z.boolean().optional(),
+        overwrite: z.boolean().optional().describe('For import: overwrite existing tools with the same name (default true)'),
+        tools: z.array(z.record(z.string(), z.any())).optional().describe('For import: array of custom tool definitions'),
+        payload: z.record(z.string(), z.any()).optional().describe('For import: exported JSON pack { tools: [...] }'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('custom_tool', args))),
   );
 
   server.registerTool(

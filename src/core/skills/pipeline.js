@@ -38,6 +38,8 @@ export function resolveReference(refStr, ctx) {
   const s = String(refStr);
   if (s === '$prev') return ctx.prev;
   if (s.startsWith('$prev.')) return getByPath(ctx.prev, s.slice('$prev.'.length));
+  if (s === '$params') return ctx.params;
+  if (s.startsWith('$params.')) return getByPath(ctx.params, s.slice('$params.'.length));
   if (s.startsWith('$steps.')) {
     const rest = s.slice('$steps.'.length);
     const dot = rest.indexOf('.');
@@ -52,11 +54,11 @@ export function interpolateArgs(value, ctx) {
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    if (/^\$(prev|steps)(\.[A-Za-z0-9_-]+)*$/.test(trimmed)) {
+    if (/^\$(prev|steps|params)(\.[A-Za-z0-9_-]+)*$/.test(trimmed)) {
       const resolved = resolveReference(trimmed, ctx);
       return resolved !== undefined ? resolved : value;
     }
-    return value.replace(/\$(?:prev|steps)(?:\.[A-Za-z0-9_-]+)+/g, (match) => {
+    return value.replace(/\$(?:prev|steps|params)(?:\.[A-Za-z0-9_-]+)+/g, (match) => {
       const r = resolveReference(match, ctx);
       return r === undefined ? match : (typeof r === 'object' ? JSON.stringify(r) : String(r));
     });
@@ -100,12 +102,16 @@ export async function runSequence(agent, args = {}) {
   if (rawSteps.length > 50) {
     throw new AgentError(CODES.INVALID_ARGS, `Too many steps (${rawSteps.length}); max is 50`);
   }
+  const seqParams = args.params && typeof args.params === 'object' && !Array.isArray(args.params) ? args.params : {};
   // Async / background mode: hand off directly to ActionQueue so AI returns immediately
   // and can hot-edit pending steps while step 1 runs!
   if ((args.background === true || args.waitMs !== undefined) && args.dryRun !== true && agent.queue) {
+    const preInterpolated = Object.keys(seqParams).length
+      ? rawSteps.map((s) => (s && typeof s === 'object' && s.args ? { ...s, args: interpolateArgs(s.args, { prev: null, steps: {}, params: seqParams }) } : s))
+      : rawSteps;
     return await agent.queue.handle({
       action: 'enqueue',
-      steps: rawSteps,
+      steps: preInterpolated,
       waitMs: args.waitMs ?? 0,
       stopOnDanger: args.stopOnDanger,
       dangerHealth: args.dangerHealth,
@@ -125,8 +131,15 @@ export async function runSequence(agent, args = {}) {
       };
     }
     if (!s.tool) throw new AgentError(CODES.INVALID_ARGS, `Step ${i} is missing "tool" or "parallel"`);
-    const tool = normalizeToolName(s.tool);
-    if (!SEQUENCE_ALLOWED_TOOLS.has(tool)) {
+    const rawTool = String(s.tool).trim();
+    const isCustom = rawTool.startsWith('custom:');
+    const tool = isCustom ? rawTool : normalizeToolName(rawTool);
+    if (isCustom) {
+      const customName = rawTool.slice('custom:'.length).trim();
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(customName)) {
+        throw new AgentError(CODES.INVALID_ARGS, `Step ${i} references invalid custom tool "${s.tool}"`);
+      }
+    } else if (!SEQUENCE_ALLOWED_TOOLS.has(tool)) {
       throw new AgentError(CODES.INVALID_ARGS, `Step ${i} uses unsupported or disallowed sequence tool "${s.tool}"`, { allowed: [...SEQUENCE_ALLOWED_TOOLS] });
     }
     const lookahead = Array.isArray(s.lookahead) && s.lookahead.length
@@ -147,18 +160,39 @@ export async function runSequence(agent, args = {}) {
   const normalizedSteps = rawSteps.map((s, i) => normalizeOne(s, i));
 
   if (args.dryRun === true) {
+    const previewCtx = { prev: null, steps: {}, params: seqParams };
+    const previewStep = (s) => (s.kind === 'parallel'
+      ? {
+          index: s.index,
+          id: s.id,
+          kind: 'parallel',
+          parallel: s.parallel.map(previewStep),
+          onError: s.onError,
+          hasCondition: !!s.when,
+        }
+      : {
+          index: s.index,
+          id: s.id,
+          tool: s.tool,
+          args: interpolateArgs(s.args, previewCtx),
+          ...(s.lookahead ? { lookahead: s.lookahead.map(previewStep) } : {}),
+          onError: s.onError,
+          retries: s.retries,
+          hasCondition: !!s.when,
+        });
     return {
       ok: true,
       dryRun: true,
       totalSteps: normalizedSteps.length,
-      steps: normalizedSteps.map((s) => ({ index: s.index, id: s.id, tool: s.tool, args: s.args, onError: s.onError, retries: s.retries, hasCondition: !!s.when })),
+      params: seqParams,
+      steps: normalizedSteps.map(previewStep),
     };
   }
 
   const stopOnDanger = args.stopOnDanger !== false;
   const dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
   const t0 = Date.now();
-  const ctx = { prev: null, steps: {} };
+  const ctx = { prev: null, steps: {}, params: seqParams };
   const results = [];
   let completedSteps = 0;
   let skippedSteps = 0;
@@ -339,8 +373,10 @@ export async function runScript(agent, args = {}) {
 
   const callTool = async (toolName, toolArgs = {}) => {
     checkAbort();
-    const norm = normalizeToolName(toolName);
-    if (!SEQUENCE_ALLOWED_TOOLS.has(norm) && norm !== 'sequence') {
+    const raw = String(toolName || '').trim();
+    const isCustom = raw.startsWith('custom:');
+    const norm = isCustom ? raw : normalizeToolName(raw);
+    if (!isCustom && !SEQUENCE_ALLOWED_TOOLS.has(norm) && norm !== 'sequence' && norm !== 'custom_tool') {
       throw new AgentError(CODES.INVALID_ARGS, `Script cannot call disallowed tool "${toolName}"`);
     }
     callsCount++;
@@ -349,9 +385,11 @@ export async function runScript(agent, args = {}) {
     }
     const ct0 = Date.now();
     try {
-      const res = norm === 'sequence'
-        ? await runSequence(agent, toolArgs)
-        : await agent.dispatch(norm, toolArgs);
+      const res = isCustom
+        ? await agent.runCustomTool(raw.slice('custom:'.length), toolArgs)
+        : norm === 'sequence'
+          ? await runSequence(agent, toolArgs)
+          : await agent.dispatch(norm, toolArgs);
       trace.push({ tool: norm, ok: res?.ok !== false, elapsedMs: Date.now() - ct0 });
       if (trace.length > 120) trace.shift();
       return res;
@@ -392,6 +430,8 @@ export async function runScript(agent, args = {}) {
     idle: (a = {}) => callTool('idle', a),
     queue: (a = {}) => agent.queue.handle(a),
     sequence: (a = {}) => callTool('sequence', a),
+    customTool: (a = {}) => callTool('custom_tool', a),
+    runCustom: (name, p = {}) => callTool(`custom:${name}`, p),
     wait: async (ms) => {
       checkAbort();
       const clamped = clampInt(ms, 1, 30000, 500);

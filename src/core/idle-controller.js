@@ -32,7 +32,7 @@
  *   micro-task the moment any explicit AI/user command arrives or idle is disabled.
  */
 import { AgentError, CODES } from './errors.js';
-import { clampInt } from './util.js';
+import { clampInt, readBackendState } from './util.js';
 import {
   BED_BLOCKS,
   FURNACE_BLOCKS,
@@ -603,7 +603,7 @@ export class IdleController {
     if (this._respawnSafetyPromise) return this._respawnSafetyPromise;
     this._respawnSafetyPromise = (async () => {
       const backend = this.agent.backend;
-      const st = await backend?.state?.().catch(() => null);
+      const st = await readBackendState(backend);
       if (!st?.inWorld || st.dead || typeof backend?.blocksAt !== 'function') return false;
       const base = st.blockPosition || (st.position
         ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) }
@@ -1169,7 +1169,7 @@ export class IdleController {
         this._idleTaskId = null;
       }
 
-      const st = await Promise.resolve().then(() => this.agent.backend.state()).catch(() => null);
+      const st = await readBackendState(this.agent.backend);
       if (!st || this._isStale(epoch)) return;
 
       // 1) Auto-respawn reflex

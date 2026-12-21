@@ -7,7 +7,7 @@
  */
 import { AgentError, CODES } from '../errors.js';
 import { isAirBlockName, isHazardBlockName, isSafeBuildingBlockItem, isWorkstationBlockName } from '../block-taxonomy.js';
-import { clampInt } from '../util.js';
+import { clampInt, readBackendState } from '../util.js';
 import { normalizeItemName } from '../smelting-data.js';
 import { generateBuildPreset, listBuildPresets, validateBlueprint } from './build-presets.js';
 
@@ -104,7 +104,7 @@ export class StructureBuilder {
       }
       if (!origin) {
         const backend = this._backend();
-        const st = await Promise.resolve(backend.state()).catch(() => null);
+        const st = await readBackendState(backend);
         if (!st?.position) throw new AgentError(CODES.INVALID_ARGS, 'Build preset requires origin {x,y,z} or an in-world position');
         origin = { x: Math.floor(st.position.x) + 2, y: Math.floor(st.position.y), z: Math.floor(st.position.z) + 2 };
       }
@@ -131,7 +131,7 @@ export class StructureBuilder {
     if (solid.length < 4) {
       // Even for small placements, remember any functional workstations placed.
       const backend = this._backend();
-      const st = await Promise.resolve(backend.state()).catch(() => null);
+      const st = await readBackendState(backend);
       const scope = memory.scopeFromAgent(this.agent, st);
       for (const b of solid) {
         if (isWorkstationBlockName(b.name)) {
@@ -141,7 +141,7 @@ export class StructureBuilder {
       return null;
     }
     const backend = this._backend();
-    const st = await Promise.resolve(backend.state()).catch(() => null);
+    const st = await readBackendState(backend);
     const scope = memory.scopeFromAgent(this.agent, st);
     const bounds = {
       minX: Math.min(...solid.map((b) => b.x)),
@@ -165,7 +165,13 @@ export class StructureBuilder {
     });
   }
 
-  async plan(args = {}) {
+  /**
+   * Compute the full plan (all missing/mismatched entries) without response
+   * truncation. `plan()` formats this for JSON output, while `execute()` uses
+   * the complete target lists so blueprints larger than the 512-entry display
+   * cap can still be built in batches.
+   */
+  async _analyze(args = {}) {
     const { blocks, meta } = await this._resolveBlueprint(args);
     const actual = await this._read(blocks);
     const matched = [];
@@ -180,6 +186,15 @@ export class StructureBuilder {
     const palette = {};
     for (const block of blocks) palette[block.name] = (palette[block.name] || 0) + 1;
     const validation = validateBlueprint(blocks, { kind: meta.kind });
+    return { blocks, meta, matched, missing, mismatched, palette, validation };
+  }
+
+  async plan(args = {}) {
+    return this._formatPlan(await this._analyze(args));
+  }
+
+  _formatPlan(analysis) {
+    const { blocks, meta, matched, missing, mismatched, palette, validation } = analysis;
     return {
       ok: true,
       action: 'plan',
@@ -269,7 +284,12 @@ export class StructureBuilder {
   }
 
   async execute(args = {}) {
-    const plan = await this.plan(args);
+    // Analyze once with the full result set: the response-facing plan caps
+    // missingBlocks/mismatchedBlocks at 512 entries, but execute must process
+    // every target (subject to maxBlocks per call) instead of rejecting large
+    // legal blueprints.
+    const analysis = await this._analyze(args);
+    const plan = this._formatPlan(analysis);
     if (args.strictValidation === true && plan.validation?.errorCount > 0) {
       return {
         ...plan,
@@ -287,11 +307,10 @@ export class StructureBuilder {
     }
     const backend = this._backend();
     const replaceMismatched = args.replaceMismatched === true;
-    const targets = [...plan.missingBlocks, ...(replaceMismatched ? plan.mismatchedBlocks : [])]
+    const targets = [...analysis.missing, ...(replaceMismatched ? analysis.mismatched : [])]
       .map((entry) => entry.expected)
       .sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x);
     if (!targets.length) return { ...plan, action: 'execute', executed: 0, verified: plan.complete, skipped: plan.matched };
-    if (plan.truncated) throw new AgentError(CODES.ACTION_FAILED, 'Blueprint is larger than the verification result cap', { reason: 'BLUEPRINT_TOO_LARGE', total: plan.total });
     // General perimeter support & self-trap guard: applies to any enclosed
     // single-layer perimeter (fences, walls, planks, etc.) rather than only fences.
     const solidPlanBlocks = plan.blocks.filter((block) => !isAirBlockName(block.name));
@@ -330,7 +349,7 @@ export class StructureBuilder {
             },
           };
         }
-        const state = await Promise.resolve(backend.state()).catch(() => null);
+        const state = await readBackendState(backend);
         const current = state?.position;
         const currentX = Number.isFinite(Number(current?.x)) ? Math.floor(Number(current.x)) : null;
         const currentZ = Number.isFinite(Number(current?.z)) ? Math.floor(Number(current.z)) : null;
@@ -387,8 +406,8 @@ export class StructureBuilder {
       const counts = inv?.counts || {};
       const need = materialNeeds(targets);
       const missingMaterials = Object.entries(need).map(([item, count]) => ({ item, need: count, have: counts[item] || 0, missing: Math.max(0, count - (counts[item] || 0)) })).filter((x) => x.missing > 0);
-      if (missingMaterials.length && String(backend.state ? (await backend.state().catch(() => ({})))?.game?.gameMode || '' : '').toLowerCase() !== 'creative') {
-        return { ok: false, action: 'execute', ...plan, executed: 0, verified: false, error: { code: 'ACTION_FAILED', reason: 'MATERIALS_MISSING', message: 'Blueprint materials are missing', details: { missingMaterials } } };
+      if (missingMaterials.length && String((await readBackendState(backend, {}))?.game?.gameMode || '').toLowerCase() !== 'creative') {
+        return { ...plan, ok: false, action: 'execute', executed: 0, verified: false, error: { code: 'ACTION_FAILED', reason: 'MATERIALS_MISSING', message: 'Blueprint materials are missing', details: { missingMaterials } } };
       }
     }
     const placed = [];
@@ -492,13 +511,17 @@ export class StructureBuilder {
         origin: args.origin,
       }).catch(() => null);
     }
+    const remaining = final.missing + final.mismatched;
     return {
       ok: failed.length === 0 && final.complete,
       action: 'execute',
       attempted: Math.min(targets.length, maxBlocks),
       placed: placed.length,
       failed,
-      remaining: final.missing + final.mismatched,
+      remaining,
+      moreWork: remaining > 0,
+      batched: targets.length > maxBlocks,
+      batchLimit: maxBlocks,
       verified: final.complete,
       ...(rememberedStructure ? { rememberedStructure: rememberedStructure.entry } : {}),
       plan: final,
@@ -514,4 +537,3 @@ export class StructureBuilder {
     throw new AgentError(CODES.INVALID_ARGS, `Unknown build action "${args.action}". Supported: presets, plan, verify, prepare_site, execute, repair`);
   }
 }
-

@@ -18,7 +18,7 @@ import {
   normalizeBlockName,
   planUnifiedPath,
 } from './unified-pathfinder.js';
-import { clampInt, sleep } from './util.js';
+import { clampInt, readBackendState, sleep } from './util.js';
 
 function finite(value) {
   return Number.isFinite(Number(value)) ? Number(value) : null;
@@ -496,7 +496,7 @@ export class UnifiedNavigator {
   }
 
   async status() {
-    const state = await this.backend.state().catch(() => null);
+    const state = await readBackendState(this.backend);
     return {
       ok: true,
       engine: 'mcagent-a-star',
@@ -508,4 +508,3 @@ export class UnifiedNavigator {
     };
   }
 }
-

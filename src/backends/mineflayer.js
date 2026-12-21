@@ -164,7 +164,7 @@ export class MineflayerBackend extends EventEmitter {
       worldIdentity: this.worldIdentity,
       moddedRegistry: this.moddedRegistry?.summary || null,
       navigation: {
-        engine: this.nav?.getConfig?.().engine || 'mcagent-a-star',
+        engine: this.nav?.getConfig?.().engine || this.config?.navigation?.engine || 'mineflayer-pathfinder',
         activeTaskId: this.nav?.active?.taskId || this.nav?.store?.active?.taskId || null,
         canDig: this.nav?.movements?.canDig ?? null,
       },
@@ -1800,11 +1800,16 @@ export class MineflayerBackend extends EventEmitter {
   }
 
   _createNavigator() {
-    const engine = String(this.config.navigation?.engine || process.env.MC_AGENT_NAV_ENGINE || 'mcagent-a-star').toLowerCase();
-    if (engine === 'mineflayer-pathfinder' || engine === 'legacy') {
-      return new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+    const engine = String(this.config.navigation?.engine || process.env.MC_AGENT_NAV_ENGINE || 'mineflayer-pathfinder').toLowerCase();
+    // Mineflayer's full Baritone-grade navigator is the default: it implements
+    // the complete mc_goto/mc_mine/mc_follow/mc_stop/mc_path contract
+    // (count/countMode, from/to regions, collect, allowPlace, waitMs=0
+    // background tasks, resumeTaskId, progress). UnifiedNavigator remains
+    // available explicitly via MC_AGENT_NAV_ENGINE=mcagent-a-star|unified|a-star.
+    if (engine === 'mcagent-a-star' || engine === 'a-star' || engine === 'unified' || engine === 'custom') {
+      return new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
     }
-    return new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
+    return new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
   }
 
   async goto(args = {}) {

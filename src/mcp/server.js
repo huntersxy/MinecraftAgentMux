@@ -26,7 +26,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { registerTools } from './tools.js';
-import { toAgentError } from '../core/errors.js';
+import { AgentError, CODES, toAgentError } from '../core/errors.js';
 import { decodeJsonBody } from '../core/text-encoding.js';
 import { captureWorldView, buildDashboardSnapshot } from '../core/world-view.js';
 
@@ -137,6 +137,26 @@ export async function runHttpServer({ agent, config, logger }) {
   const sessions = new Map();
   const startedAt = Date.now();
 
+  async function readJsonBody(req, routePath = '') {
+    const raw = await readBody(req);
+    let body = {};
+    if (raw.length) {
+      try {
+        const decoded = decodeJsonBody(raw, req.headers['content-type']);
+        body = decoded.value;
+        if (decoded.encoding !== 'utf-8') {
+          logger.info(`http api ${routePath} auto-decoded non-UTF-8 request body as ${decoded.encoding}`);
+        }
+      } catch {
+        throw new AgentError(CODES.INVALID_ARGS, 'Request body is not valid JSON');
+      }
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Expected a JSON object');
+    }
+    return body;
+  }
+
   async function handleApi(req, res, url) {
     const p = url.pathname;
     try {
@@ -169,7 +189,31 @@ export async function runHttpServer({ agent, config, logger }) {
         return sendJson(res, 200, { ok: true, result: agent.tools.snapshot({ capabilities: agent.backend?.capabilities?.() || null }) });
       }
       if (req.method === 'GET' && p === '/api/custom-tools') {
-        return sendJson(res, 200, { ok: true, result: { tools: agent.tools.listCustomTools() } });
+        const filterArgs = { action: 'list' };
+        if (url.searchParams.get('tag')) filterArgs.tag = url.searchParams.get('tag');
+        if (url.searchParams.get('kind')) filterArgs.kind = url.searchParams.get('kind');
+        if (url.searchParams.has('enabled')) filterArgs.enabled = url.searchParams.get('enabled');
+        if (url.searchParams.get('search') || url.searchParams.get('q')) {
+          filterArgs.search = url.searchParams.get('search') || url.searchParams.get('q');
+        }
+        return sendJson(res, 200, { ok: true, result: await agent.handleCustomTool(filterArgs) });
+      }
+      if (req.method === 'GET' && p === '/api/custom-tools/export') {
+        const namesParam = url.searchParams.get('names');
+        const names = namesParam ? namesParam.split(',').map((s) => s.trim()).filter(Boolean) : null;
+        return sendJson(res, 200, { ok: true, result: agent.tools.exportCustomTools(names) });
+      }
+      if (req.method === 'GET' && p.startsWith('/api/custom-tools/')) {
+        const toolName = decodeURIComponent(p.slice('/api/custom-tools/'.length));
+        const tool = agent.tools.getCustomTool(toolName);
+        if (!tool) return sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `Unknown custom tool "${toolName}"` } });
+        return sendJson(res, 200, { ok: true, result: { tool } });
+      }
+      if (req.method === 'PATCH' && p.startsWith('/api/custom-tools/')) {
+        const toolName = decodeURIComponent(p.slice('/api/custom-tools/'.length));
+        const body = await readJsonBody(req, p);
+        const tool = agent.tools.updateCustomTool(toolName, body);
+        return sendJson(res, 200, { ok: true, result: { tool } });
       }
       if (req.method === 'DELETE' && p.startsWith('/api/custom-tools/')) {
         const toolName = decodeURIComponent(p.slice('/api/custom-tools/'.length));
@@ -216,22 +260,7 @@ export async function runHttpServer({ agent, config, logger }) {
       }
       if (req.method === 'POST' && p === '/api/cache/clear') return sendJson(res, 200, { ok: true, result: agent.clearServerCache() });
       if (req.method === 'POST') {
-        const raw = await readBody(req);
-        let body = {};
-        if (raw.length) {
-          try {
-            const decoded = decodeJsonBody(raw, req.headers['content-type']);
-            body = decoded.value;
-            if (decoded.encoding !== 'utf-8') {
-              logger.info(`http api ${p} auto-decoded non-UTF-8 request body as ${decoded.encoding}`);
-            }
-          } catch {
-            return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'Request body is not valid JSON' } });
-          }
-        }
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'Expected a JSON object' } });
-        }
+        const body = await readJsonBody(req, p);
         if (p === '/api/probe') return sendJson(res, 200, { ok: true, result: await agent.dispatch('probe', body) });
         if (p === '/api/connect') {
           logger.info('http api /api/connect', { host: body.host, port: body.port, hostPort: body.hostPort, mode: body.mode, username: body.username, reconnect: body.reconnect });
@@ -244,6 +273,16 @@ export async function runHttpServer({ agent, config, logger }) {
         if (p === '/api/custom-tools') {
           const tool = agent.tools.registerCustomTool(body);
           return sendJson(res, 200, { ok: true, result: { tool } });
+        }
+        if (p === '/api/custom-tools/validate') {
+          return sendJson(res, 200, { ok: true, result: await agent.handleCustomTool({ ...body, action: 'validate' }) });
+        }
+        if (p === '/api/custom-tools/import') {
+          return sendJson(res, 200, { ok: true, result: agent.tools.importCustomTools(body, { overwrite: body.overwrite !== false }) });
+        }
+        if (p.startsWith('/api/custom-tools/') && p.endsWith('/validate')) {
+          const toolName = decodeURIComponent(p.slice('/api/custom-tools/'.length, -'/validate'.length));
+          return sendJson(res, 200, { ok: true, result: await agent.handleCustomTool({ action: 'validate', name: toolName, params: body }) });
         }
         if (p.startsWith('/api/custom-tools/') && p.endsWith('/run')) {
           const toolName = decodeURIComponent(p.slice('/api/custom-tools/'.length, -'/run'.length));
@@ -390,8 +429,18 @@ export async function runHttpServer({ agent, config, logger }) {
       resolve();
     });
   });
+  async function close() {
+    for (const t of sessions.values()) {
+      try {
+        await t.close();
+      } catch {}
+    }
+    sessions.clear();
+    await new Promise((resolve) => httpServer.close(() => resolve()));
+  }
+
   logger.info(`minecraft-agent-mux MCP Streamable HTTP listening on http://${host}:${port}/mcp (WebUI: http://${host}:${port}/, health: http://${host}:${port}/healthz)`);
-  return { httpServer, shutdown, sessions };
+  return { httpServer, shutdown, close, sessions };
 }
 
 export async function runStdioServer({ agent, logger }) {

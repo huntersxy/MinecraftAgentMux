@@ -173,7 +173,7 @@ export class MineflayerNavigator {
   }
 
   getConfig() {
-    return { ok: true, backend: 'mineflayer', config: { ...this.navConfig } };
+    return { ok: true, backend: 'mineflayer', engine: 'mineflayer-pathfinder', config: { ...this.navConfig } };
   }
 
   setConfig(patch = {}) {
@@ -191,7 +191,7 @@ export class MineflayerNavigator {
         /* ignore */
       }
     }
-    return { ok: true, backend: 'mineflayer', changed, config: { ...this.navConfig } };
+    return { ok: true, backend: 'mineflayer', engine: 'mineflayer-pathfinder', changed, config: { ...this.navConfig } };
   }
 
   /* ------------------------------ setup ---------------------------------- */
@@ -2545,6 +2545,7 @@ export class MineflayerNavigator {
   }
 
   async mine(args = {}) {
+    const bot = this.bot;
     // Support resuming a previous partial/timed-out mine task cleanly without losing progress or retrying blacklisted blocks
     const { args: effectiveArgs, blacklist: initialBlacklist } = resumeMining(args, this.store);
     const spec = this._parseMineArgs(effectiveArgs);
