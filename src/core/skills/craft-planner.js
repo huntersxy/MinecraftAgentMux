@@ -248,7 +248,10 @@ function evaluateSmelting(recipes, desiredCount, inventory, entries, furnaces) {
 }
 
 /**
- * Build a complete acquisition & crafting decision plan for `item` x `count`.
+ * Build a complete acquisition & crafting decision plan for acquiring `count`
+ * additional units of `item` (delta semantics). Existing inventory does not
+ * suppress the plan: asking for 64 planks while holding 128 planks still plans
+ * and executes crafting 64 more instead of returning already_have.
  */
 const VANILLA_PLANKS = new Set([
   'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks',
@@ -386,18 +389,10 @@ export function buildAcquirePlan({
   const smeltPlan = evaluateSmelting(smeltingRecipes, desiredCount, inv, containerEntries,
     nearbyWorkstations.furnaces ?? (nearestFurnace ? [nearestFurnace] : []));
 
-  // 5) Build structured actionable options for the AI
+  // 5) Build structured actionable options for the AI. `count` is the
+  // incremental quantity to acquire in this request, so a stocked inventory
+  // does not short-circuit the plan with "already_have".
   const options = [];
-
-  if (alreadyInInventory >= desiredCount) {
-    options.push({
-      id: 'already_have',
-      label: `Already have ${alreadyInInventory}x ${targetItem} in inventory`,
-      feasible: true,
-      summary: `No action needed: inventory already contains ${alreadyInInventory}x ${targetItem}.`,
-      suggestedCall: null,
-    });
-  }
 
   if (readyTotalInContainers > 0) {
     const takeCount = Math.min(desiredCount, readyTotalInContainers);
@@ -466,7 +461,7 @@ export function buildAcquirePlan({
     });
   }
 
-  if ((unindexedContainers || []).length > 0 && !options.some((o) => o.feasible && o.id !== 'already_have')) {
+  if ((unindexedContainers || []).length > 0 && !options.some((o) => o.feasible)) {
     options.push({
       id: 'inspect_more_chests',
       label: `Inspect ${unindexedContainers.length} unindexed nearby container(s)`,
@@ -518,7 +513,8 @@ export function buildAcquirePlan({
     requestedCount: desiredCount,
     inventory: {
       readyCount: alreadyInInventory,
-      shortfall: Math.max(0, desiredCount - alreadyInInventory),
+      shortfall: desiredCount,
+      countMode: 'delta',
     },
     containers: {
       knownCount: (containerEntries || []).length,

@@ -53,7 +53,11 @@ const CONTAINER_WITH_LID_RE = /(?:^|:)(?:(?:trapped_|ender_)?chest|(?:.+_)?shulk
 const WORKSTATION_NAME_RE = /(?:^|:)(?:crafting_table|.+_crafting_table|.+_workbench|furnace|blast_furnace|smoker|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|loom|stonecutter|grindstone|cartography_table|fletching_table|smithing_table|composter|lectern|beacon|chest|trapped_chest|ender_chest|barrel|.+_shulker_box|.+_bed)$/;
 const BED_NAME_RE = /(?:^|:)(?:.+_)?bed$/;
 const LIGHT_SOURCE_NAME_RE = /(?:^|:)(?:torch|wall_torch|soul_torch|soul_wall_torch|lantern|soul_lantern|glowstone|sea_lantern|shroomlight|jack_o_lantern|redstone_lamp|ochre_froglight|verdant_froglight|pearlescent_froglight|end_rod|campfire|soul_campfire|beacon|.+_lantern|.+_torch)$/;
-const REPLACEABLE_NAME_RE = /^(?:air|cave_air|void_air|water|flowing_water|lava|flowing_lava|snow|short_grass|tall_grass|grass|fern|large_fern|dead_bush|vine|seagrass|tall_seagrass|kelp|kelp_plant|glow_lichen|hanging_roots|crimson_roots|warped_roots|nether_sprouts|fire|soul_fire|structure_void|light)$/;
+const REPLACEABLE_NAME_RE = /^(?:air|cave_air|void_air|water|flowing_water|lava|flowing_lava|bubble_column|snow|short_grass|tall_grass|grass|short_dry_grass|tall_dry_grass|bush|firefly_bush|fern|large_fern|dead_bush|vine|seagrass|tall_seagrass|kelp|kelp_plant|glow_lichen|hanging_roots|crimson_roots|warped_roots|nether_sprouts|fire|soul_fire|structure_void|light)$/;
+const MODDED_REPLACEABLE_SUFFIX_RE = /(?:^|_)(?:short_grass|tall_grass|dry_grass|wild_grass|meadow_grass|beach_grass|sea_grass|seagrass|fern|dead_bush|vine|vines|sprouts|roots|lichen)$/;
+const SOFT_GROUND_COVER_NAME_RE = /^(?:snow|moss_carpet|pale_moss_carpet|pale_hanging_moss|leaf_litter|pink_petals|wildflowers|dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|torchflower|sunflower|lilac|rose_bush|peony|pitcher_plant|spore_blossom|open_eyeblossom|closed_eyeblossom|brown_mushroom|red_mushroom|crimson_fungus|warped_fungus|sugar_cane|bamboo_sapling|small_dripleaf|big_dripleaf|big_dripleaf_stem|lily_pad|frogspawn|sculk_vein|cave_vines|cave_vines_plant|twisting_vines|twisting_vines_plant|weeping_vines|weeping_vines_plant)$|(?:_tulip|_flower|_flowers|_sapling|_mushroom|_fungus|_petals|_clover|_weed|_weeds|_sprout|_sprouts|_bush|_fern|_grass|_reeds|_cattail|_moss_carpet)$/;
+const SOLID_BLOCK_SUFFIX_RE = /(?:_block|_planks|_bricks|_log|_wood|_stone|_soil|_dirt|_ore|_terracotta|_concrete|_wool|_slab|_stairs|_wall|_fence|_glass)$/;
+const NON_CLUTTER_EMPTY_RE = /(?:^|_)(?:rail|button|lever|pressure_plate|redstone|repeater|comparator|tripwire|hook|sign|banner|ladder|scaffolding|cobweb|portal|fire|torch|lantern|candle|carpet|string|web|head|skull|frame|painting|pot|glass|pane|bars|chain|rod|bell|wire|conduit|beacon|spawner)$/;
 const CROP_NAME_RE = /(?:^|:)(?:wheat|carrots|potatoes|beetroots|nether_wart|torchflower_crop|pitcher_crop|melon_stem|pumpkin_stem|sweet_berry_bush|cocoa|.+_crop)$/;
 const HAZARD_TOKEN_RE = /(?:^|_)(?:lava|fire|campfire|cactus|magma|berry_bush|powder_snow|dripstone|wither_rose|thorn|thorns|bramble|spike|spikes|barbed|acid|poison|venom|toxic)(?:$|_)/;
 
@@ -153,19 +157,115 @@ export function isCropBlock(blockOrName) {
   return CROP_NAME_RE.test(name);
 }
 
+function blockPropertiesOf(block) {
+  if (!block || typeof block !== 'object') return null;
+  if (block.properties && typeof block.properties === 'object') return block.properties;
+  if (typeof block.getProperties === 'function') {
+    try {
+      const props = block.getProperties();
+      if (props && typeof props === 'object') return props;
+    } catch {
+      /* ignore property lookup failure */
+    }
+  }
+  return block._properties && typeof block._properties === 'object' ? block._properties : null;
+}
+
+/**
+ * Whether Minecraft natively replaces this block in-place when right-clicking
+ * with a block item (`BlockState.canBeReplaced()`), without digging it first.
+ */
 export function isReplaceableBlock(blockOrName) {
   if (!blockOrName) return true;
   if (typeof blockOrName === 'object') {
     if (blockOrName.isAir === true || blockOrName.replaceable === true) return true;
-    if (blockOrName.boundingBox === 'empty' && !isOpenableBlock(blockOrName)) {
-      const n = blockNameOf(blockOrName);
-      if (n && !n.includes('torch') && !n.includes('sign') && !n.includes('button') && !n.includes('pressure_plate') && !n.includes('rail')) {
-        return true;
-      }
-    }
+    if (blockOrName.replaceable === false) return false;
   }
+  const name = blockNameOf(blockOrName);
+  const path = blockPathName(name);
+  if (!path || AIR_BLOCK_NAMES.has(path)) return true;
+  if (path === 'snow') {
+    const props = blockPropertiesOf(blockOrName);
+    const layers = props?.layers;
+    if (layers !== undefined && Number.isFinite(Number(layers)) && Number(layers) > 1) return false;
+    return true;
+  }
+  if (REPLACEABLE_NAME_RE.test(path)) return true;
+  if (typeof blockOrName === 'object' && (blockOrName.solid === true || blockOrName.boundingBox === 'block')) {
+    return false;
+  }
+  if (!SOLID_BLOCK_SUFFIX_RE.test(path) && MODDED_REPLACEABLE_SUFFIX_RE.test(path)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a non-air block is soft/non-structural natural ground cover or clutter
+ * (grass, tall grass, ferns, flowers, snow layers, dead bushes, vines, mushrooms,
+ * saplings, moss carpets, water, or modded non-solid flora) that should be
+ * replaced or cleared automatically during construction rather than treated as
+ * an existing solid floor/wall/structure.
+ */
+export function isSoftObstructionBlock(blockOrName) {
+  if (!blockOrName || isAirBlockName(blockOrName)) return false;
+  if (
+    isUnbreakableBlock(blockOrName)
+    || isStructureBlockName(blockOrName)
+    || isWorkstationBlockName(blockOrName)
+    || isContainerWithLid(blockOrName)
+    || isBedBlockName(blockOrName)
+    || isLightSourceBlockName(blockOrName)
+    || isOpenableBlock(blockOrName)
+    || isCropBlock(blockOrName)
+    || isHazardBlockName(blockOrName, { includeWater: false, includeTnt: true })
+  ) {
+    return false;
+  }
+  if (isReplaceableBlock(blockOrName)) return true;
   const path = blockPathName(blockNameOf(blockOrName));
-  return !path || REPLACEABLE_NAME_RE.test(path);
+  if (!path) return false;
+  if (!SOLID_BLOCK_SUFFIX_RE.test(path) && SOFT_GROUND_COVER_NAME_RE.test(path)) {
+    return true;
+  }
+  if (
+    typeof blockOrName === 'object'
+    && (blockOrName.solid === false || blockOrName.boundingBox === 'empty')
+    && blockOrName.solid !== true
+    && blockOrName.boundingBox !== 'block'
+    && !NON_CLUTTER_EMPTY_RE.test(path)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a block is a real solid floor/support block capable of supporting
+ * standing players or newly placed blocks (never air, liquids, grass, flowers,
+ * snow layers, or other soft ground cover).
+ */
+export function isSolidSupportBlock(blockOrName, { allowHazards = false } = {}) {
+  if (!blockOrName) return false;
+  if (typeof blockOrName === 'object') {
+    if (blockOrName.missing === true || blockOrName.loaded === false) return false;
+    if (blockOrName.isAir === true || blockOrName.replaceable === true) return false;
+    if (blockOrName.solid === false || blockOrName.boundingBox === 'empty') return false;
+    if (blockOrName.boundingBox !== undefined && blockOrName.boundingBox !== 'block') return false;
+  }
+  if (isAirBlockName(blockOrName) || isLiquidBlockName(blockOrName) || isReplaceableBlock(blockOrName)) {
+    return false;
+  }
+  if (!allowHazards && isHazardBlockName(blockOrName, { includeWater: true })) {
+    return false;
+  }
+  if (isSoftObstructionBlock(blockOrName)) {
+    return false;
+  }
+  if (typeof blockOrName === 'object') {
+    if (blockOrName.solid === true || blockOrName.boundingBox === 'block') return true;
+  }
+  return true;
 }
 
 export function isContainerWithLid(blockOrName) {
@@ -192,6 +292,7 @@ export function isStructureBlockName(blockOrName, { extraPatterns = [] } = {}) {
   const name = blockNameOf(blockOrName);
   if (!name) return false;
   const path = blockPathName(name);
+  if (path === 'moss_carpet' || path === 'pale_moss_carpet') return false;
   if (STRUCTURE_NAME_RE.test(path)) return true;
   if (typeof blockOrName === 'object') {
     if (blockOrName.isBlockEntity || blockOrName.blockEntity) return true;

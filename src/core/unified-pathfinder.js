@@ -10,10 +10,17 @@
 import {
   AIR_BLOCK_NAMES,
   isHazardBlockName,
+  isReplaceableBlock,
+  isSoftObstructionBlock,
   isStructureBlockName,
   isUnbreakableBlock,
   stripMinecraftNamespace,
 } from './block-taxonomy.js';
+import {
+  eyeDistanceToBlock,
+  normalizeBlockPos,
+  standingNodeOverlapsFootprint,
+} from './placement-geometry.js';
 import { isHostileEntityName } from './smelting-data.js';
 
 export const DEFAULT_PATHFINDER_CONFIG = Object.freeze({
@@ -63,10 +70,11 @@ export function normalizeBlockRecord(record = {}) {
   const name = normalizeBlockName(record.name ?? record.block ?? record.type);
   const known = record.known !== false && record.loaded !== false;
   const isAir = known && (record.isAir === true || AIR_BLOCK_NAMES.has(name) || !name);
+  const inferredNonSolid = isAir || record.boundingBox === 'empty' || isReplaceableBlock(record) || isSoftObstructionBlock(record);
   return {
     x, y, z, name: name || 'air',
     isAir,
-    solid: record.solid === undefined ? !isAir : !!record.solid,
+    solid: record.solid === undefined ? !inferredNonSolid : (!!record.solid && !isAir && !isReplaceableBlock(record)),
     known,
     properties: record.properties || null,
   };
@@ -136,6 +144,12 @@ function inBounds(pos, bounds) {
 
 function goalSatisfied(pos, goal) {
   if (!goal) return false;
+  if (Array.isArray(goal.avoidPositions) && goal.avoidPositions.length && standingNodeOverlapsFootprint(pos, goal.avoidPositions)) {
+    return false;
+  }
+  if (Number.isFinite(Number(goal.maxReach)) && Number(goal.maxReach) > 0 && goal.x !== undefined && goal.y !== undefined && goal.z !== undefined) {
+    if (eyeDistanceToBlock(pos, goal, { centered: true }) > Number(goal.maxReach)) return false;
+  }
   const range = Math.max(0, number(goal.range, goal.kind === 'near' ? 1 : 0));
   switch (goal.kind) {
     case 'y': return Math.abs(pos.y - goal.y) <= range;
@@ -148,12 +162,17 @@ function goalSatisfied(pos, goal) {
 }
 
 function goalDistance(pos, goal) {
+  let base;
   switch (goal.kind) {
-    case 'y': return Math.max(0, Math.abs(pos.y - goal.y) - (goal.range || 0));
-    case 'xz': return Math.max(0, Math.hypot(pos.x - goal.x, pos.z - goal.z) - (goal.range || 0));
-    case 'flee': return Math.max(0, (goal.distance || goal.range || 8) - Math.hypot(pos.x - goal.x, pos.z - goal.z));
-    default: return Math.max(0, pointDistance(pos, goal) - (goal.range || 0));
+    case 'y': base = Math.max(0, Math.abs(pos.y - goal.y) - (goal.range || 0)); break;
+    case 'xz': base = Math.max(0, Math.hypot(pos.x - goal.x, pos.z - goal.z) - (goal.range || 0)); break;
+    case 'flee': base = Math.max(0, (goal.distance || goal.range || 8) - Math.hypot(pos.x - goal.x, pos.z - goal.z)); break;
+    default: base = Math.max(0, pointDistance(pos, goal) - (goal.range || 0)); break;
   }
+  if (Array.isArray(goal.avoidPositions) && goal.avoidPositions.length && standingNodeOverlapsFootprint(pos, goal.avoidPositions)) {
+    return Math.max(base, 1.5);
+  }
+  return base;
 }
 
 function isHazard(block) {
@@ -311,10 +330,15 @@ export function planUnifiedPath({ start, goal, blocks, entities = [], config = {
   if (!goal || !Number.isFinite(Number(goal.x ?? s.x)) || !Number.isFinite(Number(goal.y ?? s.y)) || !Number.isFinite(Number(goal.z ?? s.z))) {
     return { ok: false, reason: 'INVALID_GOAL', expanded: 0, path: [] };
   }
+  const avoidPositions = Array.isArray(goal.avoidPositions)
+    ? goal.avoidPositions.map(normalizeBlockPos).filter(Boolean)
+    : [];
   const g = {
     kind: goal.kind || 'near',
     x: number(goal.x, s.x), y: number(goal.y, s.y), z: number(goal.z, s.z),
     range: Math.max(0, number(goal.range, 0)), distance: number(goal.distance, null),
+    ...(avoidPositions.length ? { avoidPositions } : {}),
+    ...(Number.isFinite(Number(goal.maxReach)) && Number(goal.maxReach) > 0 ? { maxReach: Number(goal.maxReach) } : {}),
   };
   const cfg = { ...DEFAULT_PATHFINDER_CONFIG, ...(config || {}) };
   const map = makeBlockMap(blocks);

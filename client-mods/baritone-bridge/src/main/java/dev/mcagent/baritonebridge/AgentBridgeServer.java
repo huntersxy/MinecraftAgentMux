@@ -32,6 +32,7 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.AbstractCookingRecipe;
@@ -43,6 +44,7 @@ import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -1018,8 +1020,13 @@ public final class AgentBridgeServer {
                 bo.addProperty("name", name);
                 bo.addProperty("loaded", loaded);
                 bo.addProperty("known", loaded);
-                bo.addProperty("isAir", st == null || st.isAir());
-                bo.addProperty("solid", st != null && !st.isAir() && !st.getCollisionShape(mc.level, pos).isEmpty());
+                boolean isAir = st == null || st.isAir();
+                boolean replaceable = isAir || st.canBeReplaced();
+                boolean solid = !isAir && !replaceable && !st.getCollisionShape(mc.level, pos).isEmpty();
+                bo.addProperty("isAir", isAir);
+                bo.addProperty("replaceable", replaceable);
+                bo.addProperty("solid", solid);
+                bo.addProperty("boundingBox", solid ? "block" : "empty");
                 arr.add(bo);
             }
             JsonObject out = new JsonObject();
@@ -1065,8 +1072,13 @@ public final class AgentBridgeServer {
                         bo.addProperty("name", name);
                         bo.addProperty("loaded", loaded);
                         bo.addProperty("known", loaded);
-                        bo.addProperty("isAir", st == null || st.isAir());
-                        bo.addProperty("solid", st != null && !st.isAir() && !st.getCollisionShape(mc.level, pos).isEmpty());
+                        boolean isAir = st == null || st.isAir();
+                        boolean replaceable = isAir || st.canBeReplaced();
+                        boolean solid = !isAir && !replaceable && !st.getCollisionShape(mc.level, pos).isEmpty();
+                        bo.addProperty("isAir", isAir);
+                        bo.addProperty("replaceable", replaceable);
+                        bo.addProperty("solid", solid);
+                        bo.addProperty("boundingBox", solid ? "block" : "empty");
                         arr.add(bo);
                     }
                 }
@@ -1231,7 +1243,8 @@ public final class AgentBridgeServer {
                 }, 5000);
             }
             case "drop_item" -> {
-                boolean all = getBool(body, "all", false);
+                int requestedCount = getInt(body, "count", -1);
+                boolean all = getBool(body, "all", false) && requestedCount <= 0;
                 int optSlot = getInt(body, "slot", -1);
                 JsonObject res = onClientThread(() -> {
                     Minecraft mc = Minecraft.getInstance();
@@ -1239,12 +1252,24 @@ public final class AgentBridgeServer {
                     if (optSlot >= 0 && optSlot <= 8) mc.player.getInventory().selected = optSlot;
                     ItemStack before = mc.player.getMainHandItem().copy();
                     if (before.isEmpty()) return errObj("ACTION_FAILED", "No item held to drop");
-                    mc.player.drop(all);
+                    int count = all
+                        ? before.getCount()
+                        : (requestedCount > 0 ? Math.min(requestedCount, before.getCount()) : 1);
+                    if (all) mc.player.drop(true);
+                    else if (count <= 1) mc.player.drop(false);
+                    else {
+                        // Vanilla Player.drop(boolean) only drops one unit unless
+                        // true (whole stack). Repeat for the exact requested count
+                        // so mc_inventory/count never discards extra items.
+                        for (int i = 0; i < count; i++) mc.player.drop(false);
+                    }
                     JsonObject o = new JsonObject();
                     o.addProperty("ok", true);
                     o.addProperty("action", action);
                     o.addProperty("dropped", true);
                     o.addProperty("all", all);
+                    o.addProperty("count", count);
+                    o.addProperty("droppedCount", count);
                     o.add("itemBefore", itemObj(before, 36 + mc.player.getInventory().selected));
                     return o;
                 }, 5000);
@@ -1394,13 +1419,28 @@ public final class AgentBridgeServer {
                 if (!body.has("x") || !body.has("y") || !body.has("z")) return errObj("INVALID_ARGS", "x, y, z required");
                 BlockPos target = new BlockPos((int) Math.floor(body.get("x").getAsDouble()), (int) Math.floor(body.get("y").getAsDouble()), (int) Math.floor(body.get("z").getAsDouble()));
                 Direction face = parseFace(getString(body, "face", "up"));
+                final BlockState[] beforeHolder = new BlockState[1];
                 JsonObject res = onClientThread(() -> {
                     Minecraft mc = Minecraft.getInstance();
                     if (mc.player == null || mc.level == null || mc.gameMode == null) return errObj("NOT_IN_WORLD", "Player is not in a world");
-                    if (mc.player.getMainHandItem().isEmpty()) return errObj("ACTION_FAILED", "No block item held in main hand");
+                    ItemStack held = mc.player.getMainHandItem();
+                    if (held.isEmpty()) return errObj("ACTION_FAILED", "No block item held in main hand");
                     BlockPos support = target.relative(face.getOpposite());
                     BlockState supState = mc.level.getBlockState(support);
-                    if (supState.isAir()) return errObj("ACTION_FAILED", "Support block at " + support.toShortString() + " is missing/air");
+                    if (supState.isAir() || supState.canBeReplaced()) {
+                        return errObj("ACTION_FAILED", "Support block at " + support.toShortString() + " is missing or replaceable (" + blockName(supState.getBlock()) + ")");
+                    }
+                    BlockState destState = mc.level.getBlockState(target);
+                    if (!destState.isAir() && !destState.canBeReplaced()) {
+                        return errObj("ACTION_FAILED", "Target at " + target.toShortString() + " is occupied by " + blockName(destState.getBlock()));
+                    }
+                    if (held.getItem() instanceof BlockItem blockItem) {
+                        BlockState placingState = blockItem.getBlock().defaultBlockState();
+                        if (!placingState.getCollisionShape(mc.level, target).isEmpty() && mc.player.getBoundingBox().intersects(new AABB(target))) {
+                            return errObj("ACTION_FAILED", "Cannot place block at " + target.toShortString() + ": player overlaps placement footprint");
+                        }
+                    }
+                    beforeHolder[0] = destState;
                     Vec3 targetCenter = Vec3.atCenterOf(target);
                     double dist = mc.player.getEyePosition().distanceTo(targetCenter);
                     if (dist > MAX_REACH) return errObj("ACTION_FAILED", "Target is " + r2(dist) + " blocks away; max reach is " + MAX_REACH);
@@ -1421,7 +1461,9 @@ public final class AgentBridgeServer {
                     Minecraft mc = Minecraft.getInstance();
                     BlockState after = mc.level != null ? mc.level.getBlockState(target) : null;
                     String afterName = after != null ? blockName(after.getBlock()) : null;
-                    res.addProperty("placed", after != null && !after.isAir());
+                    BlockState beforeState = beforeHolder[0];
+                    boolean placed = after != null && !after.isAir() && (beforeState == null || !after.equals(beforeState));
+                    res.addProperty("placed", placed);
                     res.addProperty("blockAfter", afterName);
                     if (mc.player != null) {
                         JsonObject held = itemObj(mc.player.getMainHandItem(), 36 + mc.player.getInventory().selected);

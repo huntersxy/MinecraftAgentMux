@@ -18,6 +18,7 @@ import {
   normalizeBlockName,
   planUnifiedPath,
 } from './unified-pathfinder.js';
+import { eyeDistanceToBlock, normalizeBlockPos, playerOverlapsFootprint } from './placement-geometry.js';
 import { clampInt, readBackendState, sleep } from './util.js';
 
 function finite(value) {
@@ -35,6 +36,12 @@ function horizontalDistance(a, b) {
 
 function positionSatisfies(position, goal) {
   if (!position || !goal) return false;
+  if (Array.isArray(goal.avoidPositions) && goal.avoidPositions.length && playerOverlapsFootprint(position, goal.avoidPositions)) {
+    return false;
+  }
+  if (Number.isFinite(Number(goal.maxReach)) && Number(goal.maxReach) > 0 && finite(goal.x) !== null && finite(goal.y) !== null && finite(goal.z) !== null) {
+    if (eyeDistanceToBlock(position, goal) > Number(goal.maxReach)) return false;
+  }
   const range = Math.max(0, Number(goal.range ?? (goal.kind === 'near' ? 1 : 0)) || 0);
   if (goal.kind === 'y') return Math.abs(Number(position.y) - Number(goal.y)) <= range + 0.35;
   if (goal.kind === 'xz') return Math.hypot(Number(position.x) - Number(goal.x), Number(position.z) - Number(goal.z)) <= range + 0.45;
@@ -213,14 +220,25 @@ export class UnifiedNavigator {
     const x = finite(args.x);
     const y = finite(args.y);
     const z = finite(args.z);
+    const avoidPositions = Array.isArray(args.avoidPositions)
+      ? args.avoidPositions.map(normalizeBlockPos).filter(Boolean)
+      : [];
+    const maxReach = finite(args.maxReach);
+    const extra = {
+      ...(avoidPositions.length ? { avoidPositions } : {}),
+      ...(maxReach !== null && maxReach > 0 ? { maxReach } : {}),
+    };
     if (rawKind === 'y' || (x === null && z === null && y !== null)) {
-      return { kind: 'y', x: current.x, y, z: current.z, range: Math.max(0.5, finite(args.range) ?? 0.75) };
+      return { kind: 'y', x: current.x, y, z: current.z, range: Math.max(0.5, finite(args.range) ?? 0.75), ...extra };
     }
     if (x === null || z === null) throw new AgentError(CODES.INVALID_ARGS, 'Custom navigation requires x and z coordinates, or only y for a vertical goal');
-    if (rawKind === 'near' || y !== null) {
-      return { kind: 'near', x, y: y ?? current.y, z, range: Math.max(0.35, finite(args.range) ?? 1) };
+    if (rawKind === 'block' || rawKind === 'exact') {
+      return { kind: 'block', x: Math.floor(x), y: Math.floor(y ?? current.y), z: Math.floor(z), range: Math.max(0, finite(args.range) ?? 0), ...extra };
     }
-    return { kind: 'xz', x, y: current.y, z, range: Math.max(0.35, finite(args.range) ?? 0.75) };
+    if (rawKind === 'near' || y !== null) {
+      return { kind: 'near', x, y: y ?? current.y, z, range: Math.max(0.35, finite(args.range) ?? 1), ...extra };
+    }
+    return { kind: 'xz', x, y: current.y, z, range: Math.max(0.35, finite(args.range) ?? 0.75), ...extra };
   }
 
   _segmentGoal(current, goal) {

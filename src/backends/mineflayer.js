@@ -21,7 +21,8 @@ import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata
 import { classifyHostile, isSolidBarrierBlock, sampleBarrierPositions } from '../core/combat-tactics.js';
 import { clearDynamicLocalization, describeBlock, describeEntity, describeItem } from '../core/item-localization.js';
 import { isWaterBlockName } from '../core/nav-guard.js';
-import { isLavaBlockName, isOpenableBlock, isReplaceableBlock } from '../core/block-taxonomy.js';
+import { isAirBlockName, isLavaBlockName, isLiquidBlockName, isOpenableBlock, isReplaceableBlock } from '../core/block-taxonomy.js';
+import { doesBlockCollideOnPlacement, placementFootprint, playerOverlapsFootprint } from '../core/placement-geometry.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -1007,6 +1008,7 @@ export class MineflayerBackend extends EventEmitter {
       } catch {
         properties = null;
       }
+      const replaceable = isReplaceableBlock(b);
       return {
         x: bx,
         y: by,
@@ -1015,7 +1017,8 @@ export class MineflayerBackend extends EventEmitter {
         loaded: !!b,
         known: !!b,
         isAir,
-        solid: !isAir && b?.boundingBox === 'block',
+        replaceable,
+        solid: !isAir && !replaceable && b?.boundingBox === 'block',
         ...(b?.boundingBox ? { boundingBox: b.boundingBox } : {}),
         liquid: /(?:^|:)(?:water|flowing_water|lava|flowing_lava|bubble_column)$/.test(String(name).toLowerCase()),
         ...(properties && Object.keys(properties).length ? { properties } : {}),
@@ -1677,11 +1680,35 @@ export class MineflayerBackend extends EventEmitter {
         if (!faceVec) throw new AgentError(CODES.INVALID_ARGS, `face must be one of ${Object.keys(faceMap).join(', ')}`);
         const reference = bot.blockAt(target.minus(faceVec));
         const dest = bot.blockAt(target);
-        if (!reference || reference.name === 'air') throw new AgentError(CODES.ACTION_FAILED, `Support block at ${target.minus(faceVec)} is missing/air`);
+        if (!reference || isAirBlockName(reference) || isLiquidBlockName(reference) || isReplaceableBlock(reference)) {
+          throw new AgentError(CODES.ACTION_FAILED, `Support block at ${target.minus(faceVec)} is missing or non-solid (${reference?.name || 'air'})`, {
+            reason: 'SUPPORT_BLOCK_MISSING',
+            support: posObj(target.minus(faceVec)),
+            supportBlock: reference?.name || null,
+          });
+        }
         if (dest && !isReplaceableBlock(dest)) {
-          throw new AgentError(CODES.ACTION_FAILED, `Target at ${target} is occupied by ${dest.name}`);
+          throw new AgentError(CODES.ACTION_FAILED, `Target at ${target} is occupied by ${dest.name}`, {
+            reason: 'TARGET_OCCUPIED',
+            target: posObj(target),
+            occupant: dest.name,
+          });
         }
         if (!bot.heldItem) throw new AgentError(CODES.ACTION_FAILED, 'No block item held in main hand');
+        const heldBeforeName = normalizeItemName(bot.heldItem.name || '');
+        if (doesBlockCollideOnPlacement(heldBeforeName)) {
+          const footprint = placementFootprint(target, heldBeforeName, args.facing);
+          if (playerOverlapsFootprint(bot.entity.position, footprint)) {
+            throw new AgentError(CODES.ACTION_FAILED, `Cannot place ${heldBeforeName || 'block'} at ${target}: player overlaps placement footprint`, {
+              reason: 'PLACEMENT_OVERLAPS_PLAYER',
+              target: posObj(target),
+              footprint,
+              playerPosition: posObj(bot.entity.position),
+            });
+          }
+        }
+        const destBeforeName = normalizeItemName(dest?.name || 'air');
+        const destBeforeStateId = Number.isInteger(dest?.stateId) ? dest.stateId : null;
         // Aim at the lower part of the destination.  A valid block placed
         // beneath a solid upper wall block used to look occluded because the
         // center ray crossed that upper block first.
@@ -1691,7 +1718,14 @@ export class MineflayerBackend extends EventEmitter {
         await bot.placeBlock(reference, faceVec);
         await this._waitTicks(2);
         const after = bot.blockAt(target);
-        return { backend: 'mineflayer', action, placed: !!after && after.name !== 'air', target: posObj(target), face: faceName, blockAfter: after?.name ?? null, heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
+        const afterName = normalizeItemName(after?.name || 'air');
+        const placed = Boolean(
+          after
+          && !isAirBlockName(after)
+          && (afterName !== destBeforeName
+            || (destBeforeStateId !== null && Number.isInteger(after.stateId) && after.stateId !== destBeforeStateId))
+        );
+        return { backend: 'mineflayer', action, placed, target: posObj(target), face: faceName, blockBefore: destBeforeName, blockAfter: after?.name ?? null, heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
       }
       case 'attack_entity': {
         const radius = clampInt(args.radius, 1, 32, 8);
@@ -1719,11 +1753,42 @@ export class MineflayerBackend extends EventEmitter {
       case 'drop_item': {
         const item = bot.heldItem;
         if (!item) throw new AgentError(CODES.ACTION_FAILED, 'No item held to drop');
-        const all = !!args.all;
-        if (all) await bot.tossStack(item);
-        else await bot.toss(item.type, null, 1);
+        const hasCount = args.count !== undefined && args.count !== null && args.count !== '';
+        const all = args.all === true && !hasCount;
+        const itemName = normalizeItemName(item.name || bot.registry?.items?.[item.type]?.name || '');
+        const beforeInv = this._inventorySnapshot();
+        const beforeCount = Number.isFinite(Number(beforeInv.counts?.[itemName]))
+          ? Number(beforeInv.counts[itemName])
+          : (Number(item.count) || 0);
+        let droppedCount;
+        if (all) {
+          droppedCount = Number(item.count) || beforeCount;
+          await bot.tossStack(item);
+        } else {
+          const requested = hasCount ? clampInt(args.count, 1, 2304, 1) : 1;
+          const available = Math.max(beforeCount, Number(item.count) || 0);
+          droppedCount = Math.min(requested, available);
+          if (droppedCount <= 0) throw new AgentError(CODES.ACTION_FAILED, `No ${itemName || 'held item'} left to drop`);
+          await bot.toss(item.type, item.metadata ?? null, droppedCount);
+        }
         await this._waitTicks(2);
-        return { backend: 'mineflayer', action, dropped: true, all, itemBefore: itemObj(item, bot.registry), heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
+        const afterInv = this._inventorySnapshot();
+        const afterCount = Number.isFinite(Number(afterInv.counts?.[itemName]))
+          ? Number(afterInv.counts[itemName])
+          : Math.max(0, beforeCount - droppedCount);
+        const observedDropped = Math.max(0, beforeCount - afterCount);
+        if (observedDropped > 0) droppedCount = observedDropped;
+        return {
+          backend: 'mineflayer',
+          action,
+          dropped: true,
+          all,
+          count: droppedCount,
+          droppedCount,
+          itemBefore: itemObj(item, bot.registry),
+          heldItemAfter: itemObj(bot.heldItem, bot.registry),
+          state: this.state(),
+        };
       }
       case 'equip': {
         return await this.equip({ item: args.item, slot: args.slot, destination: args.destination || 'hand' });

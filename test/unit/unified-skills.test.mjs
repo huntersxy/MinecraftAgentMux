@@ -601,12 +601,12 @@ for (const backendName of ['mineflayer', 'headlessmc']) {
       assert.equal(took.acquiredCount, 1);
       assert.equal(playerInv.golden_apple, 1);
 
-      // 3) Plan again: chest no longer has ready golden_apple; player already holds 1 so
-      //    asking for 1 reports already_have AND still lists withdraw_and_craft to make another;
-      //    asking for 1 after using it (or asking for 2) recommends withdraw_and_craft!
+      // 3) Plan again: count is an incremental request, so holding 1 already
+      //    still offers and recommends crafting one additional golden_apple.
       const plan2 = await agent.dispatch('craft', { item: 'golden_apple', count: 1, mode: 'plan' });
       assert.equal(plan2.containers.readyTotalCount, 0);
-      assert.equal(plan2.recommendedOption, 'already_have');
+      assert.equal(plan2.inventory.readyCount, 1);
+      assert.equal(plan2.recommendedOption, 'withdraw_and_craft');
       assert.ok(plan2.options.some((o) => o.id === 'withdraw_and_craft' && o.feasible));
 
       playerInv.golden_apple = 0; // simulate consuming the first golden apple

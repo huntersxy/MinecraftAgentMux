@@ -419,7 +419,7 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Interact with the world (unified)',
       description:
-        'Unified low-level world interaction across both protocol and real-client modes. action=use_item (holdTicks, offhand) | use_block (x,y,z,face) | dig_block/break_block (x,y,z,timeoutMs) | place_block (x,y,z,face) | attack_entity (entityId or type/name, radius) | switch_hotbar (slot 0-8) | equip (item/slot, destination) | respawn | drop_item (all).',
+        'Unified low-level world interaction across both protocol and real-client modes. action=use_item (holdTicks, offhand) | use_block (x,y,z,face) | dig_block/break_block (x,y,z,timeoutMs) | place_block (x,y,z,face) | attack_entity (entityId or type/name, radius) | switch_hotbar (slot 0-8) | equip (item/slot, destination) | respawn | drop_item (all or count for an exact item count).',
       inputSchema: {
         action: z.enum(['use_item', 'use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity', 'switch_hotbar', 'equip', 'respawn', 'drop_item']),
         x: z.number().optional(),
@@ -434,7 +434,8 @@ export function registerTools(rawServer, agent) {
         slot: z.number().int().min(0).max(45).optional(),
         item: z.string().optional().describe('For equip: item name (e.g. iron_pickaxe)'),
         destination: z.enum(['hand', 'offhand', 'head', 'torso', 'legs', 'feet']).optional().describe('For equip: destination slot'),
-        all: z.boolean().optional(),
+        all: z.boolean().optional().describe('For drop_item: drop the whole held stack when count is omitted'),
+        count: z.number().int().min(1).max(2304).optional().describe('For drop_item: exact number of items to drop (takes precedence over all)'),
         holdTicks: z.number().int().min(0).max(600).optional(),
         offhand: z.boolean().optional(),
         timeoutMs: z.number().int().min(500).max(60000).optional(),
@@ -770,10 +771,10 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Smart craft / acquire planner & executor (unified)',
       description:
-        'Staged smart crafting & acquisition across all modes. Default mode="plan": checks inventory, nearby chests (via Chest Memory + optional inspectChests=true to open unindexed chests), recipes (including sub-crafts like gold_block->gold_ingot, log->planks->stick), smelting, and nearby crafting_table/furnace, then returns concrete actionable options[] (take_ready / craft_direct / withdraw_and_craft / smelt / inspect_more_chests / gather_missing / cancel). Pass mode="execute" and strategy (or strategy="auto") to carry out your chosen option with full step-by-step trace.',
+        'Staged smart crafting & acquisition across all modes. count is the incremental amount to acquire in this call (default 1; up to 2304, so batch plank/fence crafting from logs works even when the inventory already holds more than count). Default mode="plan": checks inventory, nearby chests (via Chest Memory + optional inspectChests=true to open unindexed chests), recipes (including sub-crafts like gold_block->gold_ingot, log->planks->stick), smelting, and nearby crafting_table/furnace, then returns concrete actionable options[] (take_ready / craft_direct / withdraw_and_craft / smelt / inspect_more_chests / gather_missing / cancel). Pass mode="execute" and strategy (or strategy="auto") to carry out your chosen option with full step-by-step trace and accurate requestedCount/beforeCount/afterCount/acquiredCount/remaining.',
       inputSchema: {
         item: z.string().min(1).describe('Target item name, e.g. "golden_apple", "iron_pickaxe", "torch"'),
-        count: z.number().int().min(1).max(64).optional().describe('Desired count (default 1)'),
+        count: z.number().int().min(1).max(2304).optional().describe('Incremental item count to acquire in this call (default 1, delta semantics)'),
         mode: z.enum(['plan', 'execute']).optional().describe('plan (default: inspect & return options) | execute (run chosen strategy)'),
         strategy: z.enum(['auto', 'take_ready', 'craft_direct', 'withdraw_and_craft', 'smelt', 'cancel']).optional().describe('Execution strategy when mode="execute" (default "auto")'),
         searchRadius: z.number().int().min(4).max(48).optional().describe('Radius to scan for chests & workstations (default 24)'),
@@ -819,13 +820,14 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Inventory, smart equipment, eating & drop pickup (unified)',
       description:
-        'Unified inventory & survival shortcuts across all modes. Actions: summary (items, counts, bestTools, foods, emptySlots), equip (item name OR smart selector: best_pickaxe/best_axe/best_shovel/best_sword/best_armor/shield/torch/food), eat (auto-eat best food or specified item), drop (drop item), collect (walk over & pick up nearby dropped item entities).',
+        'Unified inventory & survival shortcuts across all modes. Actions: summary (items, counts, bestTools, foods, emptySlots), equip (item name OR smart selector: best_pickaxe/best_axe/best_shovel/best_sword/best_armor/shield/torch/food), eat (auto-eat best food or specified item), drop (drop item; item+count drops exactly that many, item alone drops one stack), collect (walk over & pick up nearby dropped item entities).',
       inputSchema: {
         action: z.enum(['summary', 'list', 'equip', 'eat', 'drop', 'collect']),
         item: z.string().optional().describe('Item name or smart selector (best_pickaxe, best_sword, best_armor, shield, food, ...)'),
+        count: z.number().int().min(1).max(2304).optional().describe('For drop: exact item count to drop; takes precedence over all and never drops extra items'),
         slot: z.number().int().min(0).max(45).optional(),
         destination: z.enum(['hand', 'offhand', 'head', 'torso', 'legs', 'feet']).optional(),
-        all: z.boolean().optional().describe('For drop: drop full stack (default true)'),
+        all: z.boolean().optional().describe('For drop when count is omitted: drop full held stack (default true)'),
         holdTicks: z.number().int().min(10).max(100).optional().describe('For eat: ticks to hold use_item (default 38)'),
         radius: z.number().int().min(2).max(32).optional().describe('For collect: drop pickup radius (default 12)'),
         max: z.number().int().min(1).max(16).optional().describe('For collect: max drops to visit'),

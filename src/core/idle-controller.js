@@ -47,10 +47,14 @@ import {
   filterReachableHostiles,
 } from './combat-tactics.js';
 import {
+  isAirBlockName,
   isHazardBlockName,
   isOpenableBlock,
+  isReplaceableBlock,
   isSafeBuildingBlockItem,
+  isSolidSupportBlock,
 } from './block-taxonomy.js';
+import { playerOverlapsFootprint } from './placement-geometry.js';
 
 export const DEFAULT_IDLE_PRESET = 'survival_chill';
 
@@ -576,20 +580,21 @@ export class IdleController {
     }
     const read = await backend.blocksAt({ positions }).catch(() => null);
     const blockMap = new Map((read?.blocks || []).map((block) => [`${block.x},${block.y},${block.z}`, block]));
-    const isAir = (block) => !block || block.isAir || block.solid === false || block.boundingBox === 'empty';
     const isHazard = (block) => isHazardBlockName(block, { includeWater: true });
     let built = 0;
     await backend.equip({ item: material, destination: 'hand' }).catch(() => {});
     for (const [dx, dz] of directions) {
       const floor = blockMap.get(`${base.x + dx},${base.y - 1},${base.z + dz}`);
-      if (!floor || isAir(floor) || isHazard(floor)) continue;
+      if (!isSolidSupportBlock(floor)) continue;
       for (const y of [base.y, base.y + 1]) {
-        const target = blockMap.get(`${base.x + dx},${y},${base.z + dz}`);
-        if (target && !isAir(target)) {
-          if (!isHazard(target)) built++;
+        const cell = { x: base.x + dx, y, z: base.z + dz };
+        const target = blockMap.get(`${cell.x},${cell.y},${cell.z}`);
+        if (target && !isAirBlockName(target) && !isReplaceableBlock(target)) {
+          if (isSolidSupportBlock(target) && !isHazard(target)) built++;
           continue;
         }
-        const placed = await backend.interact({ action: 'place_block', x: base.x + dx, y, z: base.z + dz, face: 'up' }).catch(() => null);
+        if (st?.position && playerOverlapsFootprint(st.position, [cell])) continue;
+        const placed = await backend.interact({ action: 'place_block', x: cell.x, y: cell.y, z: cell.z, face: 'up' }).catch(() => null);
         if (placed?.placed || placed?.blockAfter === material) built++;
       }
     }
@@ -649,8 +654,8 @@ export class IdleController {
       const read = await backend.blocksAt({ positions }).catch(() => null);
       const blocks = read?.blocks || [];
       const contactHazard = (block) => isHazardBlockName(block, { includeWater: true });
-      const airLike = (block) => !block || block.isAir || block.solid === false || block.boundingBox === 'empty';
-      const safeFloor = (block) => block && !airLike(block) && !contactHazard(block) && block.boundingBox !== 'empty';
+      const airLike = (block) => !block || block.isAir || isReplaceableBlock(block) || block.solid === false || block.boundingBox === 'empty';
+      const safeFloor = (block) => isSolidSupportBlock(block);
       const safeSpace = (block) => airLike(block) && !contactHazard(block);
       let chosen = null;
       let openFallback = null;
@@ -1940,10 +1945,9 @@ export class IdleController {
     const res = await Promise.resolve(this.agent.backend.blocksAt({ positions })).catch(() => null);
     if (this._isStale(epoch)) return false;
     const blocks = res?.blocks || [];
-    const isAirLike = (block) => !block || block.isAir || block.solid === false || block.boundingBox === 'empty';
+    const isAirLike = (block) => !block || block.isAir || isReplaceableBlock(block) || block.solid === false || block.boundingBox === 'empty';
     const isPassable = (block) => isAirLike(block) && !isOpenableBlock(block) && !isHazardBlockName(block, { includeWater: true });
-    const isSolidSafe = (block) => block && !isAirLike(block) && block.solid !== false && block.boundingBox !== 'empty'
-      && !isHazardBlockName(block, { includeWater: true });
+    const isSolidSafe = (block) => isSolidSupportBlock(block);
     let chosen = null;
     for (let i = 0; i + 3 < blocks.length; i += 4) {
       const candidate = selected[i / 4];

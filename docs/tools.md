@@ -75,10 +75,10 @@
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `mc_craft` | `item`、`count?`、`mode?`（默认 `plan`，可选 `execute`）、`strategy?`（`auto`/`take_ready`/`craft_direct`/`withdraw_and_craft`/`smelt`/`cancel`）、`inspectChests?` | **先规划、再决策、后执行**：自动检查背包、附近箱子（含持久化箱子记忆，可选自动开箱索引）、合成配方（含子配方如金块→金锭、原木→木板→木棍）、熔炉和工作台，返回带建议调用的 `options[]`，AI 可直接选择取现成/拿材料去工作台合成/冶炼/收集缺失材料/取消。模组配方提供原版替代材料时会优先复用背包中的可用材料，多个工作台会按距离逐个尝试，危险路线会被跳过 |
+| `mc_craft` | `item`、`count?`（本次增量，最多 2304）、`mode?`（默认 `plan`，可选 `execute`）、`strategy?`（`auto`/`take_ready`/`craft_direct`/`withdraw_and_craft`/`smelt`/`cancel`）、`inspectChests?` | **先规划、再决策、后执行**：`count` 是本次要额外获得的增量，背包已有更多同类物品时仍可继续按原木/材料批量合成；执行结果返回准确的 `requestedCount`/`beforeCount`/`afterCount`/`acquiredCount`/`remaining`。自动检查背包、附近箱子（含持久化箱子记忆，可选自动开箱索引）、合成配方（含子配方如金块→金锭、原木→木板→木棍）、熔炉和工作台，返回带建议调用的 `options[]`，AI 可直接选择取现成/拿材料去工作台合成/冶炼/收集缺失材料/取消。模组配方提供原版替代材料时会优先复用背包中的可用材料，多个工作台会按距离逐个尝试，危险路线会被跳过 |
 | `mc_obtain` | `item`、`count?`、`mode?`（默认 `plan`，可选 `execute`）、`waitMs?`（执行默认 `0` 非阻塞） | **递归全科技树一键获取**（如 `furnace` 自动拆解：砍树→木板→工作台→木棍→木镐→挖圆石→合熔炉，并自动跳过背包/箱子/附近已有的步骤），执行时直接入后台队列立即返回 `jobId` |
 | `mc_container` | `action`: `scan` / `inspect` / `search` / `withdraw` / `deposit` | 附近箱子/木桶/潜影盒扫描、自动走近开箱索引（写入箱子记忆）、跨箱搜索、按清单取物/存物（支持 `allExcept` 保留清单） |
-| `mc_inventory` | `action`: `summary` / `equip` / `eat` / `drop` / `collect` | 背包总览（含最优工具/食物）、智能装备（`best_pickaxe`/`best_sword`/`best_armor`/`shield`/`food`）、自动进食、丢弃与捡起附近掉落物 |
+| `mc_inventory` | `action`: `summary` / `equip` / `eat` / `drop` / `collect`，丢弃时 `item` 与可选 `count` | 背包总览（含最优工具/食物）、智能装备（`best_pickaxe`/`best_sword`/`best_armor`/`shield`/`food`）、自动进食、丢弃与捡起附近掉落物。`drop` 指定 `count` 时按精确数量丢弃（不误丢整组），未指定时再用 `all` 控制整组/单个 |
 | `mc_smelt` | `action` 为 `plan` / `start` / `status` / `collect`，可传 `item`、`input`、`count`、`fuel`、`fuelCount`、`allowPlaceFurnace`、`x,y,z` | 装填数量见 `inputLoaded`、`fuelLoaded`。默认不自动放炉子，指定坐标时只操作该处 |
 | `mc_recipes` | `item` | 读取当前后端和模组注册表中的 crafting 与 smelting 配方，协议端和 headlessmc 共用 |
 | `mc_world` | `action`: `describe_scene` / `find_blocks` / `find_entities` / `sleep` / `use_block` / `place_block` / `combat_engage` | 规划用场景脉冲、方块/实体搜索、找床睡觉、自动靠近交互/放置、带低血保护的战斗。`describe_scene` 同时返回当前方块危险和 rememberedHazards，`combat_engage` 支持 64 格目标搜索，安全路径失败会返回具体原因并停止攻击 |

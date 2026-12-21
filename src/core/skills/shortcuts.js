@@ -24,7 +24,28 @@ import { analyzeEntrance, analyzeStandingColumn } from '../world-perception.js';
 import { renderStructureSvg } from '../structure-renderer.js';
 import { describeScene } from '../scene-observer.js';
 import { StructureBuilder } from './builder.js';
-import { isContainerWithLid, isHazardBlockName, isOpenableBlock, isWorkstationBlockName } from '../block-taxonomy.js';
+import {
+  isAirBlockName,
+  isContainerWithLid,
+  isHazardBlockName,
+  isLiquidBlockName,
+  isOpenableBlock,
+  isReplaceableBlock,
+  isSoftObstructionBlock,
+  isSolidSupportBlock,
+  isWorkstationBlockName,
+} from '../block-taxonomy.js';
+import {
+  PLACEMENT_FACE_OFFSETS,
+  blockPosKey,
+  doesBlockCollideOnPlacement,
+  eyeDistanceToBlock,
+  normalizeBlockPos,
+  placementFootprint,
+  playerOverlapsFootprint,
+  rankStandCandidates,
+  selectPlacementFace,
+} from '../placement-geometry.js';
 import {
   BED_BLOCKS,
   CONTAINER_BLOCKS,
@@ -45,14 +66,34 @@ import {
   weaponCooldownMs,
 } from '../combat-tactics.js';
 
-const FACE_OFFSETS = [
-  { face: 'up', dx: 0, dy: -1, dz: 0 },
-  { face: 'north', dx: 0, dy: 0, dz: 1 },
-  { face: 'south', dx: 0, dy: 0, dz: -1 },
-  { face: 'east', dx: -1, dy: 0, dz: 0 },
-  { face: 'west', dx: 1, dy: 0, dz: 0 },
-  { face: 'down', dx: 0, dy: 1, dz: 0 },
-];
+const FACE_OFFSETS = PLACEMENT_FACE_OFFSETS;
+// Full player inventory capacity (36 slots * 64). Craft/drop counts are
+// deltas for this call, so batch requests are not capped at one stack.
+const MAX_CRAFT_COUNT = 2304;
+const MAX_DROP_COUNT = 2304;
+
+function blocksList(res) {
+  return Array.isArray(res) ? res : (res?.blocks || []);
+}
+
+function inventoryCountOf(inv, itemName) {
+  if (!inv) return null;
+  if (inv.counts && typeof inv.counts === 'object') {
+    const count = Number(inv.counts[itemName] || 0);
+    return Number.isFinite(count) ? count : 0;
+  }
+  if (Array.isArray(inv.items)) {
+    let seen = false;
+    let total = 0;
+    for (const item of inv.items) {
+      if (normalizeItemName(item?.name || '') !== itemName) continue;
+      seen = true;
+      total += Number(item.count) || 0;
+    }
+    if (seen) return total;
+  }
+  return null;
+}
 
 export class AgentSkills {
   constructor(agent) {
@@ -97,8 +138,119 @@ export class AgentSkills {
     return { ok: analysis.ok, checked: true, reason: analysis.reason, analysis };
   }
 
-  async _approachBlock(backend, pos, { reach = 3.6, timeoutMs = 45000, allowPlace = false, scaffoldMin = 0, scaffoldBudgetMs = 0 } = {}) {
-    const st = await backend.state();
+  async _sampleLocalBlockMap(backend, center, { radius = 3, yMin = -3, yMax = 3 } = {}) {
+    if (typeof backend.blocksAt !== 'function') return null;
+    const base = normalizeBlockPos(center);
+    if (!base) return null;
+    const positions = [];
+    for (let dy = yMin; dy <= yMax; dy++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          positions.push({ x: base.x + dx, y: base.y + dy, z: base.z + dz });
+        }
+      }
+    }
+    const map = new Map();
+    for (let i = 0; i < positions.length; i += 1024) {
+      const res = await backend.blocksAt({ positions: positions.slice(i, i + 1024) }).catch(() => null);
+      for (const block of blocksList(res)) {
+        const key = blockPosKey(block);
+        if (key) map.set(key, block);
+      }
+    }
+    return map.size ? map : null;
+  }
+
+  async _moveToNonOverlappingStand(backend, pos, {
+    footprint = null,
+    reach = 4.0,
+    timeoutMs = 15000,
+    allowPlace = false,
+    scaffoldMin = 0,
+    scaffoldBudgetMs = 0,
+  } = {}) {
+    const target = normalizeBlockPos(pos);
+    const avoid = Array.isArray(footprint) && footprint.length
+      ? footprint.map(normalizeBlockPos).filter(Boolean)
+      : (target ? [target] : []);
+    const stBefore = await readBackendState(backend);
+    const blocksMap = await this._sampleLocalBlockMap(backend, target, { radius: 3, yMin: -3, yMax: 3 });
+    let candidates = rankStandCandidates(target, {
+      footprint: avoid,
+      currentPos: stBefore?.position || null,
+      maxReach: reach,
+      blocksMap,
+    });
+    if (!candidates.length && blocksMap) {
+      candidates = rankStandCandidates(target, {
+        footprint: avoid,
+        currentPos: stBefore?.position || null,
+        maxReach: reach,
+        blocksMap: null,
+      });
+    }
+    if (typeof backend.goto !== 'function') {
+      throw new AgentError(CODES.ACTION_FAILED, `Player overlaps placement target at (${target.x},${target.y},${target.z}) and cannot reposition`, {
+        reason: 'PLACEMENT_OVERLAPS_PLAYER',
+        pos: target,
+        footprint: avoid,
+      });
+    }
+    const perCandidateTimeout = Math.min(Math.max(3000, timeoutMs), 8000);
+    for (const cand of candidates.slice(0, 8)) {
+      const go = await backend.goto({
+        x: cand.x,
+        y: cand.y,
+        z: cand.z,
+        goal: 'block',
+        range: 0,
+        avoidPositions: avoid,
+        maxReach: reach,
+        noFallback: true,
+        timeoutMs: perCandidateTimeout,
+        waitMs: perCandidateTimeout,
+        allowBreak: false,
+        allowPlace,
+        allowParkour: false,
+        allowSprint: false,
+        scaffoldMin,
+        scaffoldBudgetMs,
+      }).catch(() => null);
+      if (!go || go.ok === false || go.running) continue;
+      let stAfter = await readBackendState(backend);
+      let afterPos = stAfter?.position || null;
+      if (afterPos && playerOverlapsFootprint(afterPos, avoid)) {
+        // Player reached the non-overlapping integer cell but its 0.6-wide AABB
+        // still grazes the target edge: nudge toward the center of `cand`.
+        const inCandCell = Math.floor(afterPos.x) === cand.x && Math.floor(afterPos.z) === cand.z;
+        if (inCandCell && typeof backend.look === 'function' && typeof backend.move === 'function') {
+          await backend.look({ x: cand.x + 0.5, y: cand.y + 1.0, z: cand.z + 0.5 }).catch(() => {});
+          await backend.move({ forward: 1, ticks: 4 }).catch(() => {});
+          stAfter = await readBackendState(backend);
+          afterPos = stAfter?.position || afterPos;
+        }
+      }
+      if (!afterPos || (!playerOverlapsFootprint(afterPos, avoid) && eyeDistanceToBlock(afterPos, target) <= reach + 0.5)) {
+        return { ok: true, alreadyInReach: false, repositioned: true, stand: cand, navTaskId: go.taskId };
+      }
+    }
+    throw new AgentError(CODES.ACTION_FAILED, `Could not move to a non-overlapping standing position to place at (${target.x},${target.y},${target.z})`, {
+      reason: 'PLACEMENT_OVERLAPS_PLAYER',
+      pos: target,
+      footprint: avoid,
+    });
+  }
+
+  async _approachBlock(backend, pos, {
+    reach = 3.6,
+    timeoutMs = 45000,
+    allowBreak = undefined,
+    allowPlace = false,
+    scaffoldMin = 0,
+    scaffoldBudgetMs = 0,
+    avoidPositions = [],
+  } = {}) {
+    const st = await readBackendState(backend);
     const dangerHealth = backend.name === 'headlessmc' ? 10 : 6;
     if (typeof st?.health === 'number' && st.health <= dangerHealth && st.dead !== true) {
       throw new AgentError(CODES.ACTION_FAILED, `Refused to approach block at health ${st.health} (<= ${dangerHealth})`, {
@@ -108,10 +260,22 @@ export class AgentSkills {
         pos,
       });
     }
+    const avoid = Array.isArray(avoidPositions) ? avoidPositions.map(normalizeBlockPos).filter(Boolean) : [];
     const cur = st?.position;
     if (cur) {
-      const d = Math.hypot(cur.x - (pos.x + 0.5), (cur.y + 1.4) - (pos.y + 0.5), cur.z - (pos.z + 0.5));
-      if (d <= reach) return { ok: true, alreadyInReach: true, distance: Math.round(d * 100) / 100 };
+      const d = eyeDistanceToBlock(cur, pos);
+      const overlaps = avoid.length > 0 && playerOverlapsFootprint(cur, avoid);
+      if (d <= reach && !overlaps) return { ok: true, alreadyInReach: true, distance: Math.round(d * 100) / 100 };
+      if (overlaps) {
+        return await this._moveToNonOverlappingStand(backend, pos, {
+          footprint: avoid,
+          reach,
+          timeoutMs,
+          allowPlace,
+          scaffoldMin,
+          scaffoldBudgetMs,
+        });
+      }
     }
     // Interactions must approach through existing space. A failed approach is
     // safer than leaving scaffolding around a house or farming area.
@@ -121,12 +285,37 @@ export class AgentSkills {
       z: pos.z,
       range: Math.max(1, Math.floor(reach - 0.5)),
       timeoutMs,
+      ...(allowBreak !== undefined ? { allowBreak } : avoid.length ? { allowBreak: false } : {}),
       allowPlace,
       scaffoldMin,
       scaffoldBudgetMs,
+      ...(avoid.length ? { avoidPositions: avoid, maxReach: reach } : {}),
     });
     if (!go?.ok) {
+      if (avoid.length) {
+        return await this._moveToNonOverlappingStand(backend, pos, {
+          footprint: avoid,
+          reach,
+          timeoutMs,
+          allowPlace,
+          scaffoldMin,
+          scaffoldBudgetMs,
+        });
+      }
       throw new AgentError(CODES.ACTION_FAILED, `Could not reach block at (${pos.x},${pos.y},${pos.z}): ${go?.error?.message || go?.error?.reason || 'navigation failed'}`, { pos, navResult: go });
+    }
+    if (avoid.length) {
+      const stAfter = await readBackendState(backend);
+      if (stAfter?.position && playerOverlapsFootprint(stAfter.position, avoid)) {
+        return await this._moveToNonOverlappingStand(backend, pos, {
+          footprint: avoid,
+          reach,
+          timeoutMs,
+          allowPlace,
+          scaffoldMin,
+          scaffoldBudgetMs,
+        });
+      }
     }
     return { ok: true, alreadyInReach: false, navTaskId: go.taskId };
   }
@@ -500,19 +689,24 @@ export class AgentSkills {
     for (let i = 0; i < candidates.length; i++) {
       const target = list[i];
       const below = list[candidates.length + i];
-      const targetName = normalizeItemName(target?.name || '');
-      const targetFree = target?.isAir || target?.solid === false || target?.boundingBox === 'empty'
-        || /^(short_grass|dead_bush|fern|air|cave_air|void_air)$/.test(targetName);
-      const safeTarget = !isHazardBlockName(targetName, { includeWater: true }) && !isOpenableBlock(targetName);
-      const supported = below && below.solid !== false && below.boundingBox !== 'empty';
+      if (!target) continue;
+      if (st?.position && playerOverlapsFootprint(st.position, placementFootprint(target, normName))) continue;
+      const directlyReplaceable = isReplaceableBlock(target);
+      const softObstruction = !directlyReplaceable && isSoftObstructionBlock(target);
+      const targetFree = directlyReplaceable || softObstruction;
+      const safeTarget = !isHazardBlockName(target, { includeWater: true }) && !isOpenableBlock(target);
+      const supported = isSolidSupportBlock(below);
       const fieldHazard = backend.nav?.findHazardNear?.(target);
       if (targetFree && safeTarget && supported && !fieldHazard) {
+        if (softObstruction) {
+          await backend.interact({ action: 'dig_block', x: target.x, y: target.y, z: target.z, timeoutMs: 10000 }).catch(() => {});
+        }
         await backend.equip({ item: normName, destination: 'hand' });
         const placed = await backend.interact({ action: 'place_block', x: target.x, y: target.y, z: target.z, face: 'up' });
         if (placed?.placed) {
           for (let attempt = 0; attempt < 8; attempt++) {
             const confirmed = await backend.blocksAt({ positions: [{ x: target.x, y: target.y, z: target.z }] });
-            if (normalizeItemName(confirmed.blocks?.[0]?.name || '') === normName) {
+            if (normalizeItemName(blocksList(confirmed)?.[0]?.name || '') === normName) {
               this.agent.memory?.rememberPlacement?.({ scope, blockName: normName, pos: target, kind: 'station' });
               return { x: target.x, y: target.y, z: target.z, name: normName };
             }
@@ -554,7 +748,7 @@ export class AgentSkills {
   async craft(args = {}) {
     const targetItem = normalizeItemName(args.item);
     if (!targetItem) throw new AgentError(CODES.INVALID_ARGS, 'item is required (e.g. "golden_apple", "iron_pickaxe")');
-    const count = clampInt(args.count, 1, 64, 1);
+    const count = clampInt(args.count, 1, MAX_CRAFT_COUNT, 1);
     const mode = String(args.mode || (args.strategy && args.strategy !== 'plan' ? 'execute' : 'plan')).toLowerCase();
     const strategy = String(args.strategy || 'auto').toLowerCase();
     const radius = clampInt(args.searchRadius ?? args.radius, 4, 48, 24);
@@ -594,7 +788,19 @@ export class AgentSkills {
     const beforeCount = ctx.inv.counts?.[targetItem] || 0;
 
     if (chosenStrategy === 'already_have') {
-      return { ok: true, mode: 'execute', strategy: 'already_have', item: targetItem, requestedCount: count, beforeCount, afterCount: beforeCount, acquiredCount: 0, alreadyHadEnough: true, steps };
+      return {
+        ok: true,
+        mode: 'execute',
+        strategy: 'already_have',
+        item: targetItem,
+        requestedCount: count,
+        beforeCount,
+        afterCount: beforeCount,
+        acquiredCount: 0,
+        remaining: count,
+        alreadyHadEnough: true,
+        steps,
+      };
     }
 
     if (chosenStrategy === 'take_ready') {
@@ -639,7 +845,22 @@ export class AgentSkills {
       const { input, count: inputs, fuel, fuelCount, nearestFurnace: { x, y, z } } = smelt;
       const sm = await this.smelt({ action: 'start', item: targetItem, input, count: inputs, fuel, fuelCount, x, y, z });
       steps.push({ step: 'smelt_start', result: sm });
-      return { ok: sm.ok, mode: 'execute', strategy: 'smelt', item: targetItem, requestedCount: count, steps, smelt: sm };
+      const afterInv = await ctx.backend.inventory().catch(() => null);
+      const afterCount = inventoryCountOf(afterInv, targetItem) ?? beforeCount;
+      const acquiredCount = Math.max(0, afterCount - beforeCount);
+      return {
+        ok: sm.ok,
+        mode: 'execute',
+        strategy: 'smelt',
+        item: targetItem,
+        requestedCount: count,
+        beforeCount,
+        afterCount,
+        acquiredCount,
+        remaining: Math.max(0, count - acquiredCount),
+        steps,
+        smelt: sm,
+      };
     }
 
     if (chosenStrategy === 'craft_direct' || chosenStrategy === 'withdraw_and_craft') {
@@ -688,7 +909,8 @@ export class AgentSkills {
         let actualOps = 0;
         let attempts = 0;
         let lastResult = null;
-        while (remainingOps > 0 && attempts < 8 && (expectedOutput <= 0 || producedTotal < expectedOutput)) {
+        const maxAttempts = Math.min(64, Math.max(8, Math.ceil(requestedOps / 64) + 2));
+        while (remainingOps > 0 && attempts < maxAttempts && (expectedOutput <= 0 || producedTotal < expectedOutput)) {
           if (needsTbl && tablePos) {
             let approached = false;
             let lastApproachError = null;
@@ -758,22 +980,25 @@ export class AgentSkills {
         if (subRes.craftedCount < sub.produces) throw new AgentError(CODES.ACTION_FAILED, `Incomplete sub-craft of ${sub.item}`, { steps });
       }
 
-      const requiredTargetOutput = Math.max(0, count - beforeCount);
+      // `count` is the incremental amount requested for this call, even when
+      // the inventory already holds that many (or more) of the target item.
+      const requiredTargetOutput = Math.max(0, count);
       const mainRes = await executeCraftOp(targetItem, recipe.craftOps, recipe.requiresTable, recipe.id, requiredTargetOutput, recipe.resultCount || 1);
       steps.push({ step: 'craft', item: targetItem, ops: recipe.craftOps, actualOps: mainRes.craftOperations, craftedCount: mainRes.craftedCount, attempts: mainRes.craftAttempts, tablePos: recipe.requiresTable ? tablePos : null });
 
       const afterInv = await ctx.backend.inventory();
       const afterCount = afterInv.counts?.[targetItem] || 0;
+      const acquiredCount = Math.max(0, afterCount - beforeCount);
       return {
-        ok: afterCount - beforeCount >= count,
-        remaining: Math.max(0, count - (afterCount - beforeCount)),
+        ok: acquiredCount >= count,
+        remaining: Math.max(0, count - acquiredCount),
         mode: 'execute',
         strategy: chosenStrategy,
         item: targetItem,
         requestedCount: count,
         beforeCount,
         afterCount,
-        acquiredCount: Math.max(0, afterCount - beforeCount),
+        acquiredCount,
         steps,
         inventory: afterInv,
       };
@@ -981,8 +1206,78 @@ export class AgentSkills {
     if (action === 'drop') {
       const itemName = normalizeItemName(args.item || '');
       if (!itemName) throw new AgentError(CODES.INVALID_ARGS, 'drop requires item');
-      await backend.equip({ item: itemName, destination: 'hand' });
-      return await backend.interact({ action: 'drop_item', all: args.all !== false });
+      const invBefore = await backend.inventory?.().catch(() => null);
+      const beforeKnown = inventoryCountOf(invBefore, itemName);
+      if (beforeKnown !== null && beforeKnown <= 0) {
+        throw new AgentError(CODES.ACTION_FAILED, `Item "${itemName}" is not in the inventory`);
+      }
+      const hasExplicitCount = args.count !== undefined && args.count !== null && args.count !== '';
+      const requestedCount = hasExplicitCount ? clampInt(args.count, 1, MAX_DROP_COUNT, 1) : null;
+      const dropAll = !hasExplicitCount && args.all !== false;
+      const targetCount = hasExplicitCount
+        ? Math.min(requestedCount, beforeKnown ?? requestedCount)
+        : (dropAll ? null : 1);
+      if (hasExplicitCount && targetCount <= 0) {
+        throw new AgentError(CODES.ACTION_FAILED, `Item "${itemName}" is not in the inventory`);
+      }
+      let droppedCount = 0;
+      let previousCount = beforeKnown;
+      let lastResult = null;
+      const maxIterations = hasExplicitCount ? Math.min(64, Math.max(1, targetCount)) : 1;
+      for (let i = 0; i < maxIterations; i++) {
+        if (hasExplicitCount && droppedCount >= targetCount) break;
+        await backend.equip({ item: itemName, destination: 'hand' });
+        const chunkRequest = hasExplicitCount ? Math.max(1, targetCount - droppedCount) : null;
+        const res = await backend.interact({
+          action: 'drop_item',
+          all: dropAll,
+          ...(chunkRequest !== null ? { count: chunkRequest } : {}),
+        });
+        lastResult = res;
+        const reportedDropped = Number(res?.droppedCount ?? res?.count);
+        const invNow = await backend.inventory?.().catch(() => null);
+        const nowKnown = inventoryCountOf(invNow, itemName);
+        const observedDelta = previousCount !== null && nowKnown !== null
+          ? Math.max(0, previousCount - nowKnown)
+          : null;
+        let chunkDropped;
+        if (Number.isFinite(reportedDropped) && reportedDropped > 0) chunkDropped = reportedDropped;
+        else if (observedDelta !== null && observedDelta > 0) chunkDropped = observedDelta;
+        else if (res?.ok === false || res?.dropped === false) chunkDropped = 0;
+        else chunkDropped = hasExplicitCount ? chunkRequest : (dropAll ? (beforeKnown ?? 1) : 1);
+        droppedCount += Math.max(0, chunkDropped);
+        if (nowKnown !== null) previousCount = nowKnown;
+        if (!hasExplicitCount || droppedCount >= targetCount) break;
+        if (chunkDropped <= 0) break;
+        if (nowKnown !== null && nowKnown <= 0) break;
+        // Only repeat when the backend actually made measurable progress
+        // through a partial stack/batch instead of ignoring the request.
+        const partialReported = Number.isFinite(reportedDropped) && reportedDropped > 0 && reportedDropped < chunkRequest;
+        const partialObserved = observedDelta !== null && observedDelta > 0 && observedDelta < chunkRequest;
+        if (!partialReported && !partialObserved) break;
+      }
+      const invAfter = await backend.inventory?.().catch(() => null);
+      const afterKnown = inventoryCountOf(invAfter, itemName);
+      const beforeCount = beforeKnown ?? (lastResult?.itemBefore?.count ?? null);
+      const afterCount = beforeCount !== null
+        ? Math.max(0, beforeCount - droppedCount)
+        : afterKnown;
+      const effectiveRequested = hasExplicitCount
+        ? requestedCount
+        : (dropAll ? (beforeCount ?? droppedCount) : 1);
+      return {
+        ...lastResult,
+        ok: lastResult?.ok !== false,
+        action: 'drop',
+        item: itemName,
+        all: dropAll,
+        ...(hasExplicitCount ? { count: targetCount } : {}),
+        requestedCount: effectiveRequested,
+        beforeCount,
+        afterCount,
+        droppedCount,
+        remaining: Math.max(0, effectiveRequested - droppedCount),
+      };
     }
 
     if (action === 'collect') {
@@ -1358,10 +1653,51 @@ export class AgentSkills {
         throw new AgentError(CODES.INVALID_ARGS, 'place_block requires x, y, z');
       }
       const pos = { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) };
-      if (args.item || args.block) {
-        await backend.equip({ item: normalizeItemName(args.item || args.block), destination: 'hand' });
+      const itemName = normalizeItemName(args.item || args.block || '');
+      const collides = doesBlockCollideOnPlacement(itemName);
+      const footprint = collides ? placementFootprint(pos, itemName, args.facing) : [];
+      const checkCells = footprint.length ? footprint : [pos];
+
+      // Clear non-replaceable soft obstructions (flowers, snow layers > 1,
+      // mushrooms, moss carpets, modded flora) or explicitly replaced blocks
+      // across the placement footprint before equipping and placing.
+      if (typeof backend.blocksAt === 'function' && (args.autoClear !== false || args.replaceExisting === true)) {
+        const currentCells = blocksList(await backend.blocksAt({ positions: checkCells }).catch(() => null));
+        let dugAny = false;
+        for (let i = 0; i < checkCells.length; i++) {
+          const cell = checkCells[i];
+          let existing = currentCells[i];
+          if (dugAny) {
+            existing = blocksList(await backend.blocksAt({ positions: [cell] }).catch(() => null))[0] || null;
+          }
+          if (!existing || isAirBlockName(existing) || isReplaceableBlock(existing)) continue;
+          const shouldClear = args.replaceExisting === true
+            || (args.autoClear !== false && isSoftObstructionBlock(existing));
+          if (!shouldClear) continue;
+          if (args.skipApproach !== true) {
+            await this._approachBlock(backend, cell, { reach: 4.0, allowBreak: false, avoidPositions: footprint });
+          }
+          await backend.interact({ action: 'dig_block', x: cell.x, y: cell.y, z: cell.z, timeoutMs: 15000 });
+          dugAny = true;
+        }
       }
-      if (args.skipApproach !== true) await this._approachBlock(backend, pos, { reach: 4.0 });
+
+      if (itemName) {
+        await backend.equip({ item: itemName, destination: 'hand' });
+      }
+      if (args.skipApproach !== true) {
+        await this._approachBlock(backend, pos, { reach: 4.0, allowBreak: false, avoidPositions: footprint });
+      } else if (footprint.length) {
+        const stNow = await readBackendState(backend);
+        if (stNow?.position && playerOverlapsFootprint(stNow.position, footprint)) {
+          throw new AgentError(CODES.ACTION_FAILED, `Cannot place ${itemName || 'block'} at (${pos.x},${pos.y},${pos.z}): player overlaps placement footprint`, {
+            reason: 'PLACEMENT_OVERLAPS_PLAYER',
+            target: pos,
+            footprint,
+            playerPosition: stNow.position,
+          });
+        }
+      }
       if (Number.isFinite(Number(args.yaw)) || Number.isFinite(Number(args.pitch))) {
         await backend.look({ yaw: args.yaw, pitch: args.pitch ?? 0 });
       } else if (args.facing) {
@@ -1375,10 +1711,32 @@ export class AgentSkills {
       if (!face) {
         const neighborPositions = FACE_OFFSETS.map((f) => ({ x: pos.x + f.dx, y: pos.y + f.dy, z: pos.z + f.dz }));
         const checked = await backend.blocksAt({ positions: neighborPositions });
-        const idx = (checked.blocks || []).findIndex((b) => b.solid);
-        face = idx >= 0 ? FACE_OFFSETS[idx].face : 'up';
+        const stForFace = await readBackendState(backend);
+        const eyePos = stForFace?.position
+          ? { x: Number(stForFace.position.x), y: Number(stForFace.position.y) + 1.62, z: Number(stForFace.position.z) }
+          : null;
+        face = selectPlacementFace(pos, blocksList(checked), { eyePos }) || 'up';
       }
-      const placed = await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face });
+      let placed;
+      try {
+        placed = await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face, ...(args.facing ? { facing: args.facing } : {}) });
+      } catch (firstErr) {
+        if (args.autoClear === false || typeof backend.blocksAt !== 'function') throw firstErr;
+        const live = blocksList(await backend.blocksAt({ positions: [pos] }).catch(() => null))[0] || null;
+        const clearableLive = live && !isAirBlockName(live) && !isLiquidBlockName(live) && (isSoftObstructionBlock(live) || isReplaceableBlock(live));
+        if (!clearableLive) throw firstErr;
+        await backend.interact({ action: 'dig_block', x: pos.x, y: pos.y, z: pos.z, timeoutMs: 15000 });
+        if (itemName) await backend.equip({ item: itemName, destination: 'hand' });
+        placed = await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face, ...(args.facing ? { facing: args.facing } : {}) });
+      }
+      if (placed && placed.placed === false && args.autoClear !== false && typeof backend.blocksAt === 'function') {
+        const live = blocksList(await backend.blocksAt({ positions: [pos] }).catch(() => null))[0] || null;
+        if (live && !isAirBlockName(live) && !isLiquidBlockName(live) && (isSoftObstructionBlock(live) || isReplaceableBlock(live))) {
+          await backend.interact({ action: 'dig_block', x: pos.x, y: pos.y, z: pos.z, timeoutMs: 15000 }).catch(() => {});
+          if (itemName) await backend.equip({ item: itemName, destination: 'hand' }).catch(() => {});
+          placed = await backend.interact({ action: 'place_block', x: pos.x, y: pos.y, z: pos.z, face, ...(args.facing ? { facing: args.facing } : {}) });
+        }
+      }
       const placedBlockName = normalizeItemName(
         (typeof placed?.blockAfter === 'string' ? placed.blockAfter : placed?.blockAfter?.name)
         || args.item || args.block || ''
@@ -1389,7 +1747,7 @@ export class AgentSkills {
         this.agent.memory?.rememberPlacement?.({ scope, blockName: placedBlockName, pos, kind: 'station' });
       }
       if (args.facing) {
-        const after = (await backend.blocksAt({ positions: [pos] })).blocks?.[0];
+        const after = blocksList(await backend.blocksAt({ positions: [pos] }))[0];
         const actualFacing = after?.properties?.facing ? String(after.properties.facing).toLowerCase() : null;
         if (actualFacing && actualFacing !== String(args.facing).toLowerCase()) {
           throw new AgentError(CODES.ACTION_FAILED, `Placed block facing=${actualFacing}, expected=${String(args.facing).toLowerCase()}`, {

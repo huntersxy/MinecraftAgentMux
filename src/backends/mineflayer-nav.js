@@ -36,6 +36,12 @@ import {
   isStructureBlockName,
 } from '../core/block-taxonomy.js';
 import {
+  eyeDistanceToBlock,
+  normalizeBlockPos,
+  playerOverlapsFootprint,
+  standingNodeOverlapsFootprint,
+} from '../core/placement-geometry.js';
+import {
   classifyHostile,
   computeFleeOrigin,
   isSolidBarrierBlock,
@@ -43,6 +49,50 @@ import {
 } from '../core/combat-tactics.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
+
+/**
+ * Goal wrapper that forbids ending on any standing column whose feet or head
+ * overlap a protected/placement footprint (and optionally enforces eye reach).
+ */
+export class GoalAvoidingBlocks extends goals.Goal {
+  constructor(innerGoal, avoidPositions = [], { target = null, maxReach = null } = {}) {
+    super();
+    this.innerGoal = innerGoal;
+    this.avoidPositions = (Array.isArray(avoidPositions) ? avoidPositions : [])
+      .map(normalizeBlockPos)
+      .filter(Boolean);
+    this.target = normalizeBlockPos(target);
+    this.maxReach = Number.isFinite(Number(maxReach)) && Number(maxReach) > 0 ? Number(maxReach) : null;
+    this.exactFeetOnly = true;
+    this.x = innerGoal?.x;
+    this.y = innerGoal?.y;
+    this.z = innerGoal?.z;
+  }
+
+  heuristic(node) {
+    const h = typeof this.innerGoal?.heuristic === 'function' ? this.innerGoal.heuristic(node) : 0;
+    if (standingNodeOverlapsFootprint(node, this.avoidPositions)) {
+      return Math.max(h, 1.5);
+    }
+    return h;
+  }
+
+  isEnd(node) {
+    if (standingNodeOverlapsFootprint(node, this.avoidPositions)) return false;
+    if (this.maxReach && this.target) {
+      if (eyeDistanceToBlock(node, this.target, { centered: true }) > this.maxReach) return false;
+    }
+    return typeof this.innerGoal?.isEnd === 'function' ? Boolean(this.innerGoal.isEnd(node)) : true;
+  }
+
+  hasChanged() {
+    return typeof this.innerGoal?.hasChanged === 'function' ? Boolean(this.innerGoal.hasChanged()) : false;
+  }
+
+  isValid() {
+    return typeof this.innerGoal?.isValid === 'function' ? Boolean(this.innerGoal.isValid()) : true;
+  }
+}
 
 const SCAFFOLD_NAMES = [
   'dirt', 'grass_block', 'coarse_dirt', 'rooted_dirt', 'podzol', 'mycelium', 'mud',
@@ -535,6 +585,10 @@ export class MineflayerNavigator {
     if (!pos) return false;
     if (task.type === 'goto' && task._goal?.isEnd) {
       try {
+        if (task._goal.exactFeetOnly || task._goal.avoidPositions?.length) {
+          if (playerOverlapsFootprint(pos, task._goal.avoidPositions)) return false;
+          return !!task._goal.isEnd(pos.floored());
+        }
         return !!task._goal.isEnd(pos.floored()) || !!task._goal.isEnd(pos.floored().offset(0, 1, 0));
       } catch {
         return false;
@@ -1172,6 +1226,9 @@ export class MineflayerNavigator {
     const position = this.bot?.entity?.position;
     if (!position || typeof goal?.isEnd !== 'function') return false;
     try {
+      if (goal.avoidPositions?.length && playerOverlapsFootprint(position, goal.avoidPositions)) {
+        return false;
+      }
       return Boolean(goal.isEnd(position.floored()));
     } catch {
       return false;
@@ -1820,6 +1877,11 @@ export class MineflayerNavigator {
     let goalDesc;
     let fallbackGoal = null;
     let fallbackDesc = null;
+    const avoidPositions = Array.isArray(args.avoidPositions)
+      ? args.avoidPositions.map(normalizeBlockPos).filter(Boolean)
+      : [];
+    const noFallback = args.noFallback === true || args.strictGoal === true;
+    const maxReach = Number.isFinite(Number(args.maxReach)) && Number(args.maxReach) > 0 ? Number(args.maxReach) : null;
     if (mode === 'invert' || mode === 'flee') {
       const fleeDist = clampInt(args.distance ?? args.range, 4, 64, 16);
       // Always use horizontal GoalNearXZ so fleeing sprints across dry ground instead of diving deep underwater!
@@ -1830,17 +1892,30 @@ export class MineflayerNavigator {
       if (!Number.isFinite(y)) throw new AgentError(CODES.INVALID_ARGS, 'goal="block"/"exact" requires y');
       goal = new goals.GoalBlock(Math.floor(x), Math.floor(y), Math.floor(z));
       goalDesc = { kind: 'block', x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
-      fallbackGoal = new goals.GoalNear(Math.floor(x), Math.floor(y), Math.floor(z), 2);
-      fallbackDesc = { kind: 'near', x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), range: 2 };
+      if (!noFallback) {
+        fallbackGoal = new goals.GoalNear(Math.floor(x), Math.floor(y), Math.floor(z), 2);
+        fallbackDesc = { kind: 'near', x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), range: 2 };
+      }
     } else if (mode === 'xz' || !Number.isFinite(y)) {
       goal = new goals.GoalXZ(Math.floor(x), Math.floor(z));
       goalDesc = { kind: 'xz', x: Math.floor(x), z: Math.floor(z) };
     } else {
       goal = new goals.GoalNear(x, y, z, range);
       goalDesc = { kind: 'near', x: r3(x), y: r3(y), z: r3(z), range, ...(matchedBlock ? { block: matchedBlock.name } : {}) };
-      const wider = Math.max(range + 3, 4);
-      fallbackGoal = new goals.GoalNear(x, y, z, wider);
-      fallbackDesc = { kind: 'near', x: r3(x), y: r3(y), z: r3(z), range: wider };
+      if (!noFallback) {
+        const wider = Math.max(range + 3, 4);
+        fallbackGoal = new goals.GoalNear(x, y, z, wider);
+        fallbackDesc = { kind: 'near', x: r3(x), y: r3(y), z: r3(z), range: wider };
+      }
+    }
+    if (avoidPositions.length && mode !== 'invert' && mode !== 'flee') {
+      const reachTarget = Number.isFinite(y) ? { x, y, z } : null;
+      goal = new GoalAvoidingBlocks(goal, avoidPositions, { target: reachTarget, maxReach });
+      goalDesc = { ...goalDesc, avoidPositions };
+      if (fallbackGoal) {
+        fallbackGoal = new GoalAvoidingBlocks(fallbackGoal, avoidPositions, { target: reachTarget, maxReach });
+        fallbackDesc = { ...fallbackDesc, avoidPositions };
+      }
     }
     return { goal, goalDesc, fallbackGoal, fallbackDesc, entity, matchedBlock, target: { x: r3(x), y: y === null ? null : r3(y), z: r3(z), range } };
   }

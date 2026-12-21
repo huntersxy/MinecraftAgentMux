@@ -6,15 +6,29 @@
  * `origin` may be supplied to offset relative blueprint coordinates.
  */
 import { AgentError, CODES } from '../errors.js';
-import { isAirBlockName, isHazardBlockName, isSafeBuildingBlockItem, isWorkstationBlockName } from '../block-taxonomy.js';
+import {
+  isAirBlockName,
+  isHazardBlockName,
+  isLiquidBlockName,
+  isReplaceableBlock,
+  isSafeBuildingBlockItem,
+  isSoftObstructionBlock,
+  isSolidSupportBlock,
+  isWorkstationBlockName,
+} from '../block-taxonomy.js';
+import {
+  blockPosKey,
+  doesBlockCollideOnPlacement,
+  placementFootprint,
+  playerOverlapsFootprint,
+  rankStandCandidates,
+} from '../placement-geometry.js';
 import { clampInt, readBackendState } from '../util.js';
 import { normalizeItemName } from '../smelting-data.js';
 import { generateBuildPreset, listBuildPresets, validateBlueprint } from './build-presets.js';
 
-const AIR = new Set(['air', 'cave_air', 'void_air', '']);
-
 function isAir(block) {
-  return !block || block.isAir === true || AIR.has(normalizeItemName(block.name || ''));
+  return isAirBlockName(block);
 }
 
 function posKey(p) {
@@ -64,7 +78,7 @@ function asBlueprint(args = {}) {
 function materialNeeds(blocks) {
   const out = {};
   for (const block of blocks) {
-    if (AIR.has(block.name)) continue;
+    if (isAirBlockName(block.name)) continue;
     const item = block.name;
     out[item] = (out[item] || 0) + 1;
   }
@@ -179,9 +193,20 @@ export class StructureBuilder {
     const mismatched = [];
     for (const expected of blocks) {
       const got = actual.get(posKey(expected));
-      if (sameBlock(got, expected)) matched.push({ expected, actual: got });
-      else if (isAir(got)) missing.push({ expected, actual: got || null });
-      else mismatched.push({ expected, actual: got });
+      if (sameBlock(got, expected)) {
+        matched.push({ expected, actual: got });
+      } else if (isAir(got)) {
+        missing.push({ expected, actual: got || null });
+      } else if (isSoftObstructionBlock(got) && (!isAirBlockName(expected.name) || !isLiquidBlockName(got))) {
+        missing.push({
+          expected,
+          actual: got,
+          replaceable: isReplaceableBlock(got),
+          clearable: true,
+        });
+      } else {
+        mismatched.push({ expected, actual: got });
+      }
     }
     const palette = {};
     for (const block of blocks) palette[block.name] = (palette[block.name] || 0) + 1;
@@ -228,7 +253,7 @@ export class StructureBuilder {
     const supportBlocks = Array.isArray(supportRead) ? supportRead : (supportRead?.blocks || []);
     const holes = supportPositions.filter((pos) => {
       const b = supportBlocks.find((c) => c.x === pos.x && c.y === pos.y && c.z === pos.z);
-      return !b || b.solid !== true || b.boundingBox !== 'block' || isHazardBlockName(b, { includeWater: true });
+      return !isSolidSupportBlock(b);
     });
 
     let filled = 0;
@@ -254,21 +279,31 @@ export class StructureBuilder {
       }
     }
 
-    // Clear obstructing blocks where the blueprint expects air
-    const airTargets = blocks.filter((b) => isAirBlockName(b.name));
+    // Clear obstructing blocks where the blueprint expects air, plus soft
+    // natural ground cover (grass, flowers, snow layers, ferns, etc.) sitting
+    // on planned solid cells such as floors and walls.
+    const clearBudget = clampInt(args.maxBlocks, 1, 256, 64);
+    const currentAll = await this._read(blocks);
+    const clearQueue = [];
+    for (const target of blocks) {
+      const got = currentAll.get(posKey(target));
+      if (isAir(got)) continue;
+      if (isAirBlockName(target.name)) {
+        if (!isLiquidBlockName(got)) clearQueue.push(target);
+      } else if (!sameBlock(got, target) && isSoftObstructionBlock(got) && !isLiquidBlockName(got)) {
+        clearQueue.push(target);
+      }
+    }
     let cleared = 0;
-    if (airTargets.length) {
-      const current = await this._read(airTargets);
-      for (const target of airTargets.slice(0, clampInt(args.maxBlocks, 1, 256, 64))) {
-        const got = current.get(posKey(target));
-        if (!isAir(got)) {
-          try {
-            await backend.interact({ action: 'dig_block', x: target.x, y: target.y, z: target.z, timeoutMs: 15000 });
-            cleared++;
-          } catch {
-            /* skip non-clearable */
-          }
+    for (const target of clearQueue.slice(0, clearBudget)) {
+      try {
+        if (typeof this.skills?._approachBlock === 'function') {
+          await this.skills._approachBlock(backend, target, { reach: 4.0, allowBreak: false }).catch(() => {});
         }
+        await backend.interact({ action: 'dig_block', x: target.x, y: target.y, z: target.z, timeoutMs: 15000 });
+        cleared++;
+      } catch {
+        /* skip non-clearable */
       }
     }
 
@@ -307,9 +342,11 @@ export class StructureBuilder {
     }
     const backend = this._backend();
     const replaceMismatched = args.replaceMismatched === true;
-    const targets = [...analysis.missing, ...(replaceMismatched ? analysis.mismatched : [])]
-      .map((entry) => entry.expected)
-      .sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x);
+    const targetEntries = [
+      ...analysis.missing.map((entry) => ({ expected: entry.expected, actual: entry.actual || null, fromMismatched: false })),
+      ...(replaceMismatched ? analysis.mismatched.map((entry) => ({ expected: entry.expected, actual: entry.actual || null, fromMismatched: true })) : []),
+    ].sort((a, b) => a.expected.y - b.expected.y || a.expected.z - b.expected.z || a.expected.x - b.expected.x);
+    const targets = targetEntries.map((entry) => entry.expected);
     if (!targets.length) return { ...plan, action: 'execute', executed: 0, verified: plan.complete, skipped: plan.matched };
     // General perimeter support & self-trap guard: applies to any enclosed
     // single-layer perimeter (fences, walls, planks, etc.) rather than only fences.
@@ -332,7 +369,7 @@ export class StructureBuilder {
         const supportBlocks = Array.isArray(supportRead) ? supportRead : (supportRead?.blocks || []);
         const unsupported = supportPositions.filter((position) => {
           const block = supportBlocks.find((candidate) => candidate.x === position.x && candidate.y === position.y && candidate.z === position.z);
-          return !block || block.solid !== true || block.boundingBox !== 'block' || isHazardBlockName(block, { includeWater: true });
+          return !isSolidSupportBlock(block);
         });
         if (unsupported.length) {
           return {
@@ -413,30 +450,72 @@ export class StructureBuilder {
     const placed = [];
     const failed = [];
     const maxBlocks = clampInt(args.maxBlocks, 1, 4096, 256);
-    const placementOffsets = [
-      [0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0],
-      [0, -1, 1], [0, -1, -1], [1, -1, 0], [-1, -1, 0],
-    ];
-    const placementArguments = (target, properties, skipApproach = false) => ({
+    const placementArguments = (target, properties, skipApproach = false, replaceExisting = false) => ({
       action: 'place_block',
       x: target.x, y: target.y, z: target.z,
       item: target.name,
       facing: properties.facing,
       pitch: properties.half === 'top' ? -60 : properties.half === 'bottom' ? 60 : undefined,
       ...(skipApproach ? { skipApproach: true } : {}),
+      ...(replaceExisting ? { replaceExisting: true } : {}),
     });
     const verifyPlacement = async (target) => {
       const readback = await backend.blocksAt({ positions: [target] });
       const after = (Array.isArray(readback) ? readback : readback?.blocks)?.[0] || null;
       return { after, matches: sameBlock(after, target) };
     };
-    const retryFromSideViewpoints = async (target, properties) => {
-      for (const [dx, dy, dz] of placementOffsets) {
+    const sampleStandMap = async (target) => {
+      if (typeof backend.blocksAt !== 'function') return null;
+      const positions = [];
+      for (let dy = -3; dy <= 3; dy++) {
+        for (let dz = -3; dz <= 3; dz++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            positions.push({ x: target.x + dx, y: target.y + dy, z: target.z + dz });
+          }
+        }
+      }
+      const map = new Map();
+      for (let i = 0; i < positions.length; i += 1024) {
+        const res = await backend.blocksAt({ positions: positions.slice(i, i + 1024) }).catch(() => null);
+        const list = Array.isArray(res) ? res : (res?.blocks || []);
+        for (const block of list) {
+          const k = blockPosKey(block);
+          if (k) map.set(k, block);
+        }
+      }
+      return map.size ? map : null;
+    };
+    const retryFromSideViewpoints = async (target, properties, replaceExisting = false) => {
+      if (typeof backend.goto !== 'function') return false;
+      const footprint = doesBlockCollideOnPlacement(target.name)
+        ? placementFootprint(target, target.name, properties.facing)
+        : [];
+      const stNow = await readBackendState(backend);
+      const blocksMap = await sampleStandMap(target);
+      let candidates = rankStandCandidates(target, {
+        footprint,
+        currentPos: stNow?.position || null,
+        maxReach: 4.0,
+        blocksMap,
+      });
+      if (!candidates.length && blocksMap) {
+        candidates = rankStandCandidates(target, {
+          footprint,
+          currentPos: stNow?.position || null,
+          maxReach: 4.0,
+          blocksMap: null,
+        });
+      }
+      for (const cand of candidates.slice(0, 8)) {
         const view = await backend.goto({
-          x: target.x + dx,
-          y: target.y + dy,
-          z: target.z + dz,
-          range: 1,
+          x: cand.x,
+          y: cand.y,
+          z: cand.z,
+          goal: 'block',
+          range: 0,
+          avoidPositions: footprint,
+          maxReach: 4.0,
+          noFallback: true,
           timeoutMs: 8000,
           waitMs: 8000,
           allowBreak: false,
@@ -447,11 +526,15 @@ export class StructureBuilder {
           scaffoldBudgetMs: 0,
         }).catch(() => null);
         if (!view || view.ok === false || view.running) continue;
+        const stAfter = await readBackendState(backend);
+        if (stAfter?.position && footprint.length && playerOverlapsFootprint(stAfter.position, footprint)) {
+          continue;
+        }
         try {
-          await this.skills.world(placementArguments(target, properties, true));
+          await this.skills.world(placementArguments(target, properties, true, replaceExisting));
           const checked = await verifyPlacement(target);
           if (checked.matches) {
-            placed.push({ target, actual: checked.after, retriedFrom: { x: target.x + dx, y: target.y + dy, z: target.z + dz } });
+            placed.push({ target, actual: checked.after, retriedFrom: { x: cand.x, y: cand.y, z: cand.z } });
             this.agent.events?.emitEvent?.('build_progress', { placed: placed.length, total: targets.length, target, actual: checked.after, recovered: true });
             return true;
           }
@@ -461,10 +544,15 @@ export class StructureBuilder {
       }
       return false;
     };
-    for (const target of targets.slice(0, maxBlocks)) {
+    for (const entry of targetEntries.slice(0, maxBlocks)) {
+      const target = entry.expected;
       const properties = target.properties || {};
+      const shouldReplaceExisting = entry.fromMismatched === true;
       if (isAirBlockName(target.name)) {
         try {
+          if (typeof this.skills?._approachBlock === 'function') {
+            await this.skills._approachBlock(backend, target, { reach: 4.0, allowBreak: false }).catch(() => {});
+          }
           await backend.interact({ action: 'dig_block', x: target.x, y: target.y, z: target.z, timeoutMs: 15000 });
           const checked = await verifyPlacement(target);
           if (checked.matches) {
@@ -483,19 +571,19 @@ export class StructureBuilder {
         continue;
       }
       try {
-        const placement = await this.skills.world(placementArguments(target, properties));
+        const placement = await this.skills.world(placementArguments(target, properties, false, shouldReplaceExisting));
         const checked = await verifyPlacement(target);
         if (checked.matches) {
           placed.push({ target, actual: checked.after });
           this.agent.events?.emitEvent?.('build_progress', { placed: placed.length, total: targets.length, target, actual: checked.after });
           continue;
         }
-        if (await retryFromSideViewpoints(target, properties)) continue;
+        if (await retryFromSideViewpoints(target, properties, shouldReplaceExisting)) continue;
         failed.push({ target, actual: checked.after, reason: 'PLACEMENT_NOT_VERIFIED', placement });
         this.agent.events?.emitEvent?.('build_block_failed', { target, actual: checked.after, reason: 'PLACEMENT_NOT_VERIFIED' });
         if (args.stopOnError !== false) break;
       } catch (error) {
-        if (await retryFromSideViewpoints(target, properties)) continue;
+        if (await retryFromSideViewpoints(target, properties, shouldReplaceExisting)) continue;
         failed.push({ target, reason: 'PLACEMENT_ERROR', error: error.message });
         this.agent.events?.emitEvent?.('build_block_failed', { target, reason: 'PLACEMENT_ERROR', error: error.message });
         if (args.stopOnError !== false) break;

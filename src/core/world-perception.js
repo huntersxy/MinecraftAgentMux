@@ -1,6 +1,6 @@
 /** Small, deterministic world-shape checks shared by interaction skills. */
 
-import { isAirBlockName, isHazardBlockName, isOpenableBlock } from './block-taxonomy.js';
+import { isAirBlockName, isHazardBlockName, isOpenableBlock, isSolidSupportBlock } from './block-taxonomy.js';
 
 const keyOf = (p) => {
   const src = p?.position || p;
@@ -20,8 +20,7 @@ function isEmpty(block, { allowNonSolid = true } = {}) {
 }
 
 function isSupport(block) {
-  if (!block || block.missing || block.loaded === false || block.solid !== true) return false;
-  return !isHazardBlockName(block, { includeWater: true });
+  return isSolidSupportBlock(block);
 }
 
 function normalizePosition(position) {
