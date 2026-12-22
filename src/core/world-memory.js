@@ -290,6 +290,98 @@ export class WorldMemory {
     return clone(list.map((e) => ({ key: e.key, ...e.value, updatedAt: e.updatedAt })));
   }
 
+  /* ------------------------------- routes ------------------------------- */
+
+  rememberRoute({ scope, route } = {}) {
+    if (!route || !route.id || !route.entrance) return null;
+    const key = `route:${route.id}`;
+    return this.remember({
+      scope,
+      key,
+      category: 'route',
+      pos: route.entrance,
+      value: clone(route),
+      note: `${route.shape || 'route'} ${route.status || 'planned'} @ ${route.entrance.x},${route.entrance.y},${route.entrance.z}`,
+    });
+  }
+
+  findRoutes({ scope, near = null, targetLevel = null, status = null, limit = 64 } = {}) {
+    this._pruneExpired();
+    const bucket = this._scope(scope, false);
+    if (!bucket) return [];
+    const origin = near && [near.x, near.y, near.z].every((n) => Number.isFinite(Number(n))) ? near : null;
+    const list = [];
+    for (const entry of Object.values(bucket.entries || {})) {
+      if (entry.category !== 'route' || !entry.value) continue;
+      const route = entry.value;
+      if (status && route.status !== status) continue;
+      if (targetLevel !== null && Number.isFinite(Number(targetLevel)) && Math.abs(Number(route.targetLevel) - Number(targetLevel)) > 1) continue;
+      const distance = origin && route.entrance
+        ? Math.hypot(route.entrance.x - origin.x, route.entrance.y - origin.y, route.entrance.z - origin.z)
+        : 0;
+      list.push({ ...clone(route), key: entry.key, updatedAt: entry.updatedAt, distance: Math.round(distance * 100) / 100 });
+    }
+    list.sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    return list.slice(0, Math.max(1, Math.min(256, Number(limit) || 64)));
+  }
+
+  updateRouteProgress({ scope, id, patch = {} } = {}) {
+    if (!id) return null;
+    const bucket = this._scope(scope, false);
+    if (!bucket) return null;
+    const entry = bucket.entries[`route:${id}`];
+    if (!entry || entry.category !== 'route') return null;
+    const next = { ...(entry.value || {}), ...clone(patch), id };
+    this.rememberRoute({ scope, route: next });
+    return clone(next);
+  }
+
+  forgetRoute({ scope, id } = {}) {
+    if (!id) return { ok: false, removed: false };
+    const key = `route:${id}`;
+    const bucket = this._scope(scope, false);
+    const existed = Boolean(bucket?.entries?.[key]);
+    if (existed) {
+      delete bucket.entries[key];
+      this._write();
+    }
+    return { ok: existed, removed: existed, id };
+  }
+
+  isProtectedByRoute({ scope, pos, includeClearance = true, excludeRouteId = null } = {}) {
+    if (!pos || ![pos.x, pos.y, pos.z].every((n) => Number.isFinite(Number(n)))) return { protected: false };
+    const bucket = this._scope(scope, false);
+    if (!bucket) return { protected: false };
+    const p = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
+    for (const entry of Object.values(bucket.entries || {})) {
+      if (entry.category !== 'route' || !entry.value) continue;
+      const route = entry.value;
+      if (excludeRouteId && route.id === excludeRouteId) continue;
+      const steps = Array.isArray(route.steps) ? route.steps : [];
+      const completedSteps = route.status === 'complete'
+        ? steps.length
+        : Math.max(0, Math.min(steps.length, Number(route.completedSteps) || 0));
+      if (completedSteps <= 0) continue;
+      const headroom = Number(route.headroom || 3);
+      for (let i = 0; i < completedSteps; i++) {
+        const step = steps[i];
+        if (!step) continue;
+        // Floors / centre pillars and the open corridor of completed treads
+        // are protected.  Planned-but-unbuilt treads must never create ghost
+        // protected zones.
+        const preserve = Array.isArray(step.preserve) ? step.preserve : [];
+        if (preserve.some((c) => Math.floor(c.x) === p.x && Math.floor(c.y) === p.y && Math.floor(c.z) === p.z)) {
+          return { protected: true, routeId: route.id, reason: 'route-floor-or-pillar' };
+        }
+        if (includeClearance && step.stand && p.x === Math.floor(step.stand.x) && p.z === Math.floor(step.stand.z)
+          && p.y >= Math.floor(step.stand.y) && p.y < Math.floor(step.stand.y) + headroom) {
+          return { protected: true, routeId: route.id, reason: 'route-corridor' };
+        }
+      }
+    }
+    return { protected: false };
+  }
+
   /**
    * Check whether a coordinate falls inside any remembered structure's
    * protection envelope (horizontal bounding box expanded by `margin`, and
@@ -341,4 +433,3 @@ export class WorldMemory {
     throw new Error(`Unknown memory action "${args.action}". Supported: remember, recall, forget, snapshot, stations, structures, is_protected`);
   }
 }
-

@@ -29,11 +29,12 @@ export function serializeTask(task) {
 }
 
 export class NavTaskStore {
-  constructor({ historyLimit = 20, eventLimit = 60 } = {}) {
+  constructor({ historyLimit = 20, eventLimit = 60, onFinish = null } = {}) {
     this.active = null;
     this.history = [];
     this.historyLimit = historyLimit;
     this.eventLimit = eventLimit;
+    this.onFinish = typeof onFinish === 'function' ? onFinish : null;
   }
 
   create({ type, args = {}, goal = null, extra = {} }) {
@@ -89,6 +90,13 @@ export class NavTaskStore {
       }
     }
     task._waiters.clear();
+    if (this.onFinish) {
+      try {
+        this.onFinish(serializeTask(task));
+      } catch {
+        /* lifecycle listeners must never break task completion */
+      }
+    }
     return task;
   }
 

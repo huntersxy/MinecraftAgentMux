@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Minecraft companion",
+    "description": "Two-layer Minecraft companion for DeepSeek Harness, driven purely by natural conversation (no slash commands). Ask in chat to play Minecraft together or for in-game actions; the assistant calls the mc_companion_mode tool to bind this conversation as the Chat Layer, launch a task-scoped one-shot host-model Worker subagent (follow-up hooks re-trigger the same child; no persistent Worker session), and start event-driven wakeups. Adds a Minecraft entry to the left sidebar that opens a DSH-styled native console covering the same live sections as the MinecraftAgentMux WebUI (connection/actions, WebGL 3D voxel viewport, vitals & inventory, idle/navigation/queue, built-in & custom tools, events/chat), plus a Minecraft companion section in DSH Settings for runtime hosting, autostart and self-update. The page is an independent DSH React implementation that polls the REST API, and its 3D viewport loads and drives the standalone WebUI's own WebGL VoxelViewer so rendering and controls match exactly. On first use the plugin can automatically download/install and start MinecraftAgentMux (local repo checkout when linked from the repository, otherwise a managed copy under DSH_HOME); no manual MCP or server setup is needed. Minecraft MCP tools are exposed on demand through the bundled MCP client row.",
+    "detail": "docs/DETAIL.md"
+  }
+}

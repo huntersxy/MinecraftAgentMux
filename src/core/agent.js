@@ -11,12 +11,11 @@ import { EventEmitter } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig, serverConfigFor } from '../config.js';
 import { Logger } from './logger.js';
-import { AdapterRegistry, genericMarkerAdapter } from './adapters.js';
+import { AdapterRegistry } from './adapters.js';
 import { ServerCache } from './cache.js';
-import { probeServer, isMineflayerSupported } from './probe.js';
+import { probeServer } from './probe.js';
 import { decideMode, describeDecision, parseRequestedMode } from './router.js';
-import { MineflayerBackend } from '../backends/mineflayer.js';
-import { HeadlessMcBackend } from '../backends/headlessmc.js';
+import { createDefaultBackendRegistry, getBackendTraits } from './backend-registry.js';
 import { AgentError, CODES, toAgentError } from './errors.js';
 import { parseHostPort, nowIso, readBackendState } from './util.js';
 import { AgentSkills } from './skills/shortcuts.js';
@@ -30,6 +29,7 @@ import { WorldMemory } from './world-memory.js';
 import { GoalManager } from './goal-manager.js';
 import { dispatchAssistant } from './assistant.js';
 import { IncidentMemory } from './incident-memory.js';
+import { CompanionController } from './companion.js';
 
 function normalizeTarget(args = {}) {
   const endpoints = [args?.host, args?.hostPort].filter((v) => v != null && v !== '').map((v) => parseHostPort(v, null));
@@ -53,11 +53,12 @@ function normalizeTarget(args = {}) {
 }
 
 export class McAgent extends EventEmitter {
-  constructor({ config = loadConfig(), registry = null, logger = null } = {}) {
+  constructor({ config = loadConfig(), registry = null, backendRegistry = null, logger = null } = {}) {
     super();
     this.config = config;
     this.logger = logger || new Logger({ file: path.join(config.logsDir, 'minecraft-agent-mux.log'), level: process.env.MC_AGENT_LOG_LEVEL || 'info' });
     this.registry = registry || new AdapterRegistry();
+    this.backends = backendRegistry || createDefaultBackendRegistry();
     this.cache = new ServerCache(config.cacheFile, { ttlMs: config.cacheTtlMs });
     this.backend = null;
     this.session = null;
@@ -75,6 +76,7 @@ export class McAgent extends EventEmitter {
     this.memory = new WorldMemory(path.join(config.stateDir, 'world-memory.json'));
     this.incidents = new IncidentMemory(path.join(config.stateDir, 'incident-memory.json'));
     this.goals = new GoalManager(this, path.join(config.stateDir, 'goals.json'));
+    this.companion = new CompanionController(this, path.join(config.stateDir, 'companion.json'));
     this._activeScriptCancel = null;
     this._hmcEventPoller = null;
   }
@@ -89,6 +91,7 @@ export class McAgent extends EventEmitter {
     this.incidents.setActiveScope(currentScope());
     backend.hazardMemory = this.incidents;
     backend.worldMemory = this.memory;
+    backend._worldMemoryScope = currentScope;
     if (backend.nav) {
       backend.nav.hazardMemory = this.incidents;
       backend.nav.worldMemory = this.memory;
@@ -125,7 +128,7 @@ export class McAgent extends EventEmitter {
         backend.off?.('disconnected', onDisc);
       };
     }
-    if (backend.name === 'headlessmc') {
+    if (getBackendTraits(backend).pollsBridgeEvents && backend.bridge) {
       let polling = false;
       let lastAt = null;
       let seenAtLastTime = 0;
@@ -178,7 +181,13 @@ export class McAgent extends EventEmitter {
     // preset is applied after the world is ready, so it resumes after an MCP
     // restart without making public or explicitly configured servers wander.
     const idleDefaults = this._serverCfg(this.session?.host, this.session?.port)?.idle || this.config.idle;
-    if (idleDefaults?.enabled) {
+    if (this.companion?.config?.enabled && this.companion?.config?.autoResumePosture) {
+      const timer = setTimeout(() => {
+        if (this.backend !== backend || !backend.connected || !backend.inWorld) return;
+        this.companion._syncIdlePosture({ force: true }).catch((error) => this.logger.debug?.(`companion posture sync failed: ${error.message}`));
+      }, 700);
+      timer.unref?.();
+    } else if (idleDefaults?.enabled) {
       const timer = setTimeout(() => {
         if (this.backend !== backend || !backend.connected || !backend.inWorld) return;
         this.idle.handle({ ...idleDefaults, action: 'enable' }).catch((error) => this.logger.debug?.(`default idle enable failed: ${error.message}`));
@@ -278,73 +287,12 @@ export class McAgent extends EventEmitter {
   }
 
   _makeBackend(decision, req, probe) {
-    const mode = decision.mode;
-    const backendName = decision.backend;
-    if (backendName === 'mineflayer') {
-      let adapter = null;
-      if (decision.adapter) {
-        const reg = this.registry.get(decision.adapter);
-        adapter = reg || genericMarkerAdapter(decision.adapter);
-        if (adapter.prepare) {
-          try {
-            const prep = adapter.prepare({ classification: probe?.classification, ping: probe?.ping, probe });
-            if (prep) adapter = { ...adapter, ...prep };
-          } catch (e) {
-            this.logger.warn('adapter prepare failed', e.message);
-          }
-        }
-      }
-      return new MineflayerBackend({ config: this.config, logger: this.logger, mode, adapter, decision });
-    }
-    if (backendName === 'headlessmc') {
-      const profile = (req.serverCfg.headlessmcProfile || this.config.headlessmc.profile).toLowerCase();
-      const retained = this._keptClients.get(profile);
-      if (retained) {
-        this._keptClients.delete(profile);
-        retained.prepareRejoin(decision, req.serverCfg);
-        return retained;
-      }
-      return new HeadlessMcBackend({ config: this.config, logger: this.logger, decision, serverConfig: req.serverCfg });
-    }
-    throw new AgentError(CODES.MODE_UNSUPPORTED, `Unsupported backend "${backendName}" for mode "${mode}"`);
+    return this.backends.create(decision.backend, { agent: this, decision, req, probe });
   }
 
   async _connectBackend(backend, decision, req, probe, args) {
-    const { host, port } = normalizeTarget(args);
-    if (backend.name === 'mineflayer') {
-      let version = req.version || probe?.clientVersion?.version || null;
-      if (!version && probe?.ping?.version?.name) version = probe.ping.version.name;
-      if (!version) {
-        throw new AgentError(CODES.MODE_NOT_AVAILABLE, 'Could not determine a Mineflayer-compatible Minecraft version for this server; pass version explicitly.', {
-          mode: decision.mode,
-          backend: 'mineflayer',
-          probeDigest: decision.probeDigest,
-        });
-      }
-      if (!isMineflayerSupported(version)) {
-        throw new AgentError(CODES.MODE_NOT_AVAILABLE, `Mineflayer/minecraft-protocol has no data for Minecraft version "${version}". Try mode="headlessmc" or pass a supported version.`, {
-          mode: decision.mode,
-          backend: 'mineflayer',
-          version,
-          supportedVersions: undefined,
-        });
-      }
-      const info = await backend.connect({
-        host,
-        port,
-        username: req.username,
-        version,
-        auth: req.auth,
-        timeoutMs: args.timeoutMs ?? 45000,
-        spawnWaitMs: args.spawnWaitMs ?? 30000,
-      });
-      return { ...info, version: backend.version || version, state: await backend.state() };
-    }
-    if (backend.name === 'headlessmc') {
-      const info = await backend.connect({ host, port, clientMods: args.clientMods, timeoutMs: args.timeoutMs });
-      return info;
-    }
-    throw new AgentError(CODES.MODE_UNSUPPORTED, `Unsupported backend ${backend.name}`);
+    const target = normalizeTarget(args);
+    return await this.backends.connect(backend, { target, req, probe, args, decision });
   }
 
   _canReuseActiveSession({ host, port, req, args }) {
@@ -357,10 +305,7 @@ export class McAgent extends EventEmitter {
     if (args.username && (req.username ?? args.username) !== (this.session.requestedUsername ?? this.session.username)) return false;
     if (args.version && args.version !== (this.session.requestedVersion ?? this.session.version)) return false;
     if (args.auth && args.auth !== (this.session.auth ?? 'offline')) return false;
-    if (!this.backend.connected || !this.backend.inWorld) return false;
-    if (this.backend.name === 'mineflayer' && !this.backend.bot?.entity) return false;
-    if (this.backend.name === 'headlessmc' && !this.backend.instance) return false;
-    return true;
+    return this.backends.isSessionReady(this.backend);
   }
 
   // Multiple HTTP/MCP clients share one game session. Serialize mutations only;
@@ -441,7 +386,7 @@ export class McAgent extends EventEmitter {
       username: info?.state?.username || backend.bot?.username || req.username,
       auth: req.auth,
       requestedVersion: req.version,
-      version: info?.version || info?.state?.clientVersion || (backend.name === 'mineflayer' ? backend.version : this.config.headlessmc.mcVersion),
+      version: this.backends.resolveVersion({ backend, info, config: this.config }),
       connectedAt: new Date().toISOString(),
       decision,
       fromCache: usedCache,
@@ -478,20 +423,7 @@ export class McAgent extends EventEmitter {
       version: session.version,
       fromCache: !!fromCache,
       connectDurationMs: duration,
-      processModel:
-        backend.name === 'mineflayer'
-          ? {
-              launchesGameClient: false,
-              description: 'Pure protocol bot inside the MinecraftAgentMux Node process (Mineflayer/minecraft-protocol over TCP). No Minecraft client, JVM or game window is started.',
-              childGameProcesses: [],
-            }
-          : {
-              launchesGameClient: true,
-              description: 'Real Minecraft client JVM launched headlessly by HeadlessMC and controlled through headlessmc-mcp (hmc-mcp-bridge + HMC-Specifics).',
-              gamePid: info?.pid ?? backend.gamePid ?? null,
-              instance: info?.instance ?? backend.instance ?? null,
-              hmcMcpPid: backend.transport?.pid ?? null,
-            },
+      processModel: this.backends.describeProcessModel({ backend, info }),
       session,
       decision: describeDecision(decision),
       capabilities: backend.capabilities(),
@@ -570,6 +502,7 @@ export class McAgent extends EventEmitter {
   async shutdown() {
     return this._changeSession(async () => {
       await this.goals?.shutdown?.().catch?.(() => {});
+      this.companion?.shutdown?.();
       const res = await this._disconnect({ silent: true });
       const retained = [...this._keptClients.values()];
       this._keptClients.clear();
@@ -806,6 +739,7 @@ export class McAgent extends EventEmitter {
     if (tool === 'status') return this.status();
     if (tool === 'assist') return dispatchAssistant(this, args);
     if (tool === 'goals') return this.goals.handle(args);
+    if (tool === 'companion') return attachCtx(await this.companion.handle(args));
     if (tool === 'memory') {
       const scope = await this._memoryScope();
       if (['incidents', 'deaths', 'candidates', 'risks', 'risk_at'].includes(String(args.action || '').toLowerCase())) return this.incidents.handle(args, scope);
@@ -859,6 +793,7 @@ export class McAgent extends EventEmitter {
       let effectiveArgs = args;
       if (tool === 'chat') {
         effectiveArgs = normalizeChatArgs(args);
+        this.companion?.noteOutgoingChat?.(effectiveArgs.message);
       }
       if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
         const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
@@ -960,6 +895,7 @@ export class McAgent extends EventEmitter {
       lastConnectError: this.lastConnectError || null,
       idle: this.idle?.summary?.() || null,
       goals: this.goals?.summary?.() || null,
+      companion: this.companion?.summary?.() || null,
       memory: this.memory?.summary?.() || null,
       incidents: this.incidents?.summary?.() || null,
     };

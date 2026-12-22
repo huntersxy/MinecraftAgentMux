@@ -16,7 +16,19 @@ const TOOLSET_PROFILES = Object.freeze({
   // The preferred surface for small models and interactive agents. The old
   // catalogue remains available through all/build/admin and direct HTTP calls.
   assistant: new Set([
-    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_stop', 'mc_events', 'mc_screenshot',
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_companion', 'mc_assist', 'mc_stop', 'mc_events', 'mc_screenshot',
+  ]),
+  // Ultra-focused async companion surface: main agent orchestrates & yields.
+  companion: new Set([
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_companion', 'mc_assist', 'mc_stop', 'mc_chat', 'mc_events',
+  ]),
+  // Two-tier plugin Chat Layer surface: persona chat + non-destructive directive push + emergency stop.
+  companion_chat: new Set([
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_companion', 'mc_chat', 'mc_stop',
+  ]),
+  // Two-tier plugin Worker Layer surface: continuous async execution via mc_assist + directive/report bus.
+  companion_worker: new Set([
+    'mc_status', 'mc_companion', 'mc_assist', 'mc_stop', 'mc_events', 'mc_screenshot',
   ]),
   play: new Set([
     'mc_status', 'mc_connect', 'mc_disconnect', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
@@ -35,7 +47,7 @@ const TOOLSET_PROFILES = Object.freeze({
     'mc_game_command', 'mc_backend_raw',
   ]),
   compact: new Set([
-    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
+    'mc_status', 'mc_connect', 'mc_disconnect', 'mc_companion', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
     'mc_chat', 'mc_move', 'mc_look', 'mc_interact', 'mc_wait', 'mc_goto', 'mc_mine', 'mc_stop', 'mc_path',
     'mc_world', 'mc_craft', 'mc_container', 'mc_inventory', 'mc_smelt', 'mc_recipes', 'mc_waypoint',
     'mc_queue', 'mc_sequence', 'mc_events', 'mc_idle', 'mc_script', 'mc_obtain', 'mc_logs',
@@ -153,6 +165,18 @@ export function registerTools(rawServer, agent) {
         const ms = Date.now() - t0;
         const status = res?.isError ? `error:${res?.structuredContent?.error?.code || 'ERR'}` : 'ok';
         agent.logger.info(`mcp tool done ${name} -> ${status} (${ms}ms)`);
+        // Piggyback unacked owner directives onto non-error tool responses so a
+        // mid-turn Worker sees new steering instructions immediately without
+        // force-stopping the active task. Zero overhead when no directives are pending.
+        if (!res?.isError && res?.structuredContent && typeof res.structuredContent === 'object' && !Array.isArray(res.structuredContent)) {
+          const skipPiggyback = name === 'mc_companion' && ['brief', 'directives', 'send_directive', 'steer', 'ack_directive', 'guide'].includes(String(args?.action || 'brief').toLowerCase());
+          const pending = !skipPiggyback ? agent.companion?.pendingDirectivesSummary?.(5) : null;
+          if (pending) {
+            const enriched = { ...res.structuredContent, _pendingDirectives: pending };
+            res.structuredContent = enriched;
+            res.content = [{ type: 'text', text: JSON.stringify(enriched) }];
+          }
+        }
         return res;
       });
     },
@@ -172,13 +196,105 @@ export function registerTools(rawServer, agent) {
   );
 
   server.registerTool(
+    'mc_companion',
+    {
+      title: 'Non-blocking async companion orchestrator, directive mailbox & wakeup hub',
+      description:
+        'Primary interface for Companion Mode (single-agent OR two-tier Chat Layer + Worker Layer). Keeps the main Chat Agent free and responsive while the Worker/runtime executes continuously. ' +
+        'Actions: ' +
+        '"enable" / "configure" / "disable" (bind owner/companions, set posture & chatPolicy), ' +
+        '"brief" (compact token-efficient snapshot of bot state, posture, goal/queue, pendingDirectives, recentReports, and unacked wakeups — optionally scoped by audience="chat"|"worker"), ' +
+        '"send_directive" (Chat -> Worker: fast, non-destructive instruction/update written to Directive Mailbox without force-stopping the active task; turns idle mode off and disables auto-restore; Worker model decides whether to append/replace_pending/pause or explicitly force-stop, and may explicitly re-enable an idle preset later), ' +
+        '"directives" / "ack_directive" (Worker reads & acknowledges handled directives with resolution + optional reportSummary), ' +
+        '"report" / "reports" (Worker -> Chat: publish concise milestone/blocker report routed to audience="chat"), ' +
+        '"dispatch" (guaranteed non-blocking waitMs=0 launch of goal/queue/obtain/mine/craft/build/goto/follow/posture/chat), ' +
+        '"update" (hot-edit running plan: append/prepend/replace_pending/pause/resume/cancel/switch_posture/stop_all), ' +
+        '"wakeups" / "ack" (read & acknowledge audience-filtered wakeups; in-game player_chat routes directly to audience="chat"), ' +
+        '"subscribe" / "unsubscribe" / "subscriptions" (filtered wakeup webhooks with optional audience="chat"|"worker"|"all"), ' +
+        '"guide" (return the async companion guide). ' +
+        'RULE: Never poll or wait in loops; orchestrate and yield immediately.',
+      inputSchema: {
+        action: z.enum([
+          'status', 'brief', 'enable', 'disable', 'configure',
+          'send_directive', 'steer', 'directives', 'ack_directive', 'report', 'reports',
+          'dispatch', 'update', 'wakeups', 'ack', 'subscribe', 'unsubscribe', 'subscriptions', 'guide',
+        ]).optional().describe('Companion action (default "brief")'),
+        audience: z.enum(['chat', 'worker', 'all']).optional().describe('Filter wakeups/brief/webhooks by target layer (chat | worker | all). In-game player_chat & worker_report route to "chat"; owner_directive & tactical execution events route to "worker".'),
+        owner: z.string().nullable().optional().describe('Primary player username to accompany and prioritize in chat/follow'),
+        companions: z.array(z.string()).optional().describe('Additional co-player usernames whose chat wakes the Chat Layer'),
+        posture: z.enum(['companion', 'bodyguard', 'camp_caretaker', 'survival_chill', 'gatherer', 'explorer', 'statue_safe', 'off']).optional().describe('Autonomous idle posture preset (model-controlled; automatically set to bodyguard on tracked player join, set to off after a directive)'),
+        autoResumePosture: z.boolean().optional().describe('Automatically restore the configured posture on backend rebind (default true; disabled by a player directive until explicitly re-enabled or the player rejoins)'),
+        inactivityWakeupMs: z.number().int().min(0).max(86400000).optional().describe('Wake the Worker model once when not in idle mode and no activity occurred for this long (default 30 minutes; 0 disables)'),
+        chatPolicy: z.enum(['owner_or_mention', 'players', 'mentions_only', 'all', 'off']).optional().describe('Which in-game chat messages generate wakeups'),
+        minWakeupPriority: z.enum(['urgent', 'normal', 'low']).optional().describe('Minimum wakeup priority for MCP notifications/filters'),
+        dangerHealthThreshold: z.number().int().min(1).max(18).optional().describe('HP threshold for danger_critical wakeups (default 8)'),
+        coalesceWindowMs: z.number().int().min(0).max(60000).optional().describe('Deduplication window in ms for repeated events'),
+        notifyMcp: z.boolean().optional().describe('Push MCP logging notifications on wakeups (default true)'),
+        stopIdle: z.boolean().optional().describe('For disable: also turn off IdleController immediately'),
+        text: z.string().optional().describe('For send_directive: concise owner instruction or plan update for the Worker (non-destructive)'),
+        mode: z.enum(['steer', 'append', 'replace_pending', 'urgent_hint']).optional().describe('For send_directive: advisory steering mode (default "steer"; never auto-kills running tasks)'),
+        urgency: z.enum(['normal', 'high', 'immediate']).optional().describe('For send_directive: wakeup urgency hint for Worker (default "normal")'),
+        source: z.string().optional().describe('For send_directive: origin label (e.g. "harness_chat", "minecraft_chat")'),
+        metadata: z.record(z.string(), z.any()).optional().describe('Optional structured metadata attached to a directive'),
+        pendingOnly: z.boolean().optional().describe('For directives / update(cancel): filter only pending directives or clear only pending queue steps'),
+        status: z.string().optional().describe('For ack_directive (accepted|applied|deferred|superseded|rejected) or report (update|milestone|blocked|completed)'),
+        resolution: z.string().optional().describe('For ack_directive: how the Worker handled the directive (e.g. appended, replaced_pending, paused, force_stopped, continued)'),
+        note: z.string().optional().describe('For ack_directive: optional short note'),
+        reportSummary: z.string().optional().describe('For ack_directive: optional 1-line summary automatically emitted as a worker_report to Chat'),
+        summary: z.string().optional().describe('For report: concise milestone/blocker update sent from Worker to Chat'),
+        priority: z.enum(['urgent', 'normal', 'low']).optional().describe('For report: report priority'),
+        directiveId: z.number().int().min(1).optional().describe('For report: optional related directive id'),
+        goalId: z.string().optional().describe('For report: optional related goal id'),
+        needsOwnerInput: z.boolean().optional().describe('For report: set true when Worker is blocked and needs an owner decision via Chat'),
+        data: z.record(z.string(), z.any()).optional().describe('For report: optional structured payload'),
+        directive: z.enum(['goal', 'queue', 'obtain', 'mine', 'craft', 'build', 'goto', 'follow', 'posture', 'chat']).optional().describe('For dispatch: async directive kind (auto-inferred if omitted)'),
+        goal: z.string().optional().describe('For dispatch(goal): high-level goal string'),
+        item: z.string().optional().describe('For dispatch(obtain|craft): item name'),
+        count: z.number().int().min(1).max(2304).optional(),
+        block: z.string().optional(),
+        blocks: z.union([z.array(z.string()), z.array(z.record(z.string(), z.any()))]).optional(),
+        preset: z.string().optional().describe('For dispatch(build|posture): structure preset or idle posture preset'),
+        blueprint: z.record(z.string(), z.any()).optional(),
+        steps: z.array(z.record(z.string(), z.any())).optional().describe('For dispatch(queue) or update(append|prepend|replace_pending)'),
+        step: z.record(z.string(), z.any()).optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        z: z.number().optional(),
+        waypoint: z.string().optional(),
+        target: z.string().optional(),
+        message: z.string().optional().describe('For dispatch(chat): chat message'),
+        announce: z.string().optional().describe('Optional short in-game chat message sent immediately when dispatching or updating'),
+        params: z.record(z.string(), z.any()).optional().describe('Extra directive parameters forwarded to the underlying async skill'),
+        operation: z.enum(['append', 'prepend', 'replace_pending', 'pause', 'resume', 'cancel', 'switch_posture', 'stop_all']).optional().describe('For update: hot-edit operation on running plan'),
+        reason: z.string().optional(),
+        sinceId: z.number().int().min(0).optional().describe('For wakeups/directives/reports: cursor id'),
+        unackedOnly: z.boolean().optional().describe('For wakeups: return only unacknowledged wakeups'),
+        minPriority: z.enum(['urgent', 'normal', 'low']).optional().describe('For wakeups/subscribe: minimum priority filter'),
+        kinds: z.union([z.string(), z.array(z.string())]).optional().describe('For wakeups/subscribe: filter wakeup kinds'),
+        limit: z.number().int().min(1).max(200).optional(),
+        wakeupLimit: z.number().int().min(1).max(50).optional().describe('For brief: max wakeups included'),
+        includeAcked: z.boolean().optional().describe('For brief: include already acknowledged wakeups'),
+        upToId: z.number().int().min(0).optional().describe('For ack / ack_directive: acknowledge all items with id <= upToId'),
+        ids: z.array(z.number().int().min(1)).optional().describe('For ack: specific wakeup ids to acknowledge'),
+        all: z.boolean().optional().describe('For ack / ack_directive: acknowledge all pending items'),
+        url: z.string().optional().describe('For subscribe: http(s):// webhook URL'),
+        format: z.enum(['envelope', 'prompt']).optional().describe('For subscribe: webhook payload format (envelope | prompt)'),
+        secret: z.string().optional().describe('For subscribe: optional HMAC-SHA256 signing secret'),
+        id: z.union([z.string(), z.number().int().min(1)]).optional().describe('For subscribe/unsubscribe (webhook id) or ack_directive (directive id)'),
+      },
+      annotations: ACTION,
+    },
+    wrap(agent, async (args) => jsonResult(await agent.dispatch('companion', args))),
+  );
+
+  server.registerTool(
     'mc_assist',
     {
       title: 'High-level Minecraft assistant',
       description:
-        'Preferred small-model entry. Use one command for one intent and put command-specific fields inside args. Commands are system, observe, navigate, collect, craft, storage, inventory, build, interact, survive, task, memory, chat, screen and stop. The assistant delegates to deterministic skills, keeps the connected session, verifies world changes and returns delegatedTool plus result. Examples: {command:"observe",args:{radius:4}}, {command:"collect",args:{item:"furnace",count:1}}, {command:"navigate",args:{action:"goto",x:10,y:64,z:-3}}, {command:"task",args:{action:"start",goal:"obtain 1 iron_pickaxe"}}. Use the legacy mc_* tools only when a low-level or specialised parameter is needed.',
+        'Preferred small-model entry. Use one command for one intent and put command-specific fields inside args. Commands are system, observe, navigate, collect, craft, storage, inventory, build, interact, survive, task, memory, chat, screen, companion and stop. For non-blocking companion play, prefer command="companion" (enable/brief/dispatch/update/ack) and yield your turn immediately instead of polling. Mining/collect automatically builds a safe re-traversable 45-degree ramp or spiral-staircase access route to buried targets and returns NO_SAFE_ROUTE instead of digging a vertical shaft; navigate route_build/route_plan are available through action="nav_action". Examples: {command:"companion",args:{action:"dispatch",item:"iron_pickaxe",announce:"我去帮你做一把铁镐！"}}, {command:"observe",args:{radius:4}}, {command:"collect",args:{block:"coal_ore",count:8,waitMs:0}}, {command:"navigate",args:{action:"nav_action",subAction:"route_plan",depth:8,shape:"spiral"}}, {command:"task",args:{action:"start",goal:"obtain 1 iron_pickaxe"}}.',
       inputSchema: {
-        command: z.enum(['system', 'observe', 'navigate', 'collect', 'craft', 'storage', 'inventory', 'build', 'interact', 'survive', 'task', 'memory', 'chat', 'screen', 'stop']),
+        command: z.enum(['system', 'observe', 'navigate', 'collect', 'craft', 'storage', 'inventory', 'build', 'interact', 'survive', 'task', 'memory', 'chat', 'screen', 'companion', 'stop']),
         args: z.record(z.string(), z.any()).optional().describe('Command-specific arguments. Keep this an object.'),
       },
       annotations: ACTION,
@@ -509,7 +625,7 @@ export function registerTools(rawServer, agent) {
     'mc_wait',
     {
       title: 'Wait',
-      description: 'Waits for the given ms or ticks (20 ticks = 1s) and returns the fresh state.',
+      description: 'Waits for the given ms or ticks (20 ticks = 1s) and returns the fresh state. AVOID using mc_wait to wait for background tasks or poll in Companion Mode — dispatch asynchronously via mc_companion(action="dispatch") and yield your turn instead.',
       inputSchema: {
         ms: z.number().int().min(1).max(120000).optional(),
         ticks: z.number().int().min(1).max(1200).optional(),
@@ -581,7 +697,7 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Mine blocks: type / coordinates / region / count (unified Baritone-grade)',
       description:
-        'Unified Baritone-grade mining across all modes: specify block name(s), a specific x,y,z block, or a 3D from/to region. count defaults to delta semantics (mine N additional blocks/items; set countMode="total" for total inventory target, or count=0/all=true to mine all found). Auto-equips best tool, avoids lava hazards, and collects drops.',
+        'Unified Baritone-grade mining across all modes: specify block name(s), a specific x,y,z block, or a 3D from/to region. count defaults to delta semantics (mine N additional blocks/items; set countMode="total" for total inventory target, or count=0/all=true to mine all found). Auto-equips best tool, avoids lava hazards, and collects drops. Buried targets are reached by a validated, re-traversable 45-degree ramp or spiral-staircase access route; implicit free-digging/1x1 vertical shafts are refused with NO_SAFE_ROUTE instead of being attempted.',
       inputSchema: {
         block: z.union([z.string(), z.array(z.string())]).optional().describe('Block name(s): "oak_log" or ["stone","coal_ore"]'),
         blocks: z.union([z.string(), z.array(z.string())]).optional().describe('Alias of block'),
@@ -598,6 +714,8 @@ export function registerTools(rawServer, agent) {
         collect: z.boolean().optional().describe('Walk to dropped items (default true)'),
         legitMine: z.boolean().optional().describe('Only mine exposed/visible blocks'),
         allowPlace: z.boolean().optional().describe('Allow temporary path scaffolding. Set false to preserve terrain while mining.'),
+        routeShape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Access route shape: auto (default; picks safe ramp/spiral), ramp (45-degree descending stair), spiral (3x3 spiral staircase around a preserved centre pillar)'),
+        routeWidth: z.number().int().min(1).max(3).optional().describe('Ramp/drift tread width (1-3 blocks, default from nav_config)'),
         resumeTaskId: z.string().optional().describe('Resume a previous partial/timed-out mc_mine task (continues remaining count & skips blacklisted unreachable positions)'),
         perBlockTimeoutMs: z.number().int().min(2000).max(30000).optional().describe('Per-block approach timeout before fast-skipping (default 8000ms)'),
         fastFailPartialMs: z.number().int().min(800).max(15000).optional().describe('Fast-fail partial/unreachable path threshold (default 2000ms)'),
@@ -671,7 +789,7 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Get or update Baritone-grade navigation settings (unified)',
       description:
-        'Reads (empty args) or updates unified Baritone-style navigation settings across both protocol and real-client modes: allowBreak, allowPlace, allowParkour, allowSprint, canOpenDoors, maxFallHeight, avoidHazards, avoidHostileMobs, hostileAvoidRadius, dontCreateFlow, dontMineUnderFallingBlock, legitMine, autoTool, digCost, placeCost, dangerHealth, stuckMs, maxStuckRecoveries, blocksToAvoidBreaking.',
+        'Reads (empty args) or updates unified Baritone-style navigation settings across both protocol and real-client modes: allowBreak, allowPlace, allowParkour, allowSprint, canOpenDoors, maxFallHeight, avoidHazards, avoidHostileMobs, hostileAvoidRadius, dontCreateFlow, dontMineUnderFallingBlock, legitMine, autoTool, digCost, placeCost, dangerHealth, stuckMs, maxStuckRecoveries, blocksToAvoidBreaking, routeShape (auto|ramp|spiral), routeWidth, routeHeadroom, routeSearchRadius, protectRoutes.',
       inputSchema: {
         allowBreak: z.boolean().optional(),
         allowPlace: z.boolean().optional(),
@@ -687,7 +805,12 @@ export function registerTools(rawServer, agent) {
         dontMineUnderFallingBlock: z.boolean().optional(),
         protectBuilds: z.boolean().optional().describe('Protect player houses/structures, remembered build zones & non-tree log pillars from mining/digging (default true)'),
         buildProtectionMargin: z.number().int().min(0).max(32).optional().describe('Horizontal exclusion margin (blocks) around remembered houses/pens/farms (default 6)'),
-        noVerticalShaft: z.boolean().optional().describe('Prevent digging 1x1 vertical shafts straight down under the bot during open mining (default true)'),
+        noVerticalShaft: z.boolean().optional().describe('Deprecated compatibility flag; structured routes are always enforced and implicit free-digging vertical shafts are refused'),
+        routeShape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Default structured access route shape'),
+        routeWidth: z.number().int().min(1).max(3).optional().describe('Default ramp/drift width (1-3)'),
+        routeHeadroom: z.number().int().min(2).max(3).optional().describe('Default headroom above treads (2-3)'),
+        routeSearchRadius: z.number().int().min(4).max(64).optional().describe('Surface/entrance search radius around the target'),
+        protectRoutes: z.boolean().optional().describe('Protect completed/remembered route floors, treads and centre pillars from mining'),
         legitMine: z.boolean().optional(),
         autoTool: z.boolean().optional(),
         digCost: z.number().min(0.1).max(100).optional(),
@@ -707,20 +830,28 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Baritone-style autonomous navigation actions (unified)',
       description:
-        'Unified Baritone-style autonomous actions across all modes: explore (explore outward), surface (climb/dig safely to sky surface), tunnel (dig height x width x depth horizontal tunnel), staircase_mine (dig a safe 45-degree descending staircase mine outside protected build zones, never a 1x1 vertical pit), farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear 3D from..to box), pause, resume.',
+        'Unified Baritone-style autonomous actions across all modes: explore (explore outward), surface (climb/dig safely to sky surface), tunnel (safe horizontal tunnel), staircase_mine (validated 45-degree ramp or 3x3 spiral staircase mine; use shape=ramp|spiral|auto; never a 1x1 vertical pit), route_plan (read-only plan with rejections), route_build (build a structured access route asynchronously), route_resume (continue a persisted route), route_list, route_forget, farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear explicit 3D box; approach is still route-safe), pause, resume.',
       inputSchema: {
-        action: z.enum(['explore', 'surface', 'tunnel', 'staircase_mine', 'farm', 'flee', 'invert', 'clear_area', 'pause', 'resume']),
-        x: z.number().optional().describe('For flee/invert: threat X'),
-        y: z.number().optional().describe('For flee/invert: threat Y'),
-        z: z.number().optional().describe('For flee/invert: threat Z'),
+        action: z.enum(['explore', 'surface', 'tunnel', 'staircase_mine', 'route_plan', 'route_build', 'route_resume', 'route_list', 'route_forget', 'farm', 'flee', 'invert', 'clear_area', 'pause', 'resume']),
+        x: z.number().optional().describe('For flee/invert: threat X; for route_plan/route_build: target block X'),
+        y: z.number().optional().describe('For flee/invert: threat Y; for route_plan/route_build: target block Y'),
+        z: z.number().optional().describe('For flee/invert: threat Z; for route_plan/route_build: target block Z'),
         originX: z.number().optional().describe('For explore: origin X'),
         originZ: z.number().optional().describe('For explore: origin Z'),
         distance: z.number().min(1).max(96).optional().describe('For flee/explore: distance in blocks'),
         radius: z.number().min(2).max(64).optional().describe('For surface/farm: search radius'),
         height: z.number().int().min(2).max(5).optional().describe('For tunnel: height (default 2)'),
         width: z.number().int().min(1).max(5).optional().describe('For tunnel: width (default 1)'),
-        depth: z.number().int().min(1).max(64).optional().describe('For tunnel: depth (default 12-16)'),
-        direction: z.enum(['north', 'south', 'east', 'west']).optional().describe('For tunnel: cardinal direction (default facing)'),
+        depth: z.number().int().min(1).max(64).optional().describe('For tunnel: depth; for staircase_mine/route_build: descent depth in blocks'),
+        direction: z.enum(['north', 'south', 'east', 'west']).optional().describe('For tunnel/ramp: cardinal direction (default facing/best valid)'),
+        shape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('For staircase_mine/route_build: route shape (staircase_mine defaults to ramp for compatibility)'),
+        layout: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Alias of shape'),
+        toY: z.number().int().optional().describe('For staircase_mine/route_build: target feet Y level'),
+        routeId: z.string().optional().describe('For route_resume/route_forget: persisted route id'),
+        headroom: z.number().int().min(2).max(3).optional().describe('For route_build: vertical clearance above each tread'),
+        targetMode: z.enum(['adjacent', 'stand']).optional().describe('For route_plan/route_build: adjacent workface (default) or stand on target cell'),
+        maxDrift: z.number().int().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(128).optional(),
         from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: min corner'),
         to: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: max corner'),
         block: z.union([z.string(), z.array(z.string())]).optional().describe('For clear_area: optional block filter'),
@@ -1067,9 +1198,9 @@ export function registerTools(rawServer, agent) {
   server.registerTool(
     'mc_events',
     {
-      title: 'Real-time game events, chat long-poll waiter & webhook push (unified)',
+      title: 'Real-time game events, chat waiter & webhook push (unified)',
       description:
-        'Built-in live event hub capturing chat, death, respawn, health_low, queue progress/pause/idle, and idle actions across all modes. Actions: poll (instant unread events since sinceId), wait (long-poll until matching chat/event arrives — no external log tailing needed!), subscribe_webhook / unsubscribe_webhook / list_webhooks (HTTP POST push on matching events).',
+        'Low-level live event hub capturing raw chat, death, respawn, health_low, queue progress/pause/idle, and idle actions across all modes. Actions: poll (instant unread events since sinceId), wait (long-poll — AVOID calling wait in loops during Companion Mode because it occupies the main agent turn; prefer mc_companion + /api/companion/stream or filtered wakeup webhooks so the agent yields immediately!), subscribe_webhook / unsubscribe_webhook / list_webhooks.',
       inputSchema: {
         action: z.enum(['poll', 'wait', 'subscribe_webhook', 'unsubscribe_webhook', 'list_webhooks']),
         sinceId: z.number().int().min(0).optional().describe('Cursor from previous response lastId'),

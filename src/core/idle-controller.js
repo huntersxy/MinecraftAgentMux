@@ -820,6 +820,11 @@ export class IdleController {
     };
   }
 
+  /** Whether a background navigation task belongs to idle autonomy (not the Worker). */
+  ownsTask(taskId) {
+    return Boolean(taskId && this._idleTaskId && String(taskId) === String(this._idleTaskId));
+  }
+
   _statusPayload(extra = {}) {
     const busyReason = this._busyReason();
     return {

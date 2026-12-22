@@ -47,6 +47,14 @@ test('assistant facade maps high-level collection and scene commands', async () 
   const observe = await dispatchAssistant(agent, { command: 'observe', args: { radius: 5 } });
   assert.equal(observe.delegatedTool, 'world');
   assert.equal(calls[1].args.action, 'describe_scene');
+  const plan = await dispatchAssistant(agent, { command: 'craft', args: { action: 'plan', item: 'torch', count: 24 } });
+  assert.equal(plan.delegatedTool, 'craft');
+  assert.equal(calls[2].args.mode, 'plan');
+  assert.equal(calls[2].args.item, 'torch');
+  assert.equal(calls[2].args.count, 24);
+  const exec = await dispatchAssistant(agent, { command: 'craft', args: { action: 'execute', item: 'torch', count: 4 } });
+  assert.equal(exec.delegatedTool, 'craft');
+  assert.equal(calls[3].args.mode, 'execute');
 });
 
 test('assistant memory command routes recent deaths to incident memory', async () => {

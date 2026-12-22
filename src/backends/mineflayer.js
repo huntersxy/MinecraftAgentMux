@@ -110,6 +110,37 @@ function isDroppedItemEntity(entity) {
 
 
 
+function compactTaskResult(result) {
+  if (!result || typeof result !== 'object') return null;
+  const out = {};
+  for (const key of ['ok', 'arrived', 'reason', 'requested', 'mined', 'remaining', 'following', 'endedBy']) {
+    const value = result[key];
+    if (value === undefined || value === null || typeof value === 'number' || typeof value === 'boolean') {
+      if (value !== undefined) out[key] = value;
+    } else if (typeof value === 'string') {
+      out[key] = truncate(value, 160);
+    }
+  }
+  if (typeof result.message === 'string') out.message = truncate(result.message, 300);
+  if (Array.isArray(result.mined)) out.mined = result.mined.length;
+  if (result.collected && typeof result.collected === 'object' && !Array.isArray(result.collected)) {
+    out.collected = Object.fromEntries(Object.entries(result.collected).slice(0, 12));
+  }
+  return Object.keys(out).length ? out : { ok: result.ok !== false };
+}
+
+function compactTaskError(error) {
+  if (!error) return null;
+  if (typeof error === 'string') return { message: truncate(error, 300) };
+  const details = error.details && typeof error.details === 'object' ? error.details : null;
+  const reason = error.reason || details?.reason || null;
+  return {
+    ...(error.code ? { code: String(error.code) } : {}),
+    ...(reason ? { reason: String(reason) } : {}),
+    message: truncate(String(error.message || details?.message || reason || 'Task failed'), 300),
+  };
+}
+
 export class MineflayerBackend extends EventEmitter {
   constructor({ config, logger, mode = 'mineflayer', adapter = null, decision = null }) {
     super();
@@ -1856,6 +1887,42 @@ export class MineflayerBackend extends EventEmitter {
 
   /* ----------------------- high-level navigation ----------------------- */
 
+  /**
+   * Publish a finished background navigation task on the backend's gameEvent
+   * channel so Companion can wake the Worker. Synchronous (waitMs > 0) calls
+   * return their result directly and need no lifecycle wakeup; idle-owned
+   * tasks are filtered by Companion.
+   */
+  _emitTaskLifecycle(task) {
+    if (!task || task.state === 'running') return;
+    const args = task.args && typeof task.args === 'object' ? task.args : {};
+    if (Number(args.waitMs) !== 0) return;
+    const type = task.state === 'completed'
+      ? 'task_completed'
+      : task.state === 'failed'
+        ? 'task_failed'
+        : task.state === 'cancelled'
+          ? 'task_cancelled'
+          : null;
+    if (!type) return;
+    try {
+      this.emit('gameEvent', {
+        type,
+        data: {
+          taskId: task.taskId || null,
+          taskType: task.type || null,
+          state: task.state,
+          waitMs: 0,
+          elapsedMs: Number.isFinite(Number(task.elapsedMs)) ? Math.max(0, Math.round(Number(task.elapsedMs))) : null,
+          ...(task.result !== undefined && task.result !== null ? { result: compactTaskResult(task.result) } : {}),
+          ...(task.error ? { error: compactTaskError(task.error) } : {}),
+        },
+      });
+    } catch {
+      /* event transport must never affect task bookkeeping */
+    }
+  }
+
   _requireNav() {
     this._requireInWorld();
     if (!this.nav || (this.nav instanceof MineflayerNavigator && this.nav.bot !== this.bot)) {
@@ -1872,9 +1939,19 @@ export class MineflayerBackend extends EventEmitter {
     // background tasks, resumeTaskId, progress). UnifiedNavigator remains
     // available explicitly via MC_AGENT_NAV_ENGINE=mcagent-a-star|unified|a-star.
     if (engine === 'mcagent-a-star' || engine === 'a-star' || engine === 'unified' || engine === 'custom') {
-      return new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
+      return new UnifiedNavigator({
+        backend: this,
+        logger: this.logger,
+        config: this.config,
+        onTaskFinished: (task) => this._emitTaskLifecycle(task),
+      });
     }
-    return new MineflayerNavigator({ bot: this.bot, logger: this.logger, config: this.config });
+    return new MineflayerNavigator({
+      bot: this.bot,
+      logger: this.logger,
+      config: this.config,
+      onTaskFinished: (task) => this._emitTaskLifecycle(task),
+    });
   }
 
   async goto(args = {}) {

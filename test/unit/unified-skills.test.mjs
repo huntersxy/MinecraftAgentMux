@@ -2288,3 +2288,49 @@ test('modded-registry bridge: gzip HTTP fetch + SHA-256 disk cache + isolated pr
     rmSync(cacheDir, { recursive: true, force: true });
   }
 });
+
+test('shortcuts: _withLineOfSightRetry skips blocker tile, repositions to clear cardinal stand, and retries', async () => {
+  const { agent, mockBackend, dir } = createMockAgent('mineflayer');
+  const visited = [];
+  let attempts = 0;
+  mockBackend.state = async () => ({ inWorld: true, position: { x: -417.5, y: 81, z: 164.5 }, health: 20 });
+  mockBackend.goto = async (args) => {
+    visited.push({ x: args.x, y: args.y, z: args.z, allowBreak: args.allowBreak, allowPlace: args.allowPlace });
+    return { ok: true, running: false, taskId: `los-${visited.length}` };
+  };
+  try {
+    const res = await agent.skills._withLineOfSightRetry(
+      mockBackend,
+      { x: -419, y: 81, z: 163 },
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          const err = new Error('Target is occluded by chest at (-419,81,164)');
+          err.details = { reason: 'LINE_OF_SIGHT_BLOCKED', blocker: { name: 'chest', x: -419, y: 81, z: 164 } };
+          throw err;
+        }
+        return { ok: true, opened: true };
+      },
+    );
+    assert.deepEqual(res, { ok: true, opened: true });
+    assert.equal(attempts, 2);
+    assert.equal(visited.length, 1);
+    assert.equal(visited[0].allowBreak, false);
+    assert.equal(visited[0].allowPlace, false);
+    assert.notDeepEqual({ x: visited[0].x, z: visited[0].z }, { x: -419, z: 164 }, 'must skip the blocker column');
+
+    // Non-LOS errors must rethrow immediately without attempting movement.
+    visited.length = 0;
+    await assert.rejects(
+      () => agent.skills._withLineOfSightRetry(mockBackend, { x: -419, y: 81, z: 163 }, async () => {
+        const err = new Error('Unrelated error');
+        err.details = { reason: 'OTHER' };
+        throw err;
+      }),
+      /Unrelated error/,
+    );
+    assert.equal(visited.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

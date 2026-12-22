@@ -31,6 +31,8 @@ import {
 import { sleep, clampInt, finishWithin } from '../core/util.js';
 import { createNavConfig, mergeNavConfig } from '../core/nav-config.js';
 import { isHostileEntityName } from '../core/smelting-data.js';
+import { planAccessRoute, validateRoutePlan, classifyRouteBlock } from '../core/route-planner.js';
+import { executeRoutePlan, followOpenRoute, verifyRouteOpen } from '../core/route-executor.js';
 import {
   isHazardBlockName as isTaxonomyHazardBlockName,
   isStructureBlockName,
@@ -126,6 +128,7 @@ const SURFACE_NATURAL_DIGGABLE = new Set([
 
 const r3 = (n) => (typeof n === 'number' ? Math.round(n * 1000) / 1000 : n);
 const posObj = (p) => (p ? { x: r3(p.x), y: r3(p.y), z: r3(p.z) } : null);
+const floorEntityPos = (p) => ({ x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) });
 
 function normalizeBlockName(name) {
   return String(name || '').trim().toLowerCase().replace(/^minecraft:/, '');
@@ -135,10 +138,14 @@ function isHazardBlockName(name) {
   return isTaxonomyHazardBlockName(name, { includeTnt: true });
 }
 
+function isWaterPathHazardBlockName(name) {
+  const n = normalizeBlockName(name);
+  return ['water', 'flowing_water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass'].some((hazard) => n === hazard || n.endsWith(`:${hazard}`));
+}
+
 function isPathHazardBlockName(name) {
   const n = normalizeBlockName(name);
-  return isHazardBlockName(n)
-    || ['water', 'flowing_water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass'].some((hazard) => n === hazard || n.endsWith(`:${hazard}`));
+  return isHazardBlockName(n) || isWaterPathHazardBlockName(n);
 }
 
 function isSurfaceDiggable(block) {
@@ -200,7 +207,7 @@ function summarizePathResult(res) {
 }
 
 export class MineflayerNavigator {
-  constructor({ bot, logger, config = null }) {
+  constructor({ bot, logger, config = null, onTaskFinished = null }) {
     this.bot = bot;
     this.logger = logger;
     this.config = config || {};
@@ -211,7 +218,12 @@ export class MineflayerNavigator {
       maxStuckRecoveries: this.guard.maxStuckRecoveries,
       ...(config?.navigation?.settings || {}),
     });
-    this.store = new NavTaskStore({ historyLimit: 20 });
+    this.store = new NavTaskStore({
+      historyLimit: 20,
+      ...(typeof onTaskFinished === 'function'
+        ? { onFinish: (task) => onTaskFinished(task) }
+        : {}),
+    });
     this._globalListeners = [];
     this._disposed = false;
     this._pausedGoal = null;
@@ -1572,7 +1584,11 @@ export class MineflayerNavigator {
         for (let dy = -3; dy <= 5; dy++) {
           const pos = base.offset(dx, dy, dz);
           const block = this.bot.blockAt(pos, false);
-          if (block && isPathHazardBlockName(block.name)) return { pos: posObj(pos), name: block.name };
+          if (!block) continue;
+          // Water below a dry-land path or far overhead is not a walkable hazard;
+          // only treat water-family blocks as path hazards at body height (dy 0..1).
+          if (isWaterPathHazardBlockName(block.name) && (dy < 0 || dy > 1)) continue;
+          if (isPathHazardBlockName(block.name)) return { pos: posObj(pos), name: block.name };
         }
       }
     }
@@ -1960,9 +1976,11 @@ export class MineflayerNavigator {
           }).catch(() => ({ scaffoldBlocks: 0, gathered: 0, crafted: 0 }));
         if (task.state !== 'running') return;
         if (isFlee) this._applyMovements({ flee: true });
-        else if (actionNoBuild || actionNoDig) this._applyMovements({
+        else this._applyMovements({
           ...(actionNoBuild ? { allowPlaceOverride: false } : {}),
-          ...(actionNoDig ? { allowBreakOverride: false } : {}),
+          // Pathfinder never digs implicit tunnels/shafts now.  Any terrain
+          // excavation goes through the structured route planner below.
+          allowBreakOverride: false,
         });
         await this._openDoorForGoal(task, task.goal);
         if (task.state !== 'running') return;
@@ -1975,6 +1993,15 @@ export class MineflayerNavigator {
           const progressive = await this._driveProgressivelyToGoal(task, plan, args);
           if (progressive) res = progressive;
           if (task.state !== 'running') return;
+        }
+        if (!res.ok && res.reason === NAV_REASONS.NO_PATH && !isFlee && args.allowBreak !== false) {
+          const planned = await this._gotoViaRoute(task, plan, args);
+          if (task.state !== 'running') return;
+          if (planned?.ok) {
+            res = { ok: true, route: planned.route };
+          } else if (planned?.reason) {
+            res = { ok: false, reason: planned.reason, error: planned.message || 'No safe structured route to the goal', routeRejections: planned.rejections || [] };
+          }
         }
         let hazardDetours = 0;
         while (!res.ok && res.reason === NAV_REASONS.HAZARD_PATH && hazardDetours < 3) {
@@ -2051,6 +2078,7 @@ export class MineflayerNavigator {
         const result = {
           arrived: true,
           goal: task.goal,
+          ...(task._lastRoute ? { route: task._lastRoute } : {}),
           traveledDistance: task._startPos ? r3(Math.hypot(p.x - task._startPos.x, p.y - task._startPos.y, p.z - task._startPos.z)) : null,
           elapsedMs: Date.now() - task._startedAtMs,
           stuckRecoveries: task.progress.stuckRecoveries || 0,
@@ -2070,7 +2098,7 @@ export class MineflayerNavigator {
           });
         }
       } finally {
-        if ((args.allowPlace === false || args.allowBreak === false) && !isFlee) {
+        if (!isFlee) {
           try { this._applyMovements(); } catch {}
         }
         if (task._openedDoors?.length && !task._doorsHandled) {
@@ -2091,6 +2119,445 @@ export class MineflayerNavigator {
   }
 
   /* -------------------------------- mine --------------------------------- */
+
+  /* --------------------------- structured routes ------------------------- */
+
+  _routeScope() {
+    if (typeof this.worldMemoryScope === 'function') {
+      try { return this.worldMemoryScope(); } catch {}
+    }
+    const host = this.backend?.host || this.config?.host || null;
+    const port = this.backend?.port || this.config?.port || 25565;
+    return {
+      serverKey: host ? `${host}:${port}` : 'local',
+      dimension: this.bot?.game?.dimension || 'overworld',
+    };
+  }
+
+  _routeIsProtected(pos) {
+    if (!pos) return false;
+    if (this.navConfig?.protectBuilds !== false && typeof this._isLikelyPlayerStructure === 'function' && this._isLikelyPlayerStructure(pos)) {
+      return true;
+    }
+    if (this.navConfig?.protectRoutes !== false && this.worldMemory?.isProtectedByRoute) {
+      try {
+        if (this.worldMemory.isProtectedByRoute({ scope: this._routeScope(), pos }).protected) return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  _routeBlockAt(x, y, z) {
+    try {
+      const block = this.bot?.blockAt?.(new Vec3(x, y, z));
+      return block || null;
+    } catch {
+      return null;
+    }
+  }
+
+  _routeStandInfo(pos, headroom = 3) {
+    if (!pos) return { ok: false, reason: 'NO_STAND' };
+    const p = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+    const floor = classifyRouteBlock(this._routeBlockAt(p.x, p.y - 1, p.z));
+    if (floor.kind !== 'solid') return { ok: false, reason: 'NO_FLOOR', floor };
+    for (let h = 0; h < headroom; h++) {
+      const rec = classifyRouteBlock(this._routeBlockAt(p.x, p.y + h, p.z));
+      if (rec.kind !== 'air' && rec.kind !== 'passable') return { ok: false, reason: 'NO_HEADROOM', h, block: rec };
+    }
+    return { ok: true, stand: { x: p.x, y: p.y, z: p.z }, floor };
+  }
+
+  _findRouteEntrances(target, { current = null, radius = 24, headroom = 3 } = {}) {
+    const out = [];
+    const seen = new Set();
+    const add = (p) => {
+      if (!p) return;
+      const f = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+      const k = `${f.x},${f.y},${f.z}`;
+      if (seen.has(k)) return;
+      const info = this._routeStandInfo(f, headroom);
+      if (!info.ok) return;
+      seen.add(k);
+      out.push(info.stand);
+    };
+    const cur = current || (this.bot?.entity?.position ? floorEntityPos(this.bot.entity.position) : null);
+    add(cur);
+    const t = target ? floorEntityPos(target) : null;
+    if (!t) return out;
+    const r = clampInt(radius, 4, 64, 24);
+    const stride = Math.max(1, Math.floor(r / 8));
+    // Search a bounded set of columns around the target; each column is
+    // scanned downward from a safe upper bound until a walkable surface is
+    // found.  This never scans the whole world.
+    for (let dx = -r; dx <= r && out.length < 20; dx += stride) {
+      for (let dz = -r; dz <= r && out.length < 20; dz += stride) {
+        if (dx * dx + dz * dz > r * r) continue;
+        const x = t.x + dx;
+        const z = t.z + dz;
+        const top = Math.min(300, Math.max((cur?.y ?? t.y) + 8, t.y + 16));
+        const bottom = Math.max(-62, t.y + 2);
+        for (let y = top; y >= bottom; y--) {
+          const info = this._routeStandInfo({ x, y, z }, headroom);
+          if (!info.ok) continue;
+          add(info.stand);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  _routePlanOptions(entranceOrEntrances, target, extra = {}) {
+    const opts = {
+      target,
+      shape: this.navConfig?.routeShape || 'auto',
+      width: this.navConfig?.routeWidth ?? 1,
+      headroom: this.navConfig?.routeHeadroom ?? 3,
+      maxDepth: 64,
+      maxDrift: Math.max(32, this.navConfig?.routeSearchRadius ?? 24),
+      blockAt: (x, y, z) => this._routeBlockAt(x, y, z),
+      isProtected: (p) => this._routeIsProtected(p),
+      protectStructures: this.navConfig?.protectBuilds !== false,
+      avoidHazards: this.navConfig?.avoidHazards !== false,
+      ...extra,
+    };
+    if (Array.isArray(entranceOrEntrances)) opts.entrances = entranceOrEntrances;
+    else opts.entrance = entranceOrEntrances;
+    return opts;
+  }
+
+  _persistRoute(plan, { purpose = 'access', parentId = null } = {}) {
+    if (!plan || !plan.ok) return plan;
+    if (!plan.id) {
+      plan.id = `route-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const record = {
+      ...plan,
+      purpose,
+      ...(parentId ? { parentId } : {}),
+      status: plan.status || 'planned',
+      completedSteps: Number(plan.completedSteps) || 0,
+      createdAt: plan.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      this.worldMemory?.rememberRoute?.({ scope: this._routeScope(), route: record });
+    } catch (e) {
+      this.logger?.warn?.('route memory write failed', { error: e.message });
+    }
+    return record;
+  }
+
+  _routeAdapter(task) {
+    const nav = this;
+    return {
+      async getStand() {
+        const p = nav.bot?.entity?.position;
+        if (!p) throw new Error('player position unavailable');
+        return { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+      },
+      async readBlocks(positions) {
+        return positions.map((p) => {
+          const block = nav._routeBlockAt(p.x, p.y, p.z);
+          return block ? { ...block, x: p.x, y: p.y, z: p.z } : { x: p.x, y: p.y, z: p.z, name: '', unknown: true };
+        });
+      },
+      async dig(cell) {
+        return await nav._digRouteCell(cell, task);
+      },
+      async walkTo(stand, ctx = {}) {
+        return await nav._walkRouteToStand(stand, task, ctx);
+      },
+      async isCancelled() {
+        return Boolean(task && task.state !== 'running');
+      },
+    };
+  }
+
+  async _digRouteCell(cell, task = null) {
+    const bot = this.bot;
+    const pos = new Vec3(cell.x, cell.y, cell.z);
+    if (task && task.state !== 'running') return { ok: false, reason: 'CANCELLED' };
+    const block = bot.blockAt(pos);
+    if (!block || block.name === 'air' || block.name === 'cave_air' || block.name === 'void_air') {
+      return { ok: true, broken: false, alreadyClear: true, blockBefore: block?.name || 'air' };
+    }
+    const rec = classifyRouteBlock(block);
+    if (rec.kind !== 'solid') return { ok: false, reason: `UNSAFE_${rec.kind.toUpperCase()}`, blockBefore: block.name };
+    if (cell.expectedName && normalizeBlockName(block.name) !== cell.expectedName) {
+      return { ok: false, reason: 'BLOCK_CHANGED', expected: cell.expectedName, blockBefore: block.name };
+    }
+    if (!this._isSafeToBreak(pos)) return { ok: false, reason: 'UNSAFE_DIG', blockBefore: block.name };
+    if (this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(pos, block)) {
+      return { ok: false, reason: 'PROTECTED_ZONE', blockBefore: block.name };
+    }
+    if (this.navConfig?.protectRoutes !== false && this.worldMemory?.isProtectedByRoute) {
+      try {
+        if (this.worldMemory.isProtectedByRoute({ scope: this._routeScope(), pos, excludeRouteId: task?._activeRouteId || null }).protected) {
+          return { ok: false, reason: 'ROUTE_PROTECTED', blockBefore: block.name };
+        }
+      } catch {}
+    }
+    let chosenTool = null;
+    try {
+      chosenTool = this.navConfig?.autoTool !== false ? this._bestTool(block) : null;
+      if (chosenTool && bot.heldItem?.type !== chosenTool.type) await bot.equip(chosenTool, 'hand');
+    } catch {}
+    try {
+      if (bot.pathfinder?.setGoal) bot.pathfinder.setGoal(null);
+      bot.clearControlStates?.();
+    } catch {}
+    let timer = null;
+    try {
+      const digPromise = Promise.resolve().then(() => bot.dig(block, true));
+      digPromise.catch(() => {});
+      await Promise.race([
+        digPromise,
+        new Promise((_, rej) => {
+          timer = setTimeout(() => {
+            try { bot.stopDigging?.(); } catch {}
+            rej(new Error(`route dig timeout at ${pos.x},${pos.y},${pos.z}`));
+          }, 25000);
+        }),
+      ]);
+    } catch (e) {
+      return { ok: false, reason: 'DIG_FAILED', message: e.message, blockBefore: block.name };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    await sleep(40);
+    const after = bot.blockAt(pos);
+    const broken = !after || ['air', 'cave_air', 'void_air'].includes(after.name);
+    if (broken) {
+      if (task) {
+        task.progress.blocksDug = (task.progress.blocksDug || 0) + 1;
+        if (!Array.isArray(task._dugBlocks)) task._dugBlocks = [];
+        task._dugBlocks.push({ x: cell.x, y: cell.y, z: cell.z, block: block.name, forRoute: true });
+      }
+    }
+    return { ok: broken, broken, blockBefore: block.name, tool: chosenTool?.name || null };
+  }
+
+  async _walkRouteToStand(stand, task, { timeoutMs = 9000 } = {}) {
+    const bot = this.bot;
+    const p = bot?.entity?.position;
+    if (!p) return { ok: false, reason: 'NO_POSITION' };
+    if (Math.abs(p.x - (stand.x + 0.5)) <= 0.65 && Math.abs(p.z - (stand.z + 0.5)) <= 0.65 && Math.abs(p.y - stand.y) <= 0.65) {
+      return { ok: true, alreadyThere: true };
+    }
+    if (!bot.pathfinder || !this._internalDrive) return { ok: false, reason: 'PATHFINDER_UNAVAILABLE' };
+    const prevMovements = this.movements;
+    const noDig = this._buildMovements(bot, { allowBreakOverride: false, allowPlaceOverride: false });
+    try {
+      bot.pathfinder.setMovements(noDig);
+      const goal = new goals.GoalBlock(stand.x, stand.y, stand.z);
+      const res = await this._internalDrive(task, goal, timeoutMs, { fastFailPartialMs: 1400 });
+      if (!res?.ok) return { ok: false, reason: res?.reason || NAV_REASONS.NO_PATH };
+      const now = bot.entity?.position;
+      if (!now || Math.abs(now.x - (stand.x + 0.5)) > 0.9 || Math.abs(now.z - (stand.z + 0.5)) > 0.9 || Math.abs(now.y - stand.y) > 1.2) {
+        return { ok: false, reason: 'STAND_NOT_REACHED' };
+      }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    } finally {
+      try {
+        if (this._disposed || !this.bot?.pathfinder) return;
+        bot.pathfinder.setMovements(prevMovements || this._defaultMovements || this._buildMovements(bot));
+      } catch {}
+    }
+  }
+
+  _routeSummary(route, result = null, reused = false) {
+    if (!route) return null;
+    return {
+      id: route.id || null,
+      shape: route.shape || null,
+      direction: route.direction || null,
+      entrance: route.entrance || null,
+      exit: route.exit || null,
+      targetLevel: route.targetLevel ?? null,
+      steps: route.steps?.length ?? 0,
+      completed: result?.completed ?? route.completedSteps ?? route.steps?.length ?? 0,
+      reused,
+      status: result?.ok === false ? (result.completed > 0 ? 'partial' : 'failed') : 'complete',
+      exitOpen: result?.ok === false ? result.exitOpen !== false : true,
+    };
+  }
+
+  async _walkNoDigToBlock(task, pos, timeoutMs = 4500) {
+    if (!this.bot?.pathfinder || !this._internalDrive) return { ok: false, reason: 'PATHFINDER_UNAVAILABLE' };
+    const prevMovements = this.movements;
+    const noDig = this._buildMovements(this.bot, { allowBreakOverride: false, allowPlaceOverride: false });
+    try {
+      this.bot.pathfinder.setMovements(noDig);
+      const goal = new goals.GoalLookAtBlock(pos, this.bot.world, { reach: 4.5 });
+      const res = await this._internalDrive(task, goal, timeoutMs, { fastFailPartialMs: 900, thinkTimeoutMs: 1600 });
+      return { ok: Boolean(res?.ok && this._withinReach(pos)), reason: res?.reason || null };
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    } finally {
+      try {
+        if (this.bot?.pathfinder) this.bot.pathfinder.setMovements(prevMovements || this._defaultMovements || this._buildMovements(this.bot));
+      } catch {}
+    }
+  }
+
+  async _tryExistingRoute(task, targetPos) {
+    if (!this.worldMemory?.findRoutes) return null;
+    let routes = [];
+    try {
+      routes = this.worldMemory.findRoutes({ scope: this._routeScope(), near: targetPos, targetLevel: floorEntityPos(targetPos).y, status: 'complete', limit: 12 });
+    } catch { routes = []; }
+    for (const route of routes) {
+      if (!validateRoutePlan(route).ok) continue;
+      if (route.shape === 'corridor' && Number(route.targetLevel) !== floorEntityPos(targetPos).y) continue;
+      const adapter = this._routeAdapter(task);
+      const checked = await verifyRouteOpen({ plan: route, adapter });
+      if (!checked.ok) {
+        try { this.worldMemory.updateRouteProgress({ scope: this._routeScope(), id: route.id, patch: { status: 'stale' } }); } catch {}
+        continue;
+      }
+      const followed = await followOpenRoute({ plan: route, adapter, task, onEvent: (ev, msg, data) => this._addEvent(task, ev, msg, data) });
+      if (!followed.ok) continue;
+      if (this._withinReach(targetPos)) return { ok: true, route, result: { ok: true, completed: route.steps.length, exitOpen: true }, reused: true };
+      const stand = floorEntityPos(this.bot.entity.position);
+      if (Math.abs(stand.y - floorEntityPos(targetPos).y) <= 0) {
+        const drift = planAccessRoute(this._routePlanOptions(stand, targetPos, { shape: 'corridor', targetMode: 'adjacent' }));
+        if (drift.ok) {
+          const record = this._persistRoute(drift, { purpose: 'mine_branch', parentId: route.id });
+          task._activeRouteId = record.id;
+          let branch;
+          try {
+            branch = await executeRoutePlan({ plan: record, adapter, task, memory: this.worldMemory || null, scope: this._routeScope(), onEvent: (ev, msg, data) => this._addEvent(task, ev, msg, data), onProgress: (p) => { task.progress.route = p; } });
+          } finally {
+            task._activeRouteId = null;
+          }
+          if (branch.ok && this._withinReach(targetPos)) return { ok: true, route: record, result: branch, reused: false, parent: route.id };
+          if (!branch.ok) return { ok: false, reason: branch.reason, route: record, result: branch };
+        }
+      }
+    }
+    return null;
+  }
+
+  async _approachMineTarget(task, targetPos, args = {}) {
+    if (this._withinReach(targetPos)) return { ok: true, method: 'reach' };
+    if (this._isExposedBlock(targetPos)) {
+      const walked = await this._walkNoDigToBlock(task, targetPos, 2500);
+      if (task.state !== 'running') return { ok: false, reason: 'CANCELLED' };
+      if (walked.ok && this._withinReach(targetPos)) return { ok: true, method: 'walk' };
+    }
+
+    const reused = await this._tryExistingRoute(task, targetPos);
+    if (reused) return reused;
+    if (task.state !== 'running') return { ok: false, reason: 'CANCELLED' };
+
+    const current = this.bot?.entity?.position ? floorEntityPos(this.bot.entity.position) : null;
+    const target = floorEntityPos(targetPos);
+    const routeShape = args.routeShape || this.navConfig?.routeShape || 'auto';
+    const entrances = this._findRouteEntrances(target, {
+      current,
+      radius: this.navConfig?.routeSearchRadius ?? 24,
+      headroom: this.navConfig?.routeHeadroom ?? 3,
+    });
+    if (!entrances.length) return { ok: false, reason: 'NO_SAFE_ROUTE', rejections: [{ reason: 'NO_SAFE_ENTRANCE' }] };
+    const planned = planAccessRoute(this._routePlanOptions(entrances, target, {
+      shape: routeShape,
+      width: args.routeWidth ?? this.navConfig?.routeWidth ?? 1,
+      headroom: this.navConfig?.routeHeadroom ?? 3,
+      targetMode: 'adjacent',
+    }));
+    if (!planned.ok) {
+      if (Array.isArray(task._routeRejections)) task._routeRejections.push(...(planned.rejections || []).slice(0, 12));
+      else task._routeRejections = (planned.rejections || []).slice(0, 12);
+      return { ok: false, reason: 'NO_SAFE_ROUTE', rejections: planned.rejections || [] };
+    }
+    const record = this._persistRoute(planned, { purpose: 'mine_access' });
+    const adapter = this._routeAdapter(task);
+    task._activeRouteId = record.id;
+    let result;
+    try {
+      result = await executeRoutePlan({
+        plan: record,
+        adapter,
+        task,
+        memory: this.worldMemory || null,
+        scope: this._routeScope(),
+        onEvent: (ev, msg, data) => this._addEvent(task, ev, msg, data),
+        onProgress: (p) => { task.progress.route = p; },
+      });
+    } finally {
+      task._activeRouteId = null;
+    }
+    task._lastRoute = this._routeSummary(record, result, false);
+    task.progress.route = task._lastRoute;
+    if (!result.ok) return { ok: false, reason: result.reason, route: record, result, rejections: result };
+    if (!this._withinReach(targetPos)) {
+      // The workface is adjacent by construction; one short no-dig move is
+      // allowed if the server placed the bot a little farther away.
+      await this._walkNoDigToBlock(task, targetPos, 2500);
+    }
+    if (!this._withinReach(targetPos)) return { ok: false, reason: 'WORKFACE_NOT_IN_REACH', route: record, result };
+    return { ok: true, method: 'route', route: record, result, reused: false };
+  }
+
+  async _gotoViaRoute(task, plan, args = {}) {
+    const desc = plan?.goalDesc;
+    if (!desc || !Number.isFinite(Number(desc.x)) || !Number.isFinite(Number(desc.z))) {
+      return { ok: false, reason: 'NO_SAFE_ROUTE', message: 'Goal has no finite x/z for a structured route' };
+    }
+    if (desc.kind === 'invert' || desc.kind === 'y' || desc.kind === 'flee') {
+      return { ok: false, reason: 'NO_SAFE_ROUTE', message: 'This goal type needs a natural route; refusing to dig an unstructured shaft' };
+    }
+    const current = this.bot?.entity?.position ? floorEntityPos(this.bot.entity.position) : null;
+    const y = Number.isFinite(Number(desc.y)) ? Math.floor(Number(desc.y)) : current?.y;
+    const target = { x: Math.floor(Number(desc.x)), y: Math.floor(Number(y)), z: Math.floor(Number(desc.z)) };
+    const targetMode = desc.kind === 'block' || desc.kind === 'exact' ? 'adjacent' : 'stand';
+    const entrances = this._findRouteEntrances(target, {
+      current,
+      radius: this.navConfig?.routeSearchRadius ?? 24,
+      headroom: this.navConfig?.routeHeadroom ?? 3,
+    });
+    if (!entrances.length) return { ok: false, reason: 'NO_SAFE_ROUTE', message: 'No safe standing entrance for a structured route', rejections: [{ reason: 'NO_SAFE_ENTRANCE' }] };
+    const planned = planAccessRoute(this._routePlanOptions(entrances, target, {
+      shape: args.routeShape || this.navConfig?.routeShape || 'auto',
+      width: args.routeWidth ?? this.navConfig?.routeWidth ?? 1,
+      headroom: this.navConfig?.routeHeadroom ?? 3,
+      targetMode,
+      maxDrift: clampInt(args.maxDrift ?? this.navConfig?.routeSearchRadius, 4, 128, 48),
+    }));
+    if (!planned.ok) {
+      task._routeRejections = planned.rejections || [];
+      return { ok: false, reason: 'NO_SAFE_ROUTE', message: 'No safe ramp/spiral route reaches this goal; refusing to dig an unstructured shaft', rejections: planned.rejections || [] };
+    }
+    const record = this._persistRoute(planned, { purpose: 'travel' });
+    const adapter = this._routeAdapter(task);
+    task._activeRouteId = record.id;
+    let result;
+    try {
+      result = await executeRoutePlan({
+        plan: record,
+        adapter,
+        task,
+        memory: this.worldMemory || null,
+        scope: this._routeScope(),
+        onEvent: (ev, msg, data) => this._addEvent(task, ev, msg, data),
+        onProgress: (p) => { task.progress.route = p; },
+      });
+    } finally {
+      task._activeRouteId = null;
+    }
+    const summary = this._routeSummary(record, result, false);
+    task._lastRoute = summary;
+    task.progress.route = summary;
+    if (!result.ok) return { ok: false, reason: result.reason === 'NO_SAFE_ROUTE' ? 'NO_SAFE_ROUTE' : 'ROUTE_BUILD_FAILED', message: `Structured route stopped after ${result.completed}/${record.steps.length} tread(s); completed prefix remains walkable`, route: record, result };
+    if (!this._goalSatisfied(plan.goal)) {
+      return { ok: false, reason: 'GOAL_NOT_REACHED', message: 'Structured route finished but the goal was not reached', route: record };
+    }
+    return { ok: true, route: record, result };
+  }
 
   _parseMineArgs(args = {}) {
     const bot = this.bot;
@@ -2683,6 +3150,7 @@ export class MineflayerNavigator {
         let skippedStructure = 0;
         let skippedHazard = 0;
         let skippedInventoryFull = 0;
+        let skippedNoRoute = 0;
         const minedBlocks = [];
         const uncollectedDrops = [];
         let consecutiveUnreachable = 0;
@@ -2752,33 +3220,29 @@ export class MineflayerNavigator {
             this._addEvent(task, 'structure_protect', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — inside/near a player structure or protected zone`, { pos: posObj(pos), block: block.name });
             continue;
           }
-          if (!spec.coords && !spec.region && effectiveArgs.allowVerticalDig !== true && this.navConfig?.noVerticalShaft !== false && this._isVerticalShaftTarget(pos)) {
-            skippedHazard++;
-            task._blacklist.add(k);
-            this._addEvent(task, 'vertical_shaft_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — avoids digging a 1x1 vertical shaft straight down`, { pos: posObj(pos), block: block.name });
-            continue;
+          if (this.navConfig?.protectRoutes !== false && this.worldMemory?.isProtectedByRoute) {
+            let routeGuard = null;
+            try { routeGuard = this.worldMemory.isProtectedByRoute({ scope: this._routeScope(), pos }); } catch {}
+            if (routeGuard?.protected) {
+              skippedStructure++;
+              task._blacklist.add(k);
+              this._addEvent(task, 'route_protect', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — part of a remembered route's floor/pillar or corridor`, { pos: posObj(pos), block: block.name, routeId: routeGuard.routeId, guardReason: routeGuard.reason });
+              continue;
+            }
           }
           task.progress.currentTarget = posObj(pos);
           task.progress.resumeState = buildResumeState();
           task._busy = false;
           if (!this._withinReach(pos)) {
-            const distToTarget = this.bot.entity.position.distanceTo(pos.offset(0.5, 0.5, 0.5));
-            const dynamicTimeout = Math.min(30000, Math.max(perBlockTimeoutMs, Math.round(distToTarget * 900 + 8000)));
-            const goal = new goals.GoalLookAtBlock(pos, this.bot.world, { reach: 4.5 });
-            task._currentGoal = goal;
-            const res = await this._internalDrive(
-              task,
-              goal,
-              Math.min(dynamicTimeout, this._remainingMs(task)),
-              { fastFailPartialMs, thinkTimeoutMs: 1800 },
-            );
+            const approach = await this._approachMineTarget(task, pos, { ...effectiveArgs, perBlockTimeoutMs });
             if (task.state !== 'running') break;
-            if (!res.ok) {
+            if (!approach.ok) {
               unreachable++;
               consecutiveUnreachable++;
               failures++;
               task._blacklist.add(k);
-              this._addEvent(task, 'target_unreachable', `fast-skipped ${block.name} at (${pos.x},${pos.y},${pos.z}): ${res.reason}${res.partial ? ' (partial)' : ''}`, { pos: posObj(pos), reason: res.reason });
+              if (approach.reason === 'NO_SAFE_ROUTE') skippedNoRoute++;
+              this._addEvent(task, approach.reason === 'NO_SAFE_ROUTE' ? 'route_missing' : 'target_unreachable', `fast-skipped ${block.name} at (${pos.x},${pos.y},${pos.z}): ${approach.reason}`, { pos: posObj(pos), reason: approach.reason, rejections: approach.rejections || null, route: approach.route ? this._routeSummary(approach.route, approach.result, false) : null });
               try {
                 this.bot.pathfinder.setGoal(null);
               } catch {}
@@ -2789,6 +3253,16 @@ export class MineflayerNavigator {
               if (consecutiveUnreachable >= Math.min(32, candidates.length) && mined === 0) break;
               continue;
             }
+          }
+          // The target may be below the original entrance, but after the
+          // structured route the bot stands at a side workface.  Only refuse
+          // extraction now if it would still dig straight down under its feet
+          // (or carve a 1x1 vertical pit from its current position).
+          if (!spec.coords && !spec.region && this._isVerticalShaftTarget(pos)) {
+            skippedHazard++;
+            task._blacklist.add(k);
+            this._addEvent(task, 'vertical_shaft_skip', `skipped ${block.name} at (${pos.x},${pos.y},${pos.z}) — avoids digging a 1x1 vertical shaft straight down`, { pos: posObj(pos), block: block.name });
+            continue;
           }
           // Safety guard: never break a block directly beneath our feet if it opens into a deep drop / ravine
           if (this._isUnsafeDigUnderFeet(pos)) {
@@ -2903,6 +3377,8 @@ export class MineflayerNavigator {
           skippedStructure,
           skippedHazard,
           skippedInventoryFull,
+          skippedNoRoute,
+          route: task._lastRoute || null,
           timedOut,
           ...(task.progress.warning ? { warning: task.progress.warning } : {}),
           blocksDug: task.progress.blocksDug || 0,
@@ -2925,13 +3401,14 @@ export class MineflayerNavigator {
             },
           });
         } else {
+          const routeReason = skippedNoRoute > 0 ? 'NO_SAFE_ROUTE' : null;
           this._finishTask(task, 'failed', {
             result,
             error: {
               code: timedOut ? CODES.TIMEOUT : CODES.ACTION_FAILED,
-              reason: timedOut ? NAV_REASONS.TIMEOUT : unreachable > 0 ? NAV_REASONS.NO_PATH : NAV_REASONS.PARTIAL,
-              message: unreachable > 0 ? `Could not reach any of ${candidates.length} target block(s) (elapsed=${elapsedMs}ms)` : skippedInventoryFull > 0 && failures === 0 ? `Inventory has no room for ${spec.blocks.join(', ') || 'the requested block drop'}` : `Failed to mine any target block (targetsFound=${candidates.length}, elapsed=${elapsedMs}ms, failures=${failures}, skippedStructure=${skippedStructure}, skippedHazard=${skippedHazard}, skippedInventoryFull=${skippedInventoryFull})`,
-              details: { unreachable, failures, skippedStructure, skippedHazard, skippedInventoryFull, elapsedMs, timedOut, targetsFound: candidates.length },
+              reason: timedOut ? NAV_REASONS.TIMEOUT : routeReason || (unreachable > 0 ? NAV_REASONS.NO_PATH : NAV_REASONS.PARTIAL),
+              message: routeReason ? `No safe ramp/spiral access route could reach ${candidates.length} target block(s); refusing to dig a vertical or unstructured shaft` : unreachable > 0 ? `Could not reach any of ${candidates.length} target block(s) (elapsed=${elapsedMs}ms)` : skippedInventoryFull > 0 && failures === 0 ? `Inventory has no room for ${spec.blocks.join(', ') || 'the requested block drop'}` : `Failed to mine any target block (targetsFound=${candidates.length}, elapsed=${elapsedMs}ms, failures=${failures}, skippedStructure=${skippedStructure}, skippedHazard=${skippedHazard}, skippedInventoryFull=${skippedInventoryFull})`,
+              details: { unreachable, failures, skippedStructure, skippedHazard, skippedInventoryFull, skippedNoRoute, elapsedMs, timedOut, targetsFound: candidates.length, routeRejections: task._routeRejections || [] },
             },
           });
         }
@@ -3114,6 +3591,7 @@ export class MineflayerNavigator {
       paused: !!this.store.active?._paused,
       task: snap,
       path: task?._lastPath || snap?.progress?.path || null,
+      route: task?._lastRoute || task?.progress?.route || snap?.result?.route || null,
       config: { ...this.navConfig },
       state: {
         position: posObj(p),
@@ -3171,6 +3649,188 @@ export class MineflayerNavigator {
     }
     this._addEvent(task, 'resumed', 'Navigation resumed');
     return { ok: true, resumed: true, taskId: task.taskId, type: task.type };
+  }
+
+  _planRouteArgs(args = {}, { base = null, target = null, depth = null } = {}) {
+    const bot = this.bot;
+    const origin = base || floorEntityPos(bot.entity.position);
+    const shape = String(args.shape || args.layout || args.routeShape || this.navConfig?.routeShape || 'auto').toLowerCase();
+    const width = args.width ?? args.routeWidth ?? this.navConfig?.routeWidth ?? 1;
+    const headroom = args.headroom ?? this.navConfig?.routeHeadroom ?? 3;
+    const direction = args.direction ? String(args.direction).toLowerCase() : null;
+    const targetPos = target || (Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))
+      ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
+      : null);
+    let selectedDepth = depth;
+    if (selectedDepth === null && args.toY !== undefined && Number.isFinite(Number(args.toY))) {
+      selectedDepth = origin.y - Math.floor(Number(args.toY));
+    }
+    if (selectedDepth === null && args.depth !== undefined && args.steps === undefined && targetPos === null) {
+      selectedDepth = Number(args.depth);
+    }
+    if (selectedDepth === null && args.steps !== undefined) selectedDepth = Number(args.steps);
+    if (selectedDepth === null && !targetPos) selectedDepth = args.depth !== undefined ? Number(args.depth) : 10;
+    return {
+      entrance: origin,
+      ...(targetPos ? { target: targetPos } : {}),
+      ...(selectedDepth !== null && selectedDepth !== undefined ? { depth: Math.max(0, Math.floor(selectedDepth)) } : {}),
+      shape,
+      width,
+      headroom,
+      ...(direction ? { direction } : {}),
+      targetMode: args.targetMode || 'adjacent',
+      maxDepth: 64,
+      maxDrift: clampInt(args.maxDrift ?? this.navConfig?.routeSearchRadius, 4, 96, 32),
+      blockAt: (x, y, z) => this._routeBlockAt(x, y, z),
+      isProtected: (p) => this._routeIsProtected(p),
+      protectStructures: this.navConfig?.protectBuilds !== false,
+      avoidHazards: this.navConfig?.avoidHazards !== false,
+    };
+  }
+
+  async _startRouteBuildTask(args = {}, { base = null, target = null, depth = null, actionName = 'route_build', purpose = 'mine_access' } = {}) {
+    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
+    const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
+    const task = this._startTask('route_build', { ...args, action: actionName }, {
+      timeoutMs,
+      goal: { type: 'route_build', shape: String(args.shape || args.layout || args.shape || '').toLowerCase() || null, target },
+      extra: { _routeAction: actionName },
+    });
+    task._runPromise = (async () => {
+      try {
+        const planArgs = this._planRouteArgs(args, { base, target, depth });
+        const planned = planAccessRoute(planArgs);
+        if (!planned.ok) {
+          this._finishTask(task, 'failed', {
+            result: { ok: false, action: actionName, route: null, rejections: planned.rejections || [] },
+            error: {
+              code: CODES.ACTION_FAILED,
+              reason: 'NO_SAFE_ROUTE',
+              message: 'No safe ramp/spiral route can be built here; refusing to dig an unstructured vertical shaft',
+              details: { rejections: planned.rejections || [], origin: planArgs.entrance, target: planArgs.target || null },
+            },
+          });
+          return;
+        }
+        const record = this._persistRoute(planned, { purpose });
+        task.progress.route = this._routeSummary(record, null, false);
+        const adapter = this._routeAdapter(task);
+        task._activeRouteId = record.id;
+        let result;
+        try {
+          result = await executeRoutePlan({
+            plan: record,
+            adapter,
+            task,
+            memory: this.worldMemory || null,
+            scope: this._routeScope(),
+            onEvent: (ev, msg, data) => this._addEvent(task, ev, msg, data),
+            onProgress: (p) => { task.progress.route = { ...this._routeSummary(record, null, false), completed: p.completed }; },
+          });
+        } finally {
+          task._activeRouteId = null;
+        }
+        const summary = this._routeSummary(record, result, false);
+        task._lastRoute = summary;
+        task.progress.route = summary;
+        if (result.ok) {
+          this._finishTask(task, 'completed', {
+            result: {
+              ok: true,
+              action: actionName,
+              routeId: record.id,
+              shape: record.shape,
+              direction: record.direction || null,
+              entrance: record.entrance,
+              exit: record.exit,
+              stepsDone: result.completed,
+              requestedDepth: record.depth,
+              dug: result.builtCells?.length || 0,
+              exitOpen: true,
+              route: summary,
+            },
+          });
+        } else {
+          this._finishTask(task, 'failed', {
+            result: { ok: false, action: actionName, routeId: record.id, completed: result.completed, stepsDone: result.completed, requestedDepth: record.depth, exitOpen: true, route: summary },
+            error: {
+              code: result.reason === 'CANCELLED' ? CODES.CANCELLED : CODES.ACTION_FAILED,
+              reason: result.reason || 'ROUTE_BUILD_FAILED',
+              message: `Route build stopped after ${result.completed}/${record.steps.length} tread(s); the completed prefix remains walkable back to the entrance`,
+              details: { routeId: record.id, completed: result.completed, total: record.steps.length, exitOpen: true, ...(result.pos ? { pos: result.pos } : {}), ...(result.expected ? { expected: result.expected, actual: result.actual } : {}) },
+            },
+          });
+        }
+      } catch (e) {
+        if (task.state === 'running') {
+          this._finishTask(task, 'failed', {
+            error: {
+              code: e?.code || CODES.INTERNAL_ERROR,
+              reason: e?.details?.reason || 'ROUTE_BUILD_FAILED',
+              message: e?.message || String(e),
+              ...(e?.details ? { details: e.details } : {}),
+            },
+          });
+        }
+      }
+    })();
+    const snap = await this.store.waitFor(task, waitMs);
+    return this._routeReturn(task, waitMs, snap);
+  }
+
+  _routeReturn(task, waitMs, snap) {
+    return { ...snap, waitedMs: Math.min(waitMs, snap.elapsedMs ?? waitMs), ok: task.state === 'running' ? true : task.state === 'completed', running: task.state === 'running' };
+  }
+
+  _startResumeRouteTask(route, args = {}) {
+    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
+    const waitMs = args.waitMs !== undefined ? clampInt(args.waitMs, 0, 1800000, timeoutMs) : timeoutMs;
+    const task = this._startTask('route_build', { ...args, action: 'route_resume', routeId: route.id }, {
+      timeoutMs,
+      goal: { type: 'route_resume', routeId: route.id },
+      extra: { _routeAction: 'route_resume' },
+    });
+    task._runPromise = (async () => {
+      try {
+        if (!validateRoutePlan(route).ok) {
+          this._finishTask(task, 'failed', { error: { code: CODES.ACTION_FAILED, reason: 'INVALID_ROUTE_PLAN', message: 'Saved route plan is structurally invalid' } });
+          return;
+        }
+        const adapter = this._routeAdapter(task);
+        task._activeRouteId = route.id;
+        let result;
+        try {
+          result = await executeRoutePlan({
+            plan: route,
+            adapter,
+            task,
+            memory: this.worldMemory || null,
+            scope: this._routeScope(),
+            startStep: Number(route.completedSteps) || 0,
+            onEvent: (ev, msg, data) => this._addEvent(task, ev, msg, data),
+            onProgress: (p) => { task.progress.route = { ...this._routeSummary(route, null, false), completed: p.completed }; },
+          });
+        } finally {
+          task._activeRouteId = null;
+        }
+        const summary = this._routeSummary(route, result, false);
+        task._lastRoute = summary;
+        task.progress.route = summary;
+        if (result.ok) {
+          this._finishTask(task, 'completed', { result: { ok: true, action: 'route_resume', routeId: route.id, shape: route.shape, stepsDone: result.completed, requestedDepth: route.depth, exitOpen: true, route: summary } });
+        } else {
+          this._finishTask(task, 'failed', {
+            result: { ok: false, action: 'route_resume', routeId: route.id, completed: result.completed, stepsDone: result.completed, requestedDepth: route.depth, exitOpen: true, route: summary },
+            error: { code: result.reason === 'CANCELLED' ? CODES.CANCELLED : CODES.ACTION_FAILED, reason: result.reason || 'ROUTE_RESUME_FAILED', message: `Route resume stopped at ${result.completed}/${route.steps.length}; completed prefix remains walkable`, details: { routeId: route.id, completed: result.completed, exitOpen: true } },
+          });
+        }
+      } catch (e) {
+        if (task.state === 'running') {
+          this._finishTask(task, 'failed', { error: { code: e?.code || CODES.INTERNAL_ERROR, reason: e?.details?.reason || 'ROUTE_RESUME_FAILED', message: e?.message || String(e) } });
+        }
+      }
+    })();
+    return this.store.waitFor(task, waitMs).then((snap) => this._routeReturn(task, waitMs, snap));
   }
 
   async navAction(args = {}) {
@@ -3276,65 +3936,48 @@ export class MineflayerNavigator {
         };
         return await this.mine({ from, to, all: true, max: Math.min(512, height * width * depth), timeoutMs: args.timeoutMs ?? 180000, waitMs: args.waitMs });
       }
+      case 'route_plan': {
+        const planned = planAccessRoute(this._planRouteArgs(args));
+        return planned.ok
+          ? { ok: true, action: 'route_plan', route: planned, validation: validateRoutePlan(planned), entrance: planned.entrance, exit: planned.exit, shape: planned.shape, direction: planned.direction || null }
+          : { ok: false, action: 'route_plan', reason: 'NO_SAFE_ROUTE', rejections: planned.rejections || [] };
+      }
+      case 'route_build': {
+        const target = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))
+          ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
+          : null;
+        return await this._startRouteBuildTask(args, { target, actionName: 'route_build', purpose: 'mine_access' });
+      }
+      case 'route_resume': {
+        const routeId = args.routeId || args.id;
+        if (!routeId) throw new AgentError(CODES.INVALID_ARGS, 'route_resume requires routeId');
+        const route = (this.worldMemory?.findRoutes?.({ scope: this._routeScope(), limit: 256 }) || []).find((r) => r.id === routeId);
+        if (!route) throw new AgentError(CODES.INVALID_ARGS, `Unknown route id "${routeId}"`, { reason: 'ROUTE_NOT_FOUND' });
+        return await this._startResumeRouteTask(route, args);
+      }
+      case 'route_list': {
+        const routes = this.worldMemory?.findRoutes?.({ scope: this._routeScope(), limit: clampInt(args.limit, 1, 128, 32) }) || [];
+        return { ok: true, action: 'route_list', routes: routes.map((r) => ({ id: r.id, shape: r.shape, status: r.status, purpose: r.purpose, entrance: r.entrance, exit: r.exit, completedSteps: r.completedSteps || 0, steps: r.steps?.length || 0, targetLevel: r.targetLevel })) };
+      }
+      case 'route_forget': {
+        const routeId = args.routeId || args.id;
+        if (!routeId) throw new AgentError(CODES.INVALID_ARGS, 'route_forget requires routeId');
+        return { ok: true, action: 'route_forget', ...(this.worldMemory?.forgetRoute?.({ scope: this._routeScope(), id: routeId }) || { ok: false, removed: false }) };
+      }
       case 'staircase_mine': {
         const bot = this.bot;
-        const base = bot.entity.position.floored();
-        const depth = clampInt(args.depth ?? args.steps, 2, 48, 10);
-        const width = clampInt(args.width, 1, 2, 1);
-        const dirName = String(args.direction || '').toLowerCase();
-        const dirMap = { north: { dx: 0, dz: -1 }, south: { dx: 0, dz: 1 }, east: { dx: 1, dz: 0 }, west: { dx: -1, dz: 0 } };
-        let dir = dirMap[dirName];
-        if (!dir) {
-          const yaw = bot.entity.yaw || 0;
-          const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-          dir = Math.abs(fx) >= Math.abs(fz) ? { dx: Math.sign(fx) || 1, dz: 0 } : { dx: 0, dz: Math.sign(fz) || 1 };
-        }
+        const base = floorEntityPos(bot.entity.position);
+        const requestedDepth = args.depth ?? args.steps
+          ?? (args.toY !== undefined && Number.isFinite(Number(args.toY)) ? base.y - Math.floor(Number(args.toY)) : 10);
+        const depth = clampInt(requestedDepth, 1, 48, 10);
         if (this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(base)) {
           throw new AgentError(CODES.ACTION_FAILED, 'Cannot start a staircase mine inside or too close to a protected structure; move away from buildings first', {
             reason: 'PROTECTED_BUILD_ZONE',
             position: posObj(base),
           });
         }
-        const sideX = -dir.dz, sideZ = dir.dx;
-        let dug = 0;
-        let stepsDone = 0;
-        let stoppedReason = null;
-        for (let step = 1; step <= depth; step++) {
-          const stepY = base.y - step;
-          const stepPositions = [];
-          for (let w = 0; w < width; w++) {
-            const x = base.x + dir.dx * step + sideX * w;
-            const z = base.z + dir.dz * step + sideZ * w;
-            // Carve 3-block headroom at each descending step so the bot can always walk straight back out
-            for (const dy of [2, 1, 0]) stepPositions.push(new Vec3(x, stepY + dy, z));
-          }
-          const blockedByProtection = this.navConfig?.protectBuilds !== false
-            && stepPositions.some((p) => this._isLikelyPlayerStructure(p));
-          if (blockedByProtection) {
-            stoppedReason = 'PROTECTED_BUILD_ZONE';
-            break;
-          }
-          const unsafe = stepPositions.some((p) => !this._isSafeToBreak(p));
-          if (unsafe) {
-            stoppedReason = 'HAZARD_AHEAD';
-            break;
-          }
-          for (const p of stepPositions) {
-            const b = bot.blockAt(p);
-            if (!b || b.name === 'air' || b.name === 'cave_air' || MINING_SKIP_BLOCKS.has(b.name)) continue;
-            const res = await this.mine({ x: p.x, y: p.y, z: p.z, timeoutMs: 25000 });
-            if (res?.ok === false) {
-              stoppedReason = res?.error?.reason || 'STEP_DIG_FAILED';
-              break;
-            }
-            dug++;
-          }
-          if (stoppedReason) break;
-          stepsDone++;
-          // Advance onto the newly carved step
-          await this.goto({ x: base.x + dir.dx * step, y: stepY, z: base.z + dir.dz * step, range: 0.8, timeoutMs: 12000, allowBreak: false, allowPlace: false }).catch(() => null);
-        }
-        return { ok: stepsDone > 0, action: 'staircase_mine', stepsDone, requestedDepth: depth, dug, stoppedReason, direction: dir };
+        const shape = String(args.shape || args.layout || 'ramp').toLowerCase();
+        return await this._startRouteBuildTask({ ...args, shape }, { base, target: null, depth, actionName: 'staircase_mine', purpose: 'mine_access' });
       }
       case 'farm': {
         const bot = this.bot;

@@ -34,6 +34,23 @@ function compactState(state) {
   };
 }
 
+function compactBlock(block) {
+  if (!block || typeof block !== 'object') return block;
+  const out = {
+    x: block.pos?.x ?? block.x,
+    y: block.pos?.y ?? block.y,
+    z: block.pos?.z ?? block.z,
+    name: block.name,
+  };
+  if (block.properties && typeof block.properties === 'object' && Object.keys(block.properties).length > 0) {
+    out.properties = block.properties;
+  }
+  if (block.boundingBox && block.boundingBox !== 'block') out.boundingBox = block.boundingBox;
+  if (block.liquid) out.liquid = true;
+  if (block.replaceable) out.replaceable = true;
+  return out;
+}
+
 export async function describeScene(agent, args = {}) {
   const backend = agent._requireCapability('state');
   const radius = clampInt(args.radius, 2, 10, 4);
@@ -79,16 +96,19 @@ export async function describeScene(agent, args = {}) {
   }
   const entitiesObs = await backend.observe({ radius, entityRadius: Math.max(12, radius * 3), includeBlocks: false, includeEntities: true, includeInventory: args.includeInventory !== false, chatLimit: clampInt(args.chatLimit, 0, 20, 5) }).catch(() => null);
   const entities = (entitiesObs?.nearbyEntities?.entities || []).slice(0, 64);
-  const interactables = nonAir.filter((b) => isOpenableBlock(b) || INTERACTABLE_RE.test(normalizeItemName(b.name))).sort((a, b) => distance(a, origin) - distance(b, origin)).slice(0, 64);
-  const hazards = nonAir.filter((b) => isHazardBlockName(b) || normalizeItemName(b.name) === 'void').sort((a, b) => distance(a, origin) - distance(b, origin)).slice(0, 64);
+  const interactables = nonAir.filter((b) => isOpenableBlock(b) || INTERACTABLE_RE.test(normalizeItemName(b.name))).sort((a, b) => distance(a, origin) - distance(b, origin)).slice(0, 64).map(compactBlock);
+  const hazards = nonAir.filter((b) => isHazardBlockName(b) || normalizeItemName(b.name) === 'void').sort((a, b) => distance(a, origin) - distance(b, origin)).slice(0, 64).map(compactBlock);
   const hostileEntities = entities.filter((e) => isHostileEntityName(e.name) || agent.incidents?.isKnownEntityHostile?.(e.name)).slice(0, 16);
   let lineOfSight = null;
   if (typeof backend.raycast === 'function') {
     lineOfSight = await backend.raycast({ yaw: state.yaw ?? state.yawDeg, pitch: state.pitch ?? state.pitchDeg, maxDistance: Number(args.maxDistance) || 32 }).catch((error) => ({ ok: false, error: error.message }));
   }
-  const exactBlocks = nonAir
-    .sort((a, b) => distance(a, origin) - distance(b, origin))
-    .slice(0, clampInt(args.maxBlocks, 1, 1000, 300));
+  const exactBlocks = args.includeBlocks === false
+    ? []
+    : nonAir
+      .sort((a, b) => distance(a, origin) - distance(b, origin))
+      .slice(0, clampInt(args.maxBlocks, 1, 1000, 80))
+      .map(compactBlock);
   const result = {
     ok: true,
     action: 'describe_scene',

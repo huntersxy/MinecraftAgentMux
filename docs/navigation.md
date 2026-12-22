@@ -23,6 +23,36 @@ mc_goto {"waypoint":"base"}
 - `mc_mine` 默认 `countMode:"delta"`，指定 `total` 时先扣除背包中匹配的存量。协议端和客户端选区按实际挖掉的方块计数。真实客户端按名称调用 Baritone 时按有效掉落物计数，矿石和掉落物可能不同名。核对实际所得可看 `result.collected`。
 - 运行中可通过 `mc_path` 查进度、`mc_nav_action {"action":"pause"|"resume"}` 暂停/恢复、`mc_stop` 随时取消。
 
+## 结构化矿井与路线构筑
+
+默认情况下，`mc_mine`、需要挖方才能到达的 `mc_goto` 以及 `mc_nav_action staircase_mine` 不再让 mineflayer-pathfinder 或 Baritone 自由掘进，而是先由 `src/core/route-planner.js` 生成可校验的路线，再由统一执行器施工：
+
+```text
+# 自动选形状（开阔地通常 45° 斜坡，受限空间选 3×3 旋转楼梯）
+mc_mine {"block":"coal_ore","count":8,"waitMs":0}
+mc_mine {"block":"iron_ore","count":4,"routeShape":"spiral","routeWidth":1}
+
+# 只读查看计划与各方向/形状的拒绝原因；确认后再异步施工
+mc_nav_action {"action":"route_plan","toY":44,"shape":"spiral"}
+mc_nav_action {"action":"route_build","depth":12,"shape":"ramp","direction":"east","waitMs":0}
+
+# 兼容旧命令（默认直线 45° 斜坡，可用 shape 改成旋转楼梯）
+mc_nav_action {"action":"staircase_mine","depth":10,"shape":"ramp"}
+mc_nav_action {"action":"staircase_mine","depth":10,"shape":"spiral"}
+
+# 管理已保存的路线，或从中断处继续
+mc_nav_action {"action":"route_list"}
+mc_nav_action {"action":"route_resume","routeId":"route-..."}
+mc_nav_action {"action":"route_forget","routeId":"route-..."}
+```
+
+- **形状与可复走性**：`ramp` 每前进 1 格下降 1 格；`spiral` 是围绕 1×1 中心柱的 3×3 环形螺旋楼梯；到达目标层后用水平巷道接近矿脉。每级至少保留 2 格（默认 3 格）净空和完整楼板，相邻站位只能是水平 1 格 + 垂直 0/±1，保证玩家/机器人可以原路走回地面。
+- **动工前安全检查**：候选路线会拒绝穿越受保护建筑/WorldMemory 保护区、熔岩/水等流体及危险方块、沙砾/沙子等下落方块、不可破坏方块、无支撑悬空位置和未加载/未知方块；不会用垫块/搭桥强行通过。找不到合法路线时返回 `NO_SAFE_ROUTE` 和逐项拒绝原因，绝不回退到 1×1 垂直下挖。
+- **执行与中断**：执行前、每级破块前都读取最新方块；只清除计划内格子（自顶向下），先验证楼板与净空，再以 `allowBreak:false, allowPlace:false` 的移动爬上/走下台阶。任何失败或 `mc_stop` 都会停在最后完成的台阶上，已开通前缀仍可走回入口；进度保存到 WorldMemory，可用 `route_resume` 续建。
+- **路线记忆与保护**：建成的路线按服务器/维度保存，记录形状、入口/出口、各级站位、破块与保护格。后续 `mc_mine` 会优先复用已校验的路线或在主巷上开水平分支；默认 `protectRoutes:true` 会阻止把路线楼板、中心柱和通道净空格选为矿点或新路线破块位置。旧路线被发现损坏会标记为 stale 并重新规划。
+- **配置**：`mc_nav_config` 可设置 `routeShape`（`auto|ramp|spiral`，默认 `auto`）、`routeWidth`（1–3）、`routeHeadroom`（2–3，默认 3）、`routeSearchRadius`（默认 24）和 `protectRoutes`（默认 true）。旧 `noVerticalShaft` 仍接受但不允许恢复隐式自由竖挖。
+- 真实客户端同样使用结构化路线：通过客户端桥接读取方块、精确 `dig_block` 与禁挖/禁放的行走完成施工，不再直接用 Baritone `#mine` 执行自动挖矿。用户明确指定的 `clear_area` 区域清理保留选区形状，但接近选区的通路仍受路线策略约束。
+
 ### 只挖选区中的指定方块
 
 ```text

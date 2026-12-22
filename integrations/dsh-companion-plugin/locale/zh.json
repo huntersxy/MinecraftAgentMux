@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Minecraft 陪伴模式",
+    "description": "DeepSeek Harness 的双层 Minecraft 陪伴插件，完全通过自然对话交互（不提供斜杠指令）。在对话中邀请一起玩 Minecraft 或提出游戏内行动需求即可；助手会调用 mc_companion_mode 工具把当前对话绑定为 Chat 层、启动按任务复用的宿主模型一次性 Worker 子代理（同一任务的后续事件钩子会回触发同一个子代理上下文，不创建或恢复独立持久 Worker 会话）并开启事件驱动唤醒。插件在左侧栏提供 Minecraft 标签，点击进入遵循 DSH 设计风格的原生控制台，覆盖与 MinecraftAgentMux WebUI 相同的实时功能板块（连接与操作、WebGL 3D 方块视口、状态与背包、闲置/导航/队列、内置与自定义工具、实时事件与聊天）；并在 DSH 设置中加入“Minecraft 陪伴”页，用于运行环境托管、自动启动和自更新。该页面是独立的 DSH React 实现，通过 REST 轮询数据，而 3D 视口直接加载并驱动独立 WebUI 自带的 WebGL VoxelViewer，渲染与操作与 WebUI 保持一致。首次使用时插件可自动下载安装并启动 MinecraftAgentMux（从仓库链接安装时直接使用本地仓库，否则安装到 DSH_HOME 下的托管目录），无需手动配置 MCP 或启动服务；Minecraft MCP 工具由随附的 MCP 客户端行按需加载。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

@@ -63,13 +63,13 @@
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `mc_goto` | `x`、`y?`、`z` / 仅 `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`，以及 `allowBreak?`、`allowPlace?`、`progressive?` | 统一寻路：支持坐标、指定高度、最近方块（如 `crafting_table`）、路点、玩家/实体、反向逃离。远距离目标会在区块未加载时分段预热，遇到接触危险会有限绕行。任务级 `allowBreak:false` 会连同卡住恢复一起禁止挖掘 |
-| `mc_mine` | `block`/`blocks`、`count?`、`countMode?`（默认 `delta`）、`x,y,z`、`from`/`to`、`radius?`、`legitMine?`、`allowPlace?` | 统一挖掘：按种类/单点/区域挖掘，自动选工具、避熔岩、捡掉落。结果分开记录 `mined`、`collected` 和 `uncollectedDrops`。`allowPlace:false` 会禁止临时垫块 |
+| `mc_goto` | `x`、`y?`、`z` / 仅 `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`，以及 `allowBreak?`、`allowPlace?`、`progressive?` | 统一寻路：优先纯步行/禁挖寻路；确需改造地形才能到达坐标目标时改走结构化路线规划（45° 斜坡 / 旋转楼梯 / 水平巷道），无安全路线返回 `NO_SAFE_ROUTE`，不再让寻路器自由挖竖井。远距离目标会分段预热并有限绕行接触危险；`allowBreak:false` 完全禁止挖掘 |
+| `mc_mine` | `block`/`blocks`、`count?`、`countMode?`（默认 `delta`）、`x,y,z`、`from`/`to`、`radius?`、`legitMine?`、`allowPlace?`、`routeShape?`（`auto`/`ramp`/`spiral`）、`routeWidth?` | 统一挖掘：自动选工具、避熔岩、捡掉落，结果记录 `mined`、`collected`、`uncollectedDrops` 和 `route`。地下目标先修建并校验可双向通行的 45° 斜坡或 3×3 旋转楼梯矿井（保留楼板/中心柱），再接近开采；不会回退到自由掘进或 1×1 垂直竖井，无方案返回 `NO_SAFE_ROUTE` 与各方向拒绝原因。`allowPlace:false` 仍禁止垫块 |
 | `mc_follow` | `target` 或 `type`、`stopDistance?`、`once?` | 跟随玩家或实体 |
-| `mc_nav_config` | `allowBreak?`、`allowPlace?`、`allowParkour?`、`allowSprint?`、`canOpenDoors?`、`maxFallHeight?`、`avoidHazards?`、`avoidHostileMobs?`、`legitMine?`、`autoTool?`、`dangerHealth?` 等 | 读取或热更新 Baritone 风格寻路与避障参数（同步至 Mineflayer Movements 与真实客户端 Baritone `#set`） |
-| `mc_nav_action` | `action`: `explore` / `surface` / `tunnel` / `farm` / `flee` / `clear_area` / `pause` / `resume` | Baritone 风格高级自主导航动作 |
+| `mc_nav_config` | `allowBreak?`、`allowPlace?`、`allowParkour?`、`allowSprint?`、`canOpenDoors?`、`maxFallHeight?`、`avoidHazards?`、`avoidHostileMobs?`、`legitMine?`、`autoTool?`、`dangerHealth?`、`routeShape?`（`auto`/`ramp`/`spiral`）、`routeWidth?`、`routeHeadroom?`、`routeSearchRadius?`、`protectRoutes?` 等 | 读取或热更新寻路、避障与路线构筑参数；`noVerticalShaft` 仅保留兼容，隐式自由竖挖已始终禁止 |
+| `mc_nav_action` | `action`: `explore` / `surface` / `tunnel` / `staircase_mine` / `route_plan` / `route_build` / `route_resume` / `route_list` / `route_forget` / `farm` / `flee` / `clear_area` / `pause` / `resume`；路线参数含 `shape?`、`layout?`、`width?`、`headroom?`、`direction?`、`depth?`、`toY?`、`routeId?` | 高级自主导航动作。`staircase_mine` 兼容旧名，可用 `shape:"ramp"` 或 `shape:"spiral"` 修 45° 斜坡 / 3×3 旋转楼梯矿井；`route_plan` 只读返回计划与拒绝原因，`route_build` 异步施工，`route_resume` 续建持久化路线，`route_list`/`route_forget` 管理路线记忆。所有路线保留楼板并保证可原路返回，绝不再逐块调用 `mine()` 自由开挖 |
 | `mc_waypoint` | `action`: `save` / `list` / `get` / `delete` / `goto` | 持久化命名路点。新路点记录服务器加入包里的 world identity，跨新存档时拒绝复用未验证旧路点，导航前检查两格站立空间和支撑高度 |
-| `mc_path` / `mc_stop` | `taskId?`、`probe?` / `cancelReason?` | 查询任务进度/路径，随时取消导航或运行中的脚本 |
+| `mc_path` / `mc_stop` | `taskId?`、`probe?` / `cancelReason?` | 查询任务进度/路径（含路线 taskId、当前施工级数、下一施工格与出口是否保持连通），取消时停在最后一个完整台阶并保存可恢复进度 |
 
 ## 智能分步快捷操作（减少思考耗时）
 
@@ -87,12 +87,13 @@
 
 `GET /api/world/view` 返回的体素使用 `[x,y,z,paletteIndex]` 压缩数组，`palette` 保存方块名。它还提供实体、活动路径、目标、home 路标和危险记忆。`voxelStates` 只包含表面可见方块的状态数据，字段为相对坐标、方块名、`stateId` 和可读的方块属性，适合审计门、栅栏门、台阶、原木轴向与连接状态。危险记忆使用水平圆形范围并保留两格安全余量。
 
-## 并行队列、实时事件、待机自主行为与自主编程
+## 并行队列、非阻塞陪伴、实时事件、待机自主行为与自主编程
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
+| `mc_companion` | `action`: `status` / `brief` / `enable` / `disable` / `configure` / `send_directive` / `directives` / `ack_directive` / `report` / `reports` / `dispatch` / `update` / `wakeups` / `ack` / `subscribe` / `unsubscribe` / `subscriptions` / `guide`，配合 `audience?`、`text?`、`mode?`、`urgency?`、`resolution?`、`summary?`、`owner?`、`posture?`、`autoResumePosture?`、`inactivityWakeupMs?`、`chatPolicy?`、`directive?`、`operation?`、`announce?` 等 | **非阻塞异步陪伴编排与双层（Chat + Worker）消息总线**：游戏内 `player_chat` 按 `audience="chat"` 直达 Chat 层；Chat 层通过 `send_directive` 毫秒级向 Worker 下发非破坏性指令（绝不自动强杀当前任务，Worker 同时通过 `audience="worker"` SSE 与 MCP 返回体随路 `_pendingDirectives` 即时感知，由模型自主决定 `append`/`replace_pending`/`pause` 或主动 `stop_all`/`mc_stop`）。**闲置策略生命周期**：被跟踪玩家上线自动切 `bodyguard` 并启用闲置；`send_directive` 自动关闭闲置、置 `posture="off"` 且禁用自动恢复，任务结束后不自动恢复贴身守卫，模型可显式重新启用或选择预设；被跟踪玩家离开会向 Worker 发送 `player_presence(left)`，未处于闲置且 30 分钟无活动会发送一次 `idle_opportunity`，均由模型自行决定是否进入闲置及选择哪种预设（`inactivityWakeupMs` 默认 30 分钟，0 禁用）。Worker 通过 `report` 向 Chat 汇报里程碑。配合双角色 MCP Prompts（`companion_chat_layer`/`companion_worker_layer`）、Resources（`mc://companion/brief`、`mc://companion/directives`、`mc://companion/guide`）与 HTTP `/api/companion/*`。详见 [companion-harness-plugins-plan.md](companion-harness-plugins-plan.md) |
 | `mc_queue` | `action`: `enqueue` / `append` / `prepend` / `insert` / `replace_pending` / `status` / `pause` / `resume` / `cancel` / `wait` | **后台可热改动作队列**：第 1 步在后台跑路/挖矿时，AI 可边思考边追加/插队/替换第 2~N 步而不打断当前步；支持 `parallel[]` 与 `lookahead[]` 边走边预规划 |
 | `mc_sequence` | `steps[]`（支持 `parallel[]`/`lookahead[]`）、`background?`、`waitMs?`、`dryRun?`、`stopOnDanger?` | 一次调用串联多步操作；支持 `$prev.<path>` / `$steps.<id>.<path>` 结果引用、条件分支 `when`、并行预规划与低血量自动熔断 |
-| `mc_events` | `action`: `poll` / `wait` / `subscribe_webhook` / `unsubscribe_webhook` / `list_webhooks` | 实时游戏事件中心（聊天、死亡、低血、队列状态），支持长轮询 `wait`、HTTP SSE (`/api/events/stream`) 与 Webhook 主动推送 |
-| `mc_idle` | `enabled?`（AI 总开关）、`action`: `enable`/`disable`/`on`/`off`/`toggle`/`pause`/`resume`/`stop`/`status`/`presets`/`set_home`、`preset?`、`mode?`、`target?`、`homeWaypoint?`、`idleDelayMs?`、`autoEat?`、`autoRespawn?`、`autoEquip?`、`autoSleep?`、`preferSurface?` | AI 可随时一键开关的自主闲置模式，bodyguard 在主人离线的夜间还会寻找床或天然遮蔽。执行显式指令或队列时自动挂起并让出控制权，受伤事件会抢占当前导航并重新进入自卫流程 |
+| `mc_events` | `action`: `poll` / `wait` / `subscribe_webhook` / `unsubscribe_webhook` / `list_webhooks` | 底层原始事件中心（聊天、死亡、低血、队列状态），支持轮询、HTTP SSE (`/api/events/stream`) 与 Webhook。**陪伴模式下不要循环调用 `wait` 占用主 Agent 回合**，应改用 `mc_companion` 与 `/api/companion/stream` |
+| `mc_idle` | `enabled?`（AI 总开关）、`action`: `enable`/`disable`/`on`/`off`/`toggle`/`pause`/`resume`/`stop`/`status`/`presets`/`set_home`、`preset?`、`mode?`、`target?`、`homeWaypoint?`、`idleDelayMs?`、`autoEat?`、`autoRespawn?`、`autoEquip?`、`autoSleep?`、`preferSurface?` | AI 可随时一键开关的自主闲置模式（模型可控）：`bodyguard`/`companion`/`camp_caretaker`/`survival_chill`/`gatherer`/`explorer`/`statue_safe`；bodyguard 在主人离线的夜间还会寻找床或天然遮蔽。执行显式指令或队列时自动挂起并让出控制权，但玩家指令会直接关闭闲置并禁用自动恢复，只有模型可显式重新启用；受伤事件会抢占当前导航并重新进入自卫流程 |
 | `mc_script` | `code`、`params?`、`timeoutMs?`、`maxCalls?` | 保留 AI 自行编程能力：在受控 VM 沙箱中运行异步 JS，通过统一 `mc` SDK 编排任意逻辑，协议端与真实客户端代码完全一致，可随时由 `mc_stop` 中止 |

@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
+import { WorldMemory } from '../../src/core/world-memory.js';
+import { validateRoutePlan } from '../../src/core/route-planner.js';
+
+function world() {
+  const blocks = new Map();
+  for (let x = -16; x <= 16; x++) {
+    for (let z = -16; z <= 16; z++) {
+      for (let y = 45; y < 64; y++) blocks.set(`${x},${y},${z}`, { name: 'stone', solid: true });
+      blocks.set(`${x},64,${z}`, { name: 'grass_block', solid: true });
+    }
+  }
+  blocks.set('0,60,0', { name: 'coal_ore', solid: true });
+  return blocks;
+}
+
+function airRecord(p) {
+  return { ...p, name: 'air', isAir: true, solid: false };
+}
+
+function makeBackend(blocks, start) {
+  let position = { ...start };
+  return {
+    getPosition: () => ({ ...position }),
+    setPosition: (p) => { position = { ...p }; },
+    async state() { return { inWorld: true, connected: true, position: { ...position }, health: 20 }; },
+    async blocksAt({ positions }) {
+      return {
+        blocks: positions.map((p) => {
+          const k = `${p.x},${p.y},${p.z}`;
+          const live = blocks.get(k);
+          return live ? { ...live, ...p } : airRecord(p);
+        }),
+      };
+    },
+    async findBlocks({ blocks: names }) {
+      const found = [];
+      for (const [key, b] of blocks) {
+        if (!names.includes(b.name)) continue;
+        const [x, y, z] = key.split(',').map(Number);
+        found.push({ x, y, z, name: b.name, distance: Math.hypot(x - position.x, y - position.y, z - position.z) });
+      }
+      found.sort((a, b) => a.distance - b.distance);
+      return { blocks: found };
+    },
+    async interact(args) {
+      if (args.action !== 'dig_block') return { ok: false };
+      const k = `${args.x},${args.y},${args.z}`;
+      const live = blocks.get(k);
+      if (!live || live.name === 'air') return { ok: false, broken: false };
+      if (args.expectedBlock && live.name !== args.expectedBlock) return { ok: false, broken: false };
+      blocks.delete(k);
+      return { ok: true, broken: true, blockBefore: live.name };
+    },
+  };
+}
+
+test('UnifiedNavigator mine builds a structured route before extracting a buried target', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-route-unified-'));
+  try {
+    const blocks = world();
+    const backend = makeBackend(blocks, { x: 0.5, y: 65, z: 0.5 });
+    const nav = new UnifiedNavigator({ backend, config: { navigation: { routeSearchRadius: 12 } } });
+    const memory = new WorldMemory(path.join(dir, 'memory.json'));
+    nav.worldMemory = memory;
+    nav.worldMemoryScope = () => ({ serverKey: 'test:25565', dimension: 'overworld' });
+    // Simulate open-path walking: only allow moving onto an already-open stand
+    // cell with a solid floor.  Solid rock around the buried target is not open.
+    nav._runNoDigToStand = async (task, stand) => {
+      const b = blocks.get(`${stand.x},${stand.y},${stand.z}`);
+      const floor = blocks.get(`${stand.x},${stand.y - 1},${stand.z}`);
+      const occupied = b && b.name !== 'air' && b.solid !== false;
+      if (occupied || !floor || floor.solid === false) return { ok: false, reason: 'NO_PATH' };
+      backend.setPosition({ x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5 });
+      return { ok: true };
+    };
+    const result = await nav.mine({ blocks: ['coal_ore'], quantity: 1, radius: 12, timeoutMs: 15000 });
+    assert.equal(result.ok, true, JSON.stringify(result.skipped));
+    assert.equal(result.mined.length, 1);
+    assert.ok(result.route, 'mine result includes route summary');
+    assert.ok(['ramp', 'spiral'].includes(result.route.shape));
+    assert.equal(result.route.exitOpen, true);
+    assert.equal(blocks.has('0,60,0'), false);
+    const routes = memory.findRoutes({ scope: nav.worldMemoryScope() });
+    assert.equal(routes.length, 1);
+    assert.equal(validateRoutePlan(routes[0]).ok, true);
+    assert.equal(routes[0].steps.every((s, i) => {
+      const prev = i === 0 ? routes[0].entrance : routes[0].steps[i - 1].stand;
+      return Math.abs(s.stand.x - prev.x) + Math.abs(s.stand.z - prev.z) === 1;
+    }), true);
+    // Route actions are exposed on the same navigator: pure plan and async build.
+    const planned = await nav.navAction({ action: 'route_plan', depth: 3, shape: 'ramp', direction: 'east' });
+    assert.equal(planned.ok, true, planned.reason);
+    assert.equal(planned.validation.ok, true);
+    const built = await nav.navAction({ action: 'route_build', depth: 2, shape: 'ramp', direction: 'east' });
+    assert.equal(built.ok, true, built.reason);
+    assert.equal(built.stepsDone, 2);
+    assert.equal(built.exitOpen, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('UnifiedNavigator returns NO_SAFE_ROUTE rather than using free-dig pathing on unknown terrain', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-route-unified-safe-'));
+  try {
+    const blocks = new Map([['0,25,0', { name: 'stone', solid: true }]]);
+    const backend = makeBackend(blocks, { x: 0.5, y: 30, z: 0.5 });
+    // Unknown cells must be reported as unknown/null, not air.
+    backend.blocksAt = async ({ positions }) => ({
+      blocks: positions.map((p) => {
+        const live = blocks.get(`${p.x},${p.y},${p.z}`);
+        return live ? { ...live, ...p } : { ...p, name: '', unknown: true };
+      }),
+    });
+    const nav = new UnifiedNavigator({ backend, config: { navigation: {} } });
+    const memory = new WorldMemory(path.join(dir, 'memory.json'));
+    nav.worldMemory = memory;
+    nav.worldMemoryScope = () => ({ serverKey: 'test:25565', dimension: 'overworld' });
+    nav._runNoDigToStand = async () => ({ ok: false, reason: 'NO_PATH' });
+    const result = await nav.mine({ blocks: ['stone'], quantity: 1, radius: 12, timeoutMs: 5000 });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'NO_SAFE_ROUTE');
+    assert.equal(memory.findRoutes({ scope: nav.worldMemoryScope() }).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

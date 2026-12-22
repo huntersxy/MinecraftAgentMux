@@ -178,7 +178,15 @@ export class ActionQueue {
       );
     }
 
-    const resolvedArgs = interpolateArgs(step.args, this.ctx);
+    let resolvedArgs = interpolateArgs(step.args, this.ctx);
+    // Queue steps are sequential completion barriers. Never let an inherited
+    // `waitMs: 0` turn a navigation step into fire-and-forget: the queue would
+    // mark it done while the bot is still walking/mining and start the next
+    // crafting/placement step too early.
+    if (['goto', 'mine', 'follow', 'nav_action'].includes(step.tool)) {
+      const timeoutMs = clampInt(resolvedArgs.timeoutMs, 1000, 1800000, 120000);
+      resolvedArgs = { ...resolvedArgs, waitMs: timeoutMs };
+    }
     let attempt = 0;
     let lastErr = null;
     let stepResult = null;

@@ -22,7 +22,8 @@
   - `mc_obtain`：全依赖树递归规划与后台执行（例如要一个熔炉，自动串联砍树→木板→工作台→木镐→圆石→熔炉，已有的自动跳过）。
   - `mc_craft`：分阶段智能决策（先查背包+箱子记忆→返回现成可取/取料合成/烧炼/缺料采集/取消等选项→按策略执行）。
   - `mc_smelt` / `mc_container` / `mc_inventory` / `mc_world`：多炉并行分量装填、持久化箱子记忆（`ChestMemory`）、一键最优护甲/武器/进食/捡掉落。
-- **零思考真空（后台并发 + 事件驱动 + 闲置预设）**：
+- **零思考真空与非阻塞陪伴模式（Companion Mode：Chat 层 + Worker 层）**：
+  - `mc_companion`：面向“陪伴/协同游玩”的非阻塞双层编排与消息总线入口。支持 **Chat 层（主对话）+ Worker 层（持续执行子代理）** 分离：游戏内 `player_chat` 按 `audience="chat"` **直达 Chat 层**保持统一陪伴人设；主人下发/更新指令通过非破坏性 **Directive Mailbox（`send_directive`）** 毫秒级送达 Worker（SSE 唤醒 + MCP 工具 `_pendingDirectives` 随路附带），**绝不自动强杀当前任务**，由 Worker 模型自主决定平滑热改（`append`/`replace_pending`/`pause`）还是主动强制结束（`stop_all`/`mc_stop`），并通过 `worker_report` 精炼回报 Chat 层。**模型可控闲置生命周期**：被跟踪玩家上线自动切 `bodyguard` 并启用闲置；玩家下发指令自动关闭闲置且禁用自动恢复（任务结束不自动恢复贴身守卫，模型可显式重开/换预设）；被跟踪玩家离开或连续 30 分钟未闲置且无活动时唤醒 Worker 模型自行决定（`inactivityWakeupMs` 默认 30 分钟）。**长任务陪伴旁白**：DSH 插件在 Worker 任务运行且玩家在线时每 15 秒（`chat.commentaryIntervalMs`，0 禁用）汇总 Worker 的近期真实经历并唤醒 Chat，用简短可爱的游戏内消息吐槽/震惊/汇报。主流 Agent Harness 双层插件计划见 [docs/companion-harness-plugins-plan.md](docs/companion-harness-plugins-plan.md)。
   - `mc_queue`：非阻塞后台任务队列，支持**运行中热编辑后续步骤**（`append` / `prepend` / `replace_pending`）以及 `parallel[]` / `lookahead[]` 边跑边规划。
   - `mc_events`：内置实时游戏事件总线（聊天/死亡/残血/队列进度），支持 `wait` 长轮询、SSE 流（`/api/events/stream`）与 Webhook 推送。
   - `mc_idle`：支持 AI 随时通过 `enabled: true/false` 或 `action: "enable"|"disable"|"toggle"` 一键开关（关闭时保留预设与自定义配置，再开无缝恢复），内置 **7 套一键闲置预设**（`survival_chill` / `companion` / `camp_caretaker` / `gatherer` / `bodyguard` / `explorer` / `statue_safe`）与 `set_home` / `preferSurface`，无指令时自己干活不呆站，来新指令瞬间让位。
@@ -87,11 +88,12 @@ npm start
    - 做东西先用 `mc_obtain`（多步科技树）或 `mc_craft`（查箱+单步/子合成）；
    - 吃东西/换装/捡掉落直接用 `mc_inventory`（`eat` / `equip best_armor` / `equip best_pickaxe` / `collect`）；
    - 烧矿用 `mc_smelt`；查箱存取用 `mc_container`；需要自定义循环逻辑用 `mc_script`。
-4. **长任务走异步队列，做到“边走边想”零真空**
-   - `mc_obtain({ mode: "execute", waitMs: 0 })`、`mc_queue({ action: "enqueue", waitMs: 0 })`、`mc_mine({ waitMs: 0 })` 都会**立即返回 `taskId`/`jobId`**，机器人在后台持续干活。
-   - 机器人执行第 1 步期间，你可以随时调用只读工具（`mc_observe` / `mc_world` / `mc_craft(plan)` / `mc_container(scan)`），并用 `mc_queue({ action: "replace_pending" | "append" | "prepend" })` 动态改写后续计划，**不会打断当前正在执行的动作**。
+4. **长任务走异步队列，陪伴场景绝不阻塞轮询**
+   - 陪伴/协同游玩时优先用 `mc_companion({ action: "enable", owner: "<玩家名>", posture: "companion" })` 开启陪伴姿态，用 `mc_companion({ action: "dispatch", ... })` 派发任意指令（自动强制 `waitMs: 0` 并支持 `announce` 顺手在游戏内回一句），派发后**立刻结束当前回合**，把时间留给接收和更新用户指令；需要改计划时用 `mc_companion({ action: "update", ... })` 或 `mc_queue({ action: "replace_pending" | "append" | "prepend" })` 热改，**切勿循环调用 `mc_wait` / `mc_events(wait)` / `mc_observe` 盯任务完成**。
+   - 独立自机长任务同样可通过 `mc_obtain({ mode: "execute", waitMs: 0 })`、`mc_queue({ action: "enqueue", waitMs: 0 })`、`mc_mine({ waitMs: 0 })` 立即返回 `taskId`/`jobId`，机器人在后台持续干活。
 5. **挖矿超时不要从零重来**
-   - `mc_mine` 返回 `TIMEOUT` 时会附带 `resumeState`（已挖数量与不可达方块黑名单），下次直接传 `resumeTaskId` 即可无缝续挖。
+    - `mc_mine` 返回 `TIMEOUT` 时会附带 `resumeState`（已挖数量与不可达方块黑名单），下次直接传 `resumeTaskId` 即可无缝续挖。
+    - 地下矿点默认通过校验过的 45° 斜坡或 3×3 旋转楼梯矿井接近，路线保留楼板与净空、可原路返回；找不到合法路线时返回 `NO_SAFE_ROUTE`，不会自由下挖 1×1 垂直竖井。需要直接修井时用 `mc_nav_action({ action: "staircase_mine", shape: "ramp" | "spiral", depth })`。
 6. **无指令时设好地表家并开启闲置预设**
    - 在安全露天地面调用 `mc_idle({ action: "set_home" })`，然后开启 `mc_idle({ preset: "survival_chill" })`（或跟着主人用 `companion`）。机器人空闲时会自动保命和干活，收到任何新工具调用时**自动瞬间让位**。
 7. **避免把玩家房子当树砍 / 避免地下乱逛**
@@ -217,9 +219,20 @@ npm start
 { "tool": "mc_idle", "args": { "action": "toggle" } }
 ```
 
-### 8. 长轮询等待游戏内聊天事件（免外部盯日志）
+### 8. 开启非阻塞陪伴模式与异步编排（不占用主 Agent）
 ```json
-{ "tool": "mc_events", "args": { "action": "wait", "types": ["chat", "health_low", "queue_idle"], "timeoutMs": 30000 } }
+// 1) 绑定主人并启用贴身陪伴姿态（后台自动跟随、护主、自动吃东西）
+{ "tool": "mc_companion", "args": { "action": "enable", "owner": "Alex", "posture": "companion", "chatPolicy": "owner_or_mention" } }
+
+// 2) 异步派发任务并顺手在游戏内回复一句（强制 waitMs=0，立即返回并交还回合）
+{ "tool": "mc_companion", "args": { "action": "dispatch", "item": "iron_pickaxe", "count": 1, "announce": "收到，我去帮你做一把铁镐！" } }
+
+// 3) 中途改主意：热更新进行中的计划，不打断也不重登
+{ "tool": "mc_companion", "args": { "action": "update", "operation": "switch_posture", "posture": "bodyguard", "announce": "好的，马上切保镖模式保护你！" } }
+
+// 4) 获取低 Token 简报 / 确认已处理的唤醒事件
+{ "tool": "mc_companion", "args": { "action": "brief" } }
+{ "tool": "mc_companion", "args": { "action": "ack", "upToId": 5 } }
 ```
 
 ### 9. 沙盒 JS 脚本（自定义复杂逻辑）
@@ -261,18 +274,18 @@ npm start
 | 工具 | 用途 | 关键参数 |
 | --- | --- | --- |
 | `mc_goto` | 寻路到坐标 / Y 层 / 最近方块 / 路标 / 玩家 / 实体 / 远离目标 | `x,y,z`, `waypoint`, `block`, `target`, `goal`, `range`, `allowBreak`, `allowPlace`, `progressive`, `waitMs`。远距离未加载区块会分段预热，危险路径会有限绕行 |
-| `mc_mine` | 智能挖掘（优先露头与集中矿脉、自动切工具、防坠落、防拆家、支持续跑） | `blocks`, `count`, `radius`, `resumeTaskId`, `legitMine`, `allowPlace`, `collect`, `waitMs`。结果区分 `mined`、`collected` 和 `uncollectedDrops` |
+| `mc_mine` | 智能挖掘（优先露头与集中矿脉、自动切工具、防坠落、防拆家、支持续跑；地下目标自动修可复走的斜坡/旋转楼梯路线） | `blocks`, `count`, `radius`, `resumeTaskId`, `legitMine`, `allowPlace`, `collect`, `waitMs`, `routeShape`, `routeWidth`。结果区分 `mined`、`collected`、`uncollectedDrops`，并带 `route` 摘要；无安全路线返回 `NO_SAFE_ROUTE` |
 | `mc_follow` | 持续跟随玩家或实体 | `target`, `type`, `stopDistance`, `waitMs` |
 | `mc_stop` | 立即停止当前导航/挖掘/脚本任务 | `taskId`, `reason` |
 | `mc_path` | 查询当前导航任务进度、路径预览与最近任务历史 | `taskId` |
-| `mc_nav_config` | 读取或调整寻路安全参数（双模式统一） | `allowBreak`, `allowPlace`, `allow1by1towers`, `protectBuilds`, `digCost`, `placeCost`, `maxFallHeight`, `dangerHealth`, `legitMine` |
-| `mc_nav_action` | Baritone 风格高级动作 | `action: surface\|explore\|tunnel\|farm\|flee\|clear_area\|pause\|resume` |
+| `mc_nav_config` | 读取或调整寻路安全参数（双模式统一） | `allowBreak`, `allowPlace`, `allow1by1towers`, `protectBuilds`, `digCost`, `placeCost`, `maxFallHeight`, `dangerHealth`, `legitMine`, `routeShape`, `routeWidth`, `routeHeadroom`, `routeSearchRadius`, `protectRoutes` |
+| `mc_nav_action` | Baritone 风格高级动作与结构化路线 | `action: surface\|explore\|tunnel\|staircase_mine\|route_plan\|route_build\|route_resume\|route_list\|route_forget\|farm\|flee\|clear_area\|pause\|resume`；`staircase_mine`/`route_build` 支持 `shape: ramp\|spiral\|auto` |
 | `mc_waypoint` | 持久化路标与一键设家/回家 | `action: set_home\|home\|save\|list\|get\|delete\|goto`, `name`, `x,y,z` |
 
 ### 高阶生存快捷技能
 | 工具 | 用途 | 关键参数 |
 | --- | --- | --- |
-| `mc_assist` | 高层意图入口（统一分派 15 类领域指令，适合小工具集配置） | `command: system\|observe\|navigate\|collect\|craft\|storage\|inventory\|build\|interact\|survive\|task\|memory\|chat\|screen\|stop`, `args` |
+| `mc_assist` | 高层意图入口（统一分派 16 类领域指令，适合小工具集配置） | `command: system\|observe\|navigate\|collect\|craft\|storage\|inventory\|build\|interact\|survive\|task\|memory\|chat\|screen\|companion\|stop`, `args` |
 | `mc_obtain` | 全科技树递归规划与后台执行 | `item`, `count`, `mode: plan\|execute`, `waitMs` |
 | `mc_craft` | 分阶段智能合成，支持可用替代材料和多个工作台回退 | `item`, `count`, `mode: plan\|execute`, `strategy`, `inspectChests` |
 | `mc_build` | 参数化建筑预设（`starter_shelter`/`animal_pen`/`crop_farm`/`workstation_hub`/`bridge`/`staircase_entrance`）、场地平整、结构可用性校验（床净空/箱盖/栅栏门朝向/照明）与建后自动登记建筑保护区 | `action: presets\|plan\|verify\|prepare_site\|execute\|repair`, `preset`, `origin`, `blueprint`/`blocks`, `strictValidation`, `protectionMargin` |
@@ -282,9 +295,10 @@ npm start
 | `mc_smelt` | 熔炉规划、分量装填开烧、查进度、收成品 | `action: plan\|start\|status\|collect`, `item`, `input`, `fuel`, `count`, `fuelCount`, `x,y,z` |
 | `mc_world` | 局部场景脉搏、方块/实体搜索、射线检测、区域扫描、出入口分析、结构渲染、穿门/围栏、查模组注册表、睡觉、交互、放置、战斗 | `action: describe_scene\|find_blocks\|blocks_at\|raycast\|region_scan\|inspect_entrance\|render_structure\|enter_pen\|modded_registry\|find_entities\|sleep\|use_block\|place_block\|combat_engage` |
 
-### 异步编排、事件、闲置与可编程接口
+### 异步编排、陪伴唤醒、事件、闲置与可编程接口
 | 工具 | 用途 | 关键参数 |
 | --- | --- | --- |
+| `mc_companion` | **非阻塞陪伴编排与双层消息总线**（主人/姿态绑定、极简简报、Chat→Worker 非破坏性 `send_directive`、Worker `directives`/`ack_directive`/`report`、强制异步 `dispatch`、热改 `update`、按 `audience=chat\|worker` 过滤的唤醒与 Webhook） | `action: status\|brief\|enable\|disable\|configure\|send_directive\|directives\|ack_directive\|report\|reports\|dispatch\|update\|wakeups\|ack\|subscribe\|unsubscribe\|subscriptions\|guide`, `audience`, `text`, `mode`, `urgency`, `owner`, `posture`, `directive`, `operation`, `announce` |
 | `mc_queue` | 热编辑后台动作队列（支持 `parallel[]` 与 `lookahead[]`） | `action: enqueue\|append\|prepend\|insert\|replace_pending\|status\|pause\|resume\|cancel\|clear\|wait`, `steps`, `waitMs` |
 | `mc_sequence` | 可组合多步流水线（支持 `$steps.<id>.*` 插值、条件分支、并行、后台运行） | `steps`, `background`, `waitMs`, `dryRun`, `dangerHealth` |
 | `mc_events` | 游戏实时事件轮询、长轮询等待与 Webhook 推送 | `action: poll\|wait\|subscribe_webhook\|unsubscribe_webhook\|list_webhooks`, `sinceId`, `types`, `filter` |
@@ -355,7 +369,8 @@ npm start
 - `GET  /api/tools` & `GET/POST/DELETE /api/custom-tools` — 内置/自定义工具运行状态与持久化自定义工具管理
 - `POST /api/probe` / `POST /api/connect` / `POST /api/disconnect` — 探测、连接与断开
 - `POST /api/tool` — 调用任意统一工具：`{ "tool": "mc_craft", "args": { ... } }`（`tool` 带或不带 `mc_` 前缀，或 `custom:<名>` 均可）
-- `GET  /api/events?since=0&waitMs=30000` & `GET /api/events/stream` — 实时事件轮询与 SSE 推送
+- `GET  /api/events?since=0&waitMs=30000` & `GET /api/events/stream` — 实时原始事件轮询与 SSE 推送
+- `GET  /api/companion/brief` & `GET /api/companion/stream?audience=chat|worker` & `GET/POST /api/companion/directives` & `POST /api/companion/directives/ack` & `GET/POST /api/companion/reports` & `GET /api/companion/wakeups` & `POST /api/companion/wakeups/ack` & `POST /api/companion/dispatch` & `POST /api/companion/update` & `GET/POST/DELETE /api/companion/webhooks` — 面向外部 Agent Harness（Chat 层 + Worker 层）的非阻塞陪伴简报、角色隔离唤醒 SSE 流、非破坏性指令收件箱、Worker 汇报与 Webhook 推送接口
 
 CLI 常用命令（保持 `npm start` 在一个终端运行）：
 
@@ -386,6 +401,7 @@ node src/index.js disconnect
 | --- | --- |
 | MCP 配置、端口修改、多服务器配置与排错 | [docs/configuration.md](docs/configuration.md) · [config/servers.example.json](config/servers.example.json) |
 | 工具详细参数与导航示例 | [docs/tools.md](docs/tools.md) · [docs/navigation.md](docs/navigation.md) |
+| 陪伴模式与主流 Agent Harness 插件计划 | [docs/companion-harness-plugins-plan.md](docs/companion-harness-plugins-plan.md) |
 | 自动路由架构、代理分层与协议兼容机制 | [docs/architecture.md](docs/architecture.md) · [docs/agent-architecture.md](docs/agent-architecture.md) · [docs/mcpfabric-parity.md](docs/mcpfabric-parity.md) |
 | NeoForge 兼容模组 / HeadlessMC / Baritone 桥 | [compat-mod/README.md](compat-mod/README.md) · [docs/headlessmc.md](docs/headlessmc.md) · [client-mods/baritone-bridge/README.md](client-mods/baritone-bridge/README.md) |
 | 本地测试服、19-Mod Playground 与端到端测试 | [servers/README.md](servers/README.md) · [playground/README.md](playground/README.md) |

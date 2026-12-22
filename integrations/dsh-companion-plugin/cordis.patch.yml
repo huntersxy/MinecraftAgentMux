@@ -1,0 +1,45 @@
+# Minecraft companion plugin row + MinecraftAgentMux MCP connector.
+# The MCP connector loads Minecraft tools on demand; the Host plugin owns the
+# dual Chat/Worker SSE bridge, commands, and per-agent prompt sections.
+- insert:
+    - id: preset-mc-companion-worker
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: mc-companion-worker
+        name: Minecraft Companion Worker
+        description: Lean one-shot Worker subagent used by the Minecraft companion plugin
+        order: 150
+        plugins: []
+    - id: mc-agent-companion
+      name: '@mc-agent/dsh-companion'
+      config:
+        baseUrl: http://127.0.0.1:8767
+        mcpServerName: minecraft-agent-mux
+        chat:
+          coalesceWindowMs: 1500
+          minPriority: normal
+        worker:
+          coalesceWindowMs: 1000
+          minPriority: normal
+          title: Minecraft Worker (Companion)
+          joinWorkspace: true
+        runtime:
+          autoStart: true
+          autoInstall: true
+          useLocalCheckout: true
+          autoUpdate: false
+          updateIntervalHours: 0
+    - id: mc-agent-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: minecraft-agent-mux
+        transport: streamable-http
+        url: http://127.0.0.1:8767/mcp
+        failOnStartupError: false
+        toolCallTimeoutMs: 620000
+        toolLoading: on-demand
+        reconnect:
+          enabled: true
+          initialDelayMs: 500
+          maxDelayMs: 30000
+          maxAttempts: 100000

@@ -13,6 +13,7 @@
  */
 import path from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { getBackendTraits } from '../backend-registry.js';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, readBackendState, sleep } from '../util.js';
 import { ChestMemory, posKey } from './chest-memory.js';
@@ -251,7 +252,7 @@ export class AgentSkills {
     avoidPositions = [],
   } = {}) {
     const st = await readBackendState(backend);
-    const dangerHealth = backend.name === 'headlessmc' ? 10 : 6;
+    const dangerHealth = getBackendTraits(backend).dangerHealth;
     if (typeof st?.health === 'number' && st.health <= dangerHealth && st.dead !== true) {
       throw new AgentError(CODES.ACTION_FAILED, `Refused to approach block at health ${st.health} (<= ${dangerHealth})`, {
         reason: 'DANGER_LOW_HEALTH',
@@ -320,11 +321,73 @@ export class AgentSkills {
     return { ok: true, alreadyInReach: false, navTaskId: go.taskId };
   }
 
+  /**
+   * Execute a block interaction and, if the backend reports LINE_OF_SIGHT_BLOCKED,
+   * step to a nearby unobstructed standing tile and retry once per reachable spot.
+   * Covers chests, furnaces, crafting tables, beds, doors, and modded workstations uniformly.
+   */
+  async _withLineOfSightRetry(backend, pos, fn, { maxAttempts = 4, perCandidateTimeout = 6000 } = {}) {
+    try {
+      return await fn();
+    } catch (firstError) {
+      if (firstError?.details?.reason !== 'LINE_OF_SIGHT_BLOCKED' || typeof backend?.goto !== 'function') {
+        throw firstError;
+      }
+      const target = normalizeBlockPos(pos);
+      if (!target) throw firstError;
+      const st = await readBackendState(backend).catch(() => null);
+      const cur = st?.position || null;
+      const curCell = cur ? { x: Math.floor(cur.x), y: Math.floor(cur.y), z: Math.floor(cur.z) } : null;
+      const blocker = normalizeBlockPos(firstError?.details?.blocker);
+      const rawCandidates = [];
+      const offsets = [
+        [1, 0], [-1, 0], [0, 1], [0, -1],
+        [1, 1], [1, -1], [-1, 1], [-1, -1],
+      ];
+      for (const [dx, dz] of offsets) {
+        const cx = target.x + dx;
+        const cz = target.z + dz;
+        if (blocker && cx === blocker.x && cz === blocker.z) continue;
+        if (curCell && cx === curCell.x && cz === curCell.z && target.y === curCell.y) continue;
+        const dist = cur ? Math.hypot(cx + 0.5 - cur.x, cz + 0.5 - cur.z) : 0;
+        const cardinal = dx === 0 || dz === 0 ? 0 : 1;
+        rawCandidates.push({ x: cx, y: target.y, z: cz, sortKey: cardinal * 100 + dist });
+      }
+      rawCandidates.sort((a, b) => a.sortKey - b.sortKey);
+      let tried = 0;
+      let lastError = firstError;
+      for (const cand of rawCandidates) {
+        if (tried >= maxAttempts) break;
+        const go = await backend.goto({
+          x: cand.x,
+          y: cand.y,
+          z: cand.z,
+          range: 0,
+          timeoutMs: perCandidateTimeout,
+          waitMs: perCandidateTimeout,
+          allowBreak: false,
+          allowPlace: false,
+          allowParkour: false,
+          allowSprint: false,
+        }).catch(() => null);
+        if (!go || go.ok === false || go.running) continue;
+        tried += 1;
+        try {
+          return await fn();
+        } catch (retryError) {
+          if (retryError?.details?.reason !== 'LINE_OF_SIGHT_BLOCKED') throw retryError;
+          lastError = retryError;
+        }
+      }
+      throw lastError;
+    }
+  }
+
   async _openContainerAt(backend, pos, { block = 'chest', serverKey, dimension, timeoutMs = 45000 } = {}) {
     await this._approachBlock(backend, pos, { reach: 3.8, timeoutMs });
     // Close any previously open container first
     await backend.closeContainer().catch(() => {});
-    const useRes = await backend.interact({ action: 'use_block', x: pos.x, y: pos.y, z: pos.z });
+    const useRes = await this._withLineOfSightRetry(backend, pos, () => backend.interact({ action: 'use_block', x: pos.x, y: pos.y, z: pos.z }));
     await sleep(180);
     const cont = await backend.container();
     if (!cont?.open) {
@@ -937,16 +1000,18 @@ export class AgentSkills {
               }
             }
             if (!approached) throw lastApproachError || new AgentError(CODES.ACTION_FAILED, 'No reachable crafting table found', { reason: 'NO_REACHABLE_WORKSTATION' });
-            if (ctx.backend.name === 'headlessmc') {
+            if (getBackendTraits(ctx.backend).requiresManualWorkstationMenu) {
               await ctx.backend.closeContainer().catch(() => {});
               await ctx.backend.interact({ action: 'use_block', x: tablePos.x, y: tablePos.y, z: tablePos.z });
               await sleep(200);
             }
           }
           try {
-            lastResult = await ctx.backend.craftAtMenu({ item: craftItem, count: remainingOps, tablePos: needsTbl ? tablePos : null, recipeId });
+            lastResult = needsTbl && tablePos
+              ? await this._withLineOfSightRetry(ctx.backend, tablePos, () => ctx.backend.craftAtMenu({ item: craftItem, count: remainingOps, tablePos, recipeId }))
+              : await ctx.backend.craftAtMenu({ item: craftItem, count: remainingOps, tablePos: needsTbl ? tablePos : null, recipeId });
           } finally {
-            if (needsTbl && ctx.backend.name === 'headlessmc') {
+            if (needsTbl && getBackendTraits(ctx.backend).requiresManualWorkstationMenu) {
               await ctx.backend.closeContainer().catch(() => {});
             }
           }
@@ -1183,7 +1248,7 @@ export class AgentSkills {
       // removes the consumed stack. Prefer the authoritative hunger change and
       // make one retry only when neither hunger nor inventory changed.
       const firstUseChanged = (stAfter.food ?? 0) > (stBefore.food ?? 0) || afterCount < beforeCount;
-      if (!firstUseChanged && backend.name === 'headlessmc' && (stAfter.health ?? 20) > 10 && (stAfter.food ?? 20) < 20) {
+      if (!firstUseChanged && getBackendTraits(backend).retryFoodUse && (stAfter.health ?? 20) > 10 && (stAfter.food ?? 20) < 20) {
         useResult = await backend.interact({ action: 'use_item', holdTicks, offhand: false }).catch(() => useResult);
         await sleep(350);
         stAfter = await backend.state();
@@ -1635,7 +1700,7 @@ export class AgentSkills {
       if (!beds.length) throw new AgentError(CODES.ACTION_FAILED, `No bed found within ${radius} blocks`);
       const bed = beds[0];
       await this._approachBlock(backend, bed, { reach: 3.2 });
-      const res = await backend.interact({ action: 'use_block', x: bed.x, y: bed.y, z: bed.z });
+      const res = await this._withLineOfSightRetry(backend, bed, () => backend.interact({ action: 'use_block', x: bed.x, y: bed.y, z: bed.z }));
       return { ok: true, action: 'sleep', bed, interaction: res };
     }
 
@@ -1645,7 +1710,7 @@ export class AgentSkills {
       }
       const pos = { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) };
       await this._approachBlock(backend, pos, { reach: 3.8 });
-      return await backend.interact({ action: 'use_block', x: pos.x, y: pos.y, z: pos.z, face: args.face });
+      return await this._withLineOfSightRetry(backend, pos, () => backend.interact({ action: 'use_block', x: pos.x, y: pos.y, z: pos.z, face: args.face }));
     }
 
     if (action === 'place_block') {

@@ -62,6 +62,7 @@ MCP、REST 和 CLI 都支持独立的主机与端口或 `host:port`。IPv6 带�
 
 - 查找顺序为小写 `host:port`、`host`、`*`，只取第一个命中的对象。`localhost` 与 `127.0.0.1` 分开匹配。
 - 对 `mode`、`username`、`version`、`auth`，优先级从高到低为调用参数、服务器条目、JSON 的 `defaults`、环境变量、内置值。未指定版本时从 Ping 推断。`headlessmc` 的 JSON 同名字段也会覆盖环境变量。`headlessmc.env`、`headlessmc.baritone` 及导航的 `guard`、`scaffolding`、`pathfinder` 支持按字段覆盖，其余字段保留默认值。
+- 导航的 `navigation.settings` 还可配置结构化矿井参数：`routeShape`（`auto`/`ramp`/`spiral`）、`routeWidth`（1–3）、`routeHeadroom`（2–3）、`routeSearchRadius`（4–64）和 `protectRoutes`（默认 true）。详细含义和 `NO_SAFE_ROUTE` 处理见[导航文档](navigation.md)。
 - 配置在启动时读取，改完需重启对应进程。JSON 解析失败会在标准错误输出警告并使用默认配置。不要在 JSON 中放注释。
 - `auth: "microsoft"` 仅供 Mineflayer 尝试。自动探测使用离线账号，可能先被在线服拒绝。在线登录未完成端到端验证。
 - 为不同整合包设置独立的 `headlessmcProfile`。`clientMods` 中的相对路径从仓库根目录计算，只指定信任的 JAR。见 [HeadlessMC 配置](headlessmc.md)。

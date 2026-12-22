@@ -8,7 +8,7 @@ import { AgentError, CODES } from './errors.js';
 
 const COMMANDS = new Set([
   'system', 'observe', 'navigate', 'collect', 'craft', 'storage', 'inventory',
-  'build', 'interact', 'survive', 'task', 'memory', 'chat', 'screen', 'stop',
+  'build', 'interact', 'survive', 'task', 'memory', 'chat', 'screen', 'companion', 'stop',
 ]);
 
 function nestedArgs(args = {}) {
@@ -50,7 +50,7 @@ export async function dispatchAssistant(agent, raw = {}) {
   if (command === 'system') {
     const action = actionOf(args, 'status');
     if (!['status', 'probe', 'connect', 'disconnect', 'adapters', 'cache'].includes(action)) {
-      throw new AgentError(CODES.INVALID_ARGS, `system action "${action}" is not supported`);
+      throw new AgentError(CODES.INVALID_ARGS, `system action "${action}" is not supported (supported: status, probe, connect, disconnect, adapters, cache)`);
     }
     delegatedTool = action;
     delegatedArgs = unwrapDelegatedArgs(args, action === 'cache');
@@ -66,23 +66,30 @@ export async function dispatchAssistant(agent, raw = {}) {
   } else if (command === 'navigate') {
     const action = actionOf(args, 'goto');
     if (!['goto', 'follow', 'move', 'look', 'stop', 'path', 'nav_config', 'nav_action', 'waypoint'].includes(action)) {
-      throw new AgentError(CODES.INVALID_ARGS, `navigate action "${action}" is not supported`);
+      throw new AgentError(CODES.INVALID_ARGS, `navigate action "${action}" is not supported (supported: goto, follow, move, look, stop, path, nav_config, nav_action, waypoint)`);
     }
     delegatedTool = action;
     delegatedArgs = unwrapDelegatedArgs(args, action === 'nav_action' || action === 'waypoint');
   } else if (command === 'collect') {
     const action = actionOf(args, args.block || args.blocks ? 'mine' : 'obtain');
-    if (!['obtain', 'mine', 'container'].includes(action)) throw new AgentError(CODES.INVALID_ARGS, `collect action "${action}" is not supported`);
+    if (!['obtain', 'mine', 'container'].includes(action)) {
+      throw new AgentError(CODES.INVALID_ARGS, `collect action "${action}" is not supported (supported: obtain, mine, container)`);
+    }
     delegatedTool = action;
     delegatedArgs = unwrapDelegatedArgs(args, action === 'container');
     if (action === 'obtain' && !delegatedArgs.mode) delegatedArgs.mode = 'execute';
     if (action === 'obtain' && delegatedArgs.waitMs === undefined) delegatedArgs.waitMs = 0;
   } else if (command === 'craft') {
     const action = actionOf(args, 'craft');
-    if (!['craft', 'smelt', 'obtain', 'inventory'].includes(action)) throw new AgentError(CODES.INVALID_ARGS, `craft action "${action}" is not supported`);
-    delegatedTool = action;
+    if (!['craft', 'plan', 'execute', 'smelt', 'obtain', 'inventory'].includes(action)) {
+      throw new AgentError(CODES.INVALID_ARGS, `craft action "${action}" is not supported (supported: craft, plan, execute, smelt, obtain, inventory)`);
+    }
+    const isCraftAlias = action === 'craft' || action === 'plan' || action === 'execute';
+    delegatedTool = isCraftAlias ? 'craft' : action;
     delegatedArgs = unwrapDelegatedArgs(args, action === 'smelt' || action === 'inventory');
-    if (action === 'craft' && !delegatedArgs.mode) delegatedArgs.mode = 'execute';
+    if (isCraftAlias && !delegatedArgs.mode) {
+      delegatedArgs.mode = action === 'plan' ? 'plan' : 'execute';
+    }
   } else if (command === 'storage') {
     delegatedTool = 'container';
   } else if (command === 'inventory') {
@@ -129,7 +136,7 @@ export async function dispatchAssistant(agent, raw = {}) {
       delegatedTool = 'script';
       delegatedArgs = unwrapDelegatedArgs(args, false);
     } else {
-      throw new AgentError(CODES.INVALID_ARGS, `task action "${action}" is not supported`);
+      throw new AgentError(CODES.INVALID_ARGS, `task action "${action}" is not supported (supported: start, goal, run, status, get, list, pause, resume, cancel, clear, enqueue, append, prepend, insert, replace_pending, pause_queue, resume_queue, cancel_queue, clear_queue, wait, sequence, custom_tool, script)`);
     }
   } else if (command === 'memory') {
     delegatedTool = 'memory';
@@ -138,6 +145,9 @@ export async function dispatchAssistant(agent, raw = {}) {
     delegatedArgs = { ...args };
   } else if (command === 'screen') {
     delegatedTool = actionOf(args, 'screen') === 'screenshot' ? 'screenshot' : 'screen';
+  } else if (command === 'companion') {
+    delegatedTool = 'companion';
+    delegatedArgs = { ...args };
   } else if (command === 'stop') {
     delegatedTool = 'stop';
     delegatedArgs = { ...args };

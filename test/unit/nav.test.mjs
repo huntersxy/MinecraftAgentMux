@@ -684,6 +684,16 @@ test('mineflayer-nav: path hazard ring treats live water as unsafe before enteri
   assert.equal(hazard.name, 'water');
 });
 
+test('mineflayer-nav: path hazard ring ignores water well below or above a dry-land path', () => {
+  const nav = bareNavigator();
+  nav.bot.blockAt = (pos) => {
+    if (pos.x === 1 && pos.y === 62 && pos.z === 0) return { name: 'water', boundingBox: 'liquid' };
+    if (pos.x === 0 && pos.y === 67 && pos.z === 0) return { name: 'flowing_water', boundingBox: 'liquid' };
+    return { name: 'air', boundingBox: 'empty' };
+  };
+  assert.equal(nav._hazardNearPathNode({ x: 0, y: 65, z: 0 }), null);
+});
+
 test('mineflayer-nav: drowning recovery chooses a nearby dry standing block', () => {
   const nav = bareNavigator();
   nav.bot.entity.position = { x: 0.5, y: 64, z: 0.5 };

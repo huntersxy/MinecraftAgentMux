@@ -3,7 +3,8 @@
  *
  * Captures live events across both Mineflayer and HeadlessMC backends:
  *   chat, death, respawn, health_low, connected, disconnected,
- *   step_start, step_done, step_failed, queue_paused, queue_idle, idle_action
+ *   step_start, step_done, step_failed, queue_paused, queue_idle,
+ *   task_completed, task_failed, task_cancelled, idle_action
  *
  * Supports:
  *  - instant cursor-based polling (`poll`)
@@ -21,6 +22,7 @@ export class EventHub {
     this.nextId = 1;
     this.buffer = [];
     this._waiters = new Set();
+    this._listeners = new Set();
     this._sseListeners = new Set();
     this._webhooks = new Map();
   }
@@ -35,6 +37,13 @@ export class EventHub {
     this.buffer.push(event);
     if (this.buffer.length > this.limit) {
       this.buffer.splice(0, this.buffer.length - this.limit);
+    }
+    for (const fn of [...this._listeners]) {
+      try {
+        fn(event);
+      } catch {
+        /* ignore */
+      }
     }
     for (const w of [...this._waiters]) {
       try {
@@ -155,6 +164,16 @@ export class EventHub {
       ok: true,
       webhooks: [...this._webhooks.values()].map((w) => ({ id: w.id, url: w.url, types: w.types ? [...w.types] : null, createdAt: w.createdAt })),
     };
+  }
+
+  subscribe(fn) {
+    if (typeof fn !== 'function') return () => {};
+    this._listeners.add(fn);
+    return () => this._listeners.delete(fn);
+  }
+
+  unsubscribe(fn) {
+    this._listeners.delete(fn);
   }
 
   addSseListener(fn) {

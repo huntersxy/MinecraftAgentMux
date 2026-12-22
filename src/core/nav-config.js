@@ -23,7 +23,12 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   dontMineUnderFallingBlock: true,
   protectBuilds: true, // protect player houses/structures (planks/doors/glass/chests/non-tree logs) and remembered build zones from mining & pathfinder digging
   buildProtectionMargin: 6, // horizontal exclusion margin (blocks) around remembered houses/pens/farms
-  noVerticalShaft: true, // prevent digging 1x1 vertical shafts straight under the bot's feet during open mining
+  noVerticalShaft: true, // deprecated compatibility field; structured routes are always enforced now
+  routeShape: 'auto', // auto | ramp | spiral for access routes (auto chooses the cheapest safe ramp/spiral)
+  routeWidth: 1, // 1..3 blocks wide ramp/drift treads
+  routeHeadroom: 3, // 2..3 blocks of vertical clearance above each tread
+  routeSearchRadius: 24, // maximum horizontal search for a safe surface/route entrance
+  protectRoutes: true, // never mine or carve through a remembered route's floor/pillar/headroom
   legitMine: false,
   autoTool: true,
   digCost: 3,
@@ -48,6 +53,7 @@ const BOOL_KEYS = new Set([
   'dontMineUnderFallingBlock',
   'protectBuilds',
   'noVerticalShaft',
+  'protectRoutes',
   'legitMine',
   'autoTool',
 ]);
@@ -61,6 +67,9 @@ const NUM_LIMITS = {
   buildProtectionMargin: [0, 32],
   stuckMs: [2000, 120000],
   maxStuckRecoveries: [0, 10],
+  routeWidth: [1, 3],
+  routeHeadroom: [2, 3],
+  routeSearchRadius: [4, 64],
 };
 
 export function createNavConfig(overrides = {}) {
@@ -103,6 +112,12 @@ export function mergeNavConfig(current = DEFAULT_NAV_CONFIG, patch = {}) {
         changed[k] = cleaned;
       }
       next[k] = cleaned;
+    } else if (k === 'routeShape') {
+      const shape = String(v || '').trim().toLowerCase();
+      if (['auto', 'ramp', 'spiral'].includes(shape)) {
+        if (next[k] !== shape) changed[k] = shape;
+        next[k] = shape;
+      }
     }
   }
   return { config: next, changed };

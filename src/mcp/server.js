@@ -26,6 +26,12 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { registerTools } from './tools.js';
+import {
+  COMPANION_ORCHESTRATOR_GUIDE_MD,
+  MCP_SERVER_INSTRUCTIONS,
+  registerCompanionPromptsAndResources,
+} from './companion-guidance.js';
+import { PRIORITY_RANK, matchesAudience } from '../core/companion.js';
 import { AgentError, CODES, toAgentError } from '../core/errors.js';
 import { decodeJsonBody } from '../core/text-encoding.js';
 import { captureWorldView, buildDashboardSnapshot } from '../core/world-view.js';
@@ -67,21 +73,49 @@ export function createMcpServer(agent) {
       name: 'minecraft-agent-mux',
       version: agent.config.version || '0.1.0',
       description:
-        'MinecraftAgentMux: unified Minecraft agent entry for Mineflayer protocol bots (vanilla/Paper/Youer), server-adapted protocol bots, and HeadlessMC real headless clients, with automatic per-server mode routing.',
+        'MinecraftAgentMux: unified Minecraft agent entry for Mineflayer protocol bots (vanilla/Paper/Youer), server-adapted protocol bots, and HeadlessMC real headless clients, with automatic per-server mode routing and non-blocking async companion orchestration.',
     },
     {
-      instructions:
-        'Preferred interface: mc_assist groups the stable actions into system, observe, navigate, collect, craft, storage, inventory, build, interact, survive, task, memory, chat, screen and stop. Use it for normal play so the model sees a small tool surface. The legacy mc_* catalogue remains available for specialised low-level work. ' +
-        'Unified Minecraft agent with protocol bots (mineflayer / adapted:<id>) and real headless NeoForge clients (headlessmc + client bridge) merged behind ONE identical tool surface — you do NOT need to write different logic for different connection modes. ' +
-        'SESSION PERSISTENCE: Start with mc_status to see if a session is already active; if connected, continue directly without calling mc_connect again (calling mc_connect on the same server/user/mode reuses the active session unless reconnect=true). NEVER call mc_disconnect at the end of a turn or task — keep the bot online in-world! Only call mc_disconnect when the user explicitly asks to leave the server or finish playing. ' +
-        'Unified world & interaction tools (identical in both modes): mc_state, mc_observe (blocks/entities/inventory/chat), mc_screen (open container slots + GUI), mc_look, mc_move, mc_interact (use_item/use_block/dig_block/place_block/attack_entity/switch_hotbar/equip/drop_item/respawn), mc_click (slot in all modes; elementId in GUI), mc_chat, mc_wait, mc_logs. ' +
-        'Baritone-grade unified navigation: mc_goto (coords / y-level / nearest block / waypoint / player / entity / invert flee), mc_mine (blocks / coords / region with unified delta count), mc_follow, mc_stop, mc_path, mc_nav_config (Baritone-style allowBreak/allowPlace/allowParkour/allowSprint/avoidHazards/avoidHostileMobs/legitMine/autoTool), mc_nav_action (explore/surface/tunnel/farm/flee/clear_area/pause/resume), mc_waypoint (save/list/goto/delete). ' +
-        'Smart staged & composable shortcuts (save thinking turns): mc_craft (plan -> choose -> execute), mc_obtain (recursive full tech-tree planner & async executor, e.g. furnace -> logs->planks->table->pickaxe->cobblestone->furnace), mc_container (scan/inspect/search/withdraw/deposit with Chest Memory), mc_inventory (summary/equip/eat/drop/collect), mc_smelt, mc_world. ' +
-        'Parallelism, background queue, live events & idle autonomy (zero thinking vacuum): mc_queue (background hot-editable queue: enqueue/append/prepend/replace_pending/status/pause/resume/cancel; keep moving while planning steps 2..N!), mc_sequence (supports parallel:[] fan-out, per-step lookahead:[] pre-planning during movement, and background/waitMs async launch), mc_events (poll/wait long-poll chat & game events or subscribe_webhook), mc_idle (AI-toggleable idle switch via enabled=true/false or action=enable|disable|on|off|toggle|pause|resume|stop, plus 7 curated presets: survival_chill/companion/camp_caretaker/gatherer/bodyguard/explorer/statue_safe; preempts immediately on any command), and mc_script (sandboxed async JS against unified mc SDK).',
+      instructions: MCP_SERVER_INSTRUCTIONS,
     },
   );
   registerTools(server, agent);
+  registerCompanionPromptsAndResources(server, agent);
   return server;
+}
+
+function attachMcpWakeupNotifications(server, agent, sessionId = undefined) {
+  if (!agent?.companion?.addWakeupListener || typeof server?.sendLoggingMessage !== 'function') {
+    return () => {};
+  }
+  return agent.companion.addWakeupListener((wakeup) => {
+    if (!agent.companion.config?.notifyMcp) return;
+    const minP = agent.companion.config?.minWakeupPriority || 'normal';
+    if ((PRIORITY_RANK[wakeup.priority] || 0) < (PRIORITY_RANK[minP] || 2)) return;
+    if (typeof server.isConnected === 'function' && !server.isConnected()) return;
+    const level = wakeup.priority === 'urgent' ? 'warning' : (wakeup.priority === 'normal' ? 'notice' : 'info');
+    Promise.resolve(
+      server.sendLoggingMessage(
+        {
+          level,
+          logger: 'minecraft-agent-mux.companion',
+          data: {
+            event: 'mc_companion_wakeup',
+            id: wakeup.id,
+            audience: wakeup.audience || 'both',
+            priority: wakeup.priority,
+            kind: wakeup.kind,
+            summary: wakeup.summary,
+            recommendedAction: wakeup.recommendedAction,
+            botContext: wakeup.botContext,
+          },
+        },
+        sessionId,
+      ),
+    ).catch(() => {
+      /* client may not have an active notification stream open */
+    });
+  });
 }
 
 function readBody(req, limit = 16 * 1024 * 1024) {
@@ -221,6 +255,98 @@ export async function runHttpServer({ agent, config, logger }) {
         return sendJson(res, 200, { ok: true, result: { name: toolName, deleted } });
       }
       if (req.method === 'GET' && p === '/api/status') return sendJson(res, 200, { ok: true, result: await agent.status() });
+      if (req.method === 'GET' && p === '/api/companion/status') {
+        return sendJson(res, 200, { ok: true, result: { ok: true, companion: agent.companion.summary() } });
+      }
+      if (req.method === 'GET' && p === '/api/companion/brief') {
+        const wakeupLimit = url.searchParams.has('wakeupLimit') ? Number(url.searchParams.get('wakeupLimit')) : 10;
+        const includeAcked = url.searchParams.get('includeAcked') === 'true';
+        const audience = url.searchParams.get('audience') || null;
+        return sendJson(res, 200, { ok: true, result: await agent.companion.brief({ wakeupLimit, includeAcked, audience }) });
+      }
+      if (req.method === 'GET' && p === '/api/companion/guide') {
+        return sendJson(res, 200, { ok: true, result: { ok: true, guide: COMPANION_ORCHESTRATOR_GUIDE_MD } });
+      }
+      if (req.method === 'GET' && p === '/api/companion/directives') {
+        const sinceId = Number(url.searchParams.get('since') || url.searchParams.get('sinceId') || 0);
+        const pendingOnly = url.searchParams.get('pendingOnly') === 'true';
+        const limit = Number(url.searchParams.get('limit') || 50);
+        return sendJson(res, 200, { ok: true, result: agent.companion.listDirectives({ sinceId, pendingOnly, limit }) });
+      }
+      if (req.method === 'GET' && p === '/api/companion/reports') {
+        const sinceId = Number(url.searchParams.get('since') || url.searchParams.get('sinceId') || 0);
+        const limit = Number(url.searchParams.get('limit') || 20);
+        return sendJson(res, 200, { ok: true, result: agent.companion.listReports({ sinceId, limit }) });
+      }
+      if (req.method === 'GET' && p === '/api/companion/wakeups') {
+        const sinceId = Number(url.searchParams.get('since') || url.searchParams.get('sinceId') || 0);
+        const unackedOnly = url.searchParams.get('unackedOnly') === 'true';
+        const minPriority = url.searchParams.get('minPriority') || null;
+        const audience = url.searchParams.get('audience') || null;
+        const kindsParam = url.searchParams.get('kinds');
+        const kinds = kindsParam ? kindsParam.split(',').map((s) => s.trim()).filter(Boolean) : null;
+        const limit = Number(url.searchParams.get('limit') || 50);
+        return sendJson(res, 200, {
+          ok: true,
+          result: agent.companion.listWakeups({ sinceId, unackedOnly, minPriority, audience, kinds, limit }),
+        });
+      }
+      if (req.method === 'GET' && p === '/api/companion/webhooks') {
+        return sendJson(res, 200, { ok: true, result: agent.companion.listWebhooks() });
+      }
+      if (req.method === 'DELETE' && p.startsWith('/api/companion/webhooks/')) {
+        const wid = decodeURIComponent(p.slice('/api/companion/webhooks/'.length));
+        return sendJson(res, 200, { ok: true, result: agent.companion.unsubscribeWebhook({ id: wid }) });
+      }
+      if (req.method === 'GET' && p === '/api/companion/stream') {
+        const minPriority = String(url.searchParams.get('minPriority') || 'normal').trim().toLowerCase();
+        const minRank = PRIORITY_RANK[minPriority] || PRIORITY_RANK.normal;
+        const audience = url.searchParams.get('audience') || 'all';
+        const kindsParam = url.searchParams.get('kinds');
+        const kindSet = kindsParam ? new Set(kindsParam.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) : null;
+        const format = url.searchParams.get('format') === 'prompt' ? 'prompt' : 'envelope';
+        const lastEventHeader = req.headers['last-event-id'];
+        const sinceRaw = url.searchParams.get('since') ?? url.searchParams.get('sinceId') ?? lastEventHeader;
+        const sinceId = sinceRaw !== undefined && sinceRaw !== null && sinceRaw !== '' && Number.isFinite(Number(sinceRaw))
+          ? Number(sinceRaw)
+          : null;
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+        res.write(': companion-stream-connected\n\n');
+
+        const sendWakeup = (wakeup) => {
+          if ((PRIORITY_RANK[wakeup.priority] || 0) < minRank) return;
+          if (!matchesAudience(wakeup.audience, audience)) return;
+          if (kindSet && !kindSet.has(wakeup.kind)) return;
+          const payload = format === 'prompt'
+            ? { event: 'mc_companion_wakeup', wakeupId: wakeup.id, audience: wakeup.audience || 'both', priority: wakeup.priority, kind: wakeup.kind, prompt: agent.companion.formatWakeupPrompt(wakeup), wakeup }
+            : wakeup;
+          try {
+            res.write(`id: ${wakeup.id}\nevent: ${wakeup.kind}\ndata: ${JSON.stringify(payload)}\n\n`);
+          } catch {
+            /* ignore broken pipe */
+          }
+        };
+
+        if (sinceId !== null) {
+          const replay = agent.companion.listWakeups({ sinceId, limit: 100 });
+          for (const w of replay.wakeups) sendWakeup(w);
+        }
+
+        const unsubscribe = agent.companion.addWakeupListener(sendWakeup);
+        const keepalive = setInterval(() => {
+          try { res.write(': ping\n\n'); } catch {}
+        }, 15000);
+        req.on('close', () => {
+          clearInterval(keepalive);
+          unsubscribe();
+        });
+        return;
+      }
       if (req.method === 'GET' && p === '/api/adapters') return sendJson(res, 200, { ok: true, result: agent.listAdapters() });
       if (req.method === 'GET' && p === '/api/cache') return sendJson(res, 200, { ok: true, result: agent.serverCache() });
       if (req.method === 'GET' && p === '/api/events') {
@@ -289,6 +415,34 @@ export async function runHttpServer({ agent, config, logger }) {
           logger.info(`http api /api/custom-tools/${toolName}/run`);
           return sendJson(res, 200, { ok: true, result: await agent.runCustomTool(toolName, body) });
         }
+        if (p === '/api/companion/configure') {
+          return sendJson(res, 200, { ok: true, result: await agent.companion.configure(body) });
+        }
+        if (p === '/api/companion/directives') {
+          logger.info('http api /api/companion/directives', { mode: body.mode || 'steer', urgency: body.urgency || 'normal' });
+          return sendJson(res, 200, { ok: true, result: await agent.companion.sendDirective(body) });
+        }
+        if (p === '/api/companion/directives/ack') {
+          return sendJson(res, 200, { ok: true, result: agent.companion.ackDirective(body) });
+        }
+        if (p === '/api/companion/reports') {
+          logger.info('http api /api/companion/reports', { status: body.status || 'update', needsOwnerInput: !!body.needsOwnerInput });
+          return sendJson(res, 200, { ok: true, result: agent.companion.reportToChat(body) });
+        }
+        if (p === '/api/companion/dispatch') {
+          logger.info('http api /api/companion/dispatch', { directive: body.directive || body.kind || null });
+          return sendJson(res, 200, { ok: true, result: await agent.companion.dispatch(body) });
+        }
+        if (p === '/api/companion/update') {
+          logger.info('http api /api/companion/update', { operation: body.operation || body.op || null });
+          return sendJson(res, 200, { ok: true, result: await agent.companion.update(body) });
+        }
+        if (p === '/api/companion/wakeups/ack') {
+          return sendJson(res, 200, { ok: true, result: agent.companion.ackWakeups(body) });
+        }
+        if (p === '/api/companion/webhooks') {
+          return sendJson(res, 200, { ok: true, result: agent.companion.subscribeWebhook(body) });
+        }
         if (p === '/api/tool') {
           const name = String(body.tool || body.name || '');
           const args = body.args === undefined ? {} : body.args;
@@ -318,6 +472,8 @@ export async function runHttpServer({ agent, config, logger }) {
       if (sessionId && sessions.has(sessionId)) {
         transport = sessions.get(sessionId);
       } else if (!sessionId && req.method === 'POST' && isInitializeRequest(body)) {
+        let detachWakeups = null;
+        const server = createMcpServer(agent);
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
           // Single JSON responses per POST are simpler and more robust for long-running
@@ -325,16 +481,18 @@ export async function runHttpServer({ agent, config, logger }) {
           enableJsonResponse: true,
           onsessioninitialized: (sid) => {
             sessions.set(sid, transport);
+            detachWakeups = attachMcpWakeupNotifications(server, agent, sid);
             logger.info(`MCP session initialized: ${sid}`);
           },
         });
         transport.onclose = () => {
+          detachWakeups?.();
+          detachWakeups = null;
           if (transport.sessionId) {
             sessions.delete(transport.sessionId);
             logger.info(`MCP session closed: ${transport.sessionId}`);
           }
         };
-        const server = createMcpServer(agent);
         await server.connect(transport);
         await transport.handleRequest(req, res, body);
         return;
@@ -446,11 +604,14 @@ export async function runHttpServer({ agent, config, logger }) {
 export async function runStdioServer({ agent, logger }) {
   const server = createMcpServer(agent);
   const transport = new StdioServerTransport();
+  let detachWakeups = null;
   let closing = false;
   async function close(reason) {
     if (closing) return;
     closing = true;
     logger.info(`stdio MCP closing (${reason})`);
+    detachWakeups?.();
+    detachWakeups = null;
     try {
       await Promise.race([agent.shutdown(), new Promise((r) => setTimeout(r, 12000))]);
     } catch {}
@@ -463,6 +624,7 @@ export async function runStdioServer({ agent, logger }) {
   process.on('SIGTERM', () => close('SIGTERM'));
   process.stdin.on('end', () => close('stdin end'));
   await server.connect(transport);
+  detachWakeups = attachMcpWakeupNotifications(server, agent);
   logger.info('minecraft-agent-mux MCP stdio server ready');
   return { server, close };
 }

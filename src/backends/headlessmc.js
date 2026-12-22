@@ -1362,6 +1362,10 @@ export class HeadlessMcBackend {
   _requireDriver() {
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running; connect first', { mode: 'headlessmc', backend: 'headlessmc' });
     if (!this.driver) this.driver = new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
+    this.nav = this.driver;
+    if (this.worldMemory) this.driver.worldMemory = this.worldMemory;
+    if (this.hazardMemory) this.driver.hazardMemory = this.hazardMemory;
+    if (this._worldMemoryScope) this.driver.worldMemoryScope = this._worldMemoryScope;
     return this.driver;
   }
 
