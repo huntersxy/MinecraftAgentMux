@@ -1,0 +1,455 @@
+/**
+ * Unified MemoryHub (`MemoryHub`) — Single RAG-Enhanced Memory Module.
+ *
+ * Unifies all four MinecraftAgentMux persistent memory stores under one roof:
+ *   1. `world`      (WorldMemory: scoped facts, stations, protected structures, routes)
+ *   2. `experience` (ExperienceMemory: distilled Worker task lessons & pitfalls)
+ *   3. `incidents`  (IncidentMemory: deaths, damage events, hazard candidates & risks)
+ *   4. `chests`     (ChestMemory: inspected container inventories & coordinates)
+ *
+ * Every store is projected into normalized documents indexed by `RagEngine`
+ * (BM25 + CJK bigrams + optional remote embeddings + RRF + spatial/recency boosts)
+ * so a single `search` or `context_pack` call retrieves cross-domain knowledge.
+ */
+import path from 'node:path';
+import { WorldMemory } from '../world-memory.js';
+import { ExperienceMemory } from '../experience-memory.js';
+import { IncidentMemory } from '../incident-memory.js';
+import { ChestMemory } from '../skills/chest-memory.js';
+import { RagEngine, hashText } from './rag-engine.js';
+
+export const MEMORY_DOMAINS = Object.freeze(['world', 'experience', 'incidents', 'chests']);
+
+function parseScopeKey(rawKey) {
+  const parts = String(rawKey || 'local|overworld').split('|');
+  return {
+    serverKey: (parts[0] || 'local').toLowerCase(),
+    dimension: (parts[1] || 'overworld').toLowerCase(),
+  };
+}
+
+function posLabel(pos) {
+  if (!pos || !Number.isFinite(Number(pos.x)) || !Number.isFinite(Number(pos.z))) return '';
+  const y = Number.isFinite(Number(pos.y)) ? Math.round(Number(pos.y)) : '?';
+  return `@(${Math.round(Number(pos.x))},${y},${Math.round(Number(pos.z))})`;
+}
+
+function normalizeDomains(domains) {
+  if (!domains) return [...MEMORY_DOMAINS];
+  const raw = Array.isArray(domains) ? domains : String(domains).split(',');
+  const out = raw
+    .map((d) => String(d || '').trim().toLowerCase())
+    .filter((d) => MEMORY_DOMAINS.includes(d));
+  return out.length ? [...new Set(out)] : [...MEMORY_DOMAINS];
+}
+
+export class MemoryHub {
+  constructor({
+    stateDir = null,
+    world = null,
+    experience = null,
+    incidents = null,
+    chests = null,
+    rag = null,
+    embedding = {},
+    maxEntries = 500,
+    maxExperiences = 500,
+    logger = null,
+    fetchImpl = globalThis.fetch,
+  } = {}) {
+    this.stateDir = stateDir;
+    this.logger = logger;
+
+    this.world = world || new WorldMemory(
+      stateDir ? path.join(stateDir, 'world-memory.json') : null,
+      { maxEntries },
+    );
+    this.experience = experience || new ExperienceMemory(
+      stateDir ? path.join(stateDir, 'experience-memory.json') : null,
+      { maxEntries: maxExperiences, embedding, logger, fetchImpl },
+    );
+    this.incidents = incidents || new IncidentMemory(
+      stateDir ? path.join(stateDir, 'incident-memory.json') : null,
+    );
+    this.chests = chests || new ChestMemory(
+      stateDir ? path.join(stateDir, 'chest-memory.json') : null,
+    );
+    this.rag = rag || new RagEngine({
+      indexFile: stateDir ? path.join(stateDir, 'memory-rag-index.json') : null,
+      embedding,
+      logger,
+      fetchImpl,
+    });
+  }
+
+  _collectWorldDocs() {
+    const docs = [];
+    const scopes = this.world?.data?.scopes || {};
+    for (const [sk, bucket] of Object.entries(scopes)) {
+      const scope = {
+        serverKey: bucket.serverKey || parseScopeKey(sk).serverKey,
+        dimension: bucket.dimension || parseScopeKey(sk).dimension,
+      };
+      for (const entry of Object.values(bucket.entries || {})) {
+        if (!entry) continue;
+        const valText = entry.value && typeof entry.value === 'object'
+          ? JSON.stringify(entry.value).slice(0, 600)
+          : String(entry.value ?? '');
+        const pos = entry.pos || entry.value?.origin || entry.value?.pos || entry.value?.center || null;
+        const text = [entry.key, entry.category, entry.note, valText].filter(Boolean).join(' ');
+        const summary = `[world/${entry.category || 'general'}] ${entry.key}${posLabel(pos)}${entry.note ? `: ${entry.note}` : ''}`;
+        docs.push({
+          docId: `world:${sk}:${entry.key}`,
+          domain: 'world',
+          id: entry.id || entry.key,
+          scope,
+          pos,
+          updatedAt: entry.updatedAt || entry.createdAt || null,
+          text,
+          textHash: hashText(text),
+          summary,
+          data: {
+            key: entry.key,
+            category: entry.category,
+            note: entry.note || null,
+            value: entry.value,
+          },
+        });
+      }
+    }
+    return docs;
+  }
+
+  _collectExperienceDocs() {
+    const docs = [];
+    const entries = Array.isArray(this.experience?.data?.entries) ? this.experience.data.entries : [];
+    for (const entry of entries) {
+      if (!entry) continue;
+      const text = [
+        entry.task,
+        entry.summary,
+        ...(Array.isArray(entry.lessons) ? entry.lessons : []),
+        ...(Array.isArray(entry.tags) ? entry.tags : []),
+        ...(Array.isArray(entry.tools) ? entry.tools : []),
+        entry.outcome,
+      ].filter(Boolean).join(' ');
+      const lessonHint = Array.isArray(entry.lessons) && entry.lessons.length
+        ? ` | lessons: ${entry.lessons.slice(0, 2).join('; ')}`
+        : '';
+      docs.push({
+        docId: `experience:${entry.id}`,
+        domain: 'experience',
+        id: entry.id,
+        scope: entry.scope || { serverKey: 'local', dimension: 'overworld' },
+        pos: null,
+        updatedAt: entry.updatedAt || entry.createdAt || null,
+        text,
+        textHash: hashText(text),
+        embedding: Array.isArray(entry.embedding) && entry.embedding.length ? entry.embedding : null,
+        summary: `[experience/${entry.outcome || 'completed'}] ${entry.task}: ${entry.summary}${lessonHint}`,
+        data: {
+          task: entry.task,
+          summary: entry.summary,
+          lessons: entry.lessons || [],
+          tags: entry.tags || [],
+          tools: entry.tools || [],
+          outcome: entry.outcome,
+          attempts: entry.attempts || 1,
+        },
+      });
+    }
+    return docs;
+  }
+
+  _collectIncidentDocs() {
+    const docs = [];
+    const hazards = this.incidents?.data?.hazards || {};
+    for (const [key, h] of Object.entries(hazards)) {
+      if (!h) continue;
+      const scope = h.scope || parseScopeKey(key.split('|').slice(0, 2).join('|'));
+      const pos = h.position || null;
+      const text = [
+        'hazard danger risk 危险 伤害',
+        h.sourceName,
+        h.sourceKind,
+        h.type,
+        h.evidence,
+      ].filter(Boolean).join(' ');
+      docs.push({
+        docId: `incident:hazard:${key}`,
+        domain: 'incidents',
+        id: key,
+        scope,
+        pos,
+        updatedAt: h.lastAt || h.at || null,
+        text,
+        textHash: hashText(text),
+        summary: `[risk/${h.sourceKind || 'unknown'}] ${h.sourceName || 'hazard'}${posLabel(pos)} (confidence=${h.confidence ?? '?'}, count=${h.count ?? 1})`,
+        data: {
+          kind: 'hazard',
+          sourceName: h.sourceName,
+          sourceKind: h.sourceKind,
+          confidence: h.confidence,
+          count: h.count,
+          radius: h.radius,
+          evidence: h.evidence || null,
+        },
+      });
+    }
+
+    const recentIncidents = Array.isArray(this.incidents?.data?.incidents)
+      ? this.incidents.data.incidents.slice(-80)
+      : [];
+    for (const inc of recentIncidents) {
+      if (!inc) continue;
+      const pos = inc.position || null;
+      const text = [
+        inc.type,
+        inc.sourceName,
+        inc.sourceKind,
+        inc.message,
+        inc.evidence,
+        inc.type === 'death' ? 'death died 死亡 死因' : 'damage hurt 受伤',
+      ].filter(Boolean).join(' ');
+      docs.push({
+        docId: `incident:ev:${inc.id || inc.at}`,
+        domain: 'incidents',
+        id: inc.id || inc.at,
+        scope: inc.scope || { serverKey: 'local', dimension: 'overworld' },
+        pos,
+        updatedAt: inc.at || null,
+        text,
+        textHash: hashText(text),
+        summary: `[incident/${inc.type || 'damage'}] ${inc.sourceName || inc.message || 'unknown'}${posLabel(pos)}`,
+        data: {
+          kind: 'incident',
+          type: inc.type,
+          sourceName: inc.sourceName || null,
+          sourceKind: inc.sourceKind || null,
+          message: inc.message || null,
+        },
+      });
+    }
+    return docs;
+  }
+
+  _collectChestDocs() {
+    const docs = [];
+    const servers = this.chests?.data?.servers || {};
+    for (const [serverKey, dims] of Object.entries(servers)) {
+      for (const [dimension, bucket] of Object.entries(dims || {})) {
+        for (const [coordKey, entry] of Object.entries(bucket || {})) {
+          if (!entry) continue;
+          const itemPairs = Object.entries(entry.counts || {})
+            .sort((a, b) => Number(b[1]) - Number(a[1]))
+            .map(([name, count]) => `${name}x${count}`);
+          const text = [
+            'chest container storage 箱子 仓库 物资',
+            entry.block,
+            entry.title,
+            ...Object.keys(entry.counts || {}),
+            ...itemPairs.slice(0, 20),
+          ].filter(Boolean).join(' ');
+          docs.push({
+            docId: `chest:${serverKey}|${dimension}|${coordKey}`,
+            domain: 'chests',
+            id: `${serverKey}|${dimension}|${coordKey}`,
+            scope: { serverKey, dimension },
+            pos: entry.pos || null,
+            updatedAt: entry.lastInspectedAt || null,
+            text,
+            textHash: hashText(text),
+            summary: `[chest/${entry.block || 'chest'}]${posLabel(entry.pos)}: ${itemPairs.slice(0, 8).join(', ') || '(empty)'}`,
+            data: {
+              block: entry.block,
+              title: entry.title || null,
+              totalItems: entry.totalItems || 0,
+              counts: entry.counts || {},
+            },
+          });
+        }
+      }
+    }
+    return docs;
+  }
+
+  _collectDocuments({ domains = null } = {}) {
+    const active = normalizeDomains(domains);
+    const docs = [];
+    if (active.includes('world')) docs.push(...this._collectWorldDocs());
+    if (active.includes('experience')) docs.push(...this._collectExperienceDocs());
+    if (active.includes('incidents')) docs.push(...this._collectIncidentDocs());
+    if (active.includes('chests')) docs.push(...this._collectChestDocs());
+    return { domains: active, docs };
+  }
+
+  formatContextBlock(hits, { maxLines = 10 } = {}) {
+    if (!Array.isArray(hits) || !hits.length) return '';
+    return hits.slice(0, maxLines).map((h, idx) => {
+      const dist = h.distance !== null && h.distance !== undefined ? ` (${h.distance}m)` : '';
+      return `${idx + 1}. ${h.summary}${dist} [score=${h.score}]`;
+    }).join('\n');
+  }
+
+  async search({
+    query = '',
+    scope = null,
+    domains = null,
+    allScopes = false,
+    position = null,
+    limit = 10,
+    minScore = 0.05,
+    useRemote = true,
+  } = {}) {
+    const { domains: activeDomains, docs } = this._collectDocuments({ domains });
+    const res = await this.rag.search(docs, {
+      query,
+      scope,
+      allScopes,
+      position,
+      limit,
+      minScore,
+      useRemote,
+    });
+    return {
+      ok: true,
+      action: 'search',
+      mode: res.mode,
+      query: String(query || '').trim(),
+      domains: activeDomains,
+      totalCandidates: res.totalCandidates,
+      count: res.hits.length,
+      hits: res.hits,
+      contextBlock: this.formatContextBlock(res.hits),
+    };
+  }
+
+  async contextPack({
+    query = '',
+    scope = null,
+    position = null,
+    limit = 8,
+    allScopes = false,
+  } = {}) {
+    const res = await this.search({
+      query,
+      scope,
+      allScopes,
+      position,
+      limit,
+      minScore: 0.05,
+    });
+    const grouped = { world: [], experience: [], incidents: [], chests: [] };
+    for (const hit of res.hits) {
+      if (grouped[hit.domain]) grouped[hit.domain].push(hit);
+    }
+    return {
+      ok: true,
+      action: 'context_pack',
+      mode: res.mode,
+      query: res.query,
+      count: res.count,
+      grouped,
+      hits: res.hits,
+      contextBlock: res.contextBlock,
+    };
+  }
+
+  async reindex({ domains = null } = {}) {
+    const { domains: activeDomains, docs } = this._collectDocuments({ domains });
+    const result = await this.rag.indexDocuments(docs, { background: false });
+    return {
+      ok: true,
+      action: 'reindex',
+      domains: activeDomains,
+      ...result,
+      rag: this.rag.stats(),
+    };
+  }
+
+  stats({ scope = null } = {}) {
+    const worldSum = this.world?.summary?.() || { scopes: 0, entries: 0 };
+    const expSum = this.experience?.summary?.() || { entries: 0 };
+    const incSum = {
+      incidents: Array.isArray(this.incidents?.data?.incidents) ? this.incidents.data.incidents.length : 0,
+      hazards: Object.keys(this.incidents?.data?.hazards || {}).length,
+      candidates: Object.keys(this.incidents?.data?.candidates || {}).length,
+    };
+    let chestCount = 0;
+    for (const dims of Object.values(this.chests?.data?.servers || {})) {
+      for (const bucket of Object.values(dims || {})) {
+        chestCount += Object.keys(bucket || {}).length;
+      }
+    }
+    return {
+      ok: true,
+      action: 'stats',
+      scope,
+      domains: {
+        world: worldSum,
+        experience: expSum,
+        incidents: incSum,
+        chests: { containers: chestCount, file: this.chests?.filePath || null },
+      },
+      rag: this.rag.stats(),
+    };
+  }
+
+  /**
+   * Unified MCP/REST action router for `mc_memory`.
+   * Preserves every legacy world / incident / experience action while adding
+   * unified cross-domain RAG actions: `search`, `rag_search`, `query`, `retrieve`,
+   * `context_pack`, `stats`, `rag_status`, `reindex`.
+   */
+  async handle(args = {}, scope = null, { position = null } = {}) {
+    const action = String(args.action || 'recall').trim().toLowerCase();
+    const refPos = args.position || args.pos || position || null;
+
+    // 1) Unified cross-domain RAG actions
+    if (['search', 'rag_search', 'query', 'retrieve'].includes(action)) {
+      return await this.search({
+        query: args.query || args.task || args.key || '',
+        scope,
+        domains: args.domains,
+        allScopes: args.allScopes === true,
+        position: refPos,
+        limit: args.limit ?? 10,
+        minScore: args.minScore ?? 0.05,
+      });
+    }
+    if (action === 'context_pack') {
+      return await this.contextPack({
+        query: args.query || args.task || '',
+        scope,
+        position: refPos,
+        limit: args.limit ?? 8,
+        allScopes: args.allScopes === true,
+      });
+    }
+    if (action === 'reindex') {
+      return await this.reindex({ domains: args.domains });
+    }
+    if (['stats', 'rag_status', 'hub_stats'].includes(action)) {
+      return this.stats({ scope });
+    }
+
+    // 2) Experience memory actions
+    if ([
+      'remember_experience', 'experience_remember', 'experience', 'record',
+      'search_experiences', 'experience_search', 'search_experience',
+      'experiences', 'experience_list', 'list_experiences', 'recent_experiences',
+      'forget_experience', 'experience_forget', 'delete_experience',
+      'experience_stats', 'experience_summary',
+    ].includes(action)) {
+      return await this.experience.handle(args, scope);
+    }
+
+    // 3) Incident / risk memory actions
+    if (['incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at'].includes(action)) {
+      return this.incidents.handle(args, scope);
+    }
+
+    // 4) World memory actions (remember, recall, forget, snapshot, stations, structures, is_protected)
+    return this.world.handle(args, scope);
+  }
+}

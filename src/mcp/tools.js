@@ -1123,11 +1123,15 @@ export function registerTools(rawServer, agent) {
   server.registerTool(
     'mc_memory',
     {
-      title: 'Scoped world memory',
+      title: 'Unified RAG-enhanced Memory Hub (world, experience, incidents, chests)',
       description:
-        'Persistent facts scoped by server and dimension, plus reusable experience memory with local lexical RAG and optional remote embeddings. World actions: remember, recall, forget, snapshot, stations (list remembered workstations/beds/chests), structures (list protected built zones), is_protected (check if a coordinate is inside a mining-exclusion zone), incidents, deaths, recent, candidates, risks and risk_at. Experience actions: remember_experience, search_experiences (query -> relevant past tasks with lessons/tags/outcome), experiences, forget_experience, experience_stats. Terminal Worker reports (completed/failed/blocked) are auto-distilled into experience memory; include data.experience { summary, lessons[], tags[], tools[] } in the final report for the best lessons. Search results are hints from past tasks, never a replacement for a fresh block read when exact current state matters.',
+        'Unified persistent memory module combining WorldMemory (facts, stations, protected structures, routes), ExperienceMemory (reusable task lessons), IncidentMemory (deaths, damage, confirmed risks), and ChestMemory (inspected containers) behind a shared Hybrid RAG Engine (BM25 + CJK bigrams + optional OpenAI-compatible vector embeddings + RRF + spatial/recency boosts). ' +
+        'Unified RAG actions: search / rag_search / query (cross-domain semantic & lexical search across world/experience/incidents/chests with optional domains[] filter and prompt-ready contextBlock), context_pack (compact grouped RAG bundle for a task), stats / rag_status, reindex. ' +
+        'World actions: remember, recall, forget, snapshot, stations, structures, is_protected. Incident actions: incidents, deaths, recent, candidates, risks, risk_at. Experience actions: remember_experience, search_experiences, experiences, forget_experience, experience_stats.',
       inputSchema: {
-        action: z.enum(['remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats']).optional(),
+        action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats']).optional(),
+        domains: z.array(z.enum(['world', 'experience', 'incidents', 'chests'])).optional().describe('For search/rag_search/reindex: restrict to specific memory domains (default all 4)'),
+        minScore: z.number().min(0).max(2).optional().describe('For search/rag_search: minimum relevance score threshold (default 0.05)'),
         key: z.string().optional(),
         category: z.string().optional(),
         kind: z.string().optional().describe('For structures: optional structure kind filter'),

@@ -38,13 +38,11 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
 
 ## 4. 监督、记忆与双层陪伴编排层
 
-### 持久化记忆与目标监督
+### 统一 RAG 记忆中枢（`MemoryHub`：`src/core/memory/`）与目标监督
 
+- **`MemoryHub` + `RagEngine`**：将原本分散的四大持久化记忆库——**世界记忆**（`WorldMemory`：基地、工作站、建筑保护区、矿井路线）、**经验记忆**（`ExperienceMemory`：Worker 终态报告自动提炼的可复用经验与坑点）、**事故危险记忆**（`IncidentMemory`：受伤/死亡现场与自学习模组危险点）和**箱子记忆**（`ChestMemory`：盘点过的容器库存）——收拢为一个统一大模块。
+- **混合 RAG 检索引擎**：内置离线可用的 **BM25 + 中英双语分词（ASCII 标识符拆词 + CJK 单字/双字）**，配合可选的 OpenAI 兼容远程 Embedding（持久化向量缓存 `memory-rag-index.json`，远程失败自动降级本地 BM25）与 **RRF（倒数排名融合）+ 作用域 + 空间距离 + 时效加权**。通过 `mc_memory({ action: "search" | "context_pack", query, domains? })` 一次跨库召回相关坐标、箱子物资、历史经验与周边风险。
 - **`GoalManager`**：维护可恢复目标（启动、查询、暂停、恢复、取消、清理）并定期监视后台队列；当结果连续重复或失败达到阈值时自动进入 `blocked` 状态，防止无限重试。
-- **`WorldMemory`**：按服务器地址与维度隔离保存基地坐标、工作站去重记录、建筑禁挖保护区、已建成矿井路线及项目笔记。
-- **`ChestMemory`**：持久化记录扫描/开箱盘点过的容器库存，供 `mc_craft` 与 `mc_obtain` 优先复用存量。
-- **`IncidentMemory`**：记录每次受伤与死亡现场，对未知来源伤害先保存周边方块、属性与实体作为候选证据；当死亡消息或重复证据命中候选时自动提升为导航危险点，使系统无需写死名单即可学习模组危险方块。
-- **`ExperienceMemory`（可复用经验 + 本地 RAG / 远程 embedding）**：Worker 终态报告（completed/failed/blocked）会自动提炼为经验条目（任务、结果摘要、可复用经验/坑点、标签、工具），同一服务器/维度下相同任务会合并更新而不是重复堆积；`send_directive` 会用新指令文本检索相关历史经验并随 owner_directive 唤醒附带，Worker 也可调用 `mc_memory action="search_experiences"` 主动检索。离线/未配置时使用本地词法 RAG（英文词 + 中文二元组 IDF 评分）；配置 `memory.embedding.url`（`MC_AGENT_EMBEDDING_URL`，OpenAI 兼容 `/embeddings`）后记录条目与查询都会远程生成向量并按词法+余弦混合排序，远程失败自动降级为本地词法检索，不阻塞任务。
 - **自主求生与夜间反射**：导航会评估已加载区块的危险方块密度，密集区优先整体撤出；`bodyguard` 预设在主人离线的夜间触发 `night_safety` 反射，优先寻床或天然遮蔽且全程禁止挖掘与放置。
 
 ### 非阻塞双层陪伴编排（`CompanionController`）

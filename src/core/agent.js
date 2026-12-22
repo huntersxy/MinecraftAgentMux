@@ -25,12 +25,10 @@ import { EventHub } from './event-hub.js';
 import { IdleController } from './idle-controller.js';
 import { ToolMonitor } from './tool-monitor.js';
 import { normalizeChatArgs } from './text-encoding.js';
-import { WorldMemory } from './world-memory.js';
+import { MemoryHub } from './memory/index.js';
 import { GoalManager } from './goal-manager.js';
 import { dispatchAssistant } from './assistant.js';
-import { IncidentMemory } from './incident-memory.js';
 import { CompanionController } from './companion.js';
-import { ExperienceMemory } from './experience-memory.js';
 
 function normalizeTarget(args = {}) {
   const endpoints = [args?.host, args?.hostPort].filter((v) => v != null && v !== '').map((v) => parseHostPort(v, null));
@@ -74,13 +72,16 @@ export class McAgent extends EventEmitter {
     this.queue = new ActionQueue(this);
     this.idle = new IdleController(this);
     this.tools = new ToolMonitor(this);
-    this.memory = new WorldMemory(path.join(config.stateDir, 'world-memory.json'));
-    this.experienceMemory = new ExperienceMemory(path.join(config.stateDir, 'experience-memory.json'), {
-      maxEntries: config.memory?.maxExperiences,
+    this.memoryHub = new MemoryHub({
+      stateDir: config.stateDir,
+      chests: this.skills.chestMemory,
+      maxExperiences: config.memory?.maxExperiences,
       embedding: config.memory?.embedding,
       logger: this.logger,
     });
-    this.incidents = new IncidentMemory(path.join(config.stateDir, 'incident-memory.json'));
+    this.memory = this.memoryHub.world;
+    this.experienceMemory = this.memoryHub.experience;
+    this.incidents = this.memoryHub.incidents;
     this.goals = new GoalManager(this, path.join(config.stateDir, 'goals.json'));
     this.companion = new CompanionController(this, path.join(config.stateDir, 'companion.json'));
     this._activeScriptCancel = null;
@@ -760,18 +761,10 @@ export class McAgent extends EventEmitter {
     if (tool === 'companion') return attachCtx(await this.companion.handle(args));
     if (tool === 'memory') {
       const scope = await this._memoryScope();
-      const memoryAction = String(args.action || '').toLowerCase();
-      if ([
-        'remember_experience', 'experience_remember', 'experience', 'record',
-        'search_experiences', 'experience_search', 'search_experience', 'rag_search',
-        'experiences', 'experience_list', 'list_experiences', 'recent_experiences',
-        'forget_experience', 'experience_forget', 'delete_experience',
-        'experience_stats', 'experience_summary', 'rag_status',
-      ].includes(memoryAction)) {
-        return await this.experienceMemory.handle(args, scope);
-      }
-      if (['incidents', 'deaths', 'candidates', 'risks', 'risk_at'].includes(memoryAction)) return this.incidents.handle(args, scope);
-      return this.memory.handle(args, scope);
+      const pos = this.backend?.bot?.entity?.position
+        ? { x: this.backend.bot.entity.position.x, y: this.backend.bot.entity.position.y, z: this.backend.bot.entity.position.z }
+        : null;
+      return this.memoryHub.handle(args, scope, { position: pos });
     }
 
     // Track explicit physical/skill tool execution with refcount & preempt any background idle micro-task
