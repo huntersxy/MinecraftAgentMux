@@ -1,3 +1,5 @@
+import { failureReason } from '../memory/learning.js';
+import { scopeFromAgent, sameScope } from '../memory/scope.js';
 import { getBackendTraits } from '../backend-registry.js';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
@@ -62,6 +64,20 @@ export async function craft(skills, args = {}) {
     allowPlaceCraftingTable,
   });
 
+  const learning = skills.agent?.memoryHub?.learning;
+  const scope = ctx.scope || scopeFromAgent(skills.agent);
+  // Starting a furnace is not equivalent to acquiring the finished output.
+  // Rank only complete, immediately executable choices, never a planner hint.
+  const available = plan.options.filter((o) => o.feasible && !o.partial &&
+    ['take_ready', 'craft_direct', 'withdraw_and_craft'].includes(o.id)).map((o) => o.id);
+  const auto = strategy === 'auto' && args.recipeIndex === undefined;
+  const decision = auto && available.includes(plan.recommendedOption)
+    ? learning?.choose(scope, 'craft', targetItem, available) : null;
+  if (decision) {
+    plan.recommendedOption = decision.selected;
+    plan.strategyDecision = decision;
+  }
+
   if (mode === 'plan') {
     return {
       ...plan,
@@ -71,6 +87,35 @@ export async function craft(skills, args = {}) {
 
   // EXECUTE mode
   const chosenStrategy = strategy === 'auto' ? plan.recommendedOption : strategy;
+  const attempt = learning?.begin(scope, 'craft', targetItem, chosenStrategy, { backend: ctx.backend.name, decision });
+  const scored = available.includes(chosenStrategy);
+  try {
+    if (learning && (skills.agent.backend !== ctx.backend || !sameScope(scopeFromAgent(skills.agent), scope))) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Session changed during craft planning', { reason: 'SCOPE_CHANGED' });
+    }
+    const result = await executeCraft(skills, args, ctx, plan, { chosenStrategy, targetItem, count, allowPlaceCraftingTable, radius });
+    const achieved = result.acquiredCount ?? 0;
+    if (chosenStrategy === 'smelt') {
+      // The furnace and collection are separate operations.
+      attempt?.finish(result.ok ? 'unverified' : 'failed', {
+        requested: count, achieved, reason: result.ok ? 'SMELT_STARTED' : 'SMELT_START_FAILED', scored: false,
+      });
+    } else if (result.acquiredCount == null) {
+      attempt?.finish('blocked', { requested: count, reason: 'PLAN_INFEASIBLE' });
+    } else {
+      const completed = achieved >= count && result.ok;
+      attempt?.finish(completed ? 'completed' : achieved > 0 ? 'partial' : 'failed', {
+        scored, requested: count, achieved, remaining: result.remaining, reason: completed ? undefined : 'OUTPUT_SHORTFALL',
+      });
+    }
+    return decision ? { ...result, strategyDecision: decision } : result;
+  } catch (error) {
+    attempt?.finish(scored ? 'failed' : 'blocked', { requested: count, reason: failureReason(error) });
+    throw error;
+  }
+}
+
+async function executeCraft(skills, args, ctx, plan, { chosenStrategy, targetItem, count, allowPlaceCraftingTable, radius }) {
   const steps = [];
   const beforeCount = ctx.inv.counts?.[targetItem] || 0;
 

@@ -79,6 +79,8 @@ export class McAgent extends EventEmitter {
       stateDir: config.stateDir,
       chests: this.skills.chestMemory,
       maxExperiences: config.memory?.maxExperiences,
+      maxEpisodes: config.memory?.maxEpisodes,
+      currentScope: () => scopeFromAgent(this),
       embedding: config.memory?.embedding,
       logger: this.logger,
     });
@@ -99,6 +101,7 @@ export class McAgent extends EventEmitter {
     this.incidents.resetEvidence();
     this.idle?.resetSessionEvidence?.();
     this.incidents.setActiveScope(currentScope());
+    backend.taskLearning = this.memoryHub.learning;
     backend.hazardMemory = this.incidents;
     backend.worldMemory = this.memory;
     backend._worldMemoryScope = currentScope;

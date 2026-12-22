@@ -173,6 +173,7 @@ export function loadConfig(overrides = {}) {
     headlessmc,
     memory: {
       maxExperiences: envInt('MC_AGENT_EXPERIENCE_MAX', 500),
+      maxEpisodes: envInt('MC_AGENT_EPISODE_MAX', 2000),
       ...(serversCfg.memory || {}),
       ...(memoryOverrides || {}),
       embedding: embeddingConfig({ ...serversCfg.memory?.embedding, ...memoryOverrides?.embedding }),

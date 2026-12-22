@@ -541,7 +541,17 @@ export function planAccessRoute(options = {}) {
     const sample = generateRouteCandidates({ ...opts, entrance: entrances[0] || options.entrance });
     return { ok: false, reason: 'NO_SAFE_ROUTE', rejections: sample.rejections || [], candidates: [] };
   }
-  return { ok: true, ...results[0].plan, selected: results[0].summary, alternatives: results.slice(0, 8).map((r) => r.summary) };
+  // Strategy history only breaks ties among validated routes of comparable
+  // cost. A pinned layout or an unsafe candidate never enters the choice.
+  let chosen = results[0];
+  let decision;
+  if (opts.shape === 'auto' && typeof opts.chooseShape === 'function') {
+    const comparable = results.filter((r) => r.cost <= chosen.cost * 1.25);
+    decision = opts.chooseShape([...new Set(comparable.map((r) => r.plan.shape))]);
+    chosen = comparable.find((r) => r.plan.shape === decision?.selected) || chosen;
+  }
+  return { ok: true, ...chosen.plan, selected: chosen.summary, alternatives: results.slice(0, 8).map((r) => r.summary),
+    ...(decision && { strategyDecision: decision }) };
 }
 
 export { DIRS, SPIRAL_RING, keyOf as routeBlockKey };

@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AgentError, CODES } from './errors.js';
-import { sleep } from './util.js';
+import { finishWithin, sleep } from './util.js';
 
 function clone(value) {
   if (value === undefined) return undefined;
@@ -46,6 +46,7 @@ function inferGoal(args = {}) {
   const explicit = String(args.kind || '').trim().toLowerCase();
   const goal = String(args.goal || args.objective || '').trim();
   if (explicit) return explicit;
+  if (args.block) return 'mine';
   if (args.item) return 'obtain';
   if (args.blueprint || args.blocks) return 'build';
   if (/^(?:(?:craft)\b|合成)/i.test(goal)) return 'craft';
@@ -91,6 +92,7 @@ export class GoalManager {
     this.data.version = 1;
     this.data.goals = Array.isArray(this.data.goals) ? this.data.goals : [];
     this.runs = new Map();
+    this.attempts = new Map();
   }
 
   _write() {
@@ -146,13 +148,22 @@ export class GoalManager {
     goal.state = state;
     Object.assign(goal, extra);
     this._touch(goal);
+    if (state === 'running' && this.agent.memoryHub?.learning) {
+      this.attempts.set(goal.id, this.agent.memoryHub.learning.begin(goal.scope, 'goal', goal.kind, 'supervised',
+        { taskId: goal.id, backend: this.agent.backend?.name }));
+    } else if (['completed', 'cancelled', 'blocked', 'failed'].includes(state)) {
+      // The underlying skill owns the score. The parent is a trace, not an
+      // independent observation of the same strategy.
+      this.attempts.get(goal.id)?.finish(state, { scored: false, reason: goal.lastResult?.error?.reason || goal.lastResult?.reason });
+      this.attempts.delete(goal.id);
+    }
     this.agent.events?.emitEvent?.(`goal_${state}`, { goalId: goal.id, kind: goal.kind, goal: goal.goal, progress: goal.progress, blocker: goal.blocker || null });
   }
 
   async start(args = {}) {
     const goalText = String(args.goal || args.objective || '').trim();
-    if (!goalText && !args.item && !args.blueprint && !args.blocks) {
-      throw new AgentError(CODES.INVALID_ARGS, 'task start requires goal/objective, item, blueprint or blocks');
+    if (!goalText && !args.item && !args.block && !args.blueprint && !args.blocks) {
+      throw new AgentError(CODES.INVALID_ARGS, 'task start requires goal/objective, item, block, blueprint or blocks');
     }
     const kind = inferGoal(args);
     const params = inferParams(args, kind);
@@ -160,7 +171,7 @@ export class GoalManager {
     if (args.replace !== false) {
       for (const old of this.data.goals.filter((g) => sameScope(g.scope, scope) && ['active', 'running'].includes(g.state))) {
         this._setState(old, 'cancelled', { blocker: 'Replaced by a newer goal' });
-        if (old.activeJobId) await this.agent.queue?.handle?.({ action: 'cancel', reason: 'Goal replaced' }).catch(() => {});
+        if (old.activeJobId) await this._cancelJob(old, 'Goal replaced');
       }
     }
     const goal = {
@@ -192,7 +203,7 @@ export class GoalManager {
     this.runs.set(goal.id, promise);
     promise.finally(() => this.runs.delete(goal.id)).catch(() => {});
     const waitMs = Math.max(0, Math.min(1800000, Number(args.waitMs) || 0));
-    if (waitMs > 0) await Promise.race([promise, sleep(waitMs)]);
+    if (waitMs > 0) await finishWithin(promise, waitMs);
     return { ok: true, started: true, ...this._public(this._find(goal.id) || goal) };
   }
 
@@ -227,20 +238,46 @@ export class GoalManager {
     }
     current.progress = { ...(current.progress || {}), phase: 'calling', tool };
     this._touch(current);
-    const result = await this.agent.dispatch(tool, toolArgs);
+    const backend = this.agent.backend;
+    const learning = this.agent.memoryHub?.learning;
+    const run = () => this.agent.dispatch(tool, toolArgs);
+    const result = learning ? await learning.within({ goalId: current.id }, run) : await run();
+    if (current.state !== 'running') return this._public(current);
     current.lastResult = compactResult(result);
     const fingerprint = resultFingerprint(result);
     if (fingerprint === current.progress?.lastFingerprint) current.repeatCount = (current.repeatCount || 0) + 1;
     else current.repeatCount = 0;
     current.progress = { ...(current.progress || {}), phase: result?.state === 'running' || result?.jobId ? 'queued' : 'returned', lastFingerprint: fingerprint };
     this._touch(current);
-    if (result?.state === 'running' || result?.jobId) {
-      current.activeJobId = result.jobId || result.taskId || null;
+    if (result?.state === 'running' && result.taskId) {
+      current.activeJobId = result.taskId;
       this._touch(current);
-      await this._watchQueue(current, args);
+      const store = backend?.nav?.store;
+      const task = store?.find(result.taskId);
+      const end = task && await store.waitFor(task, Math.min(1800000, Number(args.maxRunMs) || 1800000));
+      if (current.state !== 'running') return this._public(current);
+      current.lastResult = compactResult(end);
+      if (!end || end.state === 'running') this._setState(current, 'blocked', { blocker: 'Navigation result unavailable' });
+      else if (end.state === 'cancelled') this._setState(current, 'cancelled', { activeJobId: null });
+      else if (end.state !== 'completed') this._fail(current, end.error?.message || 'Navigation failed', end);
+      else this._complete(current);
+      return this._public(current);
+    }
+    if (result?.jobId && !['failed', 'blocked', 'cancelled', 'completed'].includes(result.state)) {
+      current.activeJobId = result.jobId;
+      this._touch(current);
+      await this._watchQueue(current, args, result.batchId);
       return this._public(this._find(current.id) || current);
     }
-    if (result?.ok === false) {
+    if (result?.cancelled || result?.state === 'cancelled') {
+      this._setState(current, 'cancelled', { activeJobId: null });
+      return this._public(current);
+    }
+    if (result?.smelt && result.ok && result.remaining > 0) {
+      this._setState(current, 'blocked', { blocker: 'Furnace started, output not yet verified' });
+      return this._public(current);
+    }
+    if (result?.ok === false || result?.state === 'failed' || result?.state === 'blocked') {
       this._fail(current, result.error?.message || result.message || 'The delegated action failed', result);
       return this._public(current);
     }
@@ -248,22 +285,48 @@ export class GoalManager {
       this._setState(current, 'blocked', { blocker: 'The result repeated three times without observable progress' });
       return this._public(current);
     }
-    current.progress = { ...(current.progress || {}), phase: 'complete', complete: true };
-    this._setState(current, 'completed', { finishedAt: new Date().toISOString(), blocker: null });
+    this._complete(current);
     return this._public(current);
   }
 
-  async _watchQueue(goal, args = {}) {
+  _complete(goal) {
+    this._setState(goal, 'completed', { finishedAt: new Date().toISOString(), blocker: null, activeJobId: null,
+      progress: { ...goal.progress, phase: 'complete', complete: true } });
+  }
+
+  async _watchQueue(goal, args = {}, batchId = null) {
+    const queue = this.agent.queue;
     const deadline = Date.now() + Math.max(1000, Math.min(1800000, Number(args.maxRunMs) || 1800000));
     while (Date.now() < deadline) {
       const current = this._find(goal.id);
       if (!current || current.state !== 'running') return;
-      const status = await this.agent.queue?.handle?.({ action: 'status' }).catch(() => null);
-      current.progress = { ...(current.progress || {}), phase: status?.running ? 'queued' : 'queue_finished', queue: status ? { running: !!status.running, pending: status.pending?.length || 0, completed: status.completed?.length || 0 } : null };
+      const status = await queue?.handle?.({ action: 'status' }).catch(() => null);
+      if (current.state !== 'running') return;
+      const batch = batchId && queue?.batchResult?.(batchId);
+      if (batch) {
+        if (batch.state === 'completed') this._complete(current);
+        else if (batch.state === 'cancelled') this._setState(current, 'cancelled', { activeJobId: null });
+        else this._fail(current, batch.error?.message || batch.error?.reason || 'Batch failed', batch);
+        return;
+      }
+      if (!status || status.jobId !== current.activeJobId) {
+        this._setState(current, 'blocked', { blocker: 'Queue result unavailable or job changed' });
+        return;
+      }
+      current.progress = { ...current.progress, phase: 'queued', queue: { running: status.running,
+        pending: status.pendingCount, completed: status.completedCount } };
       this._touch(current);
-      if (!status?.running && !(status?.pending?.length)) {
-        if (status?.lastError) this._fail(current, status.lastError.message || 'Queue ended with an error', status.lastError);
-        else this._setState(current, 'completed', { finishedAt: new Date().toISOString(), blocker: null, activeJobId: null, progress: { ...(current.progress || {}), phase: 'complete', complete: true } });
+      if (status.state === 'cancelled') {
+        this._setState(current, 'cancelled', { activeJobId: null });
+        return;
+      }
+      if (status.state === 'failed' || status.error) {
+        this._fail(current, status.error?.message || 'Queue ended with an error', status);
+        return;
+      }
+      if (status.state === 'completed' && !status.running && !status.pendingCount) {
+        if (batchId) this._setState(current, 'blocked', { blocker: 'Missing batch receipt' });
+        else this._complete(current);
         return;
       }
       await sleep(600);
@@ -281,6 +344,16 @@ export class GoalManager {
       finishedAt: repeated ? new Date().toISOString() : null,
       progress: { ...(goal.progress || {}), phase: repeated ? 'blocked' : 'failed' },
     });
+  }
+
+  async _cancelJob(goal, reason) {
+    const id = goal.activeJobId;
+    if (!id) return;
+    if (this.agent.backend?.nav?.active?.taskId === id) {
+      await this.agent.backend.nav.stop({ taskId: id, cancelReason: reason });
+    } else if (this.agent.queue?.jobId === id) {
+      await this.agent.queue.handle({ action: 'cancel', reason });
+    }
   }
 
   async handle(args = {}) {
@@ -306,8 +379,8 @@ export class GoalManager {
         this.runs.set(goal.id, promise);
         promise.finally(() => this.runs.delete(goal.id)).catch(() => {});
       } else {
-        await this.agent.queue?.handle?.({ action: 'cancel', reason: 'Goal cancelled' }).catch(() => {});
         this._setState(goal, 'cancelled', { blocker: 'Cancelled by caller', finishedAt: new Date().toISOString() });
+        await this._cancelJob(goal, 'Goal cancelled');
       }
       return { ok: true, action, goal: this._public(goal) };
     }

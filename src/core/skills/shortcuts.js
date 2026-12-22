@@ -3,6 +3,7 @@
  * backend on each call. Cross-skill calls go through this instance so callers
  * can override a skill without replacing the rest of the session.
  */
+import { observeSkill } from '../memory/skill-outcomes.js';
 import { scopeFromAgent } from '../memory/scope.js';
 import path from 'node:path';
 import { WaypointStore } from '../waypoints.js';
@@ -95,7 +96,7 @@ export class AgentSkills {
   }
 
   async container(args = {}) {
-    return container(this, args);
+    return observeSkill(this.agent, 'container', args, () => container(this, args));
   }
 
   async craft(args = {}) {
@@ -107,19 +108,19 @@ export class AgentSkills {
   }
 
   async inventory(args = {}) {
-    return inventory(this, args);
+    return observeSkill(this.agent, 'inventory', args, () => inventory(this, args));
   }
 
   async smelt(args = {}) {
-    return smelt(this, args);
+    return observeSkill(this.agent, 'smelt', args, () => smelt(this, args));
   }
 
   async world(args = {}) {
-    return world(this, args);
+    return observeSkill(this.agent, 'world', args, () => world(this, args));
   }
 
   async build(args = {}) {
-    return this.builder.handle(args);
+    return observeSkill(this.agent, 'build', args, () => this.builder.handle(args));
   }
 
   async waypoint(args = {}) {

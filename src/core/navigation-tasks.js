@@ -42,6 +42,7 @@ export class NavigationTasks extends NavTaskStore {
       _abort: new AbortController(),
     } }));
     if (type === 'follow') task.goal = { kind: type, target: args.target || args.player || args.username || args.type, entityId: args.entityId };
+    task._episode = this.backend.taskLearning?.beginNavigation(this.backend._worldMemoryScope(), task, this.backend.name);
     this.addEvent(task, 'start', type);
     task._timer = setTimeout(() => {
       if (type === 'follow' && !args.once && task.progress.following) {
@@ -86,6 +87,7 @@ export class NavigationTasks extends NavTaskStore {
     if (outcome.error && task.progress.resumeState) {
       outcome.error.details = { ...outcome.error.details, resumeState: task.progress.resumeState };
     }
+    this.backend.taskLearning?.finishNavigation(task, state, outcome.result, outcome.error);
     return super.finish(task, state, outcome);
   }
 

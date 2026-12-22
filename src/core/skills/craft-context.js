@@ -78,6 +78,7 @@ export async function gatherCraftContext(skills, { item, radius, inspectUnindexe
 
   return {
     backend,
+    scope,
     serverKey,
     dimension,
     origin,

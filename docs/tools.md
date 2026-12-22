@@ -104,16 +104,35 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 
 ### 记忆的查询与删除
 
-`mc_assist` 的 memory 命令和 `mc_memory` 共用 MemoryHub。search、rag_search 和 context_pack 默认只检索当前服务器、存档及维度。search_experiences 使用同一套评分并仅返回经验。experiences 可查看每个结果最近 20 次尝试的 history。不同结果分开保存。
+`mc_assist` 的 memory 命令和 `mc_memory` 共用 MemoryHub。`search`、`rag_search` 和 `context_pack` 默认只检索当前服务器、存档及维度。`search_experiences` 仅返回可复用经验。`experiences` 的 `history` 从独立经历库关联返回最近最多 20 条仍保留的记录。
+
+**查看机器人为什么换了策略。** 以下是 3 个独立的 `POST /api/tool` 请求。最后一个请求只做规划。
+
+```json
+{"tool":"mc_memory","args":{"action":"episodes","tool":"craft","target":"stick","limit":10}}
+```
+
+```json
+{"tool":"mc_memory","args":{"action":"strategy_stats","tool":"craft","target":"stick"}}
+```
+
+```json
+{"tool":"mc_craft","args":{"mode":"plan","item":"stick","count":4}}
+```
+
+- `episodes` 按时间倒序列出单次经历。可通过 `taskId` 追踪导航任务、队列或目标，也可按 `experienceId`、`tool`、`target`、`strategy`、`outcome` 筛选。`scored` 表示实际执行是否参与评分。
+- `strategy_stats` 返回各策略的尝试数、成功数、失败数、部分完成数、累计成功率 `successRate` 和近期排序分数 `score`。可按 `tool`、`target`、`strategy` 筛选。工具名使用短名。
+- 自动方案的 `strategyDecision` 记录原先选择 `baseline`、最终选择 `selected`、是否改变 `changed` 和候选依据 `evidence`。矿道方案中可在 `route.strategyDecision` 查看。具体规则见[代理架构](agent-architecture.md)。
 
 | 操作 | 需要的参数 | 影响范围 |
 | --- | --- | --- |
 | forget | 非空 key | 当前范围内的一条世界事实 |
 | forget_experience | 非空 id | 当前范围内的一条经验 |
 | clear_world | confirm=true，可选非空 category | 当前范围内的世界记忆，包含建筑保护和路线，谨慎使用 |
-| clear_experiences | confirm=true | 当前范围内的经验 |
+| clear_experiences | confirm=true | 当前范围内的经验与策略分数，保留独立经历，不会根据旧经历自动恢复分数 |
+| clear_episodes | confirm=true | 当前范围内的单次经历，保留经验摘要、累计次数和策略分数 |
 
-省略删除目标不会清空数据。批量清理不接受 allScopes=true。跨范围读取必须显式使用 allScopes=true，空间距离只对当前范围计算。reindex 默认只处理当前范围，过期世界事实和失效危险点不再参与检索。
+删除单条经验会移除该摘要及其分数，已保存的独立经历仍可在经历库查询。省略删除目标不会清空数据。批量清理不接受 allScopes=true。跨范围读取必须显式使用 allScopes=true，空间距离只对当前范围计算。reindex 默认只处理当前范围，过期世界事实和失效危险点不再参与检索。
 
 
 ---

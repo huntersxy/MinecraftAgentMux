@@ -14,7 +14,7 @@ export const skillTools = [
       item: z.string().min(1).describe('Target item name, e.g. "golden_apple", "iron_pickaxe", "torch"'),
       count: z.number().int().min(1).max(2304).optional().describe('Incremental item count to acquire in this call (default 1, delta semantics)'),
       mode: z.enum(['plan', 'execute']).optional().describe('plan (default: inspect & return options) | execute (run chosen strategy)'),
-      strategy: z.enum(['auto', 'take_ready', 'craft_direct', 'withdraw_and_craft', 'smelt', 'cancel']).optional().describe('Execution strategy when mode="execute" (default "auto")'),
+      strategy: z.enum(['auto', 'take_ready', 'craft_direct', 'withdraw_and_craft', 'smelt', 'cancel']).optional().describe('Auto ranks feasible complete strategies using verified history. Pin a strategy to bypass learning for this choice.'),
       searchRadius: z.number().int().min(4).max(48).optional().describe('Radius to scan for chests & workstations (default 24)'),
       inspectChests: z.boolean().optional().describe('Walk to & peek into nearby unindexed chests during planning (default false)'),
       maxChestsToInspect: z.number().int().min(1).max(12).optional().describe('Max unindexed chests to inspect if inspectChests=true (default 4)'),
@@ -228,12 +228,18 @@ export const skillTools = [
     description:
       'Unified persistent memory module combining WorldMemory (facts, stations, protected structures, routes), ExperienceMemory (reusable task lessons), IncidentMemory (deaths, damage, confirmed risks), and ChestMemory (inspected containers) behind a shared Hybrid RAG Engine (BM25 + CJK bigrams + optional OpenAI-compatible vector embeddings + RRF + spatial/recency boosts). ' +
       'Unified RAG actions: search / rag_search / query (cross-domain semantic & lexical search across world/experience/incidents/chests with optional domains[] filter and prompt-ready contextBlock), context_pack (compact grouped RAG bundle for a task), stats / rag_status, reindex. ' +
+      'episodes lists raw scoped terminal observations. strategy_stats returns observed success rates for tool, target and strategy. clear_episodes requires confirm=true and does not erase learned experience. ' +
       'Deletion requires a key (forget) or id (forget_experience). clear_world and clear_experiences require confirm=true and affect only the current server/save/dimension. World actions: remember, recall, forget, snapshot, stations, structures, is_protected. Incident actions: incidents, deaths, recent, candidates, risks, risk_at. Experience actions: remember_experience, search_experiences, experiences, forget_experience, experience_stats.',
     inputSchema: {
-      action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats', 'clear_experiences', 'clear_world']).optional(),
+      action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats', 'clear_experiences', 'clear_world', 'episodes', 'strategy_stats', 'clear_episodes']).optional(),
       domains: z.array(z.enum(['world', 'experience', 'incidents', 'chests'])).optional().describe('For search/rag_search/reindex: restrict to specific memory domains (default all 4)'),
       minScore: z.number().min(0).max(2).optional().describe('For search/rag_search: minimum relevance score threshold (default 0.05)'),
-      confirm: z.boolean().optional().describe('Explicit confirmation for clear_world or clear_experiences only'),
+      confirm: z.boolean().optional().describe('Explicit confirmation for a scoped clear operation'),
+      tool: z.string().optional().describe('For episodes/strategy_stats: short tool name, e.g. craft or route'),
+      target: z.string().optional().describe('For episodes/strategy_stats: normalized item, block or task family'),
+      strategy: z.string().optional().describe('For episodes/strategy_stats: concrete strategy id'),
+      experienceId: z.string().optional().describe('For episodes: originating experience id'),
+      taskId: z.string().optional().describe('For episodes: navigation task or queue job id'),
       key: z.string().optional(),
       category: z.string().optional(),
       kind: z.string().optional().describe('For structures: optional structure kind filter'),
@@ -256,7 +262,7 @@ export const skillTools = [
       lessons: z.union([z.string(), z.array(z.string())]).optional().describe('For remember_experience: reusable lessons/pitfalls'),
       tags: z.array(z.string()).optional().describe('For remember_experience/search_experiences: topic tags'),
       tools: z.array(z.string()).optional().describe('For remember_experience: tools/strategies that helped'),
-      outcome: z.enum(['completed', 'failed', 'blocked', 'partial']).optional().describe('For remember_experience: task outcome'),
+      outcome: z.enum(['completed', 'failed', 'blocked', 'partial', 'cancelled', 'unverified']).optional().describe('For remember_experience or filtering episodes: terminal task outcome'),
       id: z.string().optional().describe('For forget_experience: experience entry id'),
     },
     annotations: ACTION,

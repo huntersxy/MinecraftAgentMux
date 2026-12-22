@@ -11,6 +11,8 @@
  * (BM25 + CJK bigrams + optional remote embeddings + RRF + spatial/recency boosts)
  * so a single `search` or `context_pack` call retrieves cross-domain knowledge.
  */
+import { EpisodeMemory } from './episodes.js';
+import { TaskLearning } from './learning.js';
 import { finishWithin } from '../util.js';
 import { normalizeScope, sameScope } from './scope.js';
 import path from 'node:path';
@@ -56,6 +58,8 @@ export class MemoryHub {
     embedding = {},
     maxEntries = 500,
     maxExperiences = 500,
+    maxEpisodes = 2000,
+    currentScope = null,
     logger = null,
     fetchImpl = globalThis.fetch,
   } = {}) {
@@ -66,10 +70,14 @@ export class MemoryHub {
       stateDir ? path.join(stateDir, 'world-memory.json') : null,
       { maxEntries },
     );
+    this.episodes = experience?.episodes || new EpisodeMemory(
+      stateDir ? path.join(stateDir, 'task-episodes.json') : null, { limit: maxEpisodes },
+    );
     this.experience = experience || new ExperienceMemory(
       stateDir ? path.join(stateDir, 'experience-memory.json') : null,
-      { maxEntries: maxExperiences, embedding, logger, fetchImpl },
+      { maxEntries: maxExperiences, episodes: this.episodes, embedding, logger, fetchImpl },
     );
+    this.learning = new TaskLearning(this.experience, logger, currentScope);
     this.incidents = incidents || new IncidentMemory(
       stateDir ? path.join(stateDir, 'incident-memory.json') : null,
     );
@@ -155,6 +163,8 @@ export class MemoryHub {
           tools: entry.tools || [],
           outcome: entry.outcome,
           attempts: entry.attempts || 1,
+          source: entry.source,
+          ...(entry.performance && { performance: entry.performance }),
         },
       });
     }
@@ -393,6 +403,7 @@ export class MemoryHub {
       ok: true,
       action: 'stats',
       scope,
+      episodes: { entries: this.episodes.rows.filter(inScope).length, limit: this.episodes.limit },
       domains: {
         world: worldSum,
         experience: expSum,
@@ -412,6 +423,12 @@ export class MemoryHub {
   async handle(args = {}, scope = null, { position = null } = {}) {
     const action = String(args.action || 'recall').trim().toLowerCase();
     const refPos = args.position || args.pos || position || null;
+
+    // Raw episodes are queried deliberately, never fed into embeddings or
+    // Worker context. Only the reusable summary participates in RAG.
+    if (action === 'episodes') return this.episodes.list({ ...args, scope: args.allScopes === true ? null : scope });
+    if (action === 'clear_episodes') return this.episodes.clear(args, scope);
+    if (action === 'strategy_stats') return this.learning.stats({ ...args, scope: args.allScopes === true ? null : scope });
 
     // 1) Unified cross-domain RAG actions
     if (['search', 'rag_search', 'query', 'retrieve'].includes(action)) {

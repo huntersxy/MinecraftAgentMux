@@ -29,7 +29,7 @@ DeepSeek Harness（DSH）原生双层陪伴插件，落地 [docs/companion-harne
 5. **可复用经验记忆与检索**：
    - 指令唤醒附带当前服务器、存档和维度内的任务经验、世界事实、箱子及风险摘要。历史信息仅供参考，执行前核对实时状态。切换范围后会重新建立 Worker 上下文。
    - 终态 report 请携带原指令的 directiveId 和准确的 status。可附带 `data.experience = { task, summary, lessons, tags, tools }`。没有指令 ID 时可用已知 goalId 或明确的经验任务文本，无法确认归属时跳过学习，不使用最近一条指令猜测。迟到的旧指令报告不会结束当前新任务。
-   - 成功、失败、受阻与部分完成分别保存，同一结果保留最近 20 次尝试。玩家普通轻击不会生成危险提醒。
+   - Worker 的报告和实际执行分开记录。`verified results` 标明真实执行的成功数、尝试数和策略。`mc_memory` 的 `episodes` 可查单次结果，`strategy_stats` 可查策略统计。Worker 自报的成功不参与策略评分。玩家普通轻击不会生成危险提醒。
 6. **随附 MCP 连接**：
    - `cordis.patch.yml` 自动注册 `@deepseek-ai/dsh-mcp-client`（`serverName: minecraft-agent-mux`，`toolLoading: on-demand`，指向 `http://127.0.0.1:8767/mcp`）。
 

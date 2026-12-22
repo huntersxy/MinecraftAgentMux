@@ -6,10 +6,11 @@
  * search query is also embedded and retrieval blends lexical + cosine scores.
  * Remote failures never block recording or retrieval: they fall back to local.
  */
+import { EpisodeMemory } from './memory/episodes.js';
 import { embeddingConfig } from './memory/embedding-config.js';
 import { AgentError, CODES } from './errors.js';
 import { normalizeScope, sameScope } from './memory/scope.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -95,7 +96,7 @@ function publicEntry(entry) {
 }
 
 export class ExperienceMemory {
-  constructor(file, { maxEntries = 500, embedding = {}, logger = null, fetchImpl = globalThis.fetch } = {}) {
+  constructor(file, { maxEntries = 500, episodes, embedding = {}, logger = null, fetchImpl = globalThis.fetch } = {}) {
     this.file = file;
     this.maxEntries = Math.max(32, Number(maxEntries) || 500);
     this.logger = logger;
@@ -108,10 +109,36 @@ export class ExperienceMemory {
     this.embeddingTimeoutMs = settings.timeoutMs;
     this._pendingEmbeddings = new Set();
     this._queryEmbeddingCache = new Map();
-    this.data = safeJson(file) || { version: 1, entries: [] };
-    if (!this.data || typeof this.data !== 'object') this.data = { version: 1, entries: [] };
-    this.data.version = 1;
-    this.data.entries = Array.isArray(this.data.entries) ? this.data.entries : [];
+    const existing = file && existsSync(file);
+    const loaded = existing ? safeJson(file) : null;
+    if (existing && (!Array.isArray(loaded?.entries) || ![1, 2].includes(loaded?.version ?? 1))) {
+      this.storageError = new Error('Cannot read experience memory safely. Original file left untouched.');
+      this.logger?.warn?.(this.storageError.message);
+    }
+    this.data = (this.storageError || !loaded) ? { version: 2, entries: [] } : loaded;
+    const episodeFile = file && (path.basename(file) === 'experience-memory.json'
+      ? path.join(path.dirname(file), 'task-episodes.json') : file + '.episodes.json');
+    this.episodes = episodes || new EpisodeMemory(episodeFile);
+    if ((this.data.version ?? 1) === 1 && this.data.entries.length) {
+      // Write the backup and the separate ledger first. A second launch can
+      // resume an interrupted import using deterministic legacy episode ids.
+      try {
+        const backup = file + '.v1.bak';
+        if (!existsSync(backup)) copyFileSync(file, backup);
+        this.episodes.importHistory(this.data.entries);
+        for (const entry of this.data.entries) delete entry.history;
+        this.data.version = 2;
+        this._write();
+      } catch (error) {
+        this.storageError = error;
+        this.logger?.warn?.('Experience migration deferred', error.message);
+      }
+    }
+  }
+
+  _checkWritable() {
+    if (this.storageError) throw this.storageError;
+    if (this.episodes.readError) throw this.episodes.readError;
   }
 
   _remoteEnabled() {
@@ -121,6 +148,8 @@ export class ExperienceMemory {
   }
 
   _write() {
+    this._checkWritable();
+    if (!this.file) return;
     const dir = path.dirname(this.file);
     mkdirSync(dir, { recursive: true });
     const temp = `${this.file}.${process.pid}.${randomUUID()}.tmp`;
@@ -157,6 +186,7 @@ export class ExperienceMemory {
     directiveId = null,
     source = 'worker_report',
   } = {}) {
+    this._checkWritable();
     const cleanTask = String(task || '').trim().slice(0, 500);
     const cleanSummary = String(summary || '').trim().slice(0, 2000);
     if (!cleanTask && !cleanSummary) return null;
@@ -170,21 +200,17 @@ export class ExperienceMemory {
     const toolList = normalizeList(tools);
 
     let entry = this.data.entries.find((item) => (
-      item.dedupeKey === dedupeKey
+      !item.performance && item.dedupeKey === dedupeKey
       && sameScope(item.scope, normalizedScope)
       && item.outcome === cleanOutcome
     ));
     const attempt = { at, summary: cleanSummary, outcome: cleanOutcome, lessons: lessonList, tags: tagList, tools: toolList, directiveId, source };
     if (entry) {
-      if (directiveId != null && entry.history?.some((row) =>
+      if (directiveId != null && this.episodes.history(entry.id).some((row) =>
         row.directiveId === directiveId && row.summary === cleanSummary && row.source === source &&
         isDeepStrictEqual(row.tags, tagList) && isDeepStrictEqual(row.lessons, lessonList) && isDeepStrictEqual(row.tools, toolList))) {
         return { ok: true, action: 'remember_experience', entry: publicEntry(entry), duplicate: true };
       }
-      // Older entries only retained the latest summary, so preserve what is known.
-      entry.history ??= [{ at: entry.updatedAt, summary: entry.summary, outcome: entry.outcome,
-        lessons: entry.lessons, tools: entry.tools, directiveId: entry.directiveId, source: entry.source }];
-      entry.history = [...entry.history, attempt].slice(-20);
       entry.task = cleanTask || entry.task;
       entry.summary = cleanSummary || entry.summary;
       entry.lessons = mergeUnique(entry.lessons, lessonList);
@@ -214,11 +240,12 @@ export class ExperienceMemory {
         createdAt: at,
         updatedAt: at,
         attempts: 1,
-        history: [attempt],
         reuseCount: 0,
       };
       this.data.entries.push(entry);
     }
+
+    this.episodes.append({ kind: 'report', scope: normalizedScope, task: taskText, experienceId: entry.id, ...attempt });
 
     // The searchable text changed; never keep a stale vector.
     delete entry.embedding;
@@ -233,6 +260,30 @@ export class ExperienceMemory {
       entry: publicEntry(entry),
       embedding: remote ? 'pending' : 'local',
     };
+  }
+
+  // Only server-side execution hooks call this method. Neither manual memory
+  // writes nor model-authored reports may set performance counters.
+  learn(episode, { task, performance, summary, lessons }) {
+    this._checkWritable();
+    const previous = this._findEntry(episode.experienceId);
+    const entry = {
+      id: episode.experienceId, scope: episode.scope, task, summary, lessons, performance,
+      source: 'execution', outcome: episode.outcome, attempts: performance.attempts,
+      tools: [episode.tool], tags: [episode.target, episode.strategy],
+      createdAt: previous?.createdAt || episode.at, updatedAt: episode.at, reuseCount: previous?.reuseCount || 0,
+    };
+    // Publish the new score only after its file is committed. The raw
+    // episode can still be inspected if this secondary write fails.
+    const old = this.data.entries;
+    this.data.entries = [...old.filter((e) => e !== previous), entry];
+    this._trim();
+    try {
+      this._write();
+    } catch (error) {
+      this.data.entries = old;
+      throw error;
+    }
   }
 
   _scheduleEmbedding(id, updatedAt) {
@@ -375,7 +426,7 @@ export class ExperienceMemory {
 
     const max = Math.max(1, Math.min(50, Number(limit) || 5));
     const top = ranked.slice(0, max);
-    if (top.length) {
+    if (top.length && !this.storageError && !this.episodes.readError) {
       for (const item of top) {
         item.entry.reuseCount = (Number(item.entry.reuseCount) || 0) + 1;
       }
@@ -410,7 +461,9 @@ export class ExperienceMemory {
       action: 'experiences',
       count: Math.min(entries.length, max),
       total: entries.length,
-      experiences: entries.slice(0, max).map(publicEntry),
+      experiences: entries.slice(0, max).map((entry) => ({
+        ...publicEntry(entry), history: this.episodes.history(entry.id),
+      })),
     };
   }
 
@@ -420,6 +473,7 @@ export class ExperienceMemory {
   }
 
   _remove(matches, action) {
+    this._checkWritable();
     const before = this.data.entries.length;
     this.data.entries = this.data.entries.filter((entry) => !matches(entry));
     const removed = before - this.data.entries.length;
@@ -432,10 +486,10 @@ export class ExperienceMemory {
       const entry = this._findEntry(hit.id);
       if (!entry) return null;
       entry.reuseCount = (entry.reuseCount || 0) + 1;
-      const { history, ...compact } = publicEntry(entry);
+      const compact = publicEntry(entry);
       return { ...compact, score: hit.score, lexicalScore: hit.lexicalScore, semanticScore: hit.vectorScore };
     }).filter(Boolean);
-    if (experiences.length) this._write();
+    if (experiences.length && !this.storageError && !this.episodes.readError) this._write();
     return { ok: true, action: 'search_experiences', scope, query: result.query, retrieval: result.mode,
       experiences, count: experiences.length };
   }
@@ -446,6 +500,7 @@ export class ExperienceMemory {
     return {
       file: this.file,
       version: this.data.version,
+      ...(this.storageError || this.episodes.readError ? { readOnly: true } : {}),
       entries: entries.length,
       embedded,
       embedding: {
@@ -471,7 +526,7 @@ export class ExperienceMemory {
         outcome: args.outcome || args.status || 'completed',
         status: args.status || args.outcome || 'completed',
         directiveId: args.directiveId ?? null,
-        source: args.source || 'manual',
+        source: 'manual',
       });
       if (!recorded) throw new Error('remember_experience requires task or summary');
       return recorded;

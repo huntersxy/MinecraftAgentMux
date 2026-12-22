@@ -92,7 +92,14 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 
 旧版未绑定存档的记录保留在原文件，不自动归入任何已识别存档。需要核对时，可以给查询明确传入 `allScopes: true`，确认归属后在当前存档重新记录。旧版已被覆盖的摘要无法从现有记录还原。
 
-- **经验记忆与检索**：状态目录下 `experience-memory.json` 保存 Worker 终态提炼的可复用经验。默认使用本地词法 RAG；在 `servers.json` 的 `memory.embedding`（或环境变量）配置 OpenAI 兼容 `/embeddings` 地址即可启用远程 embedding 混合检索（本地 + 余弦相似度），远程失败自动降级为本地检索：
+### 任务学习的存储与迁移
+
+- `run/state/task-episodes.json` 保存最近的单次执行与报告，默认上限 2000 条，可通过 `memory.maxEpisodes` 或 `MC_AGENT_EPISODE_MAX` 调整（20 至 20000 条）。旧经历滚出保留范围后，已经提炼的成功率仍然有效。
+- `run/state/experience-memory.json` 保存可复用经验、自动策略摘要和累计计数。默认上限 500 条。两类文件都按服务器、存档和维度筛选，容量上限按文件计算。
+- 首次加载含记录的 v1 经验文件时，先保留 `experience-memory.json.v1.bak`，再按原记录 ID 导入现有历史。旧报告缺少执行验证，不纳入策略胜率。迁移前已被覆盖的尝试无法还原。备份独立于在线清理操作。
+- 启用远程向量服务后，只有检索文档和查询词参与向量化。单次经历不会作为独立文档发送。Worker 报告中提炼到摘要的文字仍可能参与向量化。
+
+- **经验记忆与检索**：状态目录下 `experience-memory.json` 保存 Worker 终态提炼的可复用经验与执行统计。默认使用本地词法 RAG；在 `servers.json` 的 `memory.embedding`（或环境变量）配置 OpenAI 兼容 `/embeddings` 地址即可启用远程 embedding 混合检索（本地 + 余弦相似度），远程失败自动降级为本地检索：
   ```json
   {
     "memory": {
@@ -143,6 +150,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 | `MC_AGENT_HMC_EXTRA_MODS` | 空 | 分号分隔的额外客户端模组 JAR 路径 |
 | `MC_AGENT_BARITONE_BRIDGE_JAR` | `client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.3.0.jar` | 客户端桥接模组 JAR 路径 |
 | `MC_AGENT_BARITONE_ENABLED` / `MC_AGENT_BARITONE_INSTALL` | `false` / `false` | 可选旧版 Baritone 兼容开关（常规导航不再依赖 Baritone） |
+| `MC_AGENT_EPISODE_MAX` | `2000` | 单次经历保留条数 |
 | `MC_AGENT_EXPERIENCE_MAX` | `500` | 经验记忆最多保留条目数 |
 | `MC_AGENT_EMBEDDING_MODE` | `auto` | 经验检索模式：`auto` / `local` / `remote` |
 | `MC_AGENT_EMBEDDING_MODE` | `auto` | local 强制本地，auto 和 remote 需要有效 URL 才会发起远程请求 |

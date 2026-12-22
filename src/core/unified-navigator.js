@@ -10,6 +10,7 @@
 import { AgentError, CODES } from './errors.js';
 import { NAV_ENGINE, createNavConfig, mergeNavConfig } from './nav-config.js';
 import { isSafeBuildingBlockItem, isSolidSupportBlock, isHazardBlockName } from './block-taxonomy.js';
+import { failureReason } from './memory/learning.js';
 import { NavigationTasks } from './navigation-tasks.js';
 import { miningSpec, resumeMining } from './mining.js';
 import { digBlock, runMining } from './unified-mining.js';
@@ -511,9 +512,13 @@ export class UnifiedNavigator {
   }
 
   _routePlanOptions(entrance, target, extra = {}) {
+    const learning = this.backend.taskLearning;
+    const scope = this._routeScope();
+    const family = target ? 'access' : 'descent';
     return {
       entrance,
       target,
+      chooseShape: learning && ((shapes) => learning.choose(scope, 'route', family, shapes)),
       task: extra.task,
       shape: extra.shape || this.config?.routeShape || 'auto',
       width: extra.width ?? this.config?.routeWidth ?? 1,
@@ -590,6 +595,7 @@ export class UnifiedNavigator {
     return {
       id: route.id || null,
       shape: route.shape || null,
+      ...(route.strategyDecision && { strategyDecision: route.strategyDecision }),
       entrance: route.entrance || null,
       exit: route.exit || null,
       targetLevel: route.targetLevel ?? null,
@@ -651,21 +657,36 @@ export class UnifiedNavigator {
   }
 
   async _executeStructuredRoute(task, plan, { reused = false, startStep = 0 } = {}) {
-    const adapter = this._routeAdapter(task);
-    const result = await executeRoutePlan({
-      plan,
-      adapter,
-      task,
-      memory: this.worldMemory || null,
-      scope: this._routeScope(),
-      startStep,
-      onProgress: (p) => {
-        task.progress = { ...task.progress, routeId: plan.id, completed: p.completed, total: plan.steps.length };
-        this._record('route_tread', { taskId: task.taskId, routeId: plan.id, completed: p.completed, total: plan.steps.length });
-      },
-    });
-    task.route = this._routeSummary(plan, result, reused);
-    return result;
+    const family = task.args.action === 'route_resume' ? 'resume' : plan.target ? 'access' : 'descent';
+    const attempt = this.backend.taskLearning?.begin(this._routeScope(), 'route', family, plan.shape,
+      { taskId: task.taskId, backend: this.backend.name, decision: plan.strategyDecision });
+    task._routeEpisode = attempt;
+    task._routeStarted = true;
+    try {
+      const adapter = this._routeAdapter(task);
+      const result = await executeRoutePlan({
+        plan,
+        adapter,
+        task,
+        memory: this.worldMemory || null,
+        scope: this._routeScope(),
+        startStep,
+        onProgress: (p) => {
+          task.progress = { ...task.progress, routeId: plan.id, completed: p.completed, total: plan.steps.length };
+          this._record('route_tread', { taskId: task.taskId, routeId: plan.id, completed: p.completed, total: plan.steps.length });
+        },
+      });
+      task.route = this._routeSummary(plan, result, reused);
+      attempt?.finish(result.ok ? 'completed' : result.completed > startStep ? 'partial' : 'failed',
+        { reason: result.reason, requested: plan.steps.length - startStep, achieved: result.completed - startStep,
+          scored: startStep < plan.steps.length });
+      return result;
+    } catch (error) {
+      attempt?.finish('failed', { reason: failureReason(error) });
+      throw error;
+    } finally {
+      task._routeEpisode = null;
+    }
   }
 
   async _approachTargetWithRoute(task, target, args = {}, enclosed = false) {
