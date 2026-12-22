@@ -19,6 +19,18 @@ MCP 客户端  ── HTTP /mcp 或 stdio ────────┴─ McAgent
 - [McAgent](../src/core/agent.js) 统一管理探测、连接、动作分发、导航、技能、记忆、陪伴总线与断开。同一 HTTP 服务内的多个 MCP 会话共享同一个活动游戏连接。
 - `mode` 表示路由选型结果，`backend` 表示底层执行引擎：例如 `adapted:minecraftagentmux-compat` 仍运行在 [Mineflayer](../src/backends/mineflayer.js) 上，只有 `headlessmc` 会通过 [HeadlessMC 后端](../src/backends/headlessmc.js) 启动游戏客户端 JVM。
 
+### 高阶技能如何协作
+
+每个 `McAgent` 持有一个 [AgentSkills](../src/core/skills/shortcuts.js)。工具注册表的 `skillMethod` 仍对应这个类的方法。它持有箱子记忆、路标和建造器，每次调用时从当前会话获取后端。技能之间通过同一个实例协作，例如战斗调用 `skills.inventory()` 换装，建造调用 `skills.world()` 放置方块。
+
+| 要修改的行为 | [src/core/skills/](../src/core/skills/) 中的实现 |
+| --- | --- |
+| 合成、递归获取 | `craft.js`、`obtain.js` 分别调用原有规划器，通过 `craft-context.js` 共用材料、容器和工作站信息 |
+| 容器存取、背包、烧炼 | `container.js`、`inventory.js`、`smelt.js`。合成和烧炼通过 `workstation.js` 复用或放置工作站 |
+| 世界观察与交互 | `world.js` 的 `WORLD_ACTIONS` 分派各动作。`combat.js` 负责战斗，`placement.js` 负责放置 |
+| 建造与路标 | `builder.js` 执行蓝图，`waypoint.js` 校验存档身份与落脚点 |
+| 跨技能辅助逻辑 | `block-approach.js` 处理交互距离、站位和视线重试，`skill-data.js` 处理方块列表与物品计数 |
+
 ---
 
 ## 2. 自动路由决策（`mode: "auto"`）
