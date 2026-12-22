@@ -29,7 +29,7 @@
   - 修复问题或新增能力时，不要针对单个方块、物品、实体、模组或坐标写死特判。
   - 优先通过数据驱动、注册表/标签属性、统一能力探测、状态机或通用算法解决同类问题，使改动同时惠及原版与各类 Mod。
 - **按模块职责联动修改**：
-  - **新增/修改 MCP 工具**：从 `src/mcp/tools.js` 的入参与返回契约入手，同步更新 `src/core/agent.js`（`McAgent.dispatch`）、`src/core/assistant.js`（如涉及高层助手）、各后端能力声明与不支持降级报错，并补充 `docs/tools.md` 与单元测试。
+  - **新增/修改 MCP 工具**：从 `src/mcp/tools.js` 的注册与返回格式入手，在 `src/tools/` 对应领域文件维护参数 Schema、监控标签和执行策略。直接调用后端时填写 `backendMethod`（能力名不同时另填 `capability`），调用高阶技能时填写 `skillMethod`。会打断闲置行为的工具需要声明 `busy` 布尔值或判断函数。检查 `McAgent.dispatch`、助手映射、工具集和各后端能力声明，更新 `docs/tools.md`，并运行 `node --test test/unit/tool-registry.test.mjs`。
   - **新增/修改协议适配器**：同步检查 `src/core/adapters.js` 的注册/匹配逻辑与 `src/core/router.js` 的优先级，测试覆盖命中、拒绝与手动指定模式。
 - **保持向后兼容**：
   - 保留 `mc-agent` 命令别名、`MC_AGENT_*` 环境变量、旧适配标记 `[mc-agent:adapter=<id>]`、`/mcagent` 游戏内命令、已有 HeadlessMC profile 名称及模组 ID（`minecraftagentmux_compat`、`mcagent_baritone_bridge`），避免无预警破坏旧配置或日志解析。

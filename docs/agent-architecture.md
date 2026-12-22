@@ -80,4 +80,4 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
 | `play` | 27 | 生存游玩常用工具 |
 | `build` | 27 | 观察、导航、挖掘、交互、建筑与记忆工具 |
 | `admin` | 15 | 探测、连接、管理与底层命令工具 |
-| `readonly` | 修饰符 | 可与其他工具集组合（如 `all,readonly`），仅保留只读工具 |
+| `readonly` | 11（单独使用） | 等价于 `all,readonly`，也可搭配其他工具集，仅在 MCP 注册时保留带 `readOnlyHint` 的工具 |

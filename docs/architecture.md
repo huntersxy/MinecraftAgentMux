@@ -14,7 +14,8 @@ MCP 客户端  ── HTTP /mcp 或 stdio ────────┴─ McAgent
                                                 └─ HeadlessMC + AgentBridgeServer（真实客户端）
 ```
 
-- [src/index.js](../src/index.js) 负责 CLI 解析与 HTTP 委托；[src/mcp/server.js](../src/mcp/server.js) 提供 MCP Streamable HTTP / stdio、WebUI 静态资源与本地 REST API；[src/mcp/tools.js](../src/mcp/tools.js) 负责工具注册、工具集裁剪、Schema 校验与错误包装。
+- [src/index.js](../src/index.js) 负责 CLI 解析与 HTTP 委托。[src/mcp/server.js](../src/mcp/server.js) 提供 MCP Streamable HTTP / stdio、WebUI 静态资源与本地 REST API。[src/mcp/tools.js](../src/mcp/tools.js) 负责按工具集向 SDK 注册工具、包装响应和附带待处理指令。
+- [工具注册表](../src/tools/registry.js) 汇总按领域拆分的内置工具定义。MCP 注册、HTTP 与 CLI 入参校验、[工具监控](../src/core/tool-monitor.js)共用同一份清单。每个定义可声明后端方法、所需能力、技能方法与占用角色控制权的条件。内部任务和自定义工具仍按各自的规则校验。
 - [McAgent](../src/core/agent.js) 统一管理探测、连接、动作分发、导航、技能、记忆、陪伴总线与断开。同一 HTTP 服务内的多个 MCP 会话共享同一个活动游戏连接。
 - `mode` 表示路由选型结果，`backend` 表示底层执行引擎：例如 `adapted:minecraftagentmux-compat` 仍运行在 [Mineflayer](../src/backends/mineflayer.js) 上，只有 `headlessmc` 会通过 [HeadlessMC 后端](../src/backends/headlessmc.js) 启动游戏客户端 JVM。
 

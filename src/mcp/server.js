@@ -26,6 +26,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { registerTools } from './tools.js';
+import { validateToolArgs } from '../tools/registry.js';
 import {
   COMPANION_ORCHESTRATOR_GUIDE_MD,
   MCP_SERVER_INSTRUCTIONS,
@@ -189,6 +190,10 @@ export async function runHttpServer({ agent, config, logger }) {
       throw new AgentError(CODES.INVALID_ARGS, 'Expected a JSON object');
     }
     return body;
+  }
+
+  function dispatchTool(name, args) {
+    return agent.dispatch(name, validateToolArgs(name, args));
   }
 
   async function handleApi(req, res, url) {
@@ -387,14 +392,14 @@ export async function runHttpServer({ agent, config, logger }) {
       if (req.method === 'POST' && p === '/api/cache/clear') return sendJson(res, 200, { ok: true, result: agent.clearServerCache() });
       if (req.method === 'POST') {
         const body = await readJsonBody(req, p);
-        if (p === '/api/probe') return sendJson(res, 200, { ok: true, result: await agent.dispatch('probe', body) });
+        if (p === '/api/probe') return sendJson(res, 200, { ok: true, result: await dispatchTool('probe', body) });
         if (p === '/api/connect') {
           logger.info('http api /api/connect', { host: body.host, port: body.port, hostPort: body.hostPort, mode: body.mode, username: body.username, reconnect: body.reconnect });
-          return sendJson(res, 200, { ok: true, result: await agent.dispatch('connect', body) });
+          return sendJson(res, 200, { ok: true, result: await dispatchTool('connect', body) });
         }
         if (p === '/api/disconnect') {
           logger.info('http api /api/disconnect', { keepClient: !!body.keepClient });
-          return sendJson(res, 200, { ok: true, result: await agent.dispatch('disconnect', body) });
+          return sendJson(res, 200, { ok: true, result: await dispatchTool('disconnect', body) });
         }
         if (p === '/api/custom-tools') {
           const tool = agent.tools.registerCustomTool(body);
@@ -448,7 +453,7 @@ export async function runHttpServer({ agent, config, logger }) {
           const args = body.args === undefined ? {} : body.args;
           if (!name) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'tool is required (e.g. "goto", "mine", "follow", "stop", "path", "state")' } });
           logger.info(`http api /api/tool ${name}`);
-          return sendJson(res, 200, { ok: true, result: await agent.dispatch(name, args) });
+          return sendJson(res, 200, { ok: true, result: await dispatchTool(name, args) });
         }
         if (p === '/api/shutdown') {
           sendJson(res, 200, { ok: true, result: { shuttingDown: true } });

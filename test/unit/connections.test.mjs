@@ -205,6 +205,45 @@ test('HTTP and CLI route targets, negative coordinates, repeatable flags and MCP
   assert.deepEqual(await cli('goto', '-14', '65', '-61', '--wait', '0'), { x: -14, y: 65, z: -61, waitMs: 0 });
 });
 
+test('HTTP and CLI reject invalid public arguments before touching the session', async (t) => {
+  const agent = fixture(t);
+  const calls = [];
+  agent.dispatch = (tool, args) => { calls.push(tool); return args; };
+  const { httpServer } = await runHttpServer({ agent, config: agent.config, logger });
+  t.after(() => httpServer.close());
+  const base = 'http://127.0.0.1:' + httpServer.address().port;
+  const post = (route, body) => fetch(base + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  for (const [route, body, field] of [
+    ['/api/probe', { port: 0 }, 'port'],
+    ['/api/connect', { reconnect: 'false' }, 'reconnect'],
+    ['/api/disconnect', { keepClient: 1 }, 'keepClient'],
+    ['/api/tool', { tool: 'mc_goto', args: { waitMs: -1 } }, 'waitMs'],
+  ]) {
+    const res = await post(route, body);
+    assert.equal(res.status, 400, route);
+    const { error } = await res.json();
+    assert.equal(error.code, 'INVALID_ARGS');
+    assert.deepEqual(error.details.issues[0].path, [field]);
+  }
+  // No service is reachable here. The CLI must still return the same field error.
+  await assert.rejects(promisify(execFile)(process.execPath, [
+    'src/index.js', 'tool', 'mc_goto', '{"waitMs":-1}', '--url', 'http://127.0.0.1:1',
+  ], { cwd: agent.config.root, timeout: 20000, env: {
+    ...process.env, MC_AGENT_RUN_DIR: agent.config.runDir, MC_AGENT_SERVERS_FILE: agent.config.serversConfigFile,
+  } }), (err) => {
+    const { error } = JSON.parse(err.stdout);
+    assert.equal(error.code, 'INVALID_ARGS');
+    assert.deepEqual(error.details.issues[0].path, ['waitMs']);
+    return true;
+  });
+  assert.deepEqual(calls, []);
+  const args = { x: -23, z: 1, waitMs: 0, extension: { keep: true } };
+  assert.deepEqual(await (await post('/api/tool', { tool: 'goto', args })).json(), { ok: true, result: args });
+  assert.deepEqual(calls, ['goto']);
+});
+
 test('Mineflayer and real-client controls share native angles, click buttons and durations', async (t) => {
   const { config } = fixture(t);
   const mf = new MineflayerBackend({ config, logger });

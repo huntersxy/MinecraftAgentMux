@@ -15,60 +15,11 @@ import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import { AgentError, CODES, toAgentError } from './errors.js';
 import { SEQUENCE_ALLOWED_TOOLS, normalizeToolName } from './skills/pipeline.js';
+import { TOOL_DEFINITIONS } from '../tools/registry.js';
 
-export const BUILTIN_TOOLS = Object.freeze([
-  { name: 'assist', mcpName: 'mc_assist', category: 'assistant', title: '高层意图入口', capability: null },
-  // Lifecycle
-  { name: 'status', mcpName: 'mc_status', category: 'lifecycle', title: '会话与全局状态', capability: null },
-  { name: 'probe', mcpName: 'mc_probe', category: 'lifecycle', title: '服务器探测路由', capability: null },
-  { name: 'connect', mcpName: 'mc_connect', category: 'lifecycle', title: '连接服务器', capability: null },
-  { name: 'disconnect', mcpName: 'mc_disconnect', category: 'lifecycle', title: '断开连接', capability: null },
-  { name: 'adapters', mcpName: 'mc_adapters', category: 'lifecycle', title: '协议适配器列表', capability: null },
-  { name: 'cache', mcpName: 'mc_cache', category: 'lifecycle', title: '路由缓存管理', capability: null },
-  // Observation
-  { name: 'state', mcpName: 'mc_state', category: 'observation', title: '玩家与世界状态', capability: 'state' },
-  { name: 'observe', mcpName: 'mc_observe', category: 'observation', title: '综合环境观测', capability: 'observe' },
-  { name: 'screen', mcpName: 'mc_screen', category: 'observation', title: '容器与界面槽位', capability: 'screen' },
-  { name: 'screenshot', mcpName: 'mc_screenshot', category: 'observation', title: '客户端截图', capability: 'screenshot' },
-  { name: 'logs', mcpName: 'mc_logs', category: 'observation', title: '聊天与实例日志', capability: 'logs' },
-  { name: 'wait', mcpName: 'mc_wait', category: 'observation', title: '等待游戏刻', capability: 'wait' },
-  // Navigation
-  { name: 'goto', mcpName: 'mc_goto', category: 'navigation', title: 'Baritone 级寻路', capability: 'goto' },
-  { name: 'mine', mcpName: 'mc_mine', category: 'navigation', title: '智能挖矿采集', capability: 'mine' },
-  { name: 'follow', mcpName: 'mc_follow', category: 'navigation', title: '持续跟随目标', capability: 'follow' },
-  { name: 'stop', mcpName: 'mc_stop', category: 'navigation', title: '紧急停止任务', capability: 'stop' },
-  { name: 'path', mcpName: 'mc_path', category: 'navigation', title: '导航进度与路径', capability: 'path' },
-  { name: 'nav_config', mcpName: 'mc_nav_config', category: 'navigation', title: '寻路安全参数', capability: 'navConfig' },
-  { name: 'nav_action', mcpName: 'mc_nav_action', category: 'navigation', title: '高级自主导航动作', capability: 'navAction' },
-  { name: 'waypoint', mcpName: 'mc_waypoint', category: 'navigation', title: '持久化命名路标', capability: 'state' },
-  // High-level Skills
-  { name: 'obtain', mcpName: 'mc_obtain', category: 'skills', title: '全科技树自动获取', capability: 'state' },
-  { name: 'craft', mcpName: 'mc_craft', category: 'skills', title: '智能分阶段合成', capability: 'state' },
-  { name: 'container', mcpName: 'mc_container', category: 'skills', title: '箱子记忆与存取', capability: 'state' },
-  { name: 'inventory', mcpName: 'mc_inventory', category: 'skills', title: '背包换装与进食', capability: 'state' },
-  { name: 'recipes', mcpName: 'mc_recipes', category: 'skills', title: '配方查询', capability: 'recipes' },
-  { name: 'smelt', mcpName: 'mc_smelt', category: 'skills', title: '熔炉自动烧炼', capability: 'state' },
-  { name: 'world', mcpName: 'mc_world', category: 'skills', title: '世界搜索/战斗/睡觉', capability: 'state' },
-  { name: 'build', mcpName: 'mc_build', category: 'skills', title: '蓝图建造与验证', capability: 'state' },
-  { name: 'memory', mcpName: 'mc_memory', category: 'memory', title: '世界事实记忆', capability: null },
-  // Orchestration
-  { name: 'queue', mcpName: 'mc_queue', category: 'orchestration', title: '后台热编辑队列', capability: null },
-  { name: 'sequence', mcpName: 'mc_sequence', category: 'orchestration', title: '多步组合流水线', capability: null },
-  { name: 'events', mcpName: 'mc_events', category: 'orchestration', title: '实时事件总线', capability: null },
-  { name: 'idle', mcpName: 'mc_idle', category: 'orchestration', title: '自主闲置模式', capability: null },
-  { name: 'script', mcpName: 'mc_script', category: 'orchestration', title: '沙盒 JS 脚本', capability: null },
-  { name: 'custom_tool', mcpName: 'mc_custom_tool', category: 'orchestration', title: '自定义工具管理与运行', capability: null },
-  // Low-level Controls
-  { name: 'chat', mcpName: 'mc_chat', category: 'controls', title: '聊天与服务端指令', capability: 'chat' },
-  { name: 'move', mcpName: 'mc_move', category: 'controls', title: '底层移动控制', capability: 'move' },
-  { name: 'look', mcpName: 'mc_look', category: 'controls', title: '视角朝向控制', capability: 'look' },
-  { name: 'interact', mcpName: 'mc_interact', category: 'controls', title: '世界底层交互', capability: 'interact' },
-  { name: 'click', mcpName: 'mc_click', category: 'controls', title: '容器/GUI 点击', capability: 'click' },
-  { name: 'set_text', mcpName: 'mc_set_text', category: 'controls', title: '客户端输入框', capability: 'setText' },
-  { name: 'press_key', mcpName: 'mc_press_key', category: 'controls', title: '客户端按键模拟', capability: 'pressKey' },
-  { name: 'game_command', mcpName: 'mc_game_command', category: 'controls', title: 'HMC 原生命令', capability: 'rawGameCommand' },
-  { name: 'raw', mcpName: 'mc_backend_raw', category: 'controls', title: '底层后端透传', capability: 'rawGameCommand' },
-]);
+export const BUILTIN_TOOLS = Object.freeze(TOOL_DEFINITIONS.map(({ name, mcpName, category, label, capability }) =>
+  ({ name, mcpName, category, title: label, capability }),
+));
 
 const BUILTIN_BY_NAME = new Map(BUILTIN_TOOLS.map((t) => [t.name, t]));
 const QUIET_EVENT_TOOLS = new Set(['status', 'events', 'logs', 'state', 'path']);

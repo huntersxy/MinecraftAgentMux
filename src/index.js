@@ -16,6 +16,7 @@ import path from 'node:path';
 import { loadConfig } from './config.js';
 import { formatHostPort } from './core/util.js';
 import { McAgent } from './core/agent.js';
+import { validateToolArgs } from './tools/registry.js';
 import { runHttpServer, runStdioServer } from './mcp/server.js';
 import { Logger } from './core/logger.js';
 import { AgentError, toAgentError } from './core/errors.js';
@@ -278,7 +279,7 @@ async function main() {
   };
 
   if (command === 'probe') {
-    const args = buildArgs(parsed);
+    const args = validateToolArgs(command, buildArgs(parsed));
     const delegated = await api('POST', '/api/probe', args, 120000);
     if (delegated) {
       printResult(delegated);
@@ -298,7 +299,7 @@ async function main() {
   }
 
   if (command === 'connect') {
-    const args = buildArgs(parsed);
+    const args = validateToolArgs(command, buildArgs(parsed));
     const delegated = await api('POST', '/api/connect', args, 700000);
     if (delegated) {
       printResult(delegated);
@@ -389,6 +390,7 @@ async function main() {
 
   const numFlag = (v) => (v === undefined || v === null || v === '' ? undefined : Number(v));
   const navTool = async (tool, args, timeoutMs = 1900000) => {
+    validateToolArgs(tool, args);
     const delegated = await api('POST', '/api/tool', { tool, args }, timeoutMs);
     if (delegated) {
       if (delegated.ok === false && delegated.error?.code === 'NOT_FOUND') {
@@ -565,6 +567,6 @@ async function main() {
 main().catch((e) => {
   const err = toAgentError(e);
   process.stdout.write(JSON.stringify(err.toJSON({})) + '\n');
-  process.stderr.write(`${err.stack || err.message}\n`);
+  if (err.code !== 'INVALID_ARGS') process.stderr.write(`${err.stack || err.message}\n`);
   process.exit(1);
 });

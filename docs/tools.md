@@ -2,9 +2,16 @@
 
 [返回首页](../README.md) · [配置与排错](configuration.md) · [导航与矿井](navigation.md) · [四层代理架构](agent-architecture.md)
 
-完整工具 Schema 定义见 [src/mcp/tools.js](../src/mcp/tools.js)，运行时可通过 MCP `tools/list` 查看当前 `MC_AGENT_TOOLSETS` 生效的完整列表。下表中 `?` 表示可选参数。
+工具名和参数 Schema 按领域存放在 [src/tools/](../src/tools/)，由[注册表](../src/tools/registry.js)汇总。运行时可通过 MCP `tools/list` 查看当前 `MC_AGENT_TOOLSETS` 生效的完整列表。下表中 `?` 表示可选参数。
 
 MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /api/tool`）共用同一套工具名与参数（CLI 和 HTTP 也接受省略 `mc_` 前缀的短名）。HTTP 将结果放在 `result`，MCP 返回 `structuredContent`，CLI 直接输出 JSON。连接后请通过 `mc_status.capabilities` 确认当前后端支持的能力。
+
+### 参数校验与兼容性
+
+- MCP 由 SDK 校验。CLI 和 HTTP 在执行内置工具前检查已声明字段的类型、范围和必填项，保留额外字段供后端扩展使用。`/api/probe`、`/api/connect`、`/api/disconnect` 也使用对应工具的校验规则。
+- 例如 `{"tool":"mc_goto","args":{"waitMs":-1}}` 会返回 HTTP 400，`error.code` 为 `INVALID_ARGS`，`error.details.issues[0].path` 为 `["waitMs"]`。需要后台执行请传数字 `0`。CLI 会输出同样的字段错误并以非零状态退出。
+- CLI 和 HTTP 保留 `get_state`、`raw` 等别名。省略 `action` 时，`waypoint`、`container`、`inventory`、`smelt`、`queue`、`events` 仍分别默认执行 `list`、`scan`、`summary`、`plan`、`status`、`poll`。这些工具通过 MCP 调用时仍需明确传入 `action`。
+- `MC_AGENT_TOOLSETS=readonly` 与 `all,readonly` 都只注册标有 `readOnlyHint` 的 MCP 工具。`build,readonly` 则从建造工具集中筛选。这个配置只影响 MCP 工具列表，HTTP 和 CLI 仍可调用完整工具集。
 
 ---
 

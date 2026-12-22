@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig, serverConfigFor } from '../config.js';
+import { findTool } from '../tools/registry.js';
 import { Logger } from './logger.js';
 import { AdapterRegistry } from './adapters.js';
 import { ServerCache } from './cache.js';
@@ -719,20 +720,20 @@ export class McAgent extends EventEmitter {
     if (rawTool.startsWith('custom:')) {
       return await this.runCustomTool(rawTool.slice('custom:'.length), args);
     }
-    tool = rawTool.replace(/^mc_/, '');
+    const definition = findTool(rawTool);
+    tool = definition?.name ?? rawTool.replace(/^mc_/, '');
+    if (!definition && tool !== 'goals') throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new AgentError(CODES.INVALID_ARGS, 'Tool args must be an object');
-    if (tool === 'backend_raw') tool = 'raw';
-    if (tool === 'get_state') tool = 'state';
 
     return await this.tools.track(
       tool,
       args,
-      async () => this._dispatchInner(tool, args),
+      async () => this._dispatchInner(tool, args, definition),
       { kind: 'builtin', source: 'dispatch' },
     );
   }
 
-  async _dispatchInner(tool, args = {}) {
+  async _dispatchInner(tool, args = {}, definition = findTool(tool)) {
     if (tool === 'probe') return this.probe(args);
     if (tool === 'connect') return this.connect(args);
     if (tool === 'disconnect') return this.disconnect({ keepClient: args.keepClient === true });
@@ -769,15 +770,8 @@ export class McAgent extends EventEmitter {
 
     // Track explicit physical/skill tool execution with refcount & preempt any background idle micro-task
     const action = String(args.action || '').toLowerCase();
-    const isBusyTool = ['goto', 'mine', 'follow', 'stop', 'move', 'interact', 'look', 'click', 'set_text', 'press_key', 'nav_action', 'sequence', 'script', 'game_command', 'raw', 'build'].includes(tool)
-      || (tool === 'queue' && action && !['status', 'wait'].includes(action))
-      || (tool === 'craft' && (args.mode === 'execute' || (!args.mode && args.strategy && args.strategy !== 'plan') || args.inspectChests || args.inspectUnindexedChests))
-      || (tool === 'obtain' && (args.mode === 'execute' || args.inspectChests))
-      || (tool === 'container' && (args.inspectUnindexed || (action && !['scan', 'search'].includes(action))))
-      || (tool === 'inventory' && action && !['summary', 'list'].includes(action))
-      || (tool === 'world' && ['sleep', 'use_block', 'place_block', 'combat_engage'].includes(action))
-      || (tool === 'waypoint' && ['goto', 'home'].includes(action))
-      || (tool === 'smelt' && action && action !== 'plan');
+    const busy = definition?.busy;
+    const isBusyTool = typeof busy === 'function' ? busy(args, action) : busy;
 
     let busyAcquired = false;
     if (isBusyTool && this.idle && !this._isInIdleScript()) {
@@ -794,18 +788,7 @@ export class McAgent extends EventEmitter {
       if (tool === 'events') return attachCtx(await this.events.handle(args));
       if (tool === 'idle') return attachCtx(await this.idle.handle(args));
       if (tool === 'queue') return attachCtx(await this.queue.handle(args));
-      if (tool === 'craft') return attachCtx(await this.skills.craft(args));
-      if (tool === 'obtain') return attachCtx(await this.skills.obtain(args));
-      if (tool === 'container') return attachCtx(await this.skills.container(args));
-      if (tool === 'inventory') return attachCtx(await this.skills.inventory(args));
-      if (tool === 'recipes') {
-        const backend = this._requireCapability('recipes');
-        return attachCtx(await backend.recipes(args));
-      }
-      if (tool === 'smelt') return attachCtx(await this.skills.smelt(args));
-      if (tool === 'world') return attachCtx(await this.skills.world(args));
-      if (tool === 'build') return attachCtx(await this.skills.build(args));
-      if (tool === 'waypoint') return attachCtx(await this.skills.waypoint(args));
+      if (definition?.skillMethod) return attachCtx(await this.skills[definition.skillMethod](args));
       if (tool === 'sequence') return attachCtx(await runSequence(this, args));
       if (tool === 'script') return attachCtx(await runScript(this, args));
       if (tool === 'custom_tool') return attachCtx(await this.handleCustomTool(args));
@@ -836,33 +819,8 @@ export class McAgent extends EventEmitter {
         }
       }
 
-      const map = {
-        state: ['state', 'state'],
-        observe: ['observe', 'observe'],
-        screen: ['screen', 'screen'],
-        screenshot: ['screenshot', 'screenshot'],
-        chat: ['chat', 'chat'],
-        move: ['move', 'move'],
-        look: ['look', 'look'],
-        interact: ['interact', 'interact'],
-        click: ['click', 'click'],
-        set_text: ['setText', 'setText'],
-        press_key: ['pressKey', 'pressKey'],
-        wait: ['wait', 'wait'],
-        logs: ['logs', 'logs'],
-        game_command: ['gameCommand', 'rawGameCommand'],
-        raw: ['rawTool', 'rawGameCommand'],
-        goto: ['goto', 'goto'],
-        mine: ['mine', 'mine'],
-        follow: ['follow', 'follow'],
-        stop: ['stop', 'stop'],
-        path: ['path', 'path'],
-        nav_config: ['navConfig', 'navConfig'],
-        nav_action: ['navAction', 'navAction'],
-      };
-      const entry = map[tool];
-      if (!Object.hasOwn(map, tool)) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
-      const [method, capability] = entry;
+      if (!definition?.backendMethod) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
+      const { backendMethod: method, capability } = definition;
       const backend = this._requireCapability(capability);
       if (typeof backend[method] !== 'function') {
         throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
