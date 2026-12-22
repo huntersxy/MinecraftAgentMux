@@ -1,59 +1,84 @@
-# MinecraftAgentMux-Compat
+# MinecraftAgentMux-Compat（v0.3.0）
 
-[返回首页](../README.md) · [路由原理](../docs/architecture.md) · [测试环境](../servers/README.md)
+[返回首页](../README.md) · [系统架构与路由](../docs/architecture.md) · [本地测试服](../servers/README.md)
 
-供 Minecraft 1.21.1 NeoForge **服务端**安装的可选模组。它放宽部分原版协议连接的握手检查，提供状态查询、统计和标准箱子菜单。协议机器人可以据此选择 `adapted:minecraftagentmux-compat`，无需启动游戏客户端。
+面向 **Minecraft 1.21.1 NeoForge 服务端**的可选兼容模组（玩家客户端无需安装）。它提供两项核心能力：
 
-> **先在隔离测试服使用。** 兼容逻辑作用于所有 `ConnectionType.OTHER` 连接，不鉴别是否为机器人。当前菜单允许普通玩家重复领取苹果，部分诊断命令也对普通玩家开放。部署到多人环境前请评估这些权限和玩法影响。
+1. **协议端准入适配**：对原版协议连接（`ConnectionType.OTHER`）放宽部分 NeoForge 握手检查，让 Mineflayer 协议端能以 `adapted:minecraftagentmux-compat` 直接进服，无需启动完整游戏客户端。
+2. **动态模组注册表桥（v0.3.0）**：服务端启动时导出全部模组方块（含网络 `stateId`、碰撞箱、硬度、挖掘等级）、物品（含食物/护甲/工具属性）、实体、工作台与熔炉配方，通过只读 Gzip HTTP 接口与本地快照文件提供给协议端自动热注入。
+
+> **部署提示**：请先在隔离测试服验证。准入放宽作用于所有 `ConnectionType.OTHER` 连接，不区分机器人与普通原版协议客户端；`/mcagent menu` 演示槽位与诊断命令默认对普通玩家开放，公网或多人服部署前请评估权限与配置项。
+
+---
 
 ## 构建与安装
 
-在仓库根目录打开 PowerShell，准备 JDK 21。首次构建需要联网下载 Gradle 和 Maven 依赖。
+需要 **JDK 21**，首次构建需联网下载 Gradle 与 Maven 依赖（包装脚本会将 `GRADLE_USER_HOME` 指向 `compat-mod/.gradle-home/`）：
 
 ```powershell
+# PowerShell（仓库根目录）
 Push-Location compat-mod
 try { .\build.ps1 clean build --no-daemon } finally { Pop-Location }
+
+# 或 CMD（compat-mod 目录内）
+build.cmd jar
 ```
 
-也可以在 `compat-mod/` 运行 `build.cmd clean build --no-daemon`。包装脚本把 `GRADLE_USER_HOME` 指向本目录的 `.gradle-home/`。项目使用 Gradle 8.10.2、ModDevGradle 2.0.150 和 NeoForge 21.1.248。NeoFormRuntime 配置了 ECJ，避免部分 JDK 21 环境下重编译游戏源码失败。
+构建环境：Gradle 8.10.2、ModDevGradle 2.0.150、NeoForge 21.1.248（NeoFormRuntime 启用 ECJ 避免部分 JDK 21 环境编译异常）。
 
-1. 停止测试服，将 `compat-mod/build/libs/minecraftagentmux-compat-0.2.1.jar` 复制到服务端 `mods/`。先移出旧的 `mcagent-compat-*.jar` 和重复版本。无需修改游戏 JAR。
-2. 启动服务端，确认生成 `config/minecraftagentmux_compat-common.toml`，并在 MOTD 中看到 `[minecraftagentmux:adapter=minecraftagentmux-compat]`。
-3. 调用 `mc_probe`，检查 `decision.mode` 及登录探测结果。连接时传 `forceProbe:true` 可避免沿用旧路由。进服后发送 `/mcagent status` 验证。
+1. 停止服务端，将产物 `compat-mod/build/libs/minecraftagentmux-compat-0.3.0.jar` 复制到 NeoForge 服务端 `mods/`（先清理旧版 `minecraftagentmux-compat-*.jar` / `mcagent-compat-*.jar`）。**切勿复制到客户端。**
+2. 启动服务端，确认生成 `config/minecraftagentmux_compat-common.toml`，且 MOTD 附加了 `[minecraftagentmux:adapter=minecraftagentmux-compat]`。
+3. 使用 `mc_probe` 或 `mc_connect({ forceProbe: true })` 验证自动路由为 `adapted:minecraftagentmux-compat`，进服后可发 `/mcagent status` 与 `/mcagent registry` 检查状态。
 
-`testmod/build/libs/mcagent-testmod-0.1.0.jar` 仅用于测试必需网络通道和定时同步，不是安装依赖。兼容模组本身不要复制到客户端。
+`testmod/build/libs/mcagent-testmod-0.1.0.jar` 仅用于验证必需网络通道与定时同步，非正式安装依赖。
 
-## 配置
+---
 
-[CompatConfig.java](src/main/java/dev/mcagent/compat/CompatConfig.java) 定义 `[compat]` 下的选项。布尔项默认全部为 `true`。修改后重启测试服并重新探测。
+## 配置项（`config/minecraftagentmux_compat-common.toml`）
 
-| 字段 | 含义 |
-| --- | --- |
-| `enabled` | 兼容准入总开关。关闭后使用 NeoForge 原有检查。 |
-| `admitVanillaClients` | 允许缺少必需模组通道的普通协议连接 |
-| `dropUnsupportedClientboundPayloads` | 丢弃并记录客户端未协商的下行模组消息 |
-| `ignoreUnsupportedServerboundPayloads` | 忽略并记录不支持的上行模组消息 |
-| `ignoreMandatoryRegistryDataMaps` | 跳过强制注册表数据映射检查，记录映射和注册表 ID |
-| `ignoreExtendedClientboundEnums` | 跳过客户端扩展枚举匹配，记录涉及的类型 |
-| `ignoreCustomFeatureFlags` | 跳过自定义功能标志检查并记录 ID |
-| `announceAdapterMarker` | 在服务器状态描述中附加路由标记 |
-| `adapterId` | 标记和状态接口使用的适配器 ID，默认 `minecraftagentmux-compat` |
-| `logSkippedPayloads` | 首次跳过时记录日志，后续累计次数 |
+全部选项定义于 [CompatConfig.java](src/main/java/dev/mcagent/compat/CompatConfig.java) 的 `[compat]` 段，修改后需重启服务端并重新探测：
 
-[Mixin](src/main/java/dev/mcagent/compat/mixin/) 按连接类型与对应开关决定是否放宽检查。真正的 NeoForge 客户端仍走正常协商。跳过检查不会补齐客户端缺少的数据。例如 Mekanism 的强制数据映射和扩展枚举不会因此在协议端可用。需要完整模组交互时使用[真实客户端](../docs/headlessmc.md)。
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 兼容准入总开关；关闭后完全恢复 NeoForge 默认校验 |
+| `admitVanillaClients` | `true` | 允许缺少必需模组网络通道的原版协议连接进入 |
+| `dropUnsupportedClientboundPayloads` | `true` | 丢弃并统计未协商的下行模组网络包 |
+| `ignoreUnsupportedServerboundPayloads` | `true` | 忽略并统计不支持的上行模组网络包 |
+| `ignoreMandatoryRegistryDataMaps` | `true` | 跳过原版协议连接的强制注册表数据映射校验并记录 |
+| `ignoreExtendedClientboundEnums` | `true` | 跳过客户端扩展枚举校验并记录 |
+| `ignoreCustomFeatureFlags` | `true` | 跳过自定义功能标志校验并记录 |
+| `announceAdapterMarker` | `true` | 在 SLP MOTD 中附加路由标记 |
+| `adapterId` | `minecraftagentmux-compat` | 路由标记与状态接口使用的适配器 ID |
+| `logSkippedPayloads` | `true` | 首次跳过时打日志，后续静默计数 |
+| `registryHttpEnabled` | `true` | 启动只读模组注册表 HTTP 桥（`/registry/summary`、`/registry/snapshot`） |
+| `registryHttpBind` | `0.0.0.0` | HTTP 桥监听地址（仅本机访问建议改为 `127.0.0.1`） |
+| `registryHttpPort` | `25595` | HTTP 桥端口（设 `0` 则按 `serverPort + 30` 自动选择；端口占用时顺延 `+1..+5`） |
+| `registryWriteFile` | `true` | 同时在服务端目录写出 `mcagent-registry-snapshot.json` 作为零网络本地回退 |
 
-## 命令与菜单
+> 真正的 NeoForge 客户端仍走标准完整协商。跳过协议校验不会让协议端拥有客户端专有渲染或原生模组 GUI；强依赖客户端专有交互的模组请使用 [HeadlessMC 真实客户端](../docs/headlessmc.md)。
 
-[命令](src/main/java/dev/mcagent/compat/CompatCommands.java)沿用 `/mcagent` 前缀，聊天回执用 `[mcagent:json] ` 标识。长列表会压缩以适应聊天长度，统计总数见 `stats` 或 `totals`。
+---
+
+## 游戏内命令与标准菜单
+
+[CompatCommands.java](src/main/java/dev/mcagent/compat/CompatCommands.java) 注册 `/mcagent` 命令族，每条回复均以 `[mcagent:json] ` 为前缀，便于协议端直接解析：
 
 | 命令 | 作用 |
 | --- | --- |
-| `/mcagent help`、`version`、`status` | 查看帮助、版本、适配器和统计 |
-| `/mcagent payloads`、`datamaps` | 检查跳过的通道、数据映射、枚举、功能标志 |
-| `/mcagent sessions`、`players`、`where`、`nearby [radius]` | 查看会话、玩家、位置或附近情况 |
-| `/mcagent menu` 或 `/mcagent open` | 打开 `minecraft:generic_9x6` 菜单 |
-| `/mcagent reset` | 重置统计，需要权限等级 2 |
+| `/mcagent help` · `version` · `status` | 查看帮助、版本、适配器 ID 与运行统计 |
+| `/mcagent payloads` · `datamaps` | 查看跳过的网络通道、数据映射、扩展枚举与功能标志 |
+| `/mcagent registry` | 查看已导出的模组注册表摘要与 HTTP 桥端口状态 |
+| `/mcagent sessions` · `players` · `where` · `nearby [1..8]` | 查看活动会话、在线玩家、自身坐标或周边方块 |
+| `/mcagent menu` 或 `/mcagent open` | 打开标准 `minecraft:generic_9x6` 状态与演示菜单 |
+| `/mcagent reset` | 重置统计计数（需权限等级 2） |
 
-通过 `mc_screen` 读取[菜单](src/main/java/dev/mcagent/compat/AgentCompatMenu.java)后，用 `mc_click` 传入 `slot`。0–5 依次为状态、玩家、附近、通道、刷新、会话。8 发放一个苹果，53 关闭。45–47 展示数据映射、枚举和功能标志计数。
+[AgentCompatMenu.java](src/main/java/dev/mcagent/compat/AgentCompatMenu.java) 打开后可用 `mc_screen` 读取并用 `mc_click` 操作：槽位 `0–5` 依次为状态/玩家/附近/通道/刷新/会话，`8` 为测试发苹果，`45–47` 展示跳过的数据映射/枚举/标志计数，`53` 为关闭。
 
-维护时留意不同标识。NeoForge 模组 ID 是 `minecraftagentmux_compat`，路由 ID 是 `minecraftagentmux-compat`，Java 包名保留 `dev.mcagent.compat`。测试模组仍用 `mcagent_testmod` 和 `mcagent_test:*`。
+---
+
+## 标识符兼容约定
+
+- NeoForge 模组 ID：`minecraftagentmux_compat`
+- 自动路由适配器 ID：`minecraftagentmux-compat`
+- Java 包名：`dev.mcagent.compat`
+- 测试模组 ID：`mcagent_testmod`（命名空间 `mcagent_test:*`）

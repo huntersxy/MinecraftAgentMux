@@ -183,6 +183,8 @@ export class McAgent extends EventEmitter {
       this._hmcEventPoller.unref?.();
     }
 
+    this.idle?.startReflexWatcher?.();
+
     // Local shared-play servers can opt into a persistent survival reflex. The
     // preset is applied after the world is ready, so it resumes after an MCP
     // restart without making public or explicitly configured servers wander.
@@ -213,6 +215,7 @@ export class McAgent extends EventEmitter {
       clearInterval(this._hmcEventPoller);
       this._hmcEventPoller = null;
     }
+    this.idle?.stopReflexWatcher?.();
   }
 
   _serverCfg(host, port) {

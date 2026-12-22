@@ -224,7 +224,7 @@ export function registerTools(rawServer, agent) {
         companions: z.array(z.string()).optional().describe('Additional co-player usernames whose chat wakes the Chat Layer'),
         posture: z.enum(['companion', 'bodyguard', 'camp_caretaker', 'survival_chill', 'gatherer', 'explorer', 'statue_safe', 'off']).optional().describe('Autonomous idle posture preset (model-controlled; automatically set to bodyguard on tracked player join, set to off after a directive)'),
         autoResumePosture: z.boolean().optional().describe('Automatically restore the configured posture on backend rebind (default true; disabled by a player directive until explicitly re-enabled or the player rejoins)'),
-        inactivityWakeupMs: z.number().int().min(0).max(86400000).optional().describe('Wake the Worker model once when not in idle mode and no activity occurred for this long (default 30 minutes; 0 disables)'),
+        inactivityWakeupMs: z.number().int().min(0).max(86400000).optional().describe('Wake the Worker model once when ambient idle is off and no activity occurred for this long (default 3 minutes; 0 disables)'),
         chatPolicy: z.enum(['owner_or_mention', 'players', 'mentions_only', 'all', 'off']).optional().describe('Which in-game chat messages generate wakeups'),
         minWakeupPriority: z.enum(['urgent', 'normal', 'low']).optional().describe('Minimum wakeup priority for MCP notifications/filters'),
         dangerHealthThreshold: z.number().int().min(1).max(18).optional().describe('HP threshold for danger_critical wakeups (default 8)'),
@@ -1226,24 +1226,49 @@ export function registerTools(rawServer, agent) {
   server.registerTool(
     'mc_idle',
     {
-      title: 'Autonomous idle behavior presets, AI on/off switch & survival reflexes (unified)',
+      title: 'Two-layer idle autonomy: always-on survival reflexes & Worker-designed IdlePlan (unified)',
       description:
-        'Eliminates frozen-bot vacuum when no command is running, and can be switched on/off directly by the AI at any time. ' +
-        'AI switch: pass enabled=true/false OR action="enable"|"disable"|"on"|"off"|"toggle"|"pause"|"resume"|"start"|"stop". ' +
-        'Disabling/pausing preserves your preset, mode, homeWaypoint, and custom overrides so re-enabling resumes them immediately (enabling on a fresh session activates "survival_chill" by default). ' +
-        'Pick a curated one-click preset (action="presets" to list all): ' +
-        '"survival_chill" (casual survival around camp: collect drops, harvest furnaces, lightly gather wood/coal/iron, sleep at night, look around, wander, self-defense), ' +
-        '"companion" (auto-follow target or nearest player, guard, collect drops, look around), ' +
-        '"camp_caretaker" (stay near camp, harvest furnaces, collect drops, index chests, guard, sleep), ' +
-        '"gatherer" (casually harvest nearby logs/coal/iron/ores while bag has space), ' +
-        '"bodyguard" (auto-equip best armor/weapon, stick to owner/nearest player, clear hostiles), ' +
-        '"explorer" (safely roam wider radius, observe entities, index chests), ' +
-        '"statue_safe" (stay put with autoEat/autoRespawn/look_around/self_defense). ' +
-        'Immediately preempts and yields whenever any explicit tool or queue runs.',
+        'Two-layer idle autonomy: Layer A keeps survival reflexes (auto-eat, auto-respawn, respawn safety, drowning escape, hazard escape, under-attack defense) active even when ambient idle is off (configurable via action="reflexes"); ' +
+        'Layer B runs either a Worker-designed progression-aware IdlePlan (action="plan_context" to inspect inventory/facilities, action="behaviors" to list building blocks, action="set_plan" to submit weighted activities such as gather_nearby, tend_farm, collect_furnace, inspect_chest, explore, auto_sleep, wander, follow_player, custom_tool) or a one-click starter preset (action="presets"). ' +
+        'AI switch: enabled=true/false or action="enable"|"disable"|"on"|"off"|"toggle"|"pause"|"resume"|"start"|"stop". Immediately preempts and yields whenever any explicit tool or queue runs.',
       inputSchema: {
-        enabled: z.boolean().optional().describe('Master AI switch: true to turn idle mode on (restores saved config or defaults to survival_chill), false to turn idle mode off while preserving config'),
-        action: z.enum(['status', 'enable', 'disable', 'on', 'off', 'toggle', 'start', 'stop', 'pause', 'resume', 'presets', 'list_presets', 'set_home']).optional().describe('Control action: enable/on/start/resume, disable/off/pause (preserves config), toggle, stop (resets config & saves snapshot), status, presets, set_home'),
-        preset: z.enum(['survival_chill', 'companion', 'camp_caretaker', 'gatherer', 'bodyguard', 'explorer', 'statue_safe', 'off']).optional().describe('One-click curated idle preset'),
+        enabled: z.boolean().optional().describe('Master AI switch for Layer B ambient idle: true to enable (restores saved plan/config or defaults to survival_chill), false to disable while preserving config & Layer A survival reflexes'),
+        action: z.enum(['status', 'enable', 'disable', 'on', 'off', 'toggle', 'start', 'stop', 'pause', 'resume', 'presets', 'list_presets', 'set_home', 'set_plan', 'plan_context', 'behaviors', 'reflexes']).optional().describe('Control action: set_plan (Worker dynamic IdlePlan), plan_context (compact progression digest), behaviors (list building blocks), reflexes (configure Layer A survival reflexes), enable/disable/toggle/stop/status/presets/set_home'),
+        preset: z.enum(['survival_chill', 'companion', 'camp_caretaker', 'gatherer', 'bodyguard', 'explorer', 'statue_safe', 'off']).optional().describe('One-click starter idle preset template'),
+        plan: z.object({
+          summary: z.string().optional().describe('Short summary of the Worker-designed idle plan'),
+          anchor: z.object({
+            type: z.enum(['home', 'current', 'home_or_current', 'player', 'position']).optional(),
+            homeWaypoint: z.string().optional(),
+            target: z.string().optional(),
+            radius: z.number().int().min(2).max(64).optional(),
+            preferSurface: z.boolean().optional(),
+            position: z.object({ x: z.number(), y: z.number().optional(), z: z.number() }).optional(),
+          }).optional(),
+          activities: z.array(z.union([
+            z.string(),
+            z.object({
+              behavior: z.string().describe('Behavior building block ID (e.g. gather_nearby, tend_farm, collect_drops, collect_furnace, inspect_chest, auto_sleep, night_safety, follow_player, explore, wander, look_around, self_defense, custom_tool)'),
+              weight: z.number().min(1).max(10).optional().describe('Relative selection weight (1-10)'),
+              cooldownMs: z.number().int().min(1000).max(600000).optional(),
+              params: z.record(z.string(), z.any()).optional().describe('Behavior-specific parameters (e.g. blocks, radius, maxPerRun, replant, origin, target, name, args)'),
+            }),
+          ])).min(1).describe('Ordered/weighted list of behavior building blocks for this idle session'),
+          replanWhen: z.object({
+            inventoryFreeSlotsLte: z.number().int().min(0).max(35).optional().describe('Trigger idle_replan_needed when empty inventory slots <= N (default 3)'),
+            maxDurationMs: z.number().int().min(60000).max(7200000).optional().describe('Trigger replan after this duration (default 30m)'),
+            maxNoopTicks: z.number().int().min(3).max(120).optional().describe('Trigger replan after N consecutive ticks with no available work (default 12)'),
+          }).optional(),
+        }).optional().describe('Worker-designed IdlePlan for action="set_plan"'),
+        reflexes: z.object({
+          enabled: z.boolean().optional(),
+          autoRespawn: z.boolean().optional(),
+          respawnSafety: z.boolean().optional(),
+          drowningEscape: z.boolean().optional(),
+          autoEat: z.boolean().optional(),
+          hazardEscape: z.boolean().optional(),
+          underAttackDefense: z.boolean().optional(),
+        }).optional().describe('Layer A always-on survival reflex toggles'),
         mode: z.enum(['off', 'follow', 'guard', 'wander', 'free']).optional(),
         target: z.string().optional().describe('Player name to follow in follow/companion/bodyguard (optional in presets: auto-picks nearest player)'),
         homeWaypoint: z.string().optional().describe('Saved waypoint name to anchor idle area (auto-uses saved "home" waypoint if present)'),
@@ -1251,7 +1276,7 @@ export function registerTools(rawServer, agent) {
         y: z.number().optional().describe('Optional Y coordinate for action="set_home"'),
         z: z.number().optional().describe('Optional Z coordinate for action="set_home"'),
         stopDistance: z.number().int().min(1).max(24).optional().describe('Follow stop distance (default 4)'),
-        radius: z.number().int().min(2).max(48).optional().describe('Activity/leash radius around home/anchor (default 12)'),
+        radius: z.number().int().min(2).max(64).optional().describe('Activity/leash radius around home/anchor (default 12)'),
         autoEat: z.boolean().optional().describe('Auto-eat food when hungry/injured while idle'),
         autoRespawn: z.boolean().optional().describe('Auto-respawn on death'),
         autoEquip: z.boolean().optional().describe('Auto-equip best armor & upgrades when idle'),
@@ -1260,7 +1285,7 @@ export function registerTools(rawServer, agent) {
         intervalMs: z.number().int().min(1000).max(30000).optional(),
         actionCooldownMs: z.number().int().min(1000).max(120000).optional().describe('Minimum interval between ambient idle actions'),
         idleDelayMs: z.number().int().min(0).max(60000).optional().describe('Grace period after explicit commands finish before idle autonomy resumes (default 3000ms)'),
-        activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'auto_sleep', 'gather_nearby', 'look_around', 'wander'])).optional().describe('Custom activity whitelist overriding preset defaults'),
+        activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'tend_farm', 'auto_sleep', 'night_safety', 'gather_nearby', 'explore', 'look_around', 'wander', 'custom_tool'])).optional().describe('Custom activity whitelist overriding preset defaults'),
         gatherBlocks: z.array(z.string()).optional().describe('Custom block names for gather_nearby (e.g. ["oak_log","iron_ore","create:zinc_ore"])'),
       },
       annotations: ACTION,

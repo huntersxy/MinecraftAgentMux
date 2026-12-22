@@ -923,7 +923,7 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
 
   const leaveWorker = formatWorkerUpdate(presence('left'), config);
   assert.match(leaveWorker, /player left/i);
-  assert.match(leaveWorker, /idle mode/i);
+  assert.match(leaveWorker, /set_plan/);
   assert.match(leaveWorker, /mc_idle/);
   assert.match(leaveWorker, /camp_caretaker/);
 
@@ -933,13 +933,14 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
       id: 33,
       kind: 'idle_opportunity',
       priority: 'normal',
-      summary: 'No idle mode and no activity for 30 minutes.',
-      data: { reason: 'inactivity', inactivityMs: 1800000 },
+      summary: 'No ambient idle plan and no activity for 3 minutes (survival reflexes remain active).',
+      data: { reason: 'inactivity', inactivityMs: 180000 },
       botContext,
     },
   }, config);
-  assert.match(idleOpportunity, /30 minutes/);
-  assert.match(idleOpportunity, /idle mode/i);
+  assert.match(idleOpportunity, /3-minute|3 minutes/);
+  assert.match(idleOpportunity, /set_plan/);
+  assert.match(idleOpportunity, /tend_farm/);
   assert.match(idleOpportunity, /mc_idle/);
   assert.match(idleOpportunity, /Do not poll/i);
 
@@ -947,10 +948,11 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   const guides = buildGuides(configWithGuides);
   assert.match(guides.chat, /Idle autonomy/);
   assert.match(guides.chat, /bodyguard/);
-  assert.match(guides.chat, /30 minutes/);
+  assert.match(guides.chat, /3 minutes/);
   assert.match(guides.worker, /Idle autonomy/);
+  assert.match(guides.worker, /set_plan/);
   assert.match(guides.worker, /mc_idle/);
-  assert.match(guides.worker, /30 minutes/);
+  assert.match(guides.worker, /3 minutes/);
   assert.match(guides.worker, /search_experiences/);
   assert.match(guides.worker, /data\.experience/);
 

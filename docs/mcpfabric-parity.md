@@ -1,45 +1,26 @@
-# MCP Fabric 参考改进
+# 设计对齐与结构化能力演进
 
-参考项目
+[返回首页](../README.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
-- https://github.com/denfry/mcpfabric
+本项目在保持 **Mineflayer 协议端 + 服务端 Compat 适配 + HeadlessMC 真实客户端** 三后端统一架构的基础上，吸收了社区优秀代理工程的结构化能力设计。
 
-本项目保留 Mineflayer、MinecraftAgentMux-Compat 和 HeadlessMC 三种后端，并吸收适合当前架构的能力。
+## 参考项目
 
-## 已对齐的能力
+- **mcpfabric**（https://github.com/denfry/mcpfabric）：结构化空间读操作、带朝向校验的写操作与按场景裁剪的 MCP 工具集。
+- **Mindcraft CE / Unleashed**：Brain/Task 分层、`WorldMemory`、目标进度监督与熔断、求生反射与建筑校验。
+- **Mineflayer AI Assistant**：高层意图分发、确定性控制器、可核验蓝图建造与断线恢复。
 
-- `blocks_at` 返回方块状态属性和 `stateId`
-- `mc_world action=raycast` 读取真实视线命中方块
-- `mc_world action=region_scan` 读取有上限的立方体区域
-- `mc_world action=render_structure` 输出结构审计图和三维线稿
-- `mc_world action=enter_pen` 通过门、验证进入坐标并验证关门状态
-- `place_block` 支持 `facing`，放置后回读并核验朝向
-- WebUI 第三人称视口增加坐标网格、实体坐标、路径目标和方块摘要
+## 已落地的核心能力
 
-## 工具集
-
-MCP 注册层支持 `MC_AGENT_TOOLSETS`，用逗号分隔。可选配置包括 `assistant`、`all`、`play`、`build`、`admin`、`compact` 和 `readonly`。
-
-- `assistant` 暴露 7 个入口，推荐日常使用
-- `all` 保留完整工具目录
-- `compact` 暴露 30 个高频核心工具，并保留旧入口
-- `play` 只暴露生存游玩常用能力
-- `build` 只暴露观察、导航、挖掘、交互和建造能力
-- `admin` 只暴露服务器管理和只读运维能力
-- `readonly` 可和配置组合，只保留标记为只读的工具
-
-例如 PowerShell 可以使用 `$env:MC_AGENT_TOOLSETS='assistant'` 后再启动 MCP 服务。完整调试时使用 `all`。
+| 领域 | 落地实现 |
+| --- | --- |
+| **精确空间感知** | `mc_world` 支持 `describe_scene`（一次聚合方块属性、实体、危险、交互目标与视线）、`blocks_at`（含状态属性与 `stateId`）、`raycast`、`region_scan`、`inspect_entrance`、`render_structure` 与 `enter_pen` |
+| **可验证写操作** | `place_block` 支持 `facing` 并放置后回读校验；`mc_build` 支持参数化预设、场地平整、逐块建造回读、维修及自动登记建筑保护区 |
+| **WebUI 3D 审计** | WebUI 第三人称视口展示压缩体素、表面方块属性（`voxelStates`）、实体、活动路径、路标与记忆危险区 |
+| **目标与记忆** | `GoalManager`（可恢复目标与重复失败熔断）、`WorldMemory`（工作站去重、建筑保护区、结构化路线）、`ChestMemory` 与 `IncidentMemory`（受伤/死亡危险自学习） |
+| **高层入口与工具集** | `mc_assist` 统一分发 16 类领域指令；`MC_AGENT_TOOLSETS` 支持 `assistant`（8）、`companion`（8）、`companion_chat`（6）、`companion_worker`（6）、`compact`（32）、`play`（27）、`build`（27）、`admin`（15）、`all`（46）及 `readonly` 修饰符 |
 
 ## 设计边界
 
-当前项目继续遵守真实资源采集约束，建筑和合成不会使用 `/give`。上游的管理员命令、实体管理、截图桥接和多版本 Fabric/NeoForge 模组没有直接复制，因为当前运行目标是本地 NeoForge 1.21.1 加协议端和 HeadlessMC 双路径。需要时优先接入结构化读操作，再接入带验证的写操作。
-
-## 结构化升级
-
-- `mc_assist` 负责高层意图分发，内部复用现有确定性技能
-- `mc_world action=describe_scene` 在一次调用中返回精确方块状态、属性、实体、危险、交互目标和视线命中
-- `mc_build` 支持蓝图计划、逐块放置、放置后回读和 repair
-- `GoalManager` 保存目标、失败次数、队列监视状态和可恢复结果
-- `WorldMemory` 按服务器和维度保存基地、农场、危险与项目事实
-
-这些能力对应 Mindcraft CE 的 Brain、Task、WorldMemory、survival reflex 和 building inspection 思路。项目仍然保留旧工具作为兼容入口。
+- 严格遵守真实生存与资源采集约束：建造与合成均基于真实背包/容器材料，不借助 `/give` 或作弊命令。
+- 面向 Minecraft 1.21.1（原版与 NeoForge 模组服）双路径运行，优先接入通用、数据驱动的结构化读写与校验能力，而非堆叠特定版本或特定模组的硬编码特判。

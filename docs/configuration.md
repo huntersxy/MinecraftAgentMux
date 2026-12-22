@@ -1,58 +1,68 @@
-# 配置与排错
+# 配置、环境变量与排错
 
-[返回首页](../README.md) · [工具参考](tools.md) · [路由规则](architecture.md)
+[返回首页](../README.md) · [MCP 工具参考](tools.md) · [系统架构与路由](architecture.md) · [HeadlessMC 客户端](headlessmc.md)
 
-## HTTP
+## 1. HTTP 服务与 CLI 委托
 
-在项目根目录运行 `npm start`。Windows 也可以用 `.\start-mcp.ps1 -Port 8767` 后台启动，用 `.\stop-mcp.ps1` 停止。前台和后台二选一，后台进程信息写入 `run/pids/`。
-
-修改端口时，CLI 也要指向相同的服务。分别在两个终端运行：
+在仓库根目录前台启动：
 
 ```sh
+npm start
+# 或指定端口
 node src/index.js serve --port 8877
 ```
 
-```sh
-node src/index.js status --url http://127.0.0.1:8877
+Windows 也可使用后台脚本（前台与后台二选一，PID 写入 `run/pids/`）：
+
+```powershell
+.\start-mcp.ps1 -Port 8767 -Toolsets all
+.\stop-mcp.ps1
 ```
 
-MCP 客户端填 `http://127.0.0.1:8877/mcp`，CLI 的 `--url` 填基础地址。HTTP 会话共享同一个游戏连接。`/healthz` 仅反映服务状态，不能证明玩家已进服。
-
-`probe` 和 `connect` 的 `--host`、`--port` 指游戏服。`--url` 单独指定本地控制服务。下面两条命令指向同一个游戏服，第一条只做 Ping，第二条使用运行中的服务进服。
+修改端口后，MCP 客户端连接 `http://127.0.0.1:8877/mcp`，CLI 通过 `--url` 指向同一服务：
 
 ```sh
+node src/index.js status --url http://127.0.0.1:8877
 node src/index.js probe --host 127.0.0.1 --port 25570 --no-login-probe --url http://127.0.0.1:8877
 node src/index.js connect 127.0.0.1:25570 --username AgentBot --url http://127.0.0.1:8877
 ```
 
-省略 `--url` 且默认服务拒绝连接时，CLI 会在本进程中执行。独立的 `connect` 输出结果后就断开，`--stay` 可保持到 Ctrl+C。指定了 `--url`、请求超时或收到无效响应时，CLI 会报告失败，避免重复提交动作。后续命令需要共享状态时，请先启动 HTTP 服务。
+- `--host` / `--port` 指向 Minecraft 游戏服，`--url` 指向本地控制服务。
+- 省略 `--url` 且默认服务未运行时，CLI 会在当前进程内执行（独立 `connect` 完成后即断开，传 `--stay` 保持至 Ctrl+C）。
+- MCP、REST 与 CLI 均支持 `host:port`、独立 `host` + `port` 与 IPv6 `[::1]:25570`；端口省略默认 `25565`。
 
-MCP、REST 和 CLI 都支持独立的主机与端口或 `host:port`。IPv6 带端口时使用 `[::1]:25570`。端口省略时默认为 25565，端口无效或两种写法互相冲突时返回 `INVALID_ARGS`。
+---
 
-## stdio
+## 2. stdio 模式
 
-让 MCP 客户端直接启动 Node。按客户端要求填写以下配置，把路径改成实际的**绝对路径**。不要通过会向标准输出打印提示的外层脚本启动。
+由 MCP 客户端直接拉起独立 Node 进程（使用**绝对路径**，切勿经过会向 stdout 打印文本的包装脚本）：
 
 ```json
 {
   "mcpServers": {
     "minecraft-agent-mux": {
       "command": "node",
-      "args": ["C:/projects/mc-agent/src/index.js", "mcp", "--stdio"]
+      "args": ["C:/path/to/mc-agent/src/index.js", "mcp", "--stdio"]
     }
   }
 }
 ```
 
-该进程拥有独立的游戏连接，无需同时运行 `npm start`。多个进程默认仍共享磁盘缓存及 HeadlessMC 目录。
+stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多个进程默认共享磁盘路由缓存与 `.hmc-home/`。
 
-## 按服务器配置
+---
 
-无配置文件时使用内置值。需要定制时，从[示例](../config/servers.example.json)复制为 `config/servers.json`，保留需要的条目。该文件已忽略，已有配置无需覆盖。示例里的域名和模组路径仅作占位。
+## 3. 按服务器配置（`config/servers.json`）
+
+无配置文件时使用内置默认值。需要定制时，复制 [config/servers.example.json](../config/servers.example.json) 为 `config/servers.json`（已被 `.gitignore` 忽略，禁止在 JSON 中写注释）：
 
 ```json
 {
-  "defaults": { "mode": "auto", "username": "AgentBot", "auth": "offline" },
+  "defaults": {
+    "mode": "auto",
+    "username": "AgentBot",
+    "auth": "offline"
+  },
   "servers": {
     "127.0.0.1:25570": { "mode": "mineflayer", "version": "1.21.1" },
     "localhost": { "username": "LocalBot" }
@@ -60,36 +70,77 @@ MCP、REST 和 CLI 都支持独立的主机与端口或 `host:port`。IPv6 带�
 }
 ```
 
-- 查找顺序为小写 `host:port`、`host`、`*`，只取第一个命中的对象。`localhost` 与 `127.0.0.1` 分开匹配。
-- 对 `mode`、`username`、`version`、`auth`，优先级从高到低为调用参数、服务器条目、JSON 的 `defaults`、环境变量、内置值。未指定版本时从 Ping 推断。`headlessmc` 的 JSON 同名字段也会覆盖环境变量。`headlessmc.env`、`headlessmc.baritone` 及导航的 `guard`、`scaffolding`、`pathfinder` 支持按字段覆盖，其余字段保留默认值。
-- 导航的 `navigation.settings` 还可配置结构化矿井参数：`routeShape`（`auto`/`ramp`/`spiral`）、`routeWidth`（1–3）、`routeHeadroom`（2–3）、`routeSearchRadius`（4–64）和 `protectRoutes`（默认 true）。详细含义和 `NO_SAFE_ROUTE` 处理见[导航文档](navigation.md)。
-- 配置在启动时读取，改完需重启对应进程。JSON 解析失败会在标准错误输出警告并使用默认配置。不要在 JSON 中放注释。
-- `auth: "microsoft"` 仅供 Mineflayer 尝试。自动探测使用离线账号，可能先被在线服拒绝。在线登录未完成端到端验证。
-- 为不同整合包设置独立的 `headlessmcProfile`。`clientMods` 中的相对路径从仓库根目录计算，只指定信任的 JAR。见 [HeadlessMC 配置](headlessmc.md)。
+- **匹配顺序**：按小写 `host:port` → `host` → `*` 命中第一个条目（`localhost` 与 `127.0.0.1` 分别匹配）。
+- **优先级**（高 → 低）：单次调用参数 > `servers` 对应条目 > JSON `defaults` > 环境变量 > 内置默认值。
+- **合并规则**：`headlessmc.env`、`headlessmc.baritone` 及 `navigation.guard` / `scaffolding` / `pathfinder` 支持按字段覆盖，未声明字段保留默认。
+- **结构化矿井参数**：`navigation.settings` 可预设 `routeShape`（`auto`/`ramp`/`spiral`）、`routeWidth`（1–3）、`routeHeadroom`（2–3）、`routeSearchRadius`（4–64）与 `protectRoutes`（默认 `true`），详见 [docs/navigation.md](navigation.md)。
+- **生效时机**：配置文件在进程启动时读取，修改后需重启服务。
+- **多整合包隔离**：为不同 HeadlessMC 整合包指定独立 `headlessmcProfile` 与 `clientMods`（相对路径以仓库根目录为基准），详见 [docs/headlessmc.md](headlessmc.md)。
+- **经验记忆与检索**：状态目录下 `experience-memory.json` 保存 Worker 终态提炼的可复用经验。默认使用本地词法 RAG；在 `servers.json` 的 `memory.embedding`（或环境变量）配置 OpenAI 兼容 `/embeddings` 地址即可启用远程 embedding 混合检索（本地 + 余弦相似度），远程失败自动降级为本地检索：
+  ```json
+  {
+    "memory": {
+      "maxExperiences": 500,
+      "embedding": {
+        "mode": "auto",
+        "url": "https://api.example.com/v1/embeddings",
+        "model": "text-embedding-3-small",
+        "apiKey": "optional-bearer-token",
+        "timeoutMs": 8000
+      }
+    }
+  }
+  ```
+  `mode` 可为 `auto`（有 `url` 用远程，否则本地）、`local`（强制本地）或 `remote`；`url` 也可只写到 `/v1`，程序会自动补 `/embeddings`。
 
-## 环境变量
+---
 
-在启动服务的终端或 MCP 客户端环境里设置。程序不自动加载 `.env`。完整字段见 [src/config.js](../src/config.js)。
+## 4. 环境变量一览
 
-| 变量 | 默认值 | 用途 |
+程序不自动加载 `.env`，请在启动终端或 MCP 客户端环境中配置（完整实现见 [src/config.js](../src/config.js)）：
+
+| 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MC_AGENT_SERVERS_FILE` | `config/servers.json` | 指定另一份配置，推荐用绝对路径 |
-| `MC_AGENT_HOST` / `MC_AGENT_PORT` | `127.0.0.1` / `8767` | HTTP 监听地址和端口 |
-| `MC_AGENT_MODE` / `MC_AGENT_USERNAME` | `auto` / `AgentBot` | 默认模式和用户名 |
-| `MC_AGENT_VERSION` / `MC_AGENT_AUTH` | 自动 / `offline` | 协议版本和认证方式 |
-| `MC_AGENT_LOGIN_PROBE` | `true` | 设为 `false` 可跳过常规登录探测，见[缓存重试说明](architecture.md) |
-| `MC_AGENT_PING_TIMEOUT_MS` / `MC_AGENT_PROBE_TIMEOUT_MS` | `5000` / `15000` | 状态查询与登录探测超时 |
-| `MC_AGENT_RUN_DIR` | `run/` | 主程序日志、状态、截图目录，辅助脚本仍可能使用固定目录 |
-| `MC_AGENT_CACHE_FILE` / `MC_AGENT_CACHE_TTL_MS` | `run/state/server-cache.json` / `21600000` | 路由缓存位置和有效期（6 小时） |
+| `MC_AGENT_SERVERS_FILE` | `config/servers.json` | 服务器配置文件路径（推荐绝对路径） |
+| `MC_AGENT_HOST` / `MC_AGENT_PORT` | `127.0.0.1` / `8767` | HTTP / MCP / WebUI 监听地址与端口 |
+| `MC_AGENT_TOOLSETS` | `all` | 逗号分隔的 MCP 工具集（`assistant`/`companion`/`companion_chat`/`companion_worker`/`compact`/`play`/`build`/`admin`/`all`/`readonly`） |
+| `MC_AGENT_MODE` / `MC_AGENT_USERNAME` | `auto` / `AgentBot` | 默认连接模式与用户名 |
+| `MC_AGENT_VERSION` / `MC_AGENT_AUTH` | 自动推断 / `offline` | 协议版本与认证方式（`microsoft` 仅 Mineflayer 尝试） |
+| `MC_AGENT_LOGIN_PROBE` | `true` | 设为 `false` 跳过登录探测，仅做 Server List Ping |
+| `MC_AGENT_PING_TIMEOUT_MS` / `MC_AGENT_PROBE_TIMEOUT_MS` | `5000` / `15000` | Ping 与登录探测超时（毫秒） |
+| `MC_AGENT_RUN_DIR` | `run/` | 日志、状态、截图根目录 |
+| `MC_AGENT_CACHE_FILE` / `MC_AGENT_CACHE_TTL_MS` | `run/state/server-cache.json` / `21600000` | 路由缓存文件与有效期（默认 6 小时） |
 | `MC_AGENT_LOG_LEVEL` | `info` | 主程序日志级别 |
+| `MC_AGENT_NAV_ENGINE` | `mineflayer-pathfinder` | 导航引擎配置 |
+| `MC_AGENT_NAV_DANGER_HEALTH` / `MC_AGENT_NAV_DROWNING_OXYGEN` | `10` / `6` | 低血与溺水导航熔断阈值 |
+| `MC_AGENT_NAV_STUCK_MS` / `MC_AGENT_NAV_MAX_STUCK_RECOVERIES` | `6000` / `3` | 卡死判定时间与最大自救次数 |
+| `MC_AGENT_HEADLESSMC_ENABLED` | `true` | 设为 `false` 彻底禁用 HeadlessMC 后端 |
+| `MC_AGENT_HMC_HOME` / `MC_AGENT_HMC_RUNTIME` | `.hmc-home/` / `auto` | HeadlessMC 数据根目录与运行方式（`auto`/`exe`/`jar`） |
+| `MC_AGENT_HMC_BIN` / `MC_AGENT_HMC_JAR` | `cache/headlessmc-mcp/...` | `headlessmc-mcp` 可执行文件或 JAR 路径 |
+| `MC_AGENT_JAVA_HOME` / `MC_AGENT_JAVA25` | `JAVA_HOME` / `cache/jdk-25/...` | 游戏用 JDK 21 目录与 `jar` 运行时所需的 Java 25 |
+| `MC_AGENT_HMC_VERSION` / `MC_AGENT_HMC_LOADER` / `MC_AGENT_HMC_PROFILE` | `1.21.1` / `neoforge` / `mc-agent-neoforge` | 真实客户端版本、加载器与 profile 名 |
+| `MC_AGENT_HMC_JVM_ARGS` | `-Xms256M -Xmx1536M` | 真实客户端 JVM 内存参数 |
+| `MC_AGENT_HMC_LAUNCH_TIMEOUT` / `MC_AGENT_HMC_CONNECT_TIMEOUT` | `600` / `180` | 客户端启动与连服超时（**单位：秒**） |
+| `MC_AGENT_HMC_EXTRA_MODS` | 空 | 分号分隔的额外客户端模组 JAR 路径 |
+| `MC_AGENT_BARITONE_BRIDGE_JAR` | `client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.3.0.jar` | 客户端桥接模组 JAR 路径 |
+| `MC_AGENT_BARITONE_ENABLED` / `MC_AGENT_BARITONE_INSTALL` | `false` / `false` | 可选旧版 Baritone 兼容开关（常规导航不再依赖 Baritone） |
+| `MC_AGENT_EXPERIENCE_MAX` | `500` | 经验记忆最多保留条目数 |
+| `MC_AGENT_EMBEDDING_MODE` | `auto` | 经验检索模式：`auto` / `local` / `remote` |
+| `MC_AGENT_EMBEDDING_URL` | 空 | OpenAI 兼容 embedding 端点（如 `https://host/v1/embeddings`）；为空只用本地词法 RAG |
+| `MC_AGENT_EMBEDDING_MODEL` | `text-embedding-3-small` | 远程 embedding 模型名 |
+| `MC_AGENT_EMBEDDING_API_KEY` | 空 | 远程 embedding Bearer Token（可选） |
+| `MC_AGENT_EMBEDDING_TIMEOUT_MS` | `8000` | 远程 embedding 请求超时（毫秒） |
 
-## 常见问题
+---
 
-| 现象 | 排查步骤 |
+## 5. 常见故障排查
+
+| 现象 / 错误码 | 排查建议 |
 | --- | --- |
-| `status` 总是未连接 | 检查 `/healthz` 和 CLI 的端口。确认没有混用 stdio、独立 CLI 和 HTTP 进程。 |
-| `SERVER_UNREACHABLE` | 核对游戏服地址、端口和状态查询是否可用。不要把 MCP 端口当成游戏端口。 |
-| 换了服务端模组仍选旧模式 | `node src/index.js connect 127.0.0.1:25565 --force-probe` 重新探测，或用 `node src/index.js cache --clear` 清空所有路由记录。 |
-| `HEADLESSMC_UNAVAILABLE` | 检查 `npm run doctor` 的路径和 [HeadlessMC 安装](headlessmc.md)。只需协议机器人时先确认目标服允许它登录。 |
-| `UNSUPPORTED_BY_MODE` | 对照 `mc_status.capabilities` 和[工具表](tools.md)检查当前后端。 |
-| `CONNECT_FAILED` 或超时 | 查看 `decision.evidence`、`error.details` 和 `run/logs/`。首次启动真实客户端可能需要下载依赖，注意 MCP 客户端自身超时。 |
+| `status` 一直显示未连接 | 核对 `/healthz` 端口与 CLI `--url`，确认未混用 stdio、独立 CLI 与 HTTP 进程 |
+| `SERVER_UNREACHABLE` | 检查游戏服地址与端口（切勿填成 MCP 的 8767）；Windows 绑定 `server-ip=127.0.0.1` 时避免用 `localhost` |
+| 服务端更换模组后仍走旧模式 | 传 `forceProbe: true` 重新连接，或运行 `node src/index.js cache --clear` 清空路由缓存 |
+| `HEADLESSMC_UNAVAILABLE` | 运行 `npm run doctor` 检查 JDK 21 与 `headlessmc-mcp` 路径，参考 [docs/headlessmc.md](headlessmc.md) |
+| `UNSUPPORTED_BY_MODE` | 查看 `mc_status.capabilities` 与 [MCP 工具参考](tools.md)，确认当前后端是否支持该动作 |
+| `NO_SAFE_ROUTE` | 查看返回中的逐方向拒绝原因（如流体、保护区、下落方块或未加载区块），可调整 `routeShape`/`routeSearchRadius` 或先用 `route_plan` 诊断 |
+| `CONNECT_FAILED` 或超时 | 检查 `decision.evidence`、`error.details` 与 `run/logs/`；首次启动真实客户端需下载游戏资源，注意调大客户端超时 |

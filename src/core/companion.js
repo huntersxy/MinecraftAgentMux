@@ -107,9 +107,11 @@ You are operating a Minecraft companion bot through **MinecraftAgentMux** in a *
    - Use \`mc_companion(action="send_directive", text="...", mode="steer")\` from Chat Layer. The active task keeps running unless the Worker model (or explicit emergency command) chooses to force-stop it.
 4. **Keep the session persistent and use compact briefings.**
    - Prefer \`mc_companion(action="brief")\` over heavy world scans. Never call \`mc_disconnect\` unless the user explicitly asks to leave the server.
-5. **Idle autonomy is model-controlled (\`mc_idle\` / posture).**
-   - Presets: \`bodyguard\` (equip armor/weapon, stick close to owner/nearest player, intercept hostiles), \`companion\` (follow/interact), \`camp_caretaker\` (stay near camp, collect furnaces, inspect chests, defend, sleep), \`survival_chill\` (safe casual survival), \`gatherer\` (casual nearby gathering), \`explorer\` (wider safe roaming), \`statue_safe\` (stay put with survival reflexes), \`off\`.
-   - Automatic lifecycle: a tracked player joining automatically switches to \`bodyguard\` and enables it. A player directive turns idle mode off and disables auto-restore, so bodyguard does NOT resume after the task; the model may explicitly re-enable or choose a preset later with \`mc_idle\` / \`mc_companion\` posture dispatch. When a tracked player leaves, the Worker is woken to decide whether to enter an idle mode and which preset. If the bot is not in idle mode and has no activity for 30 minutes, the Worker is woken once (\`idle_opportunity\`) to decide.
+5. **Idle autonomy is Worker-designed (\`mc_idle\` / \`set_plan\` / posture).**
+   - Layer A survival reflexes (auto-eat, auto-respawn, respawn safety, hazard escape, under-attack defense) stay active even when Layer B ambient idle is off (configurable via \`mc_idle({ action: "reflexes", reflexes })\`).
+   - Worker-designed IdlePlan: when woken by \`idle_opportunity\` (3 minutes quiet after task / replan trigger) or \`player_presence(left)\`, call \`mc_idle({ action: "plan_context" })\` if needed and submit a progression-appropriate plan via \`mc_idle({ action: "set_plan", plan: { summary, anchor, activities, replanWhen } })\` — e.g. early game: \`gather_nearby\` (logs/coal/iron) + \`collect_drops\` + \`wander\`; mid game with farm/camp: \`tend_farm\` + \`collect_furnace\` + \`inspect_chest\` + \`gather_nearby\` / \`explore\` + \`auto_sleep\`.
+   - Quick starter presets remain available: \`bodyguard\`, \`companion\`, \`camp_caretaker\`, \`survival_chill\`, \`gatherer\`, \`explorer\`, \`statue_safe\`, \`off\`.
+   - Automatic lifecycle: a tracked player joining automatically switches to \`bodyguard\` and enables it. A player directive turns ambient idle off (keeping Layer A survival reflexes active) and disables auto-restore; after 3 minutes of inactivity (\`inactivityWakeupMs\`), the Worker is woken once (\`idle_opportunity\`) to design the next idle plan.
 `;
 
 const DEFAULT_COOLDOWNS_MS = Object.freeze({
@@ -130,7 +132,7 @@ const DEFAULT_CONFIG = Object.freeze({
   minWakeupPriority: 'normal',
   dangerHealthThreshold: 8,
   coalesceWindowMs: 1500,
-  inactivityWakeupMs: 30 * 60 * 1000,
+  inactivityWakeupMs: 3 * 60 * 1000,
   notifyMcp: true,
   cooldownsMs: { ...DEFAULT_COOLDOWNS_MS },
 });
@@ -388,6 +390,24 @@ const EVENT_CLASSIFIERS = Object.freeze({
   task_cancelled() {
     return null;
   },
+  idle_replan_needed(ev) {
+    const d = ev.data || {};
+    const replanReason = d.reason || 'replan';
+    return {
+      kind: 'idle_opportunity',
+      audience: 'worker',
+      priority: 'normal',
+      dedupeKey: `idle_replan:${d.planId || ''}:${replanReason}`,
+      summary: `Current idle plan needs redesign (${replanReason}${d.summary ? `: ${d.summary}` : ''}).`,
+      data: {
+        reason: 'replan',
+        replanReason,
+        planId: d.planId || null,
+        summary: d.summary || null,
+      },
+      recommendedAction: 'Inspect progression via mc_idle({ action: "plan_context" }) if needed and design an updated IdlePlan with mc_idle({ action: "set_plan", plan: { summary, anchor, activities, replanWhen } }) (or store items / pick a preset / disable idle), then yield turn.',
+    };
+  },
   death(ev) {
     const d = ev.data || {};
     return {
@@ -618,7 +638,7 @@ export class CompanionController {
           dedupeKey: `player_presence:${actor}:${parsed.action}`,
           summary: `Player ${actor} left the game.`,
           data: { player: actor, action: parsed.action, isOwner: !!isOwner, isCompanion, text: parsed.text },
-          recommendedAction: 'A tracked player left. Decide whether to enter an idle mode and which preset (or keep idle off) based on remaining players, current task, and safety; configure explicitly with mc_idle or mc_companion posture, then yield turn.',
+          recommendedAction: 'A tracked player left. Inspect progression with mc_idle({ action: "plan_context" }) if needed and design a tailored idle mode plan (IdlePlan) with mc_idle({ action: "set_plan", plan }) (e.g. gather_nearby logs/ores early game; tend_farm + collect_furnace + gather_nearby/explore once a farm exists) or pick a preset/keep idle off, then yield turn.',
         };
       }
       return {
@@ -769,9 +789,9 @@ export class CompanionController {
       kind: 'idle_opportunity',
       audience: 'worker',
       priority: 'normal',
-      summary: `No idle mode and no activity for ${Math.max(1, Math.round(thresholdMs / 60000))} minutes.`,
+      summary: `No ambient idle plan and no activity for ${Math.max(1, Math.round(thresholdMs / 60000))} minutes (survival reflexes remain active).`,
       data: { reason: 'inactivity', inactivityMs: thresholdMs },
-      recommendedAction: 'Decide whether to enter an idle mode and which preset (or keep idle off) using mc_idle or mc_companion posture, then yield turn. Do not poll.',
+      recommendedAction: 'Inspect current progression via mc_idle({ action: "plan_context" }) and design a fitting idle mode plan (IdlePlan) via mc_idle({ action: "set_plan", plan: { summary, anchor, activities, replanWhen } }) (e.g. early game gather_nearby wood/ore; with a farm add tend_farm + collect_furnace + gather_nearby/explore), or pick a preset / keep idle off, then yield turn. Do not poll.',
     });
   }
 

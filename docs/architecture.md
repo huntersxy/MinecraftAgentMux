@@ -1,61 +1,69 @@
-# 架构与路由
+# 系统架构与自动路由
 
-[返回首页](../README.md) · [配置](configuration.md) · [维护指南](../CONTRIBUTING.md)
+[返回首页](../README.md) · [配置与排错](configuration.md) · [开发指南](../CONTRIBUTING.md)
 
-## 一次连接经过哪些模块
+## 1. 请求与会话流转
 
 ```text
-CLI ── HTTP /api/* 或进程内调用 ─┐
-MCP ── HTTP /mcp 或 stdio ─────┴─ McAgent
-                                  ├─ 读取配置及路由缓存
-                                  ├─ Ping → 登录探测 → 适配器匹配 → 决策
-                                  └─ 建立一个活动连接
-                                     ├─ Mineflayer（普通或适配模式）
-                                     └─ headlessmc-mcp → 真实游戏客户端
+CLI / WebUI ── HTTP /api/*（或进程内调用）─┐
+MCP 客户端  ── HTTP /mcp 或 stdio ────────┴─ McAgent（单活动会话中枢）
+                                             ├─ 读取配置与磁盘路由缓存
+                                             ├─ Ping → 登录探测 → 适配器匹配 → 路由决策
+                                             └─ 建立活动后端连接
+                                                ├─ Mineflayer（原版协议端 / 服务端适配协议端）
+                                                └─ HeadlessMC + AgentBridgeServer（真实客户端）
 ```
 
-[入口](../src/index.js)解析参数，[传输层](../src/mcp/server.js)接收请求，[MCP 工具定义](../src/mcp/tools.js)负责参数验证和错误包装。[McAgent](../src/core/agent.js)统一管理探测、连接、动作分派和断开。客户端之间的 MCP 会话 ID 不隔离游戏连接。
+- [src/index.js](../src/index.js) 负责 CLI 解析与 HTTP 委托；[src/mcp/server.js](../src/mcp/server.js) 提供 MCP Streamable HTTP / stdio、WebUI 静态资源与本地 REST API；[src/mcp/tools.js](../src/mcp/tools.js) 负责工具注册、工具集裁剪、Schema 校验与错误包装。
+- [McAgent](../src/core/agent.js) 统一管理探测、连接、动作分发、导航、技能、记忆、陪伴总线与断开。同一 HTTP 服务内的多个 MCP 会话共享同一个活动游戏连接。
+- `mode` 表示路由选型结果，`backend` 表示底层执行引擎：例如 `adapted:minecraftagentmux-compat` 仍运行在 [Mineflayer](../src/backends/mineflayer.js) 上，只有 `headlessmc` 会通过 [HeadlessMC 后端](../src/backends/headlessmc.js) 启动游戏客户端 JVM。
 
-`mode` 是路由结果，`backend` 是实际执行者。例如 `adapted:minecraftagentmux-compat` 仍由 [Mineflayer](../src/backends/mineflayer.js) 执行。只有 [HeadlessMC](../src/backends/headlessmc.js) 会启动游戏 JVM。服务端自己的 Java 进程不计入客户端。
+---
 
-## 自动模式
+## 2. 自动路由决策（`mode: "auto"`）
 
-[probe.js](../src/core/probe.js) 先发 Server List Ping，分析版本、协议号、MOTD、`isModded` 和 Forge 数据。离线探测名取用户名前 14 个字符再加 `_p`，Microsoft 认证使用随机离线探测名。探测记录登录阶段和断开原因后退出。`joined` 或 `login-only` 都算协议探测成功，后者不保证已进入世界。
+[probe.js](../src/core/probe.js) 先执行 Server List Ping，提取版本、协议号、MOTD、`isModded` 与 Forge/NeoForge 信息；在 `loginProbe: true`（默认）下再进行短暂协议登录探测（离线探测名取用户名前 14 字符加 `_p`，Microsoft 认证使用随机离线探测名），记录登录阶段与断开原因后立即退出。`joined` 与 `login-only` 均视为协议登录探测成功。
 
-[router.js](../src/core/router.js) 按下列条件决策。`decision.evidence` 是具体依据，`warning` 和 `error` 说明不确定情况与失败原因。
+[router.js](../src/core/router.js) 根据探测证据输出最终 `decision`（含 `mode`、`reason`、`evidence`、`warning`）：
 
-| 条件 | 自动结果 |
+| 探测条件 | 自动路由结果 |
 | --- | --- |
-| Ping 失败 | `SERVER_UNREACHABLE` |
-| 协议登录成功且匹配适配器 | `adapted:<id>`，优先考虑显式标记 |
-| 协议登录成功且没有适配器命中 | `mineflayer` |
-| 拒绝离线认证 | 离线模式返回 `MODE_NOT_AVAILABLE`，显式配置 Microsoft 认证时尝试协议端 |
-| 白名单拒绝探测账号 | 保留匹配的协议适配器，实际连接需使用获准账号 |
-| 模组服因协议或模组要求拒绝登录 | `headlessmc` |
-| 非模组服版本不兼容或其他登录失败 | `headlessmc` |
+| Ping 失败 | 返回 `SERVER_UNREACHABLE` |
+| 协议登录成功且命中适配器 | `adapted:<id>`（优先显式标记） |
+| 协议登录成功且无适配器命中 | `mineflayer` |
+| 服务器拒绝离线认证 | 离线模式返回 `MODE_NOT_AVAILABLE`；显式配置 Microsoft 认证时尝试协议端 |
+| 白名单拒绝探测账号 | 保留匹配的协议适配器，提示实际连接需使用获准账号 |
+| 模组服因必需通道/数据映射/协议拒绝登录 | 回退至 `headlessmc` |
+| 非模组服版本不兼容或其他协议登录失败 | 回退至 `headlessmc` |
 
-关闭登录探测时，支持的原版服优先选择协议端，有明确适配标记时使用对应适配器。没有适配依据的模组服或协议版本不受支持时会建议 HeadlessMC。只根据 Ping 做出的建议会带上提示，且不会覆盖已验证的缓存。禁用 HeadlessMC 后，需要它的自动路由和手动选择都会返回 `MODE_NOT_AVAILABLE`。
+关闭登录探测（`loginProbe: false`）时，支持的原版服默认选择 `mineflayer`，带显式适配标记的服选择对应 `adapted:<id>`，无适配依据的模组服或不支持的协议版本建议 `headlessmc`。仅靠 Ping 做出的建议会附带提示，且不会覆盖已验证缓存。若通过 `MC_AGENT_HEADLESSMC_ENABLED=false` 禁用了 HeadlessMC，需要真实客户端的路由会返回 `MODE_NOT_AVAILABLE`。
 
-## 识别与兼容边界
+---
 
-[适配器注册表](../src/core/adapters.js)识别 MOTD 或版本名中的 `[minecraftagentmux:adapter=<id>]`，同时保留旧前缀 `[mc-agent:adapter=<id>]` 和旧 ID `mcagent-compat`。未知 ID 可落到通用协议配置，不会凭空获得额外能力。
+## 3. 协议适配器与兼容边界
 
-| ID | 如何识别或处理 |
+[适配器注册表](../src/core/adapters.js) 识别 MOTD 或版本名中的 `[minecraftagentmux:adapter=<id>]`（兼容旧前缀 `[mc-agent:adapter=<id>]` 与旧 ID `mcagent-compat`）。未知 ID 会落到通用协议配置，不会凭空获得额外能力。
+
+| 适配器 ID | 识别方式与能力 |
 | --- | --- |
-| `minecraftagentmux-compat` | [本项目服务端模组](../compat-mod/README.md)附加标记，并提供 `/mcagent` 命令与标准容器菜单 |
-| `azalea-bridge` | 显式标记，可通过本地测试代理模拟 |
-| `neoforge-bot-compat` | 显式标记，或模组服接受普通协议登录。这个签名不能证明服务端安装了某个特定模组。 |
+| `minecraftagentmux-compat` | 由 [compat-mod](../compat-mod/README.md) 附加标记，放宽握手校验，提供 `/mcagent` 命令、标准箱子菜单与动态模组注册表 HTTP 桥 |
+| `azalea-bridge` | 显式标记（或本地代理测试标记） |
+| `neoforge-bot-compat` | 显式标记，或模组服接受普通协议登录时的泛化签名 |
 | `youer` | 识别 Youer、Mohist、Arclight 等混合端 |
-| `paper-recipe-compat` | 匹配 Paper 家族 1.20.6，规避不兼容的配方包 |
+| `paper-recipe-compat` | 匹配 Paper 家族 1.20.6，规避不兼容的配方数据包 |
 
-[协议兼容层](../src/core/mineflayer-compat.js)对原版 1.21.1 修正了配方序列化器编号，只有完整解析的包才采用修正结果。可通过 `mc_state.syncedRecipeCount` 查看收到的配方数量。已有适配器仍可按需跳过不兼容的 `declare_recipes` 帧，此时使用本地或模组注册表配方。Paper / Youer 1.20.6 路径有单元覆盖，缺少真实服端到端验证。
+### 协议兼容层与动态模组注册表
 
-Compat 针对所有 `ConnectionType.OTHER` 连接放宽部分 NeoForge 检查，这个分类不区分机器人与其他原版协议客户端。被跳过的必需通道、数据映射、扩展枚举和功能标志不会同步给协议端。需要客户端注册表、专有界面或自定义交互时应选真实客户端。
+- [mineflayer-compat.js](../src/core/mineflayer-compat.js) 针对 1.21.1 修正配方序列化器编号（仅采用完整解析的数据包），并允许特定适配器按需跳过不兼容的 `declare_recipes` 帧，回退至本地或模组注册表配方。可通过 `mc_state.syncedRecipeCount` 确认同步配方数。
+- 配合 `compat-mod` v0.3.0 时，协议端连入后自动拉取服务端导出的模组方块（含 stateId/碰撞箱/硬度/挖掘等级）、物品（含食物/护甲/工具属性）、实体与配方，按 SHA-256 缓存于 `cache/registries/` 并热注入运行时。
+- 边界说明：`compat-mod` 对所有 `ConnectionType.OTHER` 连接放宽部分 NeoForge 检查，被跳过的客户端专有网络通道、自定义渲染与原生模组 GUI 不会同步给协议端；若场景强依赖客户端专有交互或原生模组界面，请切换 `headlessmc`。
 
-## 缓存与失败重试
+---
 
-- `auto` 的新探测会按 `host:port` 写入[磁盘缓存](../src/core/cache.js)，默认有效 6 小时。缓存键不包含用户名和模组版本。
-- `mc_probe` 默认重新探测，显式 `useCache:true` 才尝试读取缓存。`mc_connect` 默认优先读缓存，设 `forceProbe:true` 或 `useCache:false` 可跳过读取。
-- 读缓存时会检查客户端版本，并按当前适配器和后端配置重新判断。按缓存连接失败时，清理本次连接、让缓存失效并重新探测一次。重试继续遵守 `loginProbe:false`。要避免进服，请只调用 `mc_probe` 并关闭登录探测。
-- 同一进程的连接和断开操作按请求顺序执行。重复连接会先核实玩家仍在世界中。显式更换账号、模式、版本、认证方式或客户端模组时会重新连接。路由阶段发现新目标不可用时保留原会话，开始实际切换后原会话会断开。
-- 服务端更换模组、升级版本或修改标记后应重新探测。查 `fromCache`、`decision.probeDigest` 和 `processModel` 可以区分缓存选择、探测与实际进程。
+## 4. 路由缓存、重试与并发模型
+
+- **磁盘缓存**：`auto` 模式的新探测按 `host:port` 写入 [server-cache.js](../src/core/cache.js)（默认 `run/state/server-cache.json`，有效期 6 小时）。缓存键不包含用户名与模组版本。
+- **读写策略**：`mc_probe` 默认重新探测（传 `useCache: true` 才读缓存）；`mc_connect` 默认优先读缓存（传 `forceProbe: true` 或 `useCache: false` 强制重探）。
+- **失败自动失效重试**：按缓存连接失败时，系统会自动清理失败连接、使对应缓存失效并重新探测一次（重试仍遵守 `loginProbe: false`）。服务端更换模组或版本后建议显式传 `forceProbe: true` 或执行 `mc_cache({ action: "clear" })`。
+- **会话串行与幂等复用**：同一进程内的连接/断开操作串行执行。若重复连接同一服务器、账号与模式且玩家仍在世界中，会幂等复用当前会话并返回 `reused: true`；路由阶段发现新目标不可用时保留原会话，实际开始切换后才断开旧会话。
+- **排错字段**：查看返回体中的 `fromCache`、`decision.probeDigest` 与 `processModel`，可快速区分命中缓存、现场探测与实际后端进程。

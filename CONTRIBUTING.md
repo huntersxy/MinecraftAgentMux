@@ -1,51 +1,77 @@
-# 维护指南
+# 开发与维护指南
 
-[使用说明](README.md) · [架构与路由](docs/architecture.md) · [工具契约](docs/tools.md)
+[首页](README.md) · [架构与路由](docs/architecture.md) · [工具契约](docs/tools.md)
 
-## 从哪里改
+## 仓库目录与模块职责
 
-| 目录或文件 | 职责 |
+| 路径 | 职责 |
 | --- | --- |
-| [src/index.js](src/index.js) · [src/config.js](src/config.js) | CLI 参数、HTTP 委托、配置加载和路径解析 |
-| [src/mcp/](src/mcp/) | HTTP、stdio、REST 接口及 MCP 工具输入与返回值 |
-| [src/core/](src/core/) | 会话、探测、路由、适配器、缓存、导航任务与保护逻辑 |
-| [src/backends/](src/backends/) | Mineflayer、协议导航和 HeadlessMC 的具体操作 |
-| [config/](config/) | 可复制的公开示例。日常配置放本地 `servers.json` |
-| [scripts/](scripts/) | 管理后台 MCP、测试服及可选的 Baritone 下载。根目录 PowerShell 脚本保留为快捷入口。 |
-| [compat-mod/](compat-mod/README.md) | NeoForge 服务端模组，含仅供测试的 `testmod/` |
-| [client-mods/baritone-bridge/](client-mods/baritone-bridge/README.md) | 真实客户端的 Baritone 预热桥 |
-| [test/unit/](test/unit/) · [test/e2e/](test/e2e/) | 无游戏服单元测试、真实进程与游戏服测试、专用连接配置 |
-| [servers/](servers/README.md) · [playground/](playground/README.md) | 基础测试服模板与可选多模组环境 |
-| [docs/](docs/) | 配置、工具、架构、导航和真实客户端说明 |
+| [src/index.js](src/index.js) · [src/config.js](src/config.js) | CLI 入口、HTTP 委托、环境变量与配置路径解析 |
+| [src/mcp/](src/mcp/) | MCP Streamable HTTP / stdio 服务、REST API、工具契约与陪伴引导 |
+| [src/core/](src/core/) | `McAgent` 会话调度、路由、探测、适配器、缓存、导航规划与防护、记忆、目标与陪伴控制 |
+| [src/core/skills/](src/core/skills/) | 高阶生存技能（采集规划、合成规划、建筑、箱子记忆、队列、流水线、快捷操作、转移） |
+| [src/backends/](src/backends/) | Mineflayer 协议端、协议导航与 HeadlessMC 真实客户端后端实现 |
+| [src/web/](src/web/) | 内置 WebUI 实时控制台与 3D 方块视口 |
+| [compat-mod/](compat-mod/README.md) | NeoForge 1.21.1 服务端动态注册表兼容模组（含 `testmod/`） |
+| [client-mods/baritone-bridge/](client-mods/baritone-bridge/README.md) | HeadlessMC 真实客户端本地 HTTP 桥接模组（`AgentBridgeServer`） |
+| [integrations/](integrations/companion-bridge/README.md) | 跨 Harness 陪伴模式共享桥接 SDK 与宿主插件（如 DSH 插件） |
+| [config/](config/) | 公开配置示例（`servers.example.json`）；本地真实配置放在被忽略的 `config/servers.json` |
+| [scripts/](scripts/) | 后台启停 MCP、本地测试服管理及可选 Baritone 下载脚本（根目录 `start-mcp.ps1`/`stop-mcp.ps1` 为快捷入口） |
+| [test/unit/](test/unit/) · [test/e2e/](test/e2e/) | 无游戏服单元测试与端到端实测脚本 |
+| [servers/](servers/README.md) · [playground/](playground/README.md) | 本地测试服模板与多模组 Playground 脚本及清单 |
+| [docs/](docs/) | 架构、配置、工具、导航、真实客户端与陪伴模式文档 |
 
-尽量在职责所在的模块改动。新增工具时，从 `src/mcp/tools.js` 的输入和返回结构开始，检查 `McAgent.dispatch`、各后端能力声明与不支持时的错误，再更新工具参考。新增适配器时，检查 `adapters.js` 的注册、探测前钩子和 `router.js` 的优先级，分别覆盖成功、拒绝与手动选择。
+---
 
-兼容性涉及 `mc-agent` 命令别名、`MC_AGENT_*` 环境变量、旧适配标记、`/mcagent` 命令、已有客户端 profile 名和模组 ID。更名时注意旧配置、日志解析与测试路径。
+## 工程原则与改动边界
 
-## 验证改动
+- **拒绝特判与 `if` 堆叠，优先抽象共性**：
+  - 修复问题或新增能力时，不要针对单个方块、物品、实体、模组或坐标写死特判。
+  - 优先通过数据驱动、注册表/标签属性、统一能力探测、状态机或通用算法解决同类问题，使改动同时惠及原版与各类 Mod。
+- **按模块职责联动修改**：
+  - **新增/修改 MCP 工具**：从 `src/mcp/tools.js` 的入参与返回契约入手，同步更新 `src/core/agent.js`（`McAgent.dispatch`）、`src/core/assistant.js`（如涉及高层助手）、各后端能力声明与不支持降级报错，并补充 `docs/tools.md` 与单元测试。
+  - **新增/修改协议适配器**：同步检查 `src/core/adapters.js` 的注册/匹配逻辑与 `src/core/router.js` 的优先级，测试覆盖命中、拒绝与手动指定模式。
+- **保持向后兼容**：
+  - 保留 `mc-agent` 命令别名、`MC_AGENT_*` 环境变量、旧适配标记 `[mc-agent:adapter=<id>]`、`/mcagent` 游戏内命令、已有 HeadlessMC profile 名称及模组 ID（`minecraftagentmux_compat`、`mcagent_baritone_bridge`），避免无预警破坏旧配置或日志解析。
 
-在根目录使用 Node.js 22+ 和 npm：
+---
+
+## 开发验证流程
+
+环境要求：Node.js 22+、npm（Java 模组构建需 JDK 21）。
 
 ```sh
-npm ci
+# 1. 调试阶段仅运行相关单测
+node --test test/unit/<file>.test.mjs
+node --test --test-name-pattern="<关键词>" test/unit/<file>.test.mjs
+
+# 2. 仅运行导航单测
+npm run test:nav
+
+# 3. 最终回归（无游戏服全量单元测试）
 npm test
 npm run doctor
 ```
 
-- `npm test` 和 [端到端测试入口](test/e2e/run-all.mjs) 自动发现 `test/unit/*.test.mjs`，覆盖连接、路由、缓存、兼容、导航、合成和队列。`npm run test:nav` 只运行导航单测。
-- 改动 MCP 后，按[快速开始](README.md)核对 `/healthz`、`tools/list` 和空闲状态。验证进服行为时，按[测试服指南](servers/README.md)选择对应场景。`npm run test:e2e` 需要额外模组、端口和 Java，不能只靠 `npm ci` 完成。
-- 改动 Java 模组后按各子目录说明重新构建。修改 Playground 清单后运行 `node playground/scripts/resolve-mods.mjs --locked` 和 `node playground/scripts/validate-mods.mjs` 并复核客户端模组列表。
-- 说明测试环境、操作、预期结果、实际结果以及尚未验证的部分。报告连接问题时可附脱敏的 `decision`、`error.code` 和必要日志片段。
+- **端到端测试（`test/e2e/`）**：依赖本地 Minecraft 服务端、Java、模组与固定端口，不应在普通调试中随意全量运行；确需实测时按 [servers/README.md](servers/README.md) 启动对应场景并执行单个脚本。
+- **Java 模组改动**：
+  - 服务端兼容模组：在 `compat-mod/` 下运行 `build.cmd jar`（或 `.\build.ps1 clean build --no-daemon`）。
+  - 客户端桥接模组：在根目录运行 `npm run build:baritone-bridge`。
+- **Playground 清单改动**：修改 `playground/mod-manifest.json` 后运行 `node playground/scripts/resolve-mods.mjs --locked` 与 `node playground/scripts/validate-mods.mjs`。
 
-## 文件边界与发布检查
+---
 
-| 进入版本库 | 留在本地 |
+## 仓库卫生与提交检查
+
+| 允许进入版本库 | 严禁提交（留在本地） |
 | --- | --- |
-| 源码、文档、配置示例、服务端模板、测试脚本 | `config/servers.json`、`.env`、世界、名单、实际服务端配置和凭据 |
-| `package-lock.json`、Gradle Wrapper、`playground/mod-manifest.json` | `node_modules/`、Gradle 缓存、构建目录、游戏与第三方模组 JAR |
-| 可重复的检查步骤与预期 | `run/`、`cache/`、`.hmc-home/`、`evidence/`、`playground/evidence/`、`playground/mod-metadata.json` |
+| 源码、文档、配置示例、服务端模板、测试脚本 | `config/servers.json`、`.env`、世界存档、白名单、真实服务器配置与凭据 |
+| `package-lock.json`、Gradle Wrapper、`playground/mod-manifest.json` | `node_modules/`、Gradle 缓存、`build/`、第三方 `.jar`、`javac.*.args`、`*.log` |
+| 可复现的验证步骤与预期结果 | `run/`、`cache/`、`.hmc-home/`、`evidence/`、`playlog/`、`playground/` 运行时目录 |
 
-1. 提交前运行 `git status --short`、`git diff --check` 和 `git diff --cached --check`。用 `git ls-files` 核对公开文件树，特别检查新加入的二进制、绝对路径、玩家信息、日志和访问凭据。
-2. 在干净目录按 README 验证安装、单测和启动，检查文档链接与脚本路径。只发布已审查的源码文件，不要压缩整个工作目录。
-3. `.gitignore` 不清除旧提交。已有仓库改为公开前还要检查将公开的分支、标签和提交历史，替换曾进入历史且仍在使用的口令。若只分发当前源码，可在确认整理已提交后用 `git archive --format=zip -o ../minecraft-agent-mux.zip HEAD`。
-4. 公开前确认根项目的授权方式和第三方资产的分发范围。Node 包目前设置 `private: true`，不通过 npm 发布。子模组的许可证声明与仓库整体授权分别维护。
+提交或发布前请执行以下检查：
+
+1. 运行 `git status --short`、`git diff --check`、`git diff --cached --check` 与 `npm test`。
+2. 使用 `git ls-files` 复核受控文件树，确认未误加二进制产物、本机绝对路径、玩家隐私、日志或凭据。
+3. 如需打包纯净源码，使用 `git archive --format=zip -o ../minecraft-agent-mux.zip HEAD`，切勿直接压缩整个工作目录。
+4. 根包当前设置 `"private": true`，不直接发布至 npm；子模组许可证与根仓库许可证分别维护。
