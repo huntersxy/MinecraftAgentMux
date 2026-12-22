@@ -7,6 +7,7 @@ const outcomeNames = new Set(['completed', 'failed', 'partial', 'cancelled', 'bl
 const externalStops = /^(?:CANCELLED|DISCONNECTED|NOT_CONNECTED|NOT_IN_WORLD|INVALID_ARGS|UNSUPPORTED_BY_MODE|DANGER_.*|DEATH|SCOPE_CHANGED|QUEUE_REPLACED)$/;
 const counts = ['requested', 'achieved', 'remaining', 'moves', 'replans', 'steps', 'hits', 'placed'];
 const labels = {
+  harvest: '辅助采集', lua: '脚本运行',
   craft: '合成获取', obtain: '获取物品', mine: '采矿', goto: '移动', follow: '跟随',
   route: '矿道施工', build: '建造', queue: '任务队列', farm: '农田维护',
   combat: '战斗', inventory: '背包管理', smelt: '烧炼', container: '容器操作', goal: '目标',
@@ -40,6 +41,8 @@ function summarize(previous, row) {
   const performance = {
     tool: row.tool, target: row.target, strategy: row.strategy, attempts, successes, failures, partial,
     successRate: successes / attempts, recentSuccess, recentTotal, score,
+    meanDurationMs: Math.round(((previous?.meanDurationMs || 0) * (attempts - 1) + row.durationMs) / attempts),
+    meanMoves: ((previous?.meanMoves || 0) * (attempts - 1) + (row.moves || 0)) / attempts,
     lastFailure: success ? previous?.lastFailure : row.reason,
     consecutiveMisses: success ? 0 : (previous?.consecutiveMisses || 0) + 1,
   };
@@ -51,6 +54,7 @@ function summarize(previous, row) {
   if (success && attempts >= 3 && score >= 0.7) lessons.push('近期成功率较高，当前条件满足时可优先考虑。');
   if (performance.lastFailure && performance.consecutiveMisses) {
     const reason = performance.lastFailure;
+    if (/FUEL/.test(reason)) lessons.push('先检查可用燃料和加工数量，再启动烧炼。');
     if (/TOOL|HARVEST/.test(reason)) lessons.push('采集前核对工具等级和耐久。');
     if (/INVENTORY_FULL|CAPACITY/.test(reason)) lessons.push('执行前检查背包空位和可堆叠容量。');
     if (/NO_PATH|ROUTE|STUCK|REACH/.test(reason)) lessons.push('重新检查通道和可达站位，保留建筑与危险保护。');
@@ -88,13 +92,19 @@ export class TaskLearning {
     const stats = this.stats({ scope, tool, target }).strategies;
     const evidence = options.map((strategy) => {
       const row = stats.find((s) => s.strategy === strategy);
-      return { strategy, attempts: row?.attempts || 0, successRate: row?.successRate ?? null, score: row?.score ?? 0.5 };
+      return { strategy, attempts: row?.attempts || 0, successRate: row?.successRate ?? null, score: row?.score ?? 0.5,
+        meanDurationMs: row?.meanDurationMs, meanMoves: row?.meanMoves };
     });
     const base = evidence[0];
     let selected = base;
     for (const option of evidence.slice(1)) {
       const enough = option.attempts >= 3 || base.attempts >= 3;
-      if (enough && option.score > selected.score && option.score - base.score >= 0.12) selected = option;
+      const stronger = enough && option.score > selected.score && option.score - base.score >= 0.12;
+      // Break ties only after comparable successful trials; don't trade safety for speed.
+      const cheaper = option.attempts >= 5 && selected.attempts >= 5 && option.score >= selected.score
+        && option.score >= 0.7 && option.meanDurationMs > 0 && option.meanDurationMs < selected.meanDurationMs * 0.7
+        && option.meanMoves <= selected.meanMoves;
+      if (stronger || cheaper) selected = option;
     }
     return { selected: selected.strategy, baseline: base.strategy, changed: selected !== base, evidence };
   }
@@ -132,6 +142,7 @@ export class TaskLearning {
           if (facts.taskId) row.taskId = facts.taskId;
           if (facts.jobId) row.jobId = facts.jobId;
           if (facts.strategy) row.strategy = token(facts.strategy, row.strategy);
+          if (facts.childTaskId) row.childTaskId = facts.childTaskId;
           if (facts.target) row.target = token(facts.target, row.target);
           row.scored = facts.scored !== false && ['completed', 'failed', 'partial'].includes(row.outcome)
             && !externalStops.test(row.reason);

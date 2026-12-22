@@ -272,6 +272,7 @@ async function main() {
     if (!r && parsed.flags.url) throw new AgentError('BACKEND_UNAVAILABLE', `Cannot connect to ${baseUrl}`);
     if (!r) return null;
     if (r.json && r.json.ok === false) {
+      if (r.json.result?.ok === false) return r.json.result;
       // normalize REST error payload to CLI result shape
       return { ok: false, error: r.json.error || { code: 'ERROR', message: `HTTP ${r.status}` } };
     }

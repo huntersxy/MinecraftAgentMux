@@ -1,3 +1,5 @@
+import { parseGoal } from './goal-input.js';
+import { runtimeFor, taskFailed } from './task-runtime.js';
 /**
  * Persistent, deterministic goal supervisor.
  *
@@ -20,7 +22,7 @@ function clone(value) {
 
 function readState(file) {
   try {
-    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+    return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
   } catch {
     return null;
   }
@@ -42,48 +44,6 @@ function resultFingerprint(result) {
   return JSON.stringify(compactResult(result));
 }
 
-function inferGoal(args = {}) {
-  const explicit = String(args.kind || '').trim().toLowerCase();
-  const goal = String(args.goal || args.objective || '').trim();
-  if (explicit) return explicit;
-  if (args.block) return 'mine';
-  if (args.item) return 'obtain';
-  if (args.blueprint || args.blocks) return 'build';
-  if (/^(?:(?:craft)\b|合成)/i.test(goal)) return 'craft';
-  if (/^(?:(?:obtain|get|make)\b|获取|制作)/i.test(goal)) return 'obtain';
-  if (/(?:\b(?:mine|collect|gather)\b|挖|采集|收集)/i.test(goal)) return 'mine';
-  if (/(?:\bbuild\b|建造|修建)/i.test(goal)) return 'build';
-  if (/(?:\bsleep\b|睡觉)/i.test(goal)) return 'sleep';
-  return 'manual';
-}
-
-function inferParams(args, kind) {
-  const out = { ...(args.params && typeof args.params === 'object' ? args.params : {}) };
-  if (args.item !== undefined) out.item = args.item;
-  if (args.count !== undefined) out.count = args.count;
-  if (args.block !== undefined) out.block = args.block;
-  if (args.blocks !== undefined) out.blocks = args.blocks;
-  if (args.blueprint !== undefined) out.blueprint = args.blueprint;
-  if (args.x !== undefined) out.x = args.x;
-  if (args.y !== undefined) out.y = args.y;
-  if (args.z !== undefined) out.z = args.z;
-  if (kind === 'mine' && !out.block && typeof args.goal === 'string') {
-    const m = args.goal.match(/(?:mine|collect|gather|挖|采集|收集)\s+(\d+\s+)?([a-z0-9_:.-]+)/i);
-    if (m) {
-      out.count = out.count || (m[1] ? Number.parseInt(m[1], 10) : 1);
-      out.block = m[2];
-    }
-  }
-  if (kind === 'obtain' && !out.item && typeof args.goal === 'string') {
-    const m = args.goal.match(/(?:obtain|get|make|craft|获取|合成|制作)\s+(?:(\d+)\s+)?([a-z0-9_:.-]+)/i);
-    if (m) {
-      out.count = out.count || (m[1] ? Number.parseInt(m[1], 10) : 1);
-      out.item = m[2];
-    }
-  }
-  return out;
-}
-
 export class GoalManager {
   constructor(agent, file) {
     this.agent = agent;
@@ -91,7 +51,15 @@ export class GoalManager {
     this.data = readState(file) || { version: 1, goals: [] };
     this.data.version = 1;
     this.data.goals = Array.isArray(this.data.goals) ? this.data.goals : [];
+    for (const goal of this.data.goals) {
+      if (['active','running','paused'].includes(goal.state)) {
+        goal.state = 'blocked';
+        goal.blocker = 'Previous execution interrupted. Replan explicitly.';
+      }
+    }
     this.runs = new Map();
+    this.controls = new Map();
+    this.gates = new Map();
     this.attempts = new Map();
   }
 
@@ -145,33 +113,41 @@ export class GoalManager {
   }
 
   _setState(goal, state, extra = {}) {
+    const previous = goal.state;
     goal.state = state;
+    if (state === 'paused') this.gates.set(goal.id, Promise.withResolvers());
+    if (previous === 'paused' && state !== previous) {
+      this.gates.get(goal.id)?.resolve();
+      this.gates.delete(goal.id);
+    }
+    if (state === 'cancelled') this.controls.get(goal.id)?.abort(extra.blocker);
     Object.assign(goal, extra);
     this._touch(goal);
-    if (state === 'running' && this.agent.memoryHub?.learning) {
+    if (state === 'running' && previous !== 'paused' && this.agent.memoryHub?.learning) {
       this.attempts.set(goal.id, this.agent.memoryHub.learning.begin(goal.scope, 'goal', goal.kind, 'supervised',
         { taskId: goal.id, backend: this.agent.backend?.name }));
     } else if (['completed', 'cancelled', 'blocked', 'failed'].includes(state)) {
       // The underlying skill owns the score. The parent is a trace, not an
       // independent observation of the same strategy.
-      this.attempts.get(goal.id)?.finish(state, { scored: false, reason: goal.lastResult?.error?.reason || goal.lastResult?.reason });
+      this.attempts.get(goal.id)?.finish(state, { scored: false, childTaskId: goal.lastResult?.taskId || goal.lastResult?.jobId, reason: goal.lastResult?.error?.reason || goal.lastResult?.reason });
       this.attempts.delete(goal.id);
     }
     this.agent.events?.emitEvent?.(`goal_${state}`, { goalId: goal.id, kind: goal.kind, goal: goal.goal, progress: goal.progress, blocker: goal.blocker || null });
   }
 
   async start(args = {}) {
-    const goalText = String(args.goal || args.objective || '').trim();
-    if (!goalText && !args.item && !args.block && !args.blueprint && !args.blocks) {
+    const { kind, params, text: goalText } = parseGoal(args);
+    if (!goalText && !params.item && !params.block && !params.blueprint && !params.blocks) {
       throw new AgentError(CODES.INVALID_ARGS, 'task start requires goal/objective, item, block, blueprint or blocks');
     }
-    const kind = inferGoal(args);
-    const params = inferParams(args, kind);
+    if (['craft','obtain'].includes(kind) && !params.item) {
+      throw new AgentError(CODES.INVALID_ARGS, 'Specify target.item as a registry id');
+    }
     const scope = await this._scope();
-    if (args.replace !== false) {
-      for (const old of this.data.goals.filter((g) => sameScope(g.scope, scope) && ['active', 'running'].includes(g.state))) {
+    if (args.replace !== false && kind !== 'manual') {
+      for (const old of this.data.goals.filter((g) => sameScope(g.scope, scope) && ['active', 'running','paused'].includes(g.state))) {
         this._setState(old, 'cancelled', { blocker: 'Replaced by a newer goal' });
-        if (old.activeJobId) await this._cancelJob(old, 'Goal replaced');
+        await this._cancelJob(old, 'Goal replaced');
       }
     }
     const goal = {
@@ -195,16 +171,26 @@ export class GoalManager {
       this._setState(goal, 'blocked', { blocker: 'Goal needs a structured kind such as obtain, mine or build' });
       return { ok: false, ...this._public(goal), supportedKinds: ['obtain', 'mine', 'craft', 'build', 'sleep', 'survive'] };
     }
-    const promise = this._run(goal, args).catch((err) => {
+    const control = new AbortController();
+    this.controls.set(goal.id, control);
+    const promise = runtimeFor(this.agent).within({ signal: control.signal, goalId: goal.id }, () => this._run(goal, args)).catch((err) => {
       const current = this._find(goal.id);
-      if (current && ['active', 'running'].includes(current.state)) this._fail(current, err);
+      if (current && ['active', 'running', 'paused'].includes(current.state)) this._fail(current, err);
       return this._public(current || goal);
     });
     this.runs.set(goal.id, promise);
-    promise.finally(() => this.runs.delete(goal.id)).catch(() => {});
+    promise.finally(() => { this.controls.delete(goal.id); this.runs.delete(goal.id); }).catch(() => {});
     const waitMs = Math.max(0, Math.min(1800000, Number(args.waitMs) || 0));
     if (waitMs > 0) await finishWithin(promise, waitMs);
-    return { ok: true, started: true, ...this._public(this._find(goal.id) || goal) };
+    return { ok: !taskFailed(goal), accepted: true, started: true, ...this._public(this._find(goal.id) || goal) };
+  }
+
+  cancelActive(reason) {
+    for (const goal of this.data.goals) {
+      if (this.controls.has(goal.id) && ['active','running','paused'].includes(goal.state)) {
+        this._setState(goal, 'cancelled', { blocker: reason, finishedAt: new Date().toISOString() });
+      }
+    }
   }
 
   async _run(goal, args) {
@@ -216,16 +202,16 @@ export class GoalManager {
     let toolArgs = { ...p };
     if (current.kind === 'obtain') {
       tool = 'obtain';
-      toolArgs = { ...p, item: p.item, count: p.count || 1, mode: 'execute', waitMs: args.waitMs || 0 };
+      toolArgs = { ...p, item: p.item, count: p.count || 1, mode: 'execute', waitMs: 0 };
     } else if (current.kind === 'craft') {
       tool = 'craft';
-      toolArgs = { ...p, mode: 'execute', waitMs: args.waitMs || 0 };
+      toolArgs = { ...p, mode: 'execute', waitMs: 0 };
     } else if (current.kind === 'mine') {
       tool = 'mine';
-      toolArgs = { ...p, block: p.block || p.blocks, count: p.count || 1, waitMs: args.waitMs || 0 };
+      toolArgs = { ...p, block: p.block || p.blocks, count: p.count || 1, waitMs: 0 };
     } else if (current.kind === 'build') {
       tool = 'build';
-      toolArgs = { ...p, action: 'execute', waitMs: args.waitMs || 0 };
+      toolArgs = { ...p, action: 'execute', waitMs: 0 };
     } else if (current.kind === 'sleep') {
       tool = 'world';
       toolArgs = { action: 'sleep', ...p };
@@ -241,7 +227,8 @@ export class GoalManager {
     const backend = this.agent.backend;
     const learning = this.agent.memoryHub?.learning;
     const run = () => this.agent.dispatch(tool, toolArgs);
-    const result = learning ? await learning.within({ goalId: current.id }, run) : await run();
+    const result = learning ? await learning.within({ goalId: current.id, parentTaskId: current.id }, run) : await run();
+    if (current.state === 'paused') await this.gates.get(current.id)?.promise;
     if (current.state !== 'running') return this._public(current);
     current.lastResult = compactResult(result);
     const fingerprint = resultFingerprint(result);
@@ -255,10 +242,13 @@ export class GoalManager {
       const store = backend?.nav?.store;
       const task = store?.find(result.taskId);
       const end = task && await store.waitFor(task, Math.min(1800000, Number(args.maxRunMs) || 1800000));
+      if (current.state === 'paused') await this.gates.get(current.id)?.promise;
       if (current.state !== 'running') return this._public(current);
       current.lastResult = compactResult(end);
-      if (!end || end.state === 'running') this._setState(current, 'blocked', { blocker: 'Navigation result unavailable' });
-      else if (end.state === 'cancelled') this._setState(current, 'cancelled', { activeJobId: null });
+      if (!end || end.state === 'running') {
+        this._setState(current, 'blocked', { blocker: 'Navigation result unavailable' });
+        await this._cancelJob(current, 'Navigation result unavailable');
+      } else if (end.state === 'cancelled') this._setState(current, 'cancelled', { activeJobId: null });
       else if (end.state !== 'completed') this._fail(current, end.error?.message || 'Navigation failed', end);
       else this._complete(current);
       return this._public(current);
@@ -277,7 +267,7 @@ export class GoalManager {
       this._setState(current, 'blocked', { blocker: 'Furnace started, output not yet verified' });
       return this._public(current);
     }
-    if (result?.ok === false || result?.state === 'failed' || result?.state === 'blocked') {
+    if (taskFailed(result) || ['running','queued','paused','verifying'].includes(result?.state)) {
       this._fail(current, result.error?.message || result.message || 'The delegated action failed', result);
       return this._public(current);
     }
@@ -299,8 +289,10 @@ export class GoalManager {
     const deadline = Date.now() + Math.max(1000, Math.min(1800000, Number(args.maxRunMs) || 1800000));
     while (Date.now() < deadline) {
       const current = this._find(goal.id);
+      if (current?.state === 'paused') await this.gates.get(current.id)?.promise;
       if (!current || current.state !== 'running') return;
       const status = await queue?.handle?.({ action: 'status' }).catch(() => null);
+      if (current.state === 'paused') await this.gates.get(current.id)?.promise;
       if (current.state !== 'running') return;
       const batch = batchId && queue?.batchResult?.(batchId);
       if (batch) {
@@ -313,14 +305,16 @@ export class GoalManager {
         this._setState(current, 'blocked', { blocker: 'Queue result unavailable or job changed' });
         return;
       }
-      current.progress = { ...current.progress, phase: 'queued', queue: { running: status.running,
-        pending: status.pendingCount, completed: status.completedCount } };
-      this._touch(current);
+      const progress = { running: status.running, pending: status.pendingCount, completed: status.completedCount };
+      if (JSON.stringify(progress) !== JSON.stringify(current.progress.queue)) {
+        current.progress = { ...current.progress, phase: 'queued', queue: progress };
+        this._touch(current);
+      }
       if (status.state === 'cancelled') {
         this._setState(current, 'cancelled', { activeJobId: null });
         return;
       }
-      if (status.state === 'failed' || status.error) {
+      if (['failed', 'partial'].includes(status.state) || status.error) {
         this._fail(current, status.error?.message || 'Queue ended with an error', status);
         return;
       }
@@ -329,10 +323,14 @@ export class GoalManager {
         else this._complete(current);
         return;
       }
-      await sleep(600);
+      const remaining = Math.max(1, deadline - Date.now());
+      await (queue.waitForChange?.(Math.min(5000, remaining)) || sleep(Math.min(600, remaining)));
     }
     const current = this._find(goal.id);
-    if (current?.state === 'running') this._setState(current, 'blocked', { blocker: 'Goal monitor timed out. The physical queue was left available for inspection.', activeJobId: current.activeJobId });
+    if (current?.state === 'running') {
+      this._setState(current, 'blocked', { blocker: 'Goal monitor timed out' });
+      await this._cancelJob(current, 'Goal monitor timed out');
+    }
   }
 
   _fail(goal, error, result = null) {
@@ -348,10 +346,15 @@ export class GoalManager {
 
   async _cancelJob(goal, reason) {
     const id = goal.activeJobId;
+    const queue = this.agent.queue;
+    if (queue?.cancelGoal?.(goal.id, reason)) {
+      if (queue._cancelFlag && queue.running) await finishWithin(queue._loopPromise, 2000);
+      return;
+    }
     if (!id) return;
     if (this.agent.backend?.nav?.active?.taskId === id) {
       await this.agent.backend.nav.stop({ taskId: id, cancelReason: reason });
-    } else if (this.agent.queue?.jobId === id) {
+    } else if (!this.agent.queue?.cancelGoal && this.agent.queue?.jobId === id) {
       await this.agent.queue.handle({ action: 'cancel', reason });
     }
   }
@@ -370,15 +373,16 @@ export class GoalManager {
     if (action === 'pause' || action === 'resume' || action === 'cancel') {
       const goal = selected;
       if (!goal) return { ok: false, action, message: 'No active goal' };
-      if (action === 'pause') {
-        await this.agent.queue?.handle?.({ action: 'pause', reason: 'Goal paused' }).catch(() => {});
-        this._setState(goal, 'paused', { blocker: 'Paused by caller' });
-      } else if (action === 'resume') {
-        this._setState(goal, 'active', { blocker: null, repeatCount: 0 });
-        const promise = this._run(goal, args).catch((e) => this._fail(goal, e));
-        this.runs.set(goal.id, promise);
-        promise.finally(() => this.runs.delete(goal.id)).catch(() => {});
+      if (action === 'pause' || action === 'resume') {
+        const pause = action === 'pause';
+        if (!this.runs.has(goal.id) || goal.state !== (pause ? 'running' : 'paused')) {
+          return { ok: false, action, message: 'No resumable execution in this state', goal: this._public(goal) };
+        }
+        this._setState(goal, pause ? 'paused' : 'running', { blocker: pause ? 'Paused by caller' : null });
+        const queue = await this.agent.queue?.handle?.({ action, reason: 'Goal ' + action });
+        return { ok: queue?.ok !== false, action, goal: this._public(goal), queue };
       } else {
+        if (!['active','running','paused'].includes(goal.state)) return { ok: false, action, message: 'Goal already settled' };
         this._setState(goal, 'cancelled', { blocker: 'Cancelled by caller', finishedAt: new Date().toISOString() });
         await this._cancelJob(goal, 'Goal cancelled');
       }
@@ -402,8 +406,10 @@ export class GoalManager {
 
   async shutdown() {
     for (const goal of this.data.goals) {
-      if (goal.state === 'running') {
-        goal.state = 'paused';
+      if (['running','paused'].includes(goal.state)) {
+        this.gates.get(goal.id)?.resolve();
+        this.controls.get(goal.id)?.abort('shutdown');
+        goal.state = 'blocked';
         goal.blocker = 'Process stopped while the goal was running';
         goal.updatedAt = new Date().toISOString();
       }

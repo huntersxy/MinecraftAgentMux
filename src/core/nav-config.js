@@ -1,3 +1,4 @@
+import { DANGER_HEALTH } from './damage-assessment.js';
 /** Both protocol and client backends use the project-owned voxel planner. */
 export const NAV_ENGINE = 'mcagent-a-star';
 
@@ -28,7 +29,7 @@ export const DEFAULT_NAV_CONFIG = Object.freeze({
   digCost: 3,
   placeCost: 20,
   // Keep the navigation default aligned with the direct-interaction guard.
-  dangerHealth: 10,
+  dangerHealth: DANGER_HEALTH,
   stuckMs: 6000,
   maxStuckRecoveries: 3,
   blocksToAvoidBreaking: [],

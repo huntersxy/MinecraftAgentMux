@@ -60,3 +60,42 @@ test('MCP exposes Lua debugging to workers, retains error trace and keeps chat/r
   }
   await assert.rejects(McAgent.prototype._dispatchInner.call({}, 'lua', { action: 'list' }), { code: 'NOT_CONNECTED' });
 });
+
+test('versioned Lua library survives restart, isolates servers, invalidates on mod changes and backs off', async t => {
+  const { LuaLibrary } = await import('../../src/core/lua-library.js');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-lua-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const agent = { session, serverMods: { complete: true, installed: [{ id: 'example', version: '1' }] } };
+  let lib = new LuaLibrary(dir);
+  let fail = false;
+  const call = (action, extra = {}) => lib.handle(agent, { action, name: 'power', ...extra },
+    async input => ({ ok: !fail, result: input.code }));
+  const { skill } = await call('load', { code: 'return 1', description: 'machine energy' });
+  assert.equal(skill.ready, false);
+  assert.equal((await call('run')).skill.ready, true);
+  lib = new LuaLibrary(dir);
+  assert.equal((await call('search', { query: 'energy' })).skills.length, 1);
+  assert.equal((await call('run')).result, 'return 1');
+  await call('load', { code: 'return 2' });
+  assert.equal((await call('history')).skills.length, 2);
+  fail = true;
+  assert.equal((await call('load', { code: 'broken' })).ok, false);
+  assert.equal((await call('get')).code, 'return 2');
+  fail = false;
+  await call('rollback', { revision: skill.revision });
+  assert.equal((await call('run')).result, 'return 1');
+  agent.serverMods.installed[0].version = '2';
+  assert.equal((await call('run')).ok, false);
+  assert.equal((await call('verify')).skill.ready, true);
+  fail = true;
+  for (let i=0; i<3; i++) await call('run');
+  fail = false;
+  assert.equal((await call('run')).ok, false);
+  agent.session = { ...session, port: 25566 };
+  assert.equal((await call('search')).skills.length, 0);
+  agent.session = session;
+  assert.equal((await call('forget')).removed, 2);
+});

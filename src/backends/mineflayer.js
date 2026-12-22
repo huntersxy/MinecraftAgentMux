@@ -1,3 +1,4 @@
+import { DANGER_HEALTH } from '../core/damage-assessment.js';
 /**
  * Mineflayer protocol-bot backend.
  *
@@ -730,7 +731,7 @@ export class MineflayerBackend extends NavigationBackend {
     const st = out.state;
     const gm = String(st?.game?.gameMode || '').toLowerCase();
     if (gm !== 'creative' && gm !== 'spectator') {
-      if (typeof st?.health === 'number' && st.health <= 10) {
+      if (typeof st?.health === 'number' && st.health <= DANGER_HEALTH) {
         warnings.push({ code: 'LOW_HEALTH', message: `Health is critically low (${st.health}/20)` });
       }
       if (typeof st?.food === 'number' && st.food <= 8) {
@@ -1070,6 +1071,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async equip({ item, slot, destination = 'hand' } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireInWorld();
     const destMap = { hand: 'hand', offhand: 'off-hand', 'off-hand': 'off-hand', head: 'head', helmet: 'head', torso: 'torso', chest: 'torso', chestplate: 'torso', legs: 'legs', leggings: 'legs', feet: 'feet', boots: 'feet' };
     const dest = destMap[String(destination || 'hand').toLowerCase()];
@@ -1217,6 +1219,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async craftAtMenu({ item, count = 1, tablePos = null, recipeId = null } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireInWorld();
     const wanted = normalizeItemName(item);
     const times = clampInt(count, 1, 64, 1);
@@ -1370,6 +1373,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async chat({ message } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireBot();
     if (typeof message !== 'string' || !message.trim()) throw new AgentError(CODES.INVALID_ARGS, 'message must be a non-empty string');
     if (message.length > 256) throw new AgentError(CODES.INVALID_ARGS, `message is ${message.length} chars; Minecraft chat limit is 256`);
@@ -1381,6 +1385,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async look(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireInWorld();
     const ent = bot.entity;
     const prev = minecraftAngles(ent.yaw, ent.pitch);
@@ -1398,6 +1403,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async move(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireInWorld();
     const { ticks, durationMs, controls } = movement(args);
     const { forward, strafe, jump, sprint, sneak } = controls;
@@ -1455,7 +1461,7 @@ export class MineflayerBackend extends NavigationBackend {
           safetyAbort = { reason: 'DANGER_DROWNING', message: 'Movement stopped after entering water', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null, allowWater } };
           break;
         }
-        if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= 10) {
+        if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= DANGER_HEALTH) {
           safetyAbort = { reason: 'DANGER_LOW_HEALTH', message: 'Movement stopped at critically low health', details: { health: bot.health } };
           break;
         }
@@ -1560,6 +1566,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async interact(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireInWorld();
     const action = String(args.action || '').toLowerCase();
     switch (action) {
@@ -1813,6 +1820,7 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async click({ slot, ...args } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireBot();
     if (!Number.isInteger(slot) || slot < 0) throw new AgentError(CODES.INVALID_ARGS, 'slot (inventory slot index) is required for mineflayer mc_click');
     const { mode, button: buttonNum, type: modeNum } = slotClick(args);
@@ -1826,10 +1834,12 @@ export class MineflayerBackend extends NavigationBackend {
   }
 
   async setText() {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Mineflayer protocol bots have no GUI text fields. Use mc_chat to send chat or /commands.', { mode: this.mode, backend: 'mineflayer', capability: 'setText', supported: false });
   }
 
   async pressKey() {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Mineflayer protocol bots have no keyboard/GUI. Use mc_move for movement controls and mc_chat for commands.', { mode: this.mode, backend: 'mineflayer', capability: 'pressKey', supported: false });
   }
 

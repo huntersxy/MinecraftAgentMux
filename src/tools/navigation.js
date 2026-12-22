@@ -106,11 +106,11 @@ export const navigationTools = [
     name: 'stop', category: 'navigation', label: '紧急停止任务',
     busy: true,
     backendMethod: 'stop',
-    title: 'Stop / cancel a navigation task',
+    title: 'Stop all execution or cancel one navigation task',
     description:
-      'Cancel the active navigation task or a specific taskId. Stops the current move or dig before releasing control. An old taskId never cancels a newer task.',
+      'Without taskId, stop goals, queues, navigation, scripts, Lua and proactive idle actions. With taskId, only cancel that navigation task. Stops the current move or dig before releasing control. An old taskId never cancels a newer task.',
     inputSchema: {
-      taskId: z.string().optional().describe('Only cancel this task id (default: active task)'),
+      taskId: z.string().optional().describe('Only cancel this navigation id. Omit for global stop.'),
       cancelReason: z.string().optional(),
       reason: z.string().optional().describe('Alias of cancelReason'),
     },

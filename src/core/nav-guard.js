@@ -1,3 +1,4 @@
+import { DANGER_HEALTH } from './damage-assessment.js';
 /**
  * Pure decision helpers for high-level navigation safety:
  * danger detection (health / lava / drowning / death) and stuck detection
@@ -31,7 +32,7 @@ export const NAV_REASONS = Object.freeze({
 export const DEFAULT_GUARD = Object.freeze({
   // Stop with half a health bar left.  Ranged mobs and modded damage sources
   // can remove the last few hearts between two observations.
-  dangerHealth: 10,
+  dangerHealth: DANGER_HEALTH,
   drowningOxygen: 8, // abort/surface when underwater air <= this (4 bubbles)
   // Navigation may opt into swimming with allowWater. The normal route guard
   // uses this flag to reject water before oxygen telemetry becomes available.
@@ -57,7 +58,7 @@ export function evaluateDanger(snapshot = {}, guard = DEFAULT_GUARD) {
   const g = { ...DEFAULT_GUARD, ...guard };
   const { dead, health, oxygen, inLava, inWater, feetBlock, headBlock, damageWindow } = snapshot;
   if (dead || (typeof health === 'number' && health <= 0)) {
-    return { kind: 'death', reason: NAV_REASONS.DEATH, message: 'Bot died during the navigation task' };
+    return { kind: 'death', reason: NAV_REASONS.DEATH, message: 'Bot died during execution' };
   }
   if (inLava || isLavaBlockName(feetBlock) || isLavaBlockName(headBlock)) {
     return { kind: 'lava', reason: NAV_REASONS.DANGER_LAVA, message: 'Bot is in lava', details: { health, feetBlock, headBlock } };

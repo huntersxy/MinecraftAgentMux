@@ -72,7 +72,7 @@ export class EpisodeMemory {
       && (!tool || row.tool === tool) && (!target || row.target === target)
       && (!outcome || row.outcome === outcome) && (!strategy || row.strategy === strategy)
       && (!experienceId || row.experienceId === experienceId)
-      && (!taskId || [row.taskId, row.jobId, row.goalId].includes(taskId)));
+      && (!taskId || [row.taskId, row.jobId, row.goalId, row.parentTaskId, row.stepId, row.attemptId].includes(taskId)));
     const episodes = rows.slice(-clampInt(limit, 1, 200, 20)).reverse();
     return { ok: true, action: 'episodes', scope, count: episodes.length, total: rows.length, episodes: structuredClone(episodes) };
   }

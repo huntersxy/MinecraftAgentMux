@@ -1,3 +1,4 @@
+import { DANGER_HEALTH } from './core/damage-assessment.js';
 /** Configuration loading: defaults + config/servers.json + environment overrides. */
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -145,7 +146,7 @@ export function loadConfig(overrides = {}) {
       requestedEngine: process.env.MC_AGENT_NAV_ENGINE || navigation?.engine || serversCfg.navigation?.engine || NAV_ENGINE,
       engine: NAV_ENGINE,
       guard: {
-        dangerHealth: envInt('MC_AGENT_NAV_DANGER_HEALTH', 10),
+        dangerHealth: envInt('MC_AGENT_NAV_DANGER_HEALTH', DANGER_HEALTH),
         drowningOxygen: envInt('MC_AGENT_NAV_DROWNING_OXYGEN', 6),
         stuckMs: envInt('MC_AGENT_NAV_STUCK_MS', 6000),
         maxStuckRecoveries: envInt('MC_AGENT_NAV_MAX_STUCK_RECOVERIES', 3),

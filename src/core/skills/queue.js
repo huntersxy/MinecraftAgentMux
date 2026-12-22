@@ -1,3 +1,7 @@
+import { evaluateDanger } from '../nav-guard.js';
+import { executeStep } from './queue-step.js';
+import { runtimeFor, requireActive } from '../task-runtime.js';
+import { DANGER_HEALTH } from '../damage-assessment.js';
 /**
  * Hot-Editable Background Action Queue (`ActionQueue`) with Parallel & Lookahead
  * Execution.
@@ -18,7 +22,7 @@ import { failureReason } from '../memory/learning.js';
 import { randomUUID } from 'node:crypto';
 import { AgentError, CODES, toAgentError } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
-import { interpolateArgs, evaluateCondition, SEQUENCE_ALLOWED_TOOLS, normalizeToolName } from './pipeline.js';
+import { SEQUENCE_ALLOWED_TOOLS, normalizeToolName } from './pipeline.js';
 
 function newId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
@@ -37,7 +41,7 @@ export class ActionQueue {
     this.events = [];
     this.ctx = { prev: null, steps: {} };
     this.stopOnDanger = true;
-    this.dangerHealth = 6;
+    this.dangerHealth = DANGER_HEALTH;
     this._cancelFlag = false;
     this._waiters = new Set();
     // A job may accept multiple independent obtain plans while it runs.
@@ -134,112 +138,84 @@ export class ActionQueue {
     return Object.keys(out).length ? out : { ok: res.ok !== false };
   }
 
-  async _executeSingleStep(step) {
-    if (step.when && !evaluateCondition(step.when, this.ctx)) {
-      step.status = 'skipped';
-      step.elapsedMs = 0;
-      const entry = { id: step.id, ok: true, skipped: true };
-      this.ctx.steps[step.id] = entry;
-      return { ok: true, skipped: true, result: entry };
+  cancelGoal(id, reason) {
+    const owns = step => step?._goalId === id;
+    const active = owns(this.activeStep);
+    if (!active && !this.pending.some(owns)) return false;
+    this.pending = this.pending.filter(step => {
+      if (!owns(step)) return true;
+      this._endBatch(this._batches.get(step.stepId), 'cancelled', { reason: 'CANCELLED' });
+      this._batches.delete(step.stepId);
+      return false;
+    });
+    if (active) {
+      this.activeStep._cancelled = true;
+      this._stepControl?.abort(reason);
     }
-
-    const t0 = Date.now();
-    step.status = 'running';
-    step.startedAt = new Date().toISOString();
-
-    if (step.kind === 'parallel') {
-      const settled = await Promise.all(
-        step.parallel.map(async (sub) => {
-          const r = await this._executeSingleStep(sub);
-          return { id: sub.id, tool: sub.tool, ...r };
-        }),
-      );
-      step.elapsedMs = Date.now() - t0;
-      step.finishedAt = new Date().toISOString();
-      const allOk = settled.every((r) => r.ok);
-      step.status = allOk ? 'completed' : 'failed';
-      const resultObj = { ok: allOk, parallel: settled };
-      this.ctx.steps[step.id] = resultObj;
-      this.ctx.prev = resultObj;
-      return { ok: allOk, result: resultObj, error: allOk ? null : settled.find((r) => !r.ok)?.error || { code: CODES.ACTION_FAILED, message: 'One or more parallel sub-steps failed' } };
-    }
-
-    // Launch lookahead steps concurrently while the main physical step executes!
-    let lookaheadPromise = null;
-    if (step.lookahead?.length) {
-      lookaheadPromise = Promise.all(
-        step.lookahead.map(async (la) => {
-          try {
-            const laArgs = interpolateArgs(la.args, this.ctx);
-            const laRes = await this.agent.dispatch(la.tool, laArgs);
-            this.ctx.steps[la.id] = laRes;
-            return { id: la.id, tool: la.tool, ok: laRes?.ok !== false, result: laRes };
-          } catch (e) {
-            const ae = toAgentError(e);
-            const errObj = { id: la.id, tool: la.tool, ok: false, error: { code: ae.code, message: ae.message } };
-            this.ctx.steps[la.id] = errObj;
-            return errObj;
-          }
-        }),
-      );
-    }
-
-    let resolvedArgs = interpolateArgs(step.args, this.ctx);
-    // Queue steps are sequential completion barriers. Never let an inherited
-    // `waitMs: 0` turn a navigation step into fire-and-forget: the queue would
-    // mark it done while the bot is still walking/mining and start the next
-    // crafting/placement step too early.
-    if (['goto', 'mine', 'follow', 'nav_action'].includes(step.tool)) {
-      const timeoutMs = clampInt(resolvedArgs.timeoutMs, 1000, 1800000, 120000);
-      resolvedArgs = { ...resolvedArgs, waitMs: timeoutMs };
-    }
-    let attempt = 0;
-    let lastErr = null;
-    let stepResult = null;
-    let ok = false;
-
-    while (attempt <= step.retries && !this._cancelFlag) {
-      attempt++;
-      try {
-        stepResult = await this.agent.dispatch(step.tool, resolvedArgs);
-        if (stepResult && stepResult.ok === false) {
-          lastErr = stepResult.error || { code: CODES.ACTION_FAILED, message: stepResult.message || `Step "${step.id}" returned ok=false` };
-        } else {
-          ok = true;
-          lastErr = null;
-          break;
-        }
-      } catch (e) {
-        const ae = toAgentError(e);
-        lastErr = { code: ae.code, message: ae.message, ...(ae.details ? { details: ae.details } : {}) };
-      }
-      if (attempt <= step.retries && !this._cancelFlag) await sleep(350);
-    }
-
-    let lookaheadResults = null;
-    if (lookaheadPromise) {
-      lookaheadResults = await lookaheadPromise.catch(() => null);
-    }
-
-    step.elapsedMs = Date.now() - t0;
-    step.finishedAt = new Date().toISOString();
-    step.status = this._cancelFlag ? 'cancelled' : ok ? 'completed' : 'failed';
-    step.error = lastErr;
-    step.result = stepResult;
-    step.resultSummary = this._compactResult(stepResult);
-    if (lookaheadResults) step.lookaheadResults = lookaheadResults;
-
-    this.ctx.steps[step.id] = stepResult ?? { ok, error: lastErr };
-    this.ctx.prev = stepResult ?? { ok, error: lastErr };
-    return { ok, result: stepResult, error: lastErr };
+    if (!this.pending.length && (active || !this.activeStep)) this.requestCancel(reason);
+    else if (active) this.paused = false;
+    return true;
   }
+
+  requestCancel(reason) {
+    if (!this.running && !this.pending.length && !this.paused) return;
+    this._cancelFlag = true;
+    this.paused = false;
+    this._dropPending('CANCELLED');
+    this._controller?.abort(reason);
+    this._notifyWaiters('cancelled');
+  }
+
+  // A step that expands into more work must finish it before its sibling.
+  // Keep interpolation local and retain the outer job's cancellation and pause.
+  async _children(steps, completion) {
+    const runtime = runtimeFor(this.agent);
+    if (runtime.current.depth >= 12) throw new AgentError(CODES.INVALID_ARGS, 'Nested task depth exceeded');
+    const child = new ActionQueue(this.agent);
+    const jobId = this.running ? this.jobId : newId('child');
+    const batchId = newId('batch');
+    const signal = runtime.signal;
+    let outcome = { ok: true };
+    try {
+      for (const step of steps) {
+        while (this.running && this.paused && !signal.aborted) await sleep(100);
+        requireActive(signal);
+        if (this.stopOnDanger && !['inventory','state','stop'].includes(step.tool)) {
+          const state = await this.agent.dispatch('state', {});
+          const danger = evaluateDanger(state || {}, { dangerHealth: this.dangerHealth });
+          if (danger) throw new AgentError(CODES.ACTION_FAILED, danger.message, { reason: danger.reason });
+        }
+        outcome = await child._executeSingleStep(step);
+        if (!outcome.ok) break;
+      }
+      requireActive(signal);
+      const error = await completion?.verify(outcome, jobId, () => signal.aborted);
+      requireActive(signal);
+      if (error) outcome = { ok: false, error };
+    } catch (error) {
+      completion?.onDrop(signal.aborted ? 'CANCELLED' : 'QUEUE_HALTED', jobId);
+      throw error;
+    }
+    return { ok: outcome.ok, state: outcome.ok ? 'completed' : 'failed', running: false,
+      jobId, batchId, error: outcome.error, completedSteps: steps.map(s => child._summarizeStep(s)) };
+  }
+
+  waitForChange(ms) {
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(timer); this._waiters.delete(done); resolve(); };
+      const timer = setTimeout(done, ms);
+      this._waiters.add(done);
+    });
+  }
+
+  _executeSingleStep(step) { return executeStep(this, step); }
 
   _state() {
     if (!this.jobId) return 'idle';
     if (this._cancelFlag) return 'cancelled';
     if (this.paused) return 'paused';
     if (this.running) return 'running';
-    return this.failure ? 'failed' : 'completed';
+    return this.failure ? 'failed' : this.partial ? 'partial' : 'completed';
   }
 
   // An obtain request owns a batch, not the entire hot-editable queue.
@@ -253,6 +229,7 @@ export class ActionQueue {
     if (!batch || batch.ended) return;
     batch.ended = true;
     this._batchResults.set(batch.id, { state, error });
+    this._notifyWaiters('batch');
     if (this._batchResults.size > 100) this._batchResults.delete(this._batchResults.keys().next().value);
     if (state === 'cancelled' || state === 'blocked') batch.onDrop(error.reason, this.jobId);
   }
@@ -278,9 +255,9 @@ export class ActionQueue {
       this._batches.delete(step.stepId);
       return;
     }
-    const failure = await batch.verify(outcome, this.jobId, () => this._cancelFlag);
+    const failure = await batch.verify(outcome, this.jobId, () => this._cancelFlag || step._cancelled);
     this._batches.delete(step.stepId);
-    if (this._cancelFlag) return this._endBatch(batch, 'cancelled', { reason: 'CANCELLED' });
+    if (this._cancelFlag || step._cancelled) return this._endBatch(batch, 'cancelled', { reason: 'CANCELLED' });
     if (failure && outcome.ok) {
       outcome.ok = false;
       step.status = 'failed';
@@ -294,6 +271,8 @@ export class ActionQueue {
     if (!this.pending.length) return;
     if (!this.jobId) this.jobId = newId('queue');
     this.running = true;
+    this.partial = false;
+    this._controller = new AbortController();
     this.failure = null;
     this._cancelFlag = false;
     this.agent.idle?.notifyBusy?.({ preempt: true });
@@ -302,7 +281,7 @@ export class ActionQueue {
       { taskId: this.jobId, backend: this.agent.backend?.name });
     let passed = 0;
     let failed = 0;
-    this._loopPromise = (async () => {
+    this._loopPromise = runtimeFor(this.agent).context.exit(async () => {
       try {
         while (this.pending.length > 0 && !this._cancelFlag) {
           while (this.paused && !this._cancelFlag) {
@@ -311,13 +290,14 @@ export class ActionQueue {
           if (this._cancelFlag) break;
 
           // Pre-step safety check
-          if (this.stopOnDanger) {
+          if (this.stopOnDanger && !['inventory','state','stop'].includes(this.pending[0]?.tool)) {
             try {
               const st = await this.agent.dispatch('state', {});
               if (this._cancelFlag || this.paused) continue;
-              if (st?.dead || (typeof st?.health === 'number' && st.health <= this.dangerHealth)) {
+              const danger = evaluateDanger(st || {}, { dangerHealth: this.dangerHealth });
+              if (danger) {
                 this.paused = true;
-                this._addEvent('queue_paused', `Queue paused due to ${st?.dead ? 'death' : `low health (${st.health})`}`, { health: st?.health, dead: !!st?.dead });
+                this._addEvent('queue_paused', danger.message, { reason: danger.reason, health: st?.health, dead: !!st?.dead });
                 this._notifyWaiters('paused');
                 continue;
               }
@@ -333,13 +313,23 @@ export class ActionQueue {
           this._addEvent('step_start', `Starting ${step.label || step.tool || step.kind}`, { stepId: step.stepId, id: step.id, tool: step.tool });
 
           const learning = this.agent.memoryHub?.learning;
-          const execute = () => this._executeSingleStep(step);
+          this._stepControl = new AbortController();
+          const signal = AbortSignal.any([this._controller.signal, this._stepControl.signal]);
+          const execute = () => runtimeFor(this.agent).within({ signal, owner: null, goalId: step._goalId },
+            () => this._executeSingleStep(step));
           const outcome = learning
             ? await learning.within({ jobId: this.jobId, stepId: step.stepId, goalId: step._goalId }, execute)
             : await execute();
-          await this._settleStep(step, outcome);
+          if (!step._cancelled) await this._settleStep(step, outcome);
+          if (step._cancelled) {
+            this._endBatch(this._batches.get(step.stepId), 'cancelled', { reason: 'CANCELLED' });
+            this._batches.delete(step.stepId);
+            this.activeStep = null;
+            this._notifyWaiters('step');
+            continue;
+          }
           if (outcome.ok && !outcome.skipped) passed++;
-          if (!outcome.ok) failed++;
+          if (!outcome.ok) { failed++; this.partial = true; }
           this.activeStep = null;
           this.completed.push(step);
           if (this.completed.length > 50) this.completed.splice(0, this.completed.length - 50);
@@ -387,7 +377,7 @@ export class ActionQueue {
         this._notifyWaiters('idle');
         this.agent.idle?.notifyIdle?.();
       }
-    })();
+    });
   }
 
   async _waitFor(waitMs, until = 'idle') {
@@ -416,8 +406,16 @@ export class ActionQueue {
     if (this.running && this._cancelFlag && ['enqueue', 'append', 'prepend', 'insert', 'replace_pending'].includes(action)) {
       throw new AgentError(CODES.CANCELLED, 'The previous queue is still stopping. Wait for running=false before adding more steps.');
     }
-    if (args.stopOnDanger !== undefined) this.stopOnDanger = Boolean(args.stopOnDanger);
-    if (args.dangerHealth !== undefined) this.dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
+    const runtime = runtimeFor(this.agent);
+    const submitting = ['enqueue', 'append', 'prepend', 'insert', 'replace_pending'].includes(action);
+    if (submitting) requireActive(runtime.signal);
+    if (submitting && !this.running && !this.pending.length && !runtime.current?.stepId) {
+      this.completed = [];
+      if (args.resetContext !== false) this.ctx = { prev: null, steps: {} };
+      this.stopOnDanger = args.stopOnDanger !== false;
+      this.dangerHealth = clampInt(args.dangerHealth, 1, 18, DANGER_HEALTH);
+      this.paused = false;
+    }
 
     if (action === 'status') {
       let liveNav = null;
@@ -447,13 +445,14 @@ export class ActionQueue {
       const steps = Array.isArray(args.steps) ? args.steps : args.step ? [args.step] : [];
       if (!steps.length) throw new AgentError(CODES.INVALID_ARGS, 'enqueue/append requires steps[] (or step)');
       const normalized = steps.map((s, i) => this._normalizeStep(s, i));
+      if (runtime.current?.stepId) return this._children(normalized, completion);
       if (!this.running && !this.pending.length) {
         this.jobId = newId('queue');
-        if (args.resetContext !== false) this.ctx = { prev: null, steps: {} };
         this.paused = false;
       }
       const owner = this.agent.memoryHub?.learning?.owner;
-      if (owner?.goalId) for (const step of normalized) step._goalId = owner.goalId;
+      const goalId = owner?.goalId || runtime.current?.goalId;
+      if (goalId) for (const step of normalized) step._goalId = goalId;
       const batchId = completion ? newId('batch') : null;
       if (completion) {
         const batch = { ...completion, id: batchId, remaining: normalized.length, ended: false };
@@ -468,7 +467,7 @@ export class ActionQueue {
       const state = receipt?.state || this._state();
       const error = receipt ? receipt.error : this.failure;
       return {
-        ok: !error && !['cancelled', 'failed', 'blocked'].includes(state),
+        ok: !error && !['cancelled', 'failed', 'blocked', 'partial'].includes(state),
         action, jobId, state,
         ...(batchId && { batchId }),
         ...(error && { error }),
@@ -544,9 +543,12 @@ export class ActionQueue {
         this._addEvent('queue_cleared_pending', `Cleared ${pendingDropped} pending step(s); active step continues`);
         return { ok: true, action, pendingOnly: true, pendingDropped, activeStep: this._summarizeStep(this.activeStep) };
       }
-      this._cancelFlag = true;
-      this.paused = false;
-      await this.agent.dispatch('stop', { cancelReason: args.reason || 'Queue cancelled' }).catch(() => {});
+      const reason = args.reason || 'Queue cancelled';
+      this.requestCancel(reason);
+      if (this.activeStep && !this.agent.backend?.taskRuntime) {
+        await runtime.within({ navigationOnly: true }, () =>
+          this.agent.dispatch('stop', { cancelReason: reason })).catch(() => {});
+      }
       await this._waitFor(2000, 'idle');
       return { ok: true, action, cancelled: true, pendingDropped, running: this.running };
     }

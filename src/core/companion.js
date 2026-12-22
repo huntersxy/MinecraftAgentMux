@@ -1,3 +1,6 @@
+import { LuaLibrary } from './lua-library.js';
+import { EVENT_CLASSIFIERS } from './companion-events.js';
+import { DANGER_HEALTH } from './damage-assessment.js';
 /**
  * Asynchronous Companion & Orchestration Controller (`CompanionController`).
  *
@@ -131,7 +134,7 @@ const DEFAULT_CONFIG = Object.freeze({
   autoResumePosture: true,
   chatPolicy: 'players',
   minWakeupPriority: 'normal',
-  dangerHealthThreshold: 8,
+  dangerHealthThreshold: DANGER_HEALTH,
   coalesceWindowMs: 1500,
   inactivityWakeupMs: 3 * 60 * 1000,
   notifyMcp: true,
@@ -262,209 +265,6 @@ export function parseChatMessage(raw = {}) {
  * Declarative mapping from raw EventHub types to companion wakeup descriptors.
  * Returning `null` suppresses noisy internal events from waking the main Agent.
  */
-const EVENT_CLASSIFIERS = Object.freeze({
-  goal_completed(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'goal_completed',
-      audience: 'worker',
-      priority: 'normal',
-      dedupeKey: `goal_completed:${d.goalId || ''}`,
-      summary: `Goal completed: ${d.goal || d.goalId || 'task'}.`,
-      data: { goalId: d.goalId || null, kind: d.kind || null, goal: d.goal || null },
-      recommendedAction: 'Send a concise milestone summary via mc_companion(action="report") if helpful, verify posture, and yield turn.',
-    };
-  },
-  goal_blocked(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'goal_blocked',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: `goal_blocked:${d.goalId || ''}`,
-      summary: `Goal blocked (${d.goal || d.goalId || 'task'}): ${d.blocker || 'needs replanning'}.`,
-      data: { goalId: d.goalId || null, kind: d.kind || null, goal: d.goal || null, blocker: d.blocker || null },
-      recommendedAction: 'Try an alternative async plan via mc_companion(action="dispatch"|"update"), or escalate to Chat via mc_companion(action="report", needsOwnerInput=true), then yield turn.',
-    };
-  },
-  goal_failed(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'goal_failed',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: `goal_failed:${d.goalId || ''}`,
-      summary: `Goal failed (${d.goal || d.goalId || 'task'}): ${d.blocker || 'execution error'}.`,
-      data: { goalId: d.goalId || null, kind: d.kind || null, goal: d.goal || null, blocker: d.blocker || null },
-      recommendedAction: 'Recover asynchronously or report failure concisely to Chat via mc_companion(action="report"), then yield turn.',
-    };
-  },
-  queue_paused(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'queue_paused',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: `queue_paused:${d.jobId || ''}`,
-      summary: `Background queue paused: ${d.message || 'safety/error pause'}.`,
-      data: { jobId: d.jobId || null, message: d.message || null, health: d.health ?? null, error: d.error || null },
-      recommendedAction: 'Check brief and either resume, replace_pending, or cancel via mc_companion(action="update"), then yield turn.',
-    };
-  },
-  queue_halted(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'queue_halted',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: `queue_halted:${d.jobId || ''}`,
-      summary: `Background queue halted: ${d.message || 'step failed'}.`,
-      data: { jobId: d.jobId || null, message: d.message || null, error: d.error || null },
-      recommendedAction: 'Replan asynchronously or report concisely to Chat via mc_companion(action="report"), then yield turn.',
-    };
-  },
-  queue_idle(ev, ctx) {
-    // Avoid redundant wakeup right when GoalManager already tracks the job.
-    const activeGoal = ctx.activeGoal;
-    if (activeGoal && ['active', 'running'].includes(activeGoal.state)) return null;
-    const d = ev.data || {};
-    // Failed/cancelled queues already wake the Worker through queue_halted or
-    // an explicit stop; only a successful completion needs the continuation signal.
-    if (d.state && d.state !== 'completed') return null;
-    return {
-      kind: 'queue_idle',
-      audience: 'worker',
-      // A finished background queue is the Worker's continuation signal, so it
-      // must survive the normal-priority SSE threshold (low was silently dropped).
-      priority: 'normal',
-      dedupeKey: `queue_idle:${d.jobId || ''}`,
-      summary: `Background queue finished (${d.message || 'idle'}).`,
-      data: { jobId: d.jobId || null, message: d.message || null },
-      recommendedAction: 'Check the completed queue result, continue any remaining steps, report a concise milestone/completion to Chat, and yield turn.',
-    };
-  },
-  task_completed(ev, ctx) {
-    const d = ev.data || {};
-    // IdleController owns its own background navigation tasks; they must never
-    // wake the Worker or we would create an idle-task feedback loop.
-    if (d.taskId && ctx.idleOwnsTask?.(d.taskId)) return null;
-    const taskType = d.taskType || d.type || 'navigation';
-    return {
-      kind: 'task_completed',
-      audience: 'worker',
-      priority: 'normal',
-      dedupeKey: `task_completed:${d.taskId || ''}`,
-      summary: `Background ${taskType} task completed.`,
-      data: {
-        taskId: d.taskId || null,
-        taskType,
-        state: d.state || 'completed',
-        result: d.result || null,
-        elapsedMs: d.elapsedMs ?? null,
-      },
-      recommendedAction: 'Verify the result only if cheap, continue any remaining plan, report a concise milestone/completion to Chat, then yield turn.',
-    };
-  },
-  task_failed(ev, ctx) {
-    const d = ev.data || {};
-    if (d.taskId && ctx.idleOwnsTask?.(d.taskId)) return null;
-    const taskType = d.taskType || d.type || 'navigation';
-    const reason = d.error?.message || d.error?.reason || d.error?.code || 'execution error';
-    return {
-      kind: 'task_failed',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: `task_failed:${d.taskId || ''}`,
-      summary: `Background ${taskType} task failed: ${String(reason).slice(0, 300)}.`,
-      data: {
-        taskId: d.taskId || null,
-        taskType,
-        state: d.state || 'failed',
-        error: d.error || null,
-        result: d.result || null,
-        elapsedMs: d.elapsedMs ?? null,
-      },
-      recommendedAction: 'Replan with an async queue/goal or report the concrete blocker to Chat with needsOwnerInput=true when the owner must decide; then yield turn.',
-    };
-  },
-  // Cancellation is normally an explicit stop; waking the Worker would fight it.
-  task_cancelled() {
-    return null;
-  },
-  idle_replan_needed(ev) {
-    const d = ev.data || {};
-    const replanReason = d.reason || 'replan';
-    return {
-      kind: 'idle_opportunity',
-      audience: 'worker',
-      priority: 'normal',
-      dedupeKey: `idle_replan:${d.planId || ''}:${replanReason}`,
-      summary: `Current idle plan needs redesign (${replanReason}${d.summary ? `: ${d.summary}` : ''}).`,
-      data: {
-        reason: 'replan',
-        replanReason,
-        planId: d.planId || null,
-        summary: d.summary || null,
-      },
-      recommendedAction: 'Inspect progression via mc_idle({ action: "plan_context" }) if needed and design an updated IdlePlan with mc_idle({ action: "set_plan", plan: { summary, anchor, activities, replanWhen } }) (or store items / pick a preset / disable idle), then yield turn.',
-    };
-  },
-  death(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'death',
-      audience: 'both',
-      priority: 'urgent',
-      dedupeKey: 'death',
-      summary: `Bot died${d.position ? ` near (${Math.round(d.position.x)}, ${Math.round(d.position.y)}, ${Math.round(d.position.z)})` : ''}.`,
-      data: { position: d.position || null },
-      recommendedAction: 'Worker: coordinate respawn/recovery asynchronously; Chat: briefly update owner if needed.',
-    };
-  },
-  health_low(ev, ctx) {
-    const d = ev.data || {};
-    const hp = Number(d.health);
-    if (!Number.isFinite(hp) || hp > ctx.config.dangerHealthThreshold) return null;
-    return {
-      kind: 'danger_critical',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: 'danger_critical',
-      summary: `Critical health warning: ${hp}/20 HP (food ${d.food ?? '?'}/20).`,
-      data: { health: hp, food: d.food ?? null, source: 'health_low' },
-      recommendedAction: 'Autonomous survival reflexes handle immediate retreat/eating; intervene only if danger persists.',
-    };
-  },
-  under_attack(ev, ctx) {
-    const d = ev.data || {};
-    const hp = Number(d.health);
-    if (d.danger === false || !Number.isFinite(hp)) return null;
-    if (hp > ctx.config.dangerHealthThreshold && !d.heavy && !d.repeated) return null;
-    const attackerName = d.attacker?.username || d.attacker?.name || d.attacker?.type || 'unknown source';
-    return {
-      kind: 'danger_critical',
-      audience: 'worker',
-      priority: 'urgent',
-      dedupeKey: 'danger_critical',
-      summary: `Damage alert from ${attackerName} (${hp}/20 HP).`,
-      data: { health: hp, damage: d.damage ?? null, attacker: d.attacker || null, position: d.position || null, source: 'under_attack' },
-      recommendedAction: 'Check health and seek safety. Do not retaliate against players or infer a permanent location hazard from a hit.',
-    };
-  },
-  disconnected(ev) {
-    const d = ev.data || {};
-    return {
-      kind: 'disconnected',
-      audience: 'both',
-      priority: 'urgent',
-      dedupeKey: 'disconnected',
-      summary: `Disconnected from Minecraft server${d.reason ? `: ${d.reason}` : ''}.`,
-      data: { reason: d.reason || null, host: d.host || null, port: d.port || null },
-      recommendedAction: 'Chat: inform the owner; reconnect with mc_connect when appropriate.',
-    };
-  },
-});
-
 export class CompanionController {
   constructor(agent, file = null, { limit = 200 } = {}) {
     this.agent = agent;
@@ -1228,7 +1028,15 @@ export class CompanionController {
     try {
       if (this.agent.memoryHub) {
         const position = this.agent.backend?.bot?.entity?.position || this.agent.backend?.lastState?.position;
-        return await this.agent.memoryHub.directiveHints({ scope, query: text, position });
+        const hints = await this.agent.memoryHub.directiveHints({ scope, query: text, position });
+        try {
+          if (this.agent.config?.stateDir && this.agent.session && sameScope(scope, this._experienceScope())) {
+            const library = this.agent.luaLibrary ??= new LuaLibrary(this.agent.config.stateDir);
+            const names = library.suggest(this.agent, text);
+            if (names.length) hints.context = [hints.context, 'Verified local mc_lua skills (inspect before reuse): ' + names.join(', ')].filter(Boolean).join('\n');
+          }
+        } catch (error) { this.agent.logger?.debug?.('Lua hints unavailable: ' + error.message); }
+        return hints;
       }
       // Standalone companion integrations may supply only the experience store.
       const result = await this.agent.experienceMemory?.search?.({ scope, query: text, limit: 5 });
@@ -1653,31 +1461,22 @@ export class CompanionController {
       const steps = Array.isArray(args.steps) ? args.steps : (args.step ? [args.step] : null);
       if (!steps?.length) throw new AgentError(CODES.INVALID_ARGS, `update operation "${operation}" requires steps[] or step`);
       result = await this.agent.dispatch('queue', { action: operation, steps, waitMs: 0 });
-    } else if (operation === 'pause') {
+    } else if (operation === 'pause' || operation === 'resume') {
       const activeGoal = this.agent.goals?.summary?.()?.active;
-      const goalRes = activeGoal ? await this.agent.goals.handle({ action: 'pause', id: activeGoal.id }) : null;
-      const queueRes = await this.agent.dispatch('queue', { action: 'pause', reason: args.reason || 'Paused by companion orchestrator' });
-      result = { ok: true, goal: goalRes, queue: queueRes };
-    } else if (operation === 'resume') {
-      const activeGoal = this.agent.goals?.summary?.()?.active;
-      const goalRes = activeGoal && activeGoal.state === 'paused'
-        ? await this.agent.goals.handle({ action: 'resume', id: activeGoal.id, waitMs: 0 })
-        : null;
-      const queueRes = await this.agent.dispatch('queue', { action: 'resume', waitMs: 0 });
-      result = { ok: true, goal: goalRes, queue: queueRes };
+      const changeGoal = activeGoal && (operation === 'pause' || activeGoal.state === 'paused');
+      const goal = changeGoal ? await this.agent.goals.handle({ action: operation, id: activeGoal.id }) : null;
+      const queue = goal?.queue || await this.agent.dispatch('queue', { action: operation, reason: args.reason });
+      result = { ok: goal?.ok !== false && queue?.ok !== false, goal, queue };
     } else if (operation === 'cancel') {
       const activeGoal = this.agent.goals?.summary?.()?.active;
-      const goalRes = activeGoal ? await this.agent.goals.handle({ action: 'cancel', id: activeGoal.id }) : null;
+      const goalRes = activeGoal && !args.pendingOnly ? await this.agent.goals.handle({ action: 'cancel', id: activeGoal.id }) : null;
       const queueRes = await this.agent.dispatch('queue', { action: 'cancel', pendingOnly: args.pendingOnly === true, reason: args.reason || 'Cancelled by companion orchestrator' });
       result = { ok: true, goal: goalRes, queue: queueRes };
     } else if (operation === 'switch_posture') {
       result = await this.dispatch({ directive: 'posture', posture: args.posture || args.preset, target: args.target, owner: args.owner, homeWaypoint: args.homeWaypoint, radius: args.radius });
     } else if (operation === 'stop_all') {
-      const activeGoal = this.agent.goals?.summary?.()?.active;
-      const goalRes = activeGoal ? await this.agent.goals.handle({ action: 'cancel', id: activeGoal.id }) : null;
-      const queueRes = await this.agent.dispatch('queue', { action: 'cancel', reason: args.reason || 'Stopped by companion orchestrator' }).catch(() => null);
-      const stopRes = this.agent.backend?.connected ? await this.agent.dispatch('stop', { reason: args.reason || 'Stopped by companion orchestrator' }).catch(() => null) : null;
-      result = { ok: true, goal: goalRes, queue: queueRes, stop: stopRes };
+      const stop = await this.agent.dispatch('stop', { reason: args.reason || 'Stopped by companion orchestrator' });
+      result = { ok: stop?.ok !== false, stop };
     } else {
       throw new AgentError(CODES.INVALID_ARGS, `Unknown update operation "${operation}". Supported: append, prepend, replace_pending, pause, resume, cancel, switch_posture, stop_all`);
     }

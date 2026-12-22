@@ -196,6 +196,8 @@ test('navigation completion, not start or status reads, teaches the result and s
   assert.equal((await memory('episodes', { tool: 'goal' })).episodes[0].outcome, 'failed');
   const trace = await memory('episodes', { taskId: started.id });
   assert.deepEqual(trace.episodes.map((r) => r.tool), ['goal', 'mine']);
+  assert.equal(trace.episodes[0].childTaskId, taskId);
+  assert.equal(trace.episodes[1].parentTaskId, started.id);
   const follow = await backend.nav.follow({ target: 'Alex', waitMs: 0 });
   await backend.nav.stop({ taskId: follow.taskId });
   assert.equal((await memory('episodes', { taskId: follow.taskId })).episodes[0].scored, false);
@@ -345,4 +347,32 @@ test('failed summary persistence leaves the last published score intact and keep
   run('failed');
   assert.equal(hub.episodes.list({ scope }).total, 2);
   assert.equal(hub.learning.stats({ scope }).strategies[0].attempts, 1);
+});
+
+test('trace keeps nested step and attempt IDs, time only breaks well-supported strategy ties', async t => {
+  const { agent, memory } = fixture(t);
+  const { runtimeFor } = await import('../../src/core/task-runtime.js');
+  const runtime = runtimeFor(agent);
+  const learning = agent.memoryHub.learning;
+  const scope = scopeFromAgent(agent);
+  const dispatch = agent.dispatch;
+  agent.dispatch = async () => {
+    learning.begin(scope, 'harvest', 'ore', 'helper').finish('failed', { reason: 'NO_EXTRA_BREAK' });
+    return { ok: true };
+  };
+  try {
+    await runtime.within({ stepId: 'parent' }, () => runtime.step('mine', {}, 'child'));
+  } finally { agent.dispatch = dispatch; }
+  const event = (await memory('episodes', { taskId: 'parent' })).episodes[0];
+  assert.equal(event.stepId, 'child');
+  assert.ok(event.attemptId);
+  assert.equal((await memory('episodes', { taskId: event.attemptId })).count, 1);
+  for (let i=0; i<2; i++) learning.begin(scope, 'harvest', 'ore', 'helper').finish('failed', { reason: 'NO_EXTRA_BREAK' });
+  assert.equal(learning.choose(scope, 'harvest', 'ore', ['helper','manual']).selected, 'manual');
+  const stats = ['slow', 'fast'].map((strategy,i) => ({ strategy, attempts: 5, score: 0.85, meanDurationMs: i ? 100 : 500, meanMoves: 2 }));
+  learning.stats = () => ({ strategies: stats });
+  const select = () => learning.choose(scope, 'craft', 'torch', ['slow','fast']).selected;
+  assert.equal(select(), 'fast');
+  stats[1].attempts = 1;
+  assert.equal(select(), 'slow');
 });

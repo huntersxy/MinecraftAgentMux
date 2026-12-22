@@ -1,3 +1,4 @@
+import { DANGER_HEALTH } from '../damage-assessment.js';
 /**
  * Layer A: Always-On Survival Reflex Engine (`SurvivalReflexEngine`).
  *
@@ -598,7 +599,7 @@ export class SurvivalReflexEngine {
       maxHits: isBodyguard ? 4 : 2,
       useShield: decision.useShield,
       autoFlee: true,
-      dangerHealth: 10,
+      dangerHealth: DANGER_HEALTH,
       allowTerrainModification: false,
     }).catch(() => null);
 

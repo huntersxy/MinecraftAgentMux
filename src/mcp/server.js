@@ -453,7 +453,14 @@ export async function runHttpServer({ agent, config, logger }) {
           const args = body.args === undefined ? {} : body.args;
           if (!name) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_ARGS', message: 'tool is required (e.g. "goto", "mine", "follow", "stop", "path", "state")' } });
           logger.info(`http api /api/tool ${name}`);
-          return sendJson(res, 200, { ok: true, result: await dispatchTool(name, args) });
+          const result = await dispatchTool(name, args);
+          if (result?.ok === false) {
+            const cause = result.error || result.result?.error || result.failedStep?.error;
+            const message = cause?.message || (typeof cause === 'string' && cause) || result.message
+              || result.blocker || result.result?.blocker || result.reason || 'Task failed';
+            return sendJson(res, 200, { ok: false, error: { code: cause?.code || 'ACTION_FAILED', message }, result });
+          }
+          return sendJson(res, 200, { ok: true, result });
         }
         if (p === '/api/shutdown') {
           sendJson(res, 200, { ok: true, result: { shuttingDown: true } });

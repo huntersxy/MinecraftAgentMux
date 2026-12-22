@@ -332,3 +332,21 @@ test('a stale bridge descriptor cannot route actions to another game process', a
   assert.equal(client.port, null);
   assert.match(client.lastError, /process/);
 });
+
+test('HTTP preserves failed tool details and accepts both Lua spellings', async t => {
+  const agent = fixture(t);
+  const { httpServer } = await runHttpServer({ agent, config: agent.config, logger });
+  t.after(() => httpServer.close());
+  const url = 'http://127.0.0.1:' + httpServer.address().port + '/api/tool';
+  const post = async (tool, args) => (await fetch(url, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tool, args }) })).json();
+  for (const tool of ['lua', 'mc_lua']) {
+    const res = await post(tool, { action: 'discover' });
+    assert.equal(res.error.code, 'NOT_CONNECTED');
+  }
+  agent.dispatch = () => ({ ok: false, state: 'failed', blocker: 'missing materials', trace: ['craft'] });
+  const failure = await post('state', {});
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error.message, 'missing materials');
+  assert.deepEqual(failure.result.trace, ['craft']);
+});

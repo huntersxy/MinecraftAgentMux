@@ -103,7 +103,7 @@ export async function obtain(skills, args = {}) {
     const reason = !outcome.ok ? failureReason(outcome.error) : remaining ? 'OUTPUT_SHORTFALL' : undefined;
     const completed = outcome.ok && !remaining;
     attempt?.finish(completed ? 'completed' : achieved > initialCount ? 'partial' : 'failed',
-      { taskId, jobId: taskId, requested: count, achieved, remaining, reason, steps: plan.steps.length });
+      { taskId, jobId: taskId, requested: count, achieved, remaining, reason, childTaskId: outcome.stepId, steps: plan.steps.length });
     return completed ? null : fail(reason);
   };
   let queued;

@@ -1128,6 +1128,7 @@ export class HeadlessMcBackend extends NavigationBackend {
   }
 
   async equip(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const br = await this._requireBridge('interact');
     const res = await br.interact({ action: 'equip', item: args.item, slot: args.slot, destination: args.destination || 'hand' });
     return { ok: true, backend: 'headlessmc', mode: 'headlessmc', ...res };
@@ -1143,6 +1144,7 @@ export class HeadlessMcBackend extends NavigationBackend {
   }
 
   async craftAtMenu({ item, count = 1, recipeId = null } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const br = await this._requireBridge('craft');
     const res = await br.craft({ item: normalizeItemName(item), count: clampInt(count, 1, 64, 1), ...(recipeId ? { recipeId } : {}) });
     return { backend: 'headlessmc', mode: 'headlessmc', ...res };
@@ -1190,6 +1192,7 @@ export class HeadlessMcBackend extends NavigationBackend {
   /* -------------------------------- actions ------------------------------- */
 
   async chat({ message } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
     if (typeof message !== 'string' || !message.trim()) throw new AgentError(CODES.INVALID_ARGS, 'message must be a non-empty string');
     if (message.length > 256) throw new AgentError(CODES.INVALID_ARGS, `message is ${message.length} chars; Minecraft chat limit is 256`);
@@ -1199,6 +1202,7 @@ export class HeadlessMcBackend extends NavigationBackend {
   }
 
   async click({ slot, elementId, id, button = 0, mode } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
     if (Number.isInteger(slot) && slot >= 0) {
       const br = await this._requireBridge('click');
@@ -1217,6 +1221,7 @@ export class HeadlessMcBackend extends NavigationBackend {
   }
 
   async setText({ id, elementId, text } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
     const eid = elementId ?? id;
     if (!Number.isInteger(eid)) throw new AgentError(CODES.INVALID_ARGS, 'elementId (text field id from mc_screen elements[].id) is required');
@@ -1226,6 +1231,7 @@ export class HeadlessMcBackend extends NavigationBackend {
   }
 
   async pressKey({ key } = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
     if (typeof key !== 'string' || !key.trim()) throw new AgentError(CODES.INVALID_ARGS, 'key is required, e.g. "escape" or "enter" (see HMC-Specifics key command)');
     const out = await this._tool('press_key', { instance: this.instance, key: key.trim() }, { timeoutMs: 20000 });
@@ -1241,12 +1247,14 @@ export class HeadlessMcBackend extends NavigationBackend {
   }
 
   async look(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const br = await this._requireBridge('look');
     const res = await br.look(args);
     return { backend: 'headlessmc', mode: 'headlessmc', ...res };
   }
 
   async interact(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const br = await this._requireBridge('interact');
     const res = await br.interact(args);
     return { backend: 'headlessmc', mode: 'headlessmc', ...res };
@@ -1257,6 +1265,7 @@ export class HeadlessMcBackend extends NavigationBackend {
    * Keys are pressed with `-indefinite` and released in a finally block.
    */
   async move(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running', { mode: 'headlessmc', backend: 'headlessmc' });
     const { ticks, durationMs, controls } = movement(args);
     const { forward, strafe, jump, sprint, sneak } = controls;

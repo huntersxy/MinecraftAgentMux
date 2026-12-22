@@ -1,3 +1,4 @@
+import { evaluateDanger } from '../nav-guard.js';
 /**
  * Composable step pipeline (`runSequence`) and sandboxed programmable execution
  * (`runScript`) built on top of the unified McAgent dispatch layer.
@@ -6,7 +7,9 @@
  * letting AI agents either chain reusable shortcuts with zero extra LLM turns
  * (`mc_sequence`) or write custom async control logic (`mc_script`).
  */
-import vm from 'node:vm';
+export { runScript } from './script.js';
+import { runtimeFor } from '../task-runtime.js';
+import { DANGER_HEALTH } from '../damage-assessment.js';
 import { AgentError, CODES, toAgentError } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
 
@@ -15,7 +18,7 @@ export const SEQUENCE_ALLOWED_TOOLS = new Set([
   'set_text', 'press_key', 'wait', 'logs',
   'goto', 'mine', 'follow', 'stop', 'path', 'nav_config', 'nav_action',
   'craft', 'obtain', 'container', 'inventory', 'smelt', 'world', 'build', 'memory', 'waypoint',
-  'events', 'idle',
+  'events', 'idle', 'lua',
 ]);
 
 export function normalizeToolName(name) {
@@ -189,8 +192,9 @@ export async function runSequence(agent, args = {}) {
     };
   }
 
+  const runtime = runtimeFor(agent);
   const stopOnDanger = args.stopOnDanger !== false;
-  const dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
+  const dangerHealth = clampInt(args.dangerHealth, 1, 18, DANGER_HEALTH);
   const t0 = Date.now();
   const ctx = { prev: null, steps: {}, params: seqParams };
   const results = [];
@@ -203,12 +207,13 @@ export async function runSequence(agent, args = {}) {
     if (stopOnDanger && step.tool !== 'stop' && step.tool !== 'state' && step.tool !== 'inventory') {
       try {
         const st = await agent.dispatch('state', {});
-        if (st?.dead || (typeof st?.health === 'number' && st.health <= dangerHealth)) {
+        const danger = evaluateDanger(st || {}, { dangerHealth });
+        if (danger) {
           failedStep = {
             index: step.index,
             id: step.id,
             tool: step.tool,
-            error: { code: CODES.ACTION_FAILED, reason: st?.dead ? 'DEATH' : 'DANGER_LOW_HEALTH', message: `Sequence halted before step "${step.id}" due to low health (${st?.health})` },
+            error: { code: CODES.ACTION_FAILED, reason: danger.reason, message: danger.message },
           };
           results.push({ index: step.index, id: step.id, tool: step.tool, ok: false, elapsedMs: 0, error: failedStep.error });
           break;
@@ -232,7 +237,7 @@ export async function runSequence(agent, args = {}) {
         step.parallel.map(async (sub) => {
           try {
             const subArgs = interpolateArgs(sub.args, ctx);
-            const r = await agent.dispatch(sub.tool, subArgs);
+            const r = await runtime.step(sub.tool, subArgs, sub.id);
             ctx.steps[sub.id] = r;
             return { id: sub.id, tool: sub.tool, ok: r?.ok !== false, result: r };
           } catch (e) {
@@ -263,7 +268,7 @@ export async function runSequence(agent, args = {}) {
         step.lookahead.map(async (la) => {
           try {
             const laArgs = interpolateArgs(la.args, ctx);
-            const r = await agent.dispatch(la.tool, laArgs);
+            const r = await runtime.step(la.tool, laArgs, la.id);
             ctx.steps[la.id] = r;
             return { id: la.id, tool: la.tool, ok: r?.ok !== false, result: r };
           } catch (e) {
@@ -286,7 +291,7 @@ export async function runSequence(agent, args = {}) {
     while (attempt <= step.retries) {
       attempt++;
       try {
-        stepResult = await agent.dispatch(step.tool, resolvedArgs);
+        stepResult = await runtime.step(step.tool, resolvedArgs, step.id);
         if (stepResult && stepResult.ok === false) {
           lastErr = stepResult.error || { code: CODES.ACTION_FAILED, message: stepResult.message || `Step "${step.id}" returned ok=false` };
         } else {
@@ -297,6 +302,7 @@ export async function runSequence(agent, args = {}) {
       } catch (e) {
         const ae = toAgentError(e);
         lastErr = { code: ae.code, message: ae.message, ...(ae.details ? { details: ae.details } : {}) };
+        if (ae.code === CODES.CANCELLED || ae.details?.reason === 'RESULT_UNVERIFIED') break;
       }
       if (attempt <= step.retries) await sleep(350);
     }
@@ -327,7 +333,8 @@ export async function runSequence(agent, args = {}) {
   }
 
   return {
-    ok: !failedStep,
+    ok: !failedStep && results.every(entry => entry.ok),
+    state: failedStep ? 'failed' : results.some(entry => !entry.ok) ? 'partial' : 'completed',
     totalSteps: normalizedSteps.length,
     executedSteps: results.length - skippedSteps,
     completedSteps,
@@ -336,177 +343,4 @@ export async function runSequence(agent, args = {}) {
     elapsedMs: Date.now() - t0,
     results,
   };
-}
-
-/* ----------------------------- script sandbox ------------------------------ */
-
-export async function runScript(agent, args = {}) {
-  const code = typeof args.code === 'string' ? args.code : typeof args.script === 'string' ? args.script : '';
-  if (!code.trim()) throw new AgentError(CODES.INVALID_ARGS, 'code (JavaScript async body) is required');
-  if (code.length > 32768) throw new AgentError(CODES.INVALID_ARGS, 'code exceeds 32KB limit');
-
-  const timeoutMs = clampInt(args.timeoutMs, 1000, 300000, 60000);
-  const maxCalls = clampInt(args.maxCalls, 1, 500, 100);
-  const t0 = Date.now();
-  const deadline = t0 + timeoutMs;
-  const logs = [];
-  const trace = [];
-  let callsCount = 0;
-  let aborted = false;
-  let abortReason = null;
-
-  const cancelHook = (reason = 'Cancelled by mc_stop') => {
-    aborted = true;
-    abortReason = reason;
-  };
-  agent._activeScriptCancel = cancelHook;
-
-  const checkAbort = () => {
-    if (aborted) throw new AgentError(CODES.CANCELLED, abortReason || 'Script cancelled');
-    if (Date.now() >= deadline) throw new AgentError(CODES.TIMEOUT, `Script exceeded timeoutMs (${timeoutMs}ms)`);
-  };
-
-  const logFn = (...parts) => {
-    const line = parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ');
-    if (logs.length < 200) logs.push(line.slice(0, 1000));
-  };
-
-  const callTool = async (toolName, toolArgs = {}) => {
-    checkAbort();
-    const raw = String(toolName || '').trim();
-    const isCustom = raw.startsWith('custom:');
-    const norm = isCustom ? raw : normalizeToolName(raw);
-    if (!isCustom && !SEQUENCE_ALLOWED_TOOLS.has(norm) && norm !== 'sequence' && norm !== 'custom_tool') {
-      throw new AgentError(CODES.INVALID_ARGS, `Script cannot call disallowed tool "${toolName}"`);
-    }
-    callsCount++;
-    if (callsCount > maxCalls) {
-      throw new AgentError(CODES.ACTION_FAILED, `Script exceeded maxCalls limit (${maxCalls})`);
-    }
-    const ct0 = Date.now();
-    try {
-      const res = isCustom
-        ? await agent.runCustomTool(raw.slice('custom:'.length), toolArgs)
-        : norm === 'sequence'
-          ? await runSequence(agent, toolArgs)
-          : await agent.dispatch(norm, toolArgs);
-      trace.push({ tool: norm, ok: res?.ok !== false, elapsedMs: Date.now() - ct0 });
-      if (trace.length > 120) trace.shift();
-      return res;
-    } catch (e) {
-      trace.push({ tool: norm, ok: false, elapsedMs: Date.now() - ct0, error: e.message });
-      if (trace.length > 120) trace.shift();
-      throw e;
-    }
-  };
-
-  const mc = Object.freeze({
-    call: callTool,
-    state: () => callTool('state', {}),
-    observe: (a = {}) => callTool('observe', a),
-    screen: () => callTool('screen', {}),
-    chat: (msg) => callTool('chat', typeof msg === 'string' ? { message: msg } : msg),
-    move: (a = {}) => callTool('move', a),
-    look: (a = {}) => callTool('look', a),
-    interact: (a = {}) => callTool('interact', a),
-    click: (a = {}) => callTool('click', a),
-    goto: (a = {}) => callTool('goto', a),
-    mine: (a = {}) => callTool('mine', a),
-    follow: (a = {}) => callTool('follow', a),
-    stop: (a = {}) => callTool('stop', a),
-    path: (a = {}) => callTool('path', a),
-    navConfig: (a = {}) => callTool('nav_config', a),
-    navAction: (a = {}) => callTool('nav_action', a),
-    craft: (a = {}) => callTool('craft', a),
-    obtain: (a = {}) => callTool('obtain', a),
-    container: (a = {}) => callTool('container', a),
-    inventory: (a = {}) => callTool('inventory', a),
-    smelt: (a = {}) => callTool('smelt', a),
-    world: (a = {}) => callTool('world', a),
-    build: (a = {}) => callTool('build', a),
-    memory: (a = {}) => callTool('memory', a),
-    waypoint: (a = {}) => callTool('waypoint', a),
-    events: (a = {}) => callTool('events', a),
-    idle: (a = {}) => callTool('idle', a),
-    queue: (a = {}) => agent.queue.handle(a),
-    sequence: (a = {}) => callTool('sequence', a),
-    customTool: (a = {}) => callTool('custom_tool', a),
-    runCustom: (name, p = {}) => callTool(`custom:${name}`, p),
-    wait: async (ms) => {
-      checkAbort();
-      const clamped = clampInt(ms, 1, 30000, 500);
-      await sleep(Math.min(clamped, Math.max(1, deadline - Date.now())));
-      checkAbort();
-    },
-    sleep: async (ms) => {
-      checkAbort();
-      const clamped = clampInt(ms, 1, 30000, 500);
-      await sleep(Math.min(clamped, Math.max(1, deadline - Date.now())));
-      checkAbort();
-    },
-    log: logFn,
-    checkAbort,
-  });
-
-  const sandbox = vm.createContext({
-    mc,
-    args: args.params ?? {},
-    console: { log: logFn, info: logFn, warn: logFn, error: logFn },
-    Math,
-    JSON,
-    Date,
-    Array,
-    Object,
-    String,
-    Number,
-    Boolean,
-    Map,
-    Set,
-    RegExp,
-    Promise,
-  });
-
-  let timer = null;
-  try {
-    const wrapped = `(async (mc, args) => {\n${code}\n})`;
-    const fn = vm.runInContext(wrapped, sandbox, { timeout: 5000, filename: 'mc-agent-script.js' });
-    const execPromise = Promise.resolve().then(() => fn(mc, args.params ?? {}));
-    const timeoutPromise = new Promise((_, rej) => {
-      timer = setTimeout(() => {
-        aborted = true;
-        abortReason = `Script timed out after ${timeoutMs}ms`;
-        rej(new AgentError(CODES.TIMEOUT, abortReason));
-      }, timeoutMs);
-    });
-    const result = await Promise.race([execPromise, timeoutPromise]);
-    // Ensure result is JSON-serializable
-    let safeResult = result;
-    try {
-      safeResult = result === undefined ? null : JSON.parse(JSON.stringify(result));
-    } catch {
-      safeResult = String(result);
-    }
-    return {
-      ok: true,
-      result: safeResult,
-      logs,
-      callsCount,
-      trace,
-      elapsedMs: Date.now() - t0,
-    };
-  } catch (e) {
-    const ae = toAgentError(e, CODES.ACTION_FAILED);
-    return {
-      ok: false,
-      result: null,
-      logs,
-      callsCount,
-      trace,
-      elapsedMs: Date.now() - t0,
-      error: { code: ae.code, message: ae.message, ...(ae.details ? { details: ae.details } : {}) },
-    };
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (agent._activeScriptCancel === cancelHook) agent._activeScriptCancel = null;
-  }
 }

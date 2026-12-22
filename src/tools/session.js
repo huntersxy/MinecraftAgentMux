@@ -104,7 +104,7 @@ export const sessionTools = [
     annotations: ACTION,
   },
   {
-    name: 'assist', category: 'assistant', label: '高层意图入口',
+    name: 'assist', response: 'checked', category: 'assistant', label: '高层意图入口',
     normalizeInput: (args) => {
       const command = args.command || args.domain;
       return { ...args, command: typeof command === 'string' ? command.trim().toLowerCase() : command };

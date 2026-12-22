@@ -172,6 +172,7 @@ export function registerTools(rawServer, agent) {
       try {
         // The MCP SDK has already checked args against the registered shape.
         res = formatters[response](await agent.dispatch(name, args ?? {}));
+        if (res.structuredContent?.ok === false) res.isError = true;
         attachPendingDirectives(agent, name, args, res);
       } catch (err) {
         if (err?.name !== 'AgentError') agent.logger.error('tool handler error', err?.stack || String(err));

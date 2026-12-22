@@ -1,3 +1,5 @@
+import { scopeFromAgent } from '../memory/scope.js';
+import { DANGER_HEALTH } from '../damage-assessment.js';
 import { getBackendTraits } from '../backend-registry.js';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
@@ -86,6 +88,7 @@ export async function inventory(skills, args = {}) {
   if (action === 'eat') {
     const stBefore = await backend.state();
     const inv = await backend.inventory();
+    let decision;
     let foodItem = args.item ? normalizeItemName(args.item) : null;
     if (!foodItem) {
       const foods = (inv.items || [])
@@ -93,8 +96,13 @@ export async function inventory(skills, args = {}) {
         .sort((a, b) => foodScore(b.name) - foodScore(a.name));
       if (!foods.length) throw new AgentError(CODES.ACTION_FAILED, 'No food items found in inventory');
       // Prefer normal food over golden_apple unless health is low or only golden_apple exists
-      const nonGap = foods.find((f) => f.name !== 'golden_apple' && f.name !== 'enchanted_golden_apple');
-      foodItem = ((stBefore.health ?? 20) > 10 && nonGap) ? nonGap.name : foods[0].name;
+      const normal = foods.filter(f => !['golden_apple', 'enchanted_golden_apple'].includes(f.name));
+      const candidates = (stBefore.health ?? 20) > DANGER_HEALTH && normal.length ? normal : foods;
+      const names = [...new Set(candidates.map(f => f.name))];
+      if (names.length > 1 && (stBefore.health ?? 20) > DANGER_HEALTH) {
+        decision = skills.agent?.memoryHub?.learning?.choose(scopeFromAgent(skills.agent, stBefore), 'inventory', 'food', names);
+      }
+      foodItem = decision?.selected || names[0];
     }
     const beforeCount = inv.counts?.[foodItem] || 0;
     if (beforeCount <= 0) throw new AgentError(CODES.ACTION_FAILED, `Food item "${foodItem}" not in inventory`);
@@ -109,7 +117,7 @@ export async function inventory(skills, args = {}) {
     // removes the consumed stack. Prefer the authoritative hunger change and
     // make one retry only when neither hunger nor inventory changed.
     const firstUseChanged = (stAfter.food ?? 0) > (stBefore.food ?? 0) || afterCount < beforeCount;
-    if (!firstUseChanged && getBackendTraits(backend).retryFoodUse && (stAfter.health ?? 20) > 10 && (stAfter.food ?? 20) < 20) {
+    if (!firstUseChanged && getBackendTraits(backend).retryFoodUse && (stAfter.health ?? 20) > DANGER_HEALTH && (stAfter.food ?? 20) < 20) {
       useResult = await backend.interact({ action: 'use_item', holdTicks, offhand: false }).catch(() => useResult);
       await sleep(350);
       stAfter = await backend.state();
@@ -120,6 +128,7 @@ export async function inventory(skills, args = {}) {
       ok: afterCount < beforeCount || (stAfter.food ?? 0) > (stBefore.food ?? 0),
       action: 'eat',
       item: foodItem,
+      ...(decision && { strategyDecision: decision }),
       consumed: Math.max(0, beforeCount - afterCount),
       foodBefore: stBefore.food ?? null,
       foodAfter: stAfter.food ?? null,

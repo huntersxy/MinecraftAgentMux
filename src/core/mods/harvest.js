@@ -38,6 +38,14 @@ export async function prepareHarvest(nav, task, target, spec, player) {
   }
   if (cluster.length < 2 || cluster.length > 64) return null;
   if (rule.needsCanopy && !cells.some((b) => b.y >= target.y && /leaves/.test(b.name))) return null;
+  const learning = nav.backend.taskLearning;
+  const scope = nav.backend._worldMemoryScope?.();
+  const decision = learning && scope && task.args.useHelpers === undefined
+    ? learning.choose(scope, 'harvest', target.name, [rule.id, 'manual']) : null;
+  if (decision?.selected === 'manual') {
+    task.progress.helperDecision = decision;
+    return null;
+  }
   return { rule, others: cluster.slice(1), canActivate: rule.trusted && rule.trigger === 'sneak'
     && cluster.length <= remaining && typeof nav.backend.digWithStance === 'function' };
 }
@@ -53,6 +61,12 @@ export async function verifyHarvest(nav, task, harvest, target, result) {
   const cleared = new Set(cells.filter((b) => b.isAir === true && b.loaded !== false &&
     b.known !== false && !b.unknown && !b.missing).map(blockKey));
   const extra = others.filter((pos) => cleared.has(blockKey(pos)));
+  if (harvest.activated && cells.length === others.length && cells.every(b => b.loaded !== false && b.known !== false && !b.missing && !b.unknown)) {
+    const scope = nav.backend._worldMemoryScope?.();
+    if (scope) nav.backend.taskLearning?.begin(scope, 'harvest', target.name, rule.id,
+      { taskId: task.taskId, backend: nav.backend.name }).finish(extra.length ? 'completed' : 'failed',
+      { achieved: extra.length, reason: extra.length ? undefined : 'NO_EXTRA_BREAK' });
+  }
   task._helperMisses = extra.length ? 0 : (task._helperMisses || 0) + 1;
   const previous = task.progress.helper;
   const helper = {

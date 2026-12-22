@@ -1,3 +1,4 @@
+import { DANGER_HEALTH } from '../damage-assessment.js';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
 import { normalizeItemName } from '../smelting-data.js';
@@ -22,7 +23,7 @@ export async function combatEngage({ skills, backend }, args) {
   // so narrowing this value here makes a visible target look missing.
   const radius = clampInt(args.radius, 2, 64, 20);
   const maxHits = args.kill ? clampInt(args.maxHits, 1, 40, 15) : clampInt(args.maxHits, 1, 20, 1);
-  const dangerHealth = clampInt(args.dangerHealth, 1, 18, 6);
+  const dangerHealth = clampInt(args.dangerHealth, 1, 18, DANGER_HEALTH);
   const autoFlee = args.autoFlee !== false;
   const deadline = Date.now() + clampInt(args.timeoutMs, 2000, 120000, 25000);
 

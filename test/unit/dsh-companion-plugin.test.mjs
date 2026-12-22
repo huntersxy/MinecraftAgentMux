@@ -473,6 +473,7 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(chatSection.text({ agent: { id: 'other-session' } }), '');
     await waitFor(() => fake.preloaded.some((entry) => entry.agentId === chatAgent.id));
     assert.ok(fake.preloaded.some((entry) => entry.agentId === chatAgent.id && entry.tools.includes('mc_chat')));
+    assert.equal(fake.preloaded.some((entry) => entry.agentId === chatAgent.id && entry.tools.includes('mc_lua')), false, 'Chat stays limited to mc_chat; mc_lua is a Worker-only tool');
     assert.equal(fake.preloaded.some((entry) => entry.tools.includes('mc_companion')), false, 'no persistent Worker agent exists to preload');
 
     const savedState = JSON.parse(readFileSync(stateFile, 'utf8'));
@@ -620,11 +621,13 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__load_tools'), true);
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_mine'), true);
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_world'), true);
+    assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_lua'), true, 'mc_lua must be in the Worker allowlist');
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_chat'), false);
     assert.equal(firstRestriction.filter.allow.some((name) => /cua_run_code|terminal_|mcp__ssh__|mcp__magpie__|mc_companion_mode/.test(name)), false);
     const workerText = firstRun.spec.prompt[0].text;
     assert.match(workerText, /Worker Layer/);
     assert.match(workerText, /NOT force-stopped/);
+    assert.match(workerText, /WITHOUT `taskId` is a GLOBAL stop/);
     assert.match(workerText, /挖完顺路砍点橡木/);
     assert.match(workerText, /ack_directive/);
     assert.match(workerText, /stop_all/);
@@ -643,10 +646,19 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.match(workerGuide, /two halves of ONE companion/);
     assert.match(workerGuide, /ACT NOW/);
     assert.match(workerGuide, /first-person/);
+    assert.match(workerGuide, /mc_lua/);
+    assert.match(workerGuide, /"action":"discover"/);
+    assert.match(workerGuide, /"action":"check"/);
+    assert.match(workerGuide, /"action":"run"/);
+    assert.match(workerGuide, /"action":"load"/);
+    assert.match(workerGuide, /non-executable untrusted data/);
+    assert.match(workerGuide, /WITHOUT `taskId` is a GLOBAL stop/);
     assert.equal(bootstrapSection.text({ agent: workerAgent }), '');
     await waitFor(() => mock.requests.some((r) => r.path === '/api/companion/wakeups/ack' && r.body?.ids?.includes(20)));
     await waitFor(() => fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_companion')));
     assert.equal(fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_mine') && entry.tools.includes('mc_world') && entry.tools.includes('mc_idle') && entry.tools.includes('mc_memory')), true);
+    assert.equal(fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_lua')), true, 'mc_lua must be preloaded on every fresh Worker child');
+    assert.equal(fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_chat')), false, 'mc_chat must never be preloaded for the Worker');
     await assert.rejects(
       () => runModeTool(fake.tools, { action: 'directive', text: 'wrong session' }, workerAgent),
       /bound Chat conversation/,
@@ -1130,4 +1142,42 @@ test('long-task companionship beat steers Chat with recent Worker experiences wh
     await mock.close();
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('Worker role guide derives mc_lua preload and allowlist from one list, keeps Chat chat-only, and warns that mc_stop without taskId is global', () => {
+  const config = normalizeConfig({ mcpServerName: 'minecraft-agent-mux' });
+  const { chat, worker } = buildGuides(config);
+  const lua = 'mcp__minecraft-agent-mux__mc_lua';
+  // The Worker role guide pins the exact set that is preloaded and allowlisted.
+  const preloadMatch = worker.match(/load_tools`? with \\?`\{"tools": (\[[^\]]*\])\}/);
+  assert.ok(preloadMatch, 'worker guide must list the preloaded MCP tools');
+  const preloaded = JSON.parse(preloadMatch[1]);
+  assert.ok(preloaded.includes('mc_lua'), 'mc_lua must be in the Worker preload list');
+  assert.equal(preloaded.includes('mc_chat'), false, 'mc_chat must stay out of the Worker preload list');
+  assert.equal(new Set(preloaded).size, preloaded.length, 'Worker preload list must not contain duplicates');
+
+  for (const action of ['discover', 'check', 'run', 'load']) {
+    assert.ok(worker.includes(`"action":"${action}"`), `worker guide must show a ${action} mc_lua example`);
+  }
+  assert.match(worker, /non-executable untrusted data/);
+  assert.match(worker, /never paste them into `code`/);
+  assert.match(worker, /`mcp__minecraft-agent-mux__mc_stop` WITHOUT `taskId` is a GLOBAL stop/);
+  assert.match(worker, /cancels the active navigation task, the ActionQueue, active goals and any running script\/Lua job/);
+  assert.match(worker, /omit it only to stop everything/);
+  // The same rule must also sit on the owner-directive update wakeup (not just the system prompt).
+  const directiveUpdate = formatWorkerUpdate({
+    type: 'owner_directives',
+    wakeups: [{ id: 1, data: { text: '挖完先回来' } }],
+    directives: [{ id: 1, revision: 1, text: '挖完先回来', mode: 'steer', urgency: 'normal', source: 'dsh_chat' }],
+  }, config);
+  assert.match(directiveUpdate, /Calling `mcp__minecraft-agent-mux__mc_stop` WITHOUT `taskId` is a GLOBAL stop/);
+  assert.match(directiveUpdate, /GLOBAL stop \(navigation \+ ActionQueue \+ goals \+ script\/Lua\)/);
+  assert.match(directiveUpdate, /pass `\{"taskId":"<id>"\}` for one task only/);
+
+  // Chat Layer stays voice-only: it may never load or use the Lua bridge.
+  const chatMatch = chat.match(/load_tools`? with \\?`\{"tools": (\[[^\]]*\])\}/);
+  assert.ok(chatMatch, 'chat guide must list its preloaded MCP tools');
+  assert.deepEqual(JSON.parse(chatMatch[1]), ['mc_chat']);
+  assert.equal(chat.includes(lua), false);
+  assert.equal(chat.includes('mc_lua'), false);
 });

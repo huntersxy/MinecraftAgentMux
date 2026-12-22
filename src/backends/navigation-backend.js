@@ -97,14 +97,17 @@ export class NavigationBackend extends EventEmitter {
   }
 
   async goto(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     return this._requireNav().goto(args);
   }
 
   async mine(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     return this._requireNav().mine(args);
   }
 
   async follow(args = {}) {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
     return this._requireNav().follow(args);
   }
 

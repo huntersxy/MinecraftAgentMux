@@ -132,11 +132,15 @@ export async function dispatchAssistant(agent, raw = {}) {
       delegatedTool = 'custom_tool';
       delegatedArgs = unwrapDelegatedArgs(args, true);
       if (!delegatedArgs.action) delegatedArgs.action = delegatedArgs.name ? 'run' : 'list';
+    } else if (action === 'lua') {
+      delegatedTool = 'lua';
+      delegatedArgs = unwrapDelegatedArgs(args, true);
+      delegatedArgs.action ||= 'discover';
     } else if (action === 'script') {
       delegatedTool = 'script';
       delegatedArgs = unwrapDelegatedArgs(args, false);
     } else {
-      throw new AgentError(CODES.INVALID_ARGS, `task action "${action}" is not supported (supported: start, goal, run, status, get, list, pause, resume, cancel, clear, enqueue, append, prepend, insert, replace_pending, pause_queue, resume_queue, cancel_queue, clear_queue, wait, sequence, custom_tool, script)`);
+      throw new AgentError(CODES.INVALID_ARGS, `task action "${action}" is not supported (supported: start, goal, run, status, get, list, pause, resume, cancel, clear, enqueue, append, prepend, insert, replace_pending, pause_queue, resume_queue, cancel_queue, clear_queue, wait, sequence, custom_tool, script, lua)`);
     }
   } else if (command === 'memory') {
     delegatedTool = 'memory';

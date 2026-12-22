@@ -1,3 +1,6 @@
+import { bindBackendEvents, unbindBackendEvents } from './session-events.js';
+import { runtimeFor } from './task-runtime.js';
+import { DANGER_HEALTH, unsafeHealth } from './damage-assessment.js';
 /**
  * McAgent: the unified entry point behind the CLI and the MCP server.
  *
@@ -19,7 +22,7 @@ import { AdapterRegistry } from './adapters.js';
 import { ServerCache } from './cache.js';
 import { probeServer } from './probe.js';
 import { decideMode, describeDecision, parseRequestedMode } from './router.js';
-import { createDefaultBackendRegistry, getBackendTraits } from './backend-registry.js';
+import { createDefaultBackendRegistry } from './backend-registry.js';
 import { AgentError, CODES, toAgentError } from './errors.js';
 import { parseHostPort, nowIso, readBackendState } from './util.js';
 import { AgentSkills } from './skills/shortcuts.js';
@@ -94,162 +97,13 @@ export class McAgent extends EventEmitter {
     this.incidents = this.memoryHub.incidents;
     this.goals = new GoalManager(this, path.join(config.stateDir, 'goals.json'));
     this.companion = new CompanionController(this, path.join(config.stateDir, 'companion.json'));
-    this._activeScriptCancel = null;
+    this.runtime = runtimeFor(this);
     this._idleScriptStore = new AsyncLocalStorage();
     this._hmcEventPoller = null;
   }
 
-  _bindBackendEvents(backend) {
-    this._unbindBackendEvents();
-    if (!backend) return;
-    const currentScope = () => scopeFromAgent(this);
-    this.incidents.resetEvidence();
-    this.idle?.resetSessionEvidence?.();
-    this.incidents.setActiveScope(currentScope());
-    this.serverMods.bind(backend, this.lastProbe?.ping);
-    backend.taskLearning = this.memoryHub.learning;
-    backend.hazardMemory = this.incidents;
-    backend.worldMemory = this.memory;
-    backend._worldMemoryScope = currentScope;
-    if (backend.nav) {
-      backend.nav.hazardMemory = this.incidents;
-      backend.nav.worldMemory = this.memory;
-      backend.nav.worldMemoryScope = currentScope;
-    }
-    this._disconnectNotified = false;
-    const onDisc = (info) => {
-      if (this.backend !== backend || this._disconnectNotified) return;
-      this._disconnectNotified = true;
-      this.idle.stop();
-      this._activeScriptCancel?.('Connection lost');
-      if (this.queue.running || this.queue.pending.length) this.queue.handle({ action: 'cancel', reason: 'Connection lost' }).catch(() => {});
-      this.events.emitEvent('disconnected', info || {});
-    };
-    const onGameEvent = ({ type, data }) => {
-      if (this.backend !== backend) return;
-      const scope = currentScope();
-      this.incidents.setActiveScope(scope);
-      const botName = this.session?.username || backend.username || this.config?.defaults?.username || 'AgentBot';
-      if (type === 'chat') this.incidents.observeChat(data, {
-        username: botName, scope, position: backend.bot?.entity?.position || backend.lastState?.position,
-        players: [...Object.keys(backend.bot?.players || {}), this.companion?.config?.owner].filter(Boolean),
-      });
-      if (type === 'death') this.incidents.recordDeath(data, { scope });
-      if (type === 'under_attack') {
-        const playerName = data.attacker?.name;
-        if (data.sourceKind === 'player' || (playerName && Object.hasOwn(backend.bot?.players || {}, playerName))) {
-          data = { ...data, attacker: { ...data.attacker, type: 'player' } };
-        }
-        const incident = this.incidents.recordDamage(data, { scope });
-        const { danger, reason, heavy, repeated } = incident.details;
-        data = { ...data, danger, reason, heavy, repeated };
-        if (!danger) type = 'damage_taken';
-      }
-      this.events.emitEvent(type, data);
-      if (type === 'under_attack') this.idle?.notifyUnderAttack?.(data);
-      if (type === 'respawn') this.idle?.notifyRespawn?.();
-    };
-    if (typeof backend.on === 'function') {
-      backend.on('gameEvent', onGameEvent);
-      backend.on('disconnected', onDisc);
-      this._boundBackendCleanup = () => {
-        backend.off?.('gameEvent', onGameEvent);
-        backend.off?.('disconnected', onDisc);
-      };
-    }
-    if (getBackendTraits(backend).pollsBridgeEvents && backend.bridge) {
-      let polling = false;
-      let lastAt = null;
-      let seenAtLastTime = 0;
-      let dead = false;
-      let lowHealth = false;
-      let previousHealth = null;
-      this._hmcEventPoller = setInterval(async () => {
-        if (polling || this.backend !== backend || !backend.bridge?.available) return;
-        polling = true;
-        try {
-          const [ch, st] = await Promise.all([
-            backend.bridge.chat({ lines: 50 }).catch(() => null),
-            backend.bridge.state().catch(() => null),
-          ]);
-          if (this.backend !== backend || !this._hmcEventPoller) return;
-          if (st?.inWorld === false && !st.dead) {
-            backend.connected = backend.inWorld = false;
-            onDisc({ reason: 'HeadlessMC left the world' });
-            this._unbindBackendEvents();
-            return;
-          }
-          if (st?.inWorld) {
-            backend.lastState = st;
-            this.incidents.setActiveScope(currentScope());
-            if (!dead && !st.dead && Number.isFinite(previousHealth) && st.health > 0 && st.health < previousHealth) {
-              onGameEvent({ type: 'under_attack', data: {
-                damage: previousHealth - st.health, health: st.health, food: st.food, position: st.position,
-                attacker: st.lastDamageSource || null,
-              } });
-            }
-            previousHealth = st.dead ? null : st.health;
-            if (st.dead && !dead) onGameEvent({ type: 'death', data: { position: st.position } });
-            if (!st.dead && dead) onGameEvent({ type: 'respawn', data: { position: st.position } });
-            dead = !!st.dead;
-            const low = st.health > 0 && st.health <= 10;
-            if (low && !lowHealth) this.events.emitEvent('health_low', { health: st.health, food: st.food });
-            lowHealth = low;
-          }
-          let skip = seenAtLastTime;
-          for (const entry of ch?.chatLog || []) {
-            if (!entry?.at || entry.at < lastAt) continue;
-            if (entry.at === lastAt && skip > 0) { skip--; continue; }
-            if (entry.at !== lastAt) {
-              lastAt = entry.at;
-              seenAtLastTime = skip = 0;
-            }
-            seenAtLastTime++;
-            onGameEvent({ type: 'chat', data: entry });
-          }
-        } catch {
-          /* a transient bridge error should not stop polling */
-        } finally {
-          polling = false;
-        }
-      }, 1500);
-      this._hmcEventPoller.unref?.();
-    }
-
-    this.idle?.startReflexWatcher?.();
-
-    // Local shared-play servers can opt into a persistent survival reflex. The
-    // preset is applied after the world is ready, so it resumes after an MCP
-    // restart without making public or explicitly configured servers wander.
-    const idleDefaults = this._serverCfg(this.session?.host, this.session?.port)?.idle || this.config.idle;
-    if (this.companion?.config?.enabled && this.companion?.config?.autoResumePosture) {
-      const timer = setTimeout(() => {
-        if (this.backend !== backend || !backend.connected || !backend.inWorld) return;
-        this.companion._syncIdlePosture({ force: true }).catch((error) => this.logger.debug?.(`companion posture sync failed: ${error.message}`));
-      }, 700);
-      timer.unref?.();
-    } else if (idleDefaults?.enabled) {
-      const timer = setTimeout(() => {
-        if (this.backend !== backend || !backend.connected || !backend.inWorld) return;
-        this.idle.handle({ ...idleDefaults, action: 'enable' }).catch((error) => this.logger.debug?.(`default idle enable failed: ${error.message}`));
-      }, 700);
-      timer.unref?.();
-    }
-  }
-
-  _unbindBackendEvents() {
-    if (this._boundBackendCleanup) {
-      try {
-        this._boundBackendCleanup();
-      } catch {}
-      this._boundBackendCleanup = null;
-    }
-    if (this._hmcEventPoller) {
-      clearInterval(this._hmcEventPoller);
-      this._hmcEventPoller = null;
-    }
-    this.idle?.stopReflexWatcher?.();
-  }
+  _bindBackendEvents(backend) { runtimeFor(this).context.exit(() => bindBackendEvents(this, backend)); }
+  _unbindBackendEvents() { unbindBackendEvents(this); }
 
   _serverCfg(host, port) {
     return serverConfigFor(this.config, host, port) || {};
@@ -530,7 +384,7 @@ export class McAgent extends EventEmitter {
     const session = this.session;
     this.idle?.stop?.();
     this._unbindBackendEvents();
-    this._activeScriptCancel?.('Session disconnecting');
+    this.runtime.stop('Session disconnecting');
     if (this.queue?.running || this.queue?.pending.length) {
       await this.queue.handle({ action: 'cancel', reason: 'Session disconnecting' }).catch(() => {});
     }
@@ -780,7 +634,10 @@ export class McAgent extends EventEmitter {
     return await this.tools.track(
       tool,
       args,
-      async () => this._dispatchInner(tool, args, definition),
+      async () => {
+        const execute = () => this._dispatchInner(tool, args, definition);
+        return ['stop', 'connect', 'disconnect'].includes(tool) ? execute() : runtimeFor(this).within({}, execute);
+      },
       { kind: 'builtin', source: 'dispatch' },
     );
   }
@@ -839,68 +696,80 @@ export class McAgent extends EventEmitter {
     }
 
     try {
-      // High-level unified shortcut & orchestration tools (mode-agnostic)
-      if (tool === 'events') return attachCtx(await this.events.handle(args));
-      if (tool === 'idle') return attachCtx(await this.idle.handle(args));
-      if (tool === 'queue') return attachCtx(await this.queue.handle(args));
-      if (definition?.skillMethod) return attachCtx(await this.skills[definition.skillMethod](args));
-      if (tool === 'sequence') return attachCtx(await runSequence(this, args));
-      if (tool === 'script') return attachCtx(await runScript(this, args));
-      if (tool === 'custom_tool') return attachCtx(await this.handleCustomTool(args));
+      return await runtimeFor(this).action(tool, args, isBusyTool, async () => {
+        // High-level unified shortcut & orchestration tools (mode-agnostic)
+        if (tool === 'events') return attachCtx(await this.events.handle(args));
+        if (tool === 'idle') return attachCtx(await this.idle.handle(args));
+        if (tool === 'queue') return attachCtx(await this.queue.handle(args));
+        if (definition?.skillMethod) return attachCtx(await this.skills[definition.skillMethod](args));
+        if (tool === 'sequence') return attachCtx(await runSequence(this, args));
+        if (tool === 'script') return attachCtx(await runScript(this, args));
+        if (tool === 'custom_tool') return attachCtx(await this.handleCustomTool(args));
 
-      // Resolve named waypoint in goto transparently across all backends
-      let effectiveArgs = args;
-      if (tool === 'chat') {
-        effectiveArgs = normalizeChatArgs(args);
-        this.companion?.noteOutgoingChat?.(effectiveArgs.message);
-      }
-      if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
-        const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
-        await this.skills.validateWaypointTarget(wpRes.waypoint);
-        effectiveArgs = {
-          ...args,
-          x: wpRes.waypoint.x,
-          y: wpRes.waypoint.y,
-          z: wpRes.waypoint.z,
-          requiredY: wpRes.waypoint.y,
-          verticalTolerance: args.verticalTolerance ?? 2,
-        };
-      }
-      if (tool === 'stop' && typeof this._activeScriptCancel === 'function') {
-        try {
-          this._activeScriptCancel(args?.cancelReason || 'Cancelled by mc_stop');
-        } catch {
-          /* ignore */
+        // Resolve named waypoint in goto transparently across all backends
+        let effectiveArgs = args;
+        if (tool === 'chat') {
+          effectiveArgs = normalizeChatArgs(args);
+          this.companion?.noteOutgoingChat?.(effectiveArgs.message);
         }
-      }
+        if (tool === 'goto' && typeof args?.waypoint === 'string' && args.waypoint.trim()) {
+          const wpRes = await this.skills.waypoint({ action: 'get', name: args.waypoint });
+          await this.skills.validateWaypointTarget(wpRes.waypoint);
+          effectiveArgs = {
+            ...args,
+            x: wpRes.waypoint.x,
+            y: wpRes.waypoint.y,
+            z: wpRes.waypoint.z,
+            requiredY: wpRes.waypoint.y,
+            verticalTolerance: args.verticalTolerance ?? 2,
+          };
+        }
+        const globalStop = tool === 'stop' && !args.taskId && !runtimeFor(this).current?.navigationOnly;
+        const interrupted = globalStop && this.backend?.nav?.active?.taskId;
+        if (globalStop) {
+          runtimeFor(this).stop(args.cancelReason || 'Cancelled by mc_stop');
+          // Cancellation callbacks may have already closed the navigation task.
+          // Wait for its own control-release receipt, never a newer task.
+          if (interrupted) effectiveArgs = { ...args, taskId: interrupted };
+          if (!this.backend) {
+            this.idle?.stop?.();
+            return { ok: true, stopped: true, scope: 'all', connected: false };
+          }
+        }
 
-      if (!definition?.backendMethod) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
-      const { backendMethod: method, capability } = definition;
-      const backend = this._requireCapability(capability);
-      if (typeof backend[method] !== 'function') {
-        throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
-      }
-      // Food, potions and other consumables are the recovery path when health
-      // is low. Keep that action available while blocking world mutation and
-      // attacks until the bot has recovered.
-      if (tool === 'interact' && !['respawn', 'switch_hotbar', 'equip', 'drop_item'].includes(action)
-        && ['use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity'].includes(action)) {
-        const safetyState = await readBackendState(backend);
-        const dangerHealth = 10;
-        if (typeof safetyState?.health === 'number' && safetyState.health <= dangerHealth && safetyState.dead !== true) {
-          throw new AgentError(CODES.ACTION_FAILED, `Refused ${action} at health ${safetyState.health} (<= ${dangerHealth})`, {
-            reason: 'DANGER_LOW_HEALTH',
-            health: safetyState.health,
-            dangerHealth,
-            action,
-          });
+        if (!definition?.backendMethod) throw new AgentError(CODES.INVALID_ARGS, `Unknown dispatch tool "${tool}"`);
+        const { backendMethod: method, capability } = definition;
+        const backend = this._requireCapability(capability);
+        if (typeof backend[method] !== 'function') {
+          throw new AgentError(CODES.UNSUPPORTED_BY_MODE, `Capability "${capability}" is not implemented by backend ${backend.name}`, { mode: this.session?.mode, backend: backend.name, capability, supported: false });
         }
-      }
-      const result = await backend[method](effectiveArgs);
-      if (tool === 'stop' && this.idle && (!args.taskId || args.taskId === this.idle._idleTaskId)) {
-        this.idle._idleTaskId = null;
-      }
-      return attachCtx(result);
+        // Food, potions and other consumables are the recovery path when health
+        // is low. Keep that action available while blocking world mutation and
+        // attacks until the bot has recovered.
+        if (tool === 'interact' && !['respawn', 'switch_hotbar', 'equip', 'drop_item'].includes(action)
+          && ['use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity'].includes(action)) {
+          const safetyState = await readBackendState(backend);
+          const dangerHealth = DANGER_HEALTH;
+          if (unsafeHealth(safetyState)) {
+            throw new AgentError(CODES.ACTION_FAILED, `Refused ${action} at health ${safetyState.health} (<= ${dangerHealth})`, {
+              reason: 'DANGER_LOW_HEALTH',
+              health: safetyState.health,
+              dangerHealth,
+              action,
+            });
+          }
+        }
+        const result = await backend[method](effectiveArgs);
+        if (globalStop) {
+          this.idle?.stop?.();
+          result.scope = 'all';
+          if (interrupted && result.state === 'cancelled') result.stopped = true;
+        }
+        if (tool === 'stop' && this.idle && (!args.taskId || args.taskId === this.idle._idleTaskId)) {
+          this.idle._idleTaskId = null;
+        }
+        return attachCtx(result);
+      });
     } finally {
       if (busyAcquired) this.idle?.endBusy?.();
     }
@@ -948,7 +817,7 @@ export class McAgent extends EventEmitter {
     const warnings = [];
     const gm = String(bs?.game?.gameMode || bs?.gameMode || '').toLowerCase();
     if (connected && !!(bs.inWorld ?? backend.inWorld) && gm !== 'creative' && gm !== 'spectator') {
-      if (typeof bs.health === 'number' && bs.health <= 10) {
+      if (unsafeHealth(bs)) {
         warnings.push({ code: 'LOW_HEALTH', level: 'critical', message: `Health is critically low (${bs.health}/20)` });
       }
       if (typeof bs.food === 'number' && bs.food <= 8) {

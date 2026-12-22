@@ -44,6 +44,20 @@ export class NavigationTasks extends NavTaskStore {
     if (type === 'follow') task.goal = { kind: type, target: args.target || args.player || args.username || args.type, entityId: args.entityId };
     task._episode = this.backend.taskLearning?.beginNavigation(this.backend._worldMemoryScope(), task, this.backend.name);
     this.addEvent(task, 'start', type);
+    const signal = this.backend.taskRuntime?.signal;
+    if (signal) {
+      const cancel = () => {
+        if (task.state === 'running') this.finish(task, 'cancelled', { error: {
+          code: CODES.CANCELLED, reason: 'CANCELLED', message: String(signal.reason || 'Cancelled'),
+        } });
+      };
+      if (signal.aborted) cancel();
+      else {
+        signal.addEventListener('abort', cancel, { once: true });
+        task._unlink = () => signal.removeEventListener('abort', cancel);
+      }
+      if (task.state !== 'running') return response(await this.waitFor(task, 0), waitMs);
+    }
     task._timer = setTimeout(() => {
       if (type === 'follow' && !args.once && task.progress.following) {
         this.finish(task, 'completed', { result: { ok: true, following: true, endedBy: 'timeout', reason: 'TIMEOUT' } });
@@ -74,6 +88,7 @@ export class NavigationTasks extends NavTaskStore {
 
   finish(task, state, outcome = {}) {
     if (task?.state !== 'running') return task;
+    task._unlink?.();
     clearTimeout(task._timer);
     task._abort?.abort();
     task._resume?.();

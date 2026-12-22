@@ -249,7 +249,7 @@ export const skillTools = [
       target: z.string().optional().describe('For episodes/strategy_stats: normalized item, block or task family'),
       strategy: z.string().optional().describe('For episodes/strategy_stats: concrete strategy id'),
       experienceId: z.string().optional().describe('For episodes: originating experience id'),
-      taskId: z.string().optional().describe('For episodes: navigation task or queue job id'),
+      taskId: z.string().optional().describe('For episodes: task, goal, job, step, parent or attempt id'),
       key: z.string().optional(),
       category: z.string().optional(),
       kind: z.string().optional().describe('For structures: optional structure kind filter'),

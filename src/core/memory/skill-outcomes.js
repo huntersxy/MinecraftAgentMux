@@ -21,7 +21,7 @@ const measurements = {
   inventory(args, action) {
     if (action === 'eat') return {
       target: 'food', strategy: 'eat',
-      verify: (r) => ({ target: r.item, achieved: r.consumed, outcome: r.ok ? 'completed' : 'failed' }),
+      verify: (r) => ({ strategy: r.item, achieved: r.consumed, outcome: r.ok ? 'completed' : 'failed' }),
     };
     if (action === 'drop') return {
       target: normalizeItemName(args.item), strategy: 'drop',

@@ -136,3 +136,10 @@ test('MCP SDK validates before dispatch and retains images and navigation errors
   assert.deepEqual(failure.structuredContent, { ok: false, taskId: 'n1', state: 'failed' });
   assert.deepEqual(calls, ['screenshot', 'goto']);
 });
+
+test('DSH worker policy contains the MCP worker profile and only registered tools', async () => {
+  const { WORKER_MCP_TOOLS, WORKER_ALLOWED_MCP_TOOLS } = await import('../../integrations/dsh-companion-plugin/lib/worker-tools.js');
+  for (const name of catalogue('companion_worker').keys()) assert.ok(WORKER_MCP_TOOLS.includes(name), name);
+  for (const name of WORKER_ALLOWED_MCP_TOOLS) assert.equal(findTool(name)?.mcpName, name);
+  assert.ok(!WORKER_ALLOWED_MCP_TOOLS.includes('mc_chat'));
+});

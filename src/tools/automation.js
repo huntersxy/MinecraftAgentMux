@@ -5,11 +5,13 @@ export const automationTools = [
   {
     name: 'lua', category: 'orchestration', label: '兼容模组 Lua 脚本',
     title: 'Discover, debug and hot-load server Lua scripts',
-    description: 'Local NeoForge compat bridge. discover lists mc.* read APIs, optionally filter with query. check compiles code. run accepts inline code OR a loaded name, params become args. Use print() and inspect logs, trace and error. load compiles and atomically replaces name in server memory. list/get/unload manage scripts. stop interrupts the current worker. No game writes.',
+    description: 'Local NeoForge compat bridge. discover lists mc.* read APIs, optionally filter with query. check compiles code. run accepts inline code OR a loaded name, params become args. Use print() and inspect logs, trace and error. load compiles and atomically replaces name in server memory. list/get/unload manage scripts. stop interrupts the current worker. load saves a local revision. search by query, history by name, rollback by revision, verify with params after mod changes. forget removes local revisions. No game writes.',
     inputSchema: {
-      action: z.enum(['discover', 'check', 'run', 'load', 'list', 'get', 'unload', 'stop']),
+      action: z.enum(['discover', 'check', 'run', 'load', 'list', 'get', 'unload', 'stop', 'search', 'history', 'rollback', 'verify', 'forget']),
       name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,47}$/).optional(),
       code: z.string().min(1).max(32768).optional(),
+      description: z.string().max(300).optional(),
+      revision: z.string().max(64).optional(),
       query: z.string().max(96).optional(),
       params: z.record(z.string(), z.any()).optional(),
     },
@@ -61,7 +63,7 @@ export const automationTools = [
     busy: true,
     title: 'Run custom async JavaScript against the unified mc SDK (sandboxed)',
     description:
-      'Preserves full AI programmability across both protocol and real-client modes. Runs an async JavaScript body inside a restricted VM sandbox with a unified `mc` SDK (mc.state, mc.observe, mc.goto, mc.mine, mc.follow, mc.stop, mc.navConfig, mc.navAction, mc.craft, mc.container, mc.inventory, mc.smelt, mc.world, mc.waypoint, mc.sequence, mc.interact, mc.look, mc.move, mc.chat, mc.sleep, mc.log, mc.call) and `args` (params). Cancel anytime with mc_stop. Returns { ok, result, logs, callsCount, trace, elapsedMs }.',
+      'Preserves full AI programmability across both protocol and real-client modes. Runs an async JavaScript body inside a restricted VM sandbox with a unified `mc` SDK (mc.state, mc.observe, mc.goto, mc.mine, mc.follow, mc.stop, mc.navConfig, mc.navAction, mc.craft, mc.container, mc.inventory, mc.smelt, mc.world, mc.waypoint, mc.sequence, mc.interact, mc.look, mc.move, mc.chat, mc.lua, mc.sleep, mc.log, mc.call) and `args` (params). Cancel anytime with mc_stop. Returns { ok, result, logs, callsCount, trace, elapsedMs }.',
     inputSchema: {
       code: z.string().min(1).max(32768).describe('Async JS body, e.g. "const plan = await mc.craft({ item: \'golden_apple\' }); return plan.recommendedOption;"'),
       params: z.record(z.string(), z.any()).optional().describe('Optional JSON parameters passed as `args` inside the script'),

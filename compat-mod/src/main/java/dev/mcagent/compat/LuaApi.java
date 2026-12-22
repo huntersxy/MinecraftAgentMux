@@ -40,6 +40,18 @@ final class LuaApi implements LuaRuntime.Bridge {
     LuaApi(MinecraftServer server, String player) {
         this.server = server;
         this.player = player;
+        registerSnapshots();
+        registerPlayer();
+        registerInventory();
+        registerWorld();
+        registerEntities();
+        registerRegistries();
+        registerRecipes();
+        registerDocumentation();
+        registerCapabilities();
+    }
+
+    private void registerSnapshots() {
         snapshot("mods.list", "loadedMods", "installed mods with id,name,version");
         snapshot("mods.guides", "guides", "guide pages");
         snapshot("recipe.crafting", "craftingRecipes", "modded crafting and processing recipes");
@@ -47,7 +59,9 @@ final class LuaApi implements LuaRuntime.Bridge {
         snapshot("registry.items", "items", "modded item metadata");
         snapshot("registry.blocks", "blocks", "modded block metadata");
         snapshot("registry.entities", "entities", "modded entity metadata");
+    }
 
+    private void registerPlayer() {
         bind("player.state", "() -> name,pos,health,maxHealth,food,air,level,sneaking,onGround", (p,a) ->
             Map.of("name", p.getGameProfile().getName(), "pos", xyz(p.blockPosition()), "health", p.getHealth(),
                 "maxHealth", p.getMaxHealth(), "food", p.getFoodData().getFoodLevel(), "air", p.getAirSupply(),
@@ -63,6 +77,9 @@ final class LuaApi implements LuaRuntime.Bridge {
         bind("player.effects", "() -> active effects with id,duration,amplifier", (p,a) ->
             p.getActiveEffects().stream().limit(64).map(e -> Map.of("id", e.getEffect().getRegisteredName(),
                 "duration", e.getDuration(), "amplifier", e.getAmplifier())).toList());
+    }
+
+    private void registerInventory() {
         bind("inventory.list", "() -> all player slots (0 based), id,count,damage,maxDamage", (p,a) ->
             IntStream.range(0, p.getInventory().getContainerSize()).mapToObj(i -> stack(i, p.getInventory().getItem(i))).toList());
         bind("inventory.hands", "() -> main,off", (p,a) ->
@@ -80,6 +97,9 @@ final class LuaApi implements LuaRuntime.Bridge {
                 "tanks",fluid == null ? 0 : fluid.getTanks(),"componentTypes",item.getComponents().keySet().stream()
                     .limit(64).map(k -> String.valueOf(BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(k))).toList());
         });
+    }
+
+    private void registerWorld() {
         bind("world.state", "() -> dimension,time,dayTime,rain,thunder,difficulty", (p,a) ->
             Map.of("dimension", p.level().dimension().location().toString(), "time", p.level().getGameTime(),
                 "dayTime", p.level().getDayTime(), "rain", p.level().isRaining(), "thunder", p.level().isThundering(),
@@ -123,6 +143,9 @@ final class LuaApi implements LuaRuntime.Bridge {
                 .map(pos -> Map.of("id", id(p.level().getBlockState(pos).getBlock()), "pos", xyz(pos)))
                 .filter(row -> matches(row.get("id"), a)).limit(64).toList();
         });
+    }
+
+    private void registerEntities() {
         bind("entity.nearby", "{radius?=8,query?} -> nearby entities {id,type,pos}, max radius 16, max 64", (p,a) -> {
             int r = number(a, "radius", 8, 1, 16);
             return p.serverLevel().getEntities(p, new AABB(p.blockPosition()).inflate(r),
@@ -144,6 +167,9 @@ final class LuaApi implements LuaRuntime.Bridge {
             if (e instanceof ItemEntity drop) data.put("stack",stack(0,drop.getItem()));
             return data;
         });
+    }
+
+    private void registerRegistries() {
         bind("registry.tagNames", "{kind=item|block|entity|fluid,query?,offset?} -> up to 64 tag names", (p,a) ->
             registry(a).getTagNames().map(t -> t.location().toString()).filter(k -> matches(k,a)).skip(offset(a)).limit(64).toList());
         bind("registry.members", "{kind=item|block|entity|fluid,tag,offset?} -> up to 64 ids in tag", (p,a) ->
@@ -153,6 +179,9 @@ final class LuaApi implements LuaRuntime.Bridge {
         bind("registry.tags", "{kind=item|block|entity|fluid,id} -> up to 128 tag names", (p,a) ->
             registry(a).getHolder(ResourceLocation.parse(field(a,"id"))).orElseThrow(() -> new IllegalArgumentException("unknown id"))
                 .tags().limit(128).map(t -> t.location().toString()).toList());
+    }
+
+    private void registerRecipes() {
         bind("recipe.search", "{query?,offset?} -> up to 32 recipe ids (all types)", (p,a) ->
             server.getRecipeManager().getRecipes().stream().map(h -> h.id().toString())
                 .filter(k -> matches(k,a)).skip(offset(a)).limit(32).toList());
@@ -167,11 +196,17 @@ final class LuaApi implements LuaRuntime.Bridge {
 
         bind("recipe.types", "() -> registered recipe types, up to 256", (p,a) ->
             BuiltInRegistries.RECIPE_TYPE.keySet().stream().limit(256).map(Object::toString).toList());
+    }
+
+    private void registerDocumentation() {
         bind("docs.list", "{query?} -> API signatures keyed by method", (p,a) -> {
             var result = new TreeMap<String,String>();
             docs.forEach((name,signature) -> { if (matches(name,a)) result.put(name,signature); });
             return result;
         });
+    }
+
+    private void registerCapabilities() {
         String at = "{x,y,z,side?} (side=up/down/north/south/east/west, loaded within 16) -> ";
         bind("capability.list", at + "energy,items,fluid flags", (p,a) -> {
             var l = p.serverLevel();
