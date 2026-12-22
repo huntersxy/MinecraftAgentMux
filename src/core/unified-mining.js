@@ -1,0 +1,200 @@
+import { AgentError, CODES } from './errors.js';
+import { blockKey, collectedItems, countHeld, MINING_SKIP_BLOCKS, regionPositions } from './mining.js';
+import { isFallingBlockName, isLiquidBlockName, isStructureBlockName, isUnbreakableBlock } from './block-taxonomy.js';
+import { normalizeBlockName } from './unified-pathfinder.js';
+import { sleep } from './util.js';
+
+const coords = ({ x, y, z }) => ({ x, y, z });
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const adjacent = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+
+// Use the session's block and item registries. Numeric IDs belong to that
+// registry only, so never interpret a bridge slot number as an item ID.
+export async function digBlock(nav, task, target, { harvest = false, timeoutMs = 15000 } = {}) {
+  const expectedBlock = normalizeBlockName(target.name ?? target.expectedName);
+  if (nav._protected(target) || nav.config.blocksToAvoidBreaking.includes(expectedBlock)) {
+    return { ok: false, reason: 'PROTECTED_BLOCK' };
+  }
+  const registry = nav.backend.navigationRegistry;
+  const block = registry?.blocksByName?.[expectedBlock];
+  if (nav.config.autoTool && block && typeof nav.backend.equip === 'function') {
+    const required = block.harvestTools && Object.keys(block.harvestTools).length ? block.harvestTools : null;
+    const speeds = registry.materials?.[block.material] || {};
+    if (required || Object.keys(speeds).length) {
+      const inv = await nav.backend.inventory();
+      const items = inv.items || Object.keys(inv.counts || {}).filter((name) => inv.counts[name] > 0).map((name) => ({ name }));
+      const tools = items.map(({ name }) => registry.itemsByName?.[normalizeBlockName(name)])
+        .filter((item) => item && (required ? required[item.id] : speeds[item.id] > 1))
+        .sort((a, b) => (speeds[b.id] || 0) - (speeds[a.id] || 0));
+      if (required && harvest && !tools.length) return { ok: false, reason: 'MISSING_HARVEST_TOOL' };
+      if (tools.length && inv.heldItem?.name !== tools[0].name) {
+        await nav._control(task, 'equip', { item: tools[0].name, destination: 'hand' });
+      }
+    }
+  }
+  return nav._control(task, 'interact', {
+    action: 'dig_block', ...coords(target), expectedBlock, taskId: task.taskId,
+    timeoutMs: Math.min(timeoutMs, task._deadline - Date.now()),
+  });
+}
+
+function matches(block, spec) {
+  const name = normalizeBlockName(block?.name);
+  return name && !block.isAir && !block.unknown && block.loaded !== false && block.known !== false
+    && !MINING_SKIP_BLOCKS.has(name) && !isUnbreakableBlock(block)
+    && (!spec.blocks.length || spec.blocks.includes(name));
+}
+
+async function selection(nav, task, spec, ignored) {
+  if (!spec.coords && !spec.region) {
+    const result = await nav.backend.findBlocks({ blocks: spec.blocks, radius: spec.radius, maxCount: 256 });
+    return (result.blocks || []).filter((b) => matches(b, spec) && !ignored.has(blockKey(b)));
+  }
+  const pool = [];
+  const batch = [];
+  const scan = async () => {
+    await nav._checkpoint(task);
+    const blocks = await nav._readBlocksAt(batch.splice(0));
+    for (const block of blocks) if (matches(block, spec)) pool.push(block);
+  };
+  for (const pos of spec.coords ? [spec.coords] : regionPositions(spec.region)) {
+    if (!ignored.has(blockKey(pos))) batch.push(pos);
+    if (batch.length === 512) await scan();
+    if (pool.length >= spec.want + 64) break;
+  }
+  if (batch.length) await scan();
+  return pool;
+}
+
+// The protocol backend used to inspect these cells through bot.blockAt.
+// A batched snapshot gives the same protection to real-client mining.
+async function nearConstruction(nav, target) {
+  const wood = /_(?:log|wood|stem|hyphae)$/.test(target.name);
+  const radius = wood ? 3 : 2;
+  const positions = [];
+  for (let x = -radius; x <= radius; x++) for (let z = -radius; z <= radius; z++) {
+    for (let y = -2; y <= (wood ? 10 : 2); y++) {
+      positions.push({ x: target.x + x, y: target.y + y, z: target.z + z });
+    }
+  }
+  const cells = await nav._readBlocksAt(positions);
+  return cells.some((b) => isStructureBlockName(b) && Math.abs(b.x - target.x) <= 2 &&
+    Math.abs(b.y - target.y) <= 2 && Math.abs(b.z - target.z) <= 2)
+    || (wood && !cells.some((b) => b.y >= target.y && /leaves/.test(b.name)));
+}
+
+async function inspect(nav, target, spec) {
+  const positions = [coords(target), ...adjacent.map(([dx, dy, dz]) =>
+    ({ x: target.x + dx, y: target.y + dy, z: target.z + dz }))];
+  const [live, ...near] = await nav._readBlocksAt(positions);
+  if (!matches(live, spec) || live.name !== target.name) return 'TARGET_CHANGED';
+  if (nav._protected(target) || (nav.config.protectBuilds && isStructureBlockName(live))) return 'PROTECTED_BLOCK';
+  if (nav.config.blocksToAvoidBreaking.includes(normalizeBlockName(live.name))) return 'PROTECTED_BLOCK';
+  if (near.length !== adjacent.length || near.some((b) => !b || b.unknown || b.missing || b.known === false || b.loaded === false)) return 'NO_SAFE_ROUTE';
+  if (nav.config.dontMineUnderFallingBlock && isFallingBlockName(near[0])) return 'FALLING_BLOCK';
+  if (nav.config.dontCreateFlow && near.some(isLiquidBlockName)) return 'FLUID_RISK';
+  if (!near.some((b) => b.isAir || b.solid === false)) {
+    return (spec.legitMine ?? nav.config.legitMine) ? 'NOT_EXPOSED' : 'ENCLOSED';
+  }
+  return null;
+}
+
+async function extract(nav, task, target, spec) {
+  const player = await nav._state();
+  const { danger } = await nav._safety(player);
+  if (danger) throw new AgentError(CODES.ACTION_FAILED, danger.message, { reason: danger.reason });
+  const rejected = await inspect(nav, target, spec);
+  if (rejected && rejected !== 'ENCLOSED') return { ok: false, reason: rejected };
+  if (nav.config.protectBuilds && await nearConstruction(nav, target)) return { ok: false, reason: 'PROTECTED_BLOCK' };
+  const approach = await nav._approachTargetWithRoute(task, target, task.args, rejected === 'ENCLOSED');
+  if (!approach.ok) return approach;
+  const state = await nav._state();
+  const p = state.position;
+  if (target.y < Math.floor(p.y) && Math.abs(p.x - target.x - 0.5) < 0.8 && Math.abs(p.z - target.z - 0.5) < 0.8) {
+    return { ok: false, reason: 'PLAYER_SUPPORT' };
+  }
+  const safety = await nav._safety(state);
+  if (safety.danger) throw new AgentError(CODES.ACTION_FAILED, safety.danger.message, { reason: safety.danger.reason });
+  const changed = await inspect(nav, target, spec);
+  if (changed) return { ok: false, reason: changed === 'ENCLOSED' ? 'NO_SAFE_ROUTE' : changed };
+  return digBlock(nav, task, target, { harvest: true, timeoutMs: 30000 });
+}
+
+async function collectNearby(nav, task, mined) {
+  await sleep(200);
+  await nav._checkpoint(task);
+  const relevant = (e) => e.position && (e.itemName || e.name === 'item')
+    && mined.some(({ pos }) => distance(pos, e.position) <= 3);
+  const drops = (await nav._nearbyEntities(12)).filter(relevant);
+  for (const drop of drops.slice(0, 8)) {
+    await nav._runToGoal(task, { kind: 'near', ...drop.position, range: 1 },
+      { timeoutMs: 3000, allowBreak: false, allowPlace: false });
+  }
+  if (!drops.length) return [];
+  await sleep(150);
+  return (await nav._nearbyEntities(12)).filter(relevant).slice(0, 64)
+    .map(({ id, position, itemName, itemCount }) => ({ id, position, itemName, itemCount }));
+}
+
+export async function runMining(nav, task, spec, blacklist) {
+  const counts = async () => ({ ...(await nav.backend.inventory?.())?.counts });
+  if (spec.countMode === 'total' && !nav.backend.inventory) throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Inventory unavailable');
+  const before = spec.collect || spec.countMode === 'total' ? await counts() : {};
+  const requested = spec.countMode === 'total' ? Math.max(0, spec.want - countHeld(spec.blocks, before)) : spec.want;
+  const minedBlocks = [];
+  const skipped = [];
+  const visited = new Set(blacklist);
+  let skippedNoRoute = 0;
+  const update = (currentTarget = null) => {
+    const mined = minedBlocks.length;
+    const remaining = requested - mined;
+    const resumeState = { requested, mined, remaining, blocks: spec.blocks, blacklist: [...blacklist].slice(-64) };
+    task.progress = { ...task.progress, requested, mined, remaining, currentTarget, resumeState };
+  };
+  update();
+  while (minedBlocks.length < requested) {
+    await nav._checkpoint(task);
+    const pool = await selection(nav, task, spec, visited);
+    if (!pool.length) break;
+    const { position } = await nav._state();
+    const previousSize = visited.size;
+    pool.sort((a, b) => distance(a, position) - distance(b, position));
+    for (const target of pool) {
+      if (minedBlocks.length >= requested) break;
+      await nav._checkpoint(task);
+      const key = blockKey(target);
+      if (visited.has(key)) continue;
+      visited.add(key);
+      update(coords(target));
+      let dig;
+      try {
+        dig = await extract(nav, task, target, spec);
+      } catch (err) {
+        const reason = err.details?.reason || err.code;
+        if (err.code !== CODES.ACTION_FAILED || String(reason).startsWith('DANGER_') || reason === 'DEATH') throw err;
+        dig = { ok: false, reason, message: err.message };
+      }
+      if (dig?.broken === true || (dig?.ok && dig.broken !== false)) {
+        minedBlocks.push({ block: target.name, pos: coords(target) });
+      } else {
+        const reason = dig?.reason || 'DIG_FAILED';
+        if (reason === 'NO_SAFE_ROUTE') skippedNoRoute++;
+        blacklist.add(key);
+        if (skipped.length < 64) skipped.push({ target, reason, rejections: dig?.rejections?.slice(0, 8) });
+      }
+      update();
+    }
+    if (spec.coords || previousSize === visited.size) break;
+  }
+  const uncollectedDrops = minedBlocks.length && spec.collect && nav.backend.inventory
+    ? await collectNearby(nav, task, minedBlocks) : [];
+  const collected = spec.collect ? collectedItems(before, await counts()) : {};
+  if (spec.all && minedBlocks.length && !skipped.length) {
+    task.progress = { ...task.progress, remaining: 0, resumeState: null };
+  }
+  const ok = task.progress.remaining === 0;
+  const reason = ok ? 'COMPLETED' : minedBlocks.length ? 'PARTIAL' : skippedNoRoute ? 'NO_SAFE_ROUTE' : skipped[0]?.reason || 'NO_LOCATIONS';
+  return { ...task.progress, ok, reason, alreadySatisfied: requested === 0, all: spec.all,
+    minedBlocks, collected, uncollectedDrops, collectionIncomplete: uncollectedDrops.length > 0,
+    skipped, skippedNoRoute, route: task.route || null };
+}

@@ -3,13 +3,13 @@ import { READ_ONLY, ACTION, DESTRUCTIVE } from './annotations.js';
 
 export const navigationTools = [
   {
-    name: 'goto', category: 'navigation', label: 'Baritone 级寻路',
+    name: 'goto', category: 'navigation', label: '统一 A* 寻路',
     busy: true,
     backendMethod: 'goto',
     response: 'navigation',
-    title: 'Go to coordinates / block / waypoint / entity (unified Baritone-grade)',
+    title: 'Go to coordinates / block / waypoint / entity (unified A*)',
     description:
-      'Unified Baritone-grade pathfinding across all modes (digging, bridging, pillaring, parkour, hazard avoidance, stuck/danger guards). Supports: x,y,z or x,z coordinates, y-only level (goal="y"), nearest block type (block="crafting_table"), saved waypoint name (waypoint="home"), player/entity (target/player/entityId/type), or fleeing away (goal="invert", distance). Starts a background task (taskId) and waits up to waitMs. Cancel with mc_stop, inspect with mc_path, tune with mc_nav_config.',
+      'Shared voxel A* with short, verified moves, obstacle clearing, inventory-backed scaffolding and hazard guards. Supports: x,y,z or x,z coordinates, y-only level (goal="y"), nearest block type (block="crafting_table"), saved waypoint name (waypoint="home"), player/entity (target/player/entityId/type), or fleeing away (goal="invert", distance). Starts a background task (taskId) and waits up to waitMs. Cancel with mc_stop, inspect with mc_path, tune with mc_nav_config.',
     inputSchema: {
       x: z.number().optional().describe('Target X (block coordinate)'),
       y: z.number().optional().describe('Target Y (optional; can be passed alone with goal="y")'),
@@ -46,9 +46,9 @@ export const navigationTools = [
     busy: true,
     backendMethod: 'mine',
     response: 'navigation',
-    title: 'Mine blocks: type / coordinates / region / count (unified Baritone-grade)',
+    title: 'Mine blocks: type / coordinates / region / count (unified A*)',
     description:
-      'Unified Baritone-grade mining across all modes: specify block name(s), a specific x,y,z block, or a 3D from/to region. count defaults to delta semantics (mine N additional blocks/items; set countMode="total" for total inventory target, or count=0/all=true to mine all found). Auto-equips best tool, avoids lava hazards, and collects drops. Buried targets are reached by a validated, re-traversable 45-degree ramp or spiral-staircase access route; implicit free-digging/1x1 vertical shafts are refused with NO_SAFE_ROUTE instead of being attempted.',
+      'Shared A* mining across all modes: specify block name(s), a specific x,y,z block, or a 3D from/to region. count defaults to delta semantics (mine N additional blocks/items; set countMode="total" for total inventory target, or count=0/all=true to mine all found). Auto-equips best tool, avoids lava hazards, and collects drops. Buried targets are reached by a validated, re-traversable 45-degree ramp or spiral-staircase access route; implicit free-digging/1x1 vertical shafts are refused with NO_SAFE_ROUTE instead of being attempted.',
     inputSchema: {
       block: z.union([z.string(), z.array(z.string())]).optional().describe('Block name(s): "oak_log" or ["stone","coal_ore"]'),
       blocks: z.union([z.string(), z.array(z.string())]).optional().describe('Alias of block'),
@@ -64,7 +64,8 @@ export const navigationTools = [
       all: z.boolean().optional().describe('Mine all matching blocks up to max'),
       collect: z.boolean().optional().describe('Walk to dropped items (default true)'),
       legitMine: z.boolean().optional().describe('Only mine exposed/visible blocks'),
-      allowPlace: z.boolean().optional().describe('Allow temporary path scaffolding. Set false to preserve terrain while mining.'),
+      allowBreak: z.boolean().optional().describe('Allow construction of an access route to the target. Does not disable explicit mining.'),
+      allowPlace: z.boolean().optional().describe('Allow temporary supports on approaches. Structured route walks never place blocks.'),
       routeShape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Access route shape: auto (default; picks safe ramp/spiral), ramp (45-degree descending stair), spiral (3x3 spiral staircase around a preserved centre pillar)'),
       routeWidth: z.number().int().min(1).max(3).optional().describe('Ramp/drift tread width (1-3 blocks, default from nav_config)'),
       resumeTaskId: z.string().optional().describe('Resume a previous partial/timed-out mc_mine task (continues remaining count & skips blacklisted unreachable positions)'),
@@ -83,18 +84,18 @@ export const navigationTools = [
     busy: true,
     backendMethod: 'follow',
     response: 'navigation',
-    title: 'Follow a player or entity (Baritone-grade)',
+    title: 'Follow a player or entity (unified A*)',
     description:
-      'Follows a player/entity at stopDistance (default 3). mineflayer/adapted: dynamic GoalFollow with the same Movements/danger/stuck guards; completes on timeout (endedBy=timeout) or when once=true reaches stopDistance, or on TARGET_LOST / danger / mc_stop. headlessmc: sends `#set followRadius <stopDistance>` + Baritone `#follow player <name>` (or `#follow entity <type>`) to the real client; follows until timeoutMs (default 60000, completes endedBy=timeout) or mc_stop. Starts a background task with taskId; default waitMs=5000 (returns state="running").',
+      'Track a player or entity by repeated observations. Default stopDistance=3. once=true finishes on arrival. Default timeout is 60000ms and waitMs is 5000ms. Use mc_path with the returned taskId for progress.',
     inputSchema: {
       target: z.string().optional().describe('Player name or entity name'),
       player: z.string().optional().describe('Alias of target (player name)'),
       username: z.string().optional().describe('Alias of target (player name)'),
-      entityId: z.number().int().optional().describe('mineflayer: entity id'),
-      type: z.string().optional().describe('headlessmc: entity type for `#follow entity <type>`; mineflayer: entity type name'),
+      entityId: z.number().int().optional().describe('Entity id'),
+      type: z.string().optional().describe('Entity type name'),
       stopDistance: z.number().min(1).max(32).optional().describe('Stop/follow distance in blocks (default 3)'),
       distance: z.number().min(1).max(32).optional().describe('Alias of stopDistance'),
-      once: z.boolean().optional().describe('mineflayer: complete as soon as stopDistance is reached'),
+      once: z.boolean().optional().describe('Complete as soon as stopDistance is reached'),
       timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Task timeout (default 60000ms)'),
       waitMs: z.number().int().min(0).max(1800000).optional().describe('How long to block before returning state="running" (default 5000ms)'),
     },
@@ -106,7 +107,7 @@ export const navigationTools = [
     backendMethod: 'stop',
     title: 'Stop / cancel a navigation task',
     description:
-      'Cancels the active goto/mine/follow task (or a specific taskId): mineflayer clears pathfinder goals, stops digging, releases movement keys and deactivates items; headlessmc sends Baritone `#stop` (also clears externally started Baritone pathing) and cancels the tracked task. Returns { ok, stopped, taskId, state, ... }.',
+      'Cancel the active navigation task or a specific taskId. Stops the current move or dig before releasing control. An old taskId never cancels a newer task.',
     inputSchema: {
       taskId: z.string().optional().describe('Only cancel this task id (default: active task)'),
       cancelReason: z.string().optional(),
@@ -119,23 +120,23 @@ export const navigationTools = [
     backendMethod: 'path',
     title: 'Navigation task status / path progress',
     description:
-      'Reports the active or given task (taskId) and live path/progress: state, position, distanceToGoal, pathfinder path summary (length/next nodes/toBreak/toPlace) and stuck attempts in mineflayer mode; in headlessmc mode reports the task snapshot, client state and parsed Baritone `#proc`/`#eta` receipts (Baritone #path only starts pathing, it is not a status query). Also lists recent finished tasks.',
+      'Inspect the active or specified taskId, including state, progress, path preview, route, recent task history and player position. Works identically across both backends.',
     inputSchema: {
       taskId: z.string().optional().describe('Task id to inspect (default: active task)'),
-      probe: z.boolean().optional().describe('headlessmc: send #proc/#eta for live process status (default true)'),
+      probe: z.boolean().optional().describe('Legacy option. Task status is read from the local navigator.'),
     },
     annotations: READ_ONLY,
   },
   {
     name: 'nav_config', category: 'navigation', label: '寻路安全参数',
     backendMethod: 'navConfig',
-    title: 'Get or update Baritone-grade navigation settings (unified)',
+    title: 'Get or update A* navigation settings (unified)',
     description:
-      'Reads (empty args) or updates unified Baritone-style navigation settings across both protocol and real-client modes: allowBreak, allowPlace, allowParkour, allowSprint, canOpenDoors, maxFallHeight, avoidHazards, avoidHostileMobs, hostileAvoidRadius, dontCreateFlow, dontMineUnderFallingBlock, legitMine, autoTool, digCost, placeCost, dangerHealth, stuckMs, maxStuckRecoveries, blocksToAvoidBreaking, routeShape (auto|ramp|spiral), routeWidth, routeHeadroom, routeSearchRadius, protectRoutes.',
+      'Read or update the shared A* configuration for this session. The engine reports mcagent-a-star. Legacy parkour, door and vertical tower switches are accepted for compatibility only.',
     inputSchema: {
       allowBreak: z.boolean().optional(),
       allowPlace: z.boolean().optional(),
-      allow1by1towers: z.boolean().optional().describe('Allow 1x1 vertical pillaring (default false to prevent premature self-blocking)'),
+      allow1by1towers: z.boolean().optional().describe('Compatibility flag. A* does not build vertical towers.'),
       allowParkour: z.boolean().optional(),
       allowSprint: z.boolean().optional(),
       canOpenDoors: z.boolean().optional(),
@@ -173,14 +174,17 @@ export const navigationTools = [
     legacyActions: [
       'stop', 'goto', 'move', 'mine', 'follow',
     ],
-    title: 'Baritone-style autonomous navigation actions (unified)',
+    title: 'A* autonomous navigation actions (unified)',
     description:
-      'Unified Baritone-style autonomous actions across all modes: explore (explore outward), surface (climb/dig safely to sky surface), tunnel (safe horizontal tunnel), staircase_mine (validated 45-degree ramp or 3x3 spiral staircase mine; use shape=ramp|spiral|auto; never a 1x1 vertical pit), route_plan (read-only plan with rejections), route_build (build a structured access route asynchronously), route_resume (continue a persisted route), route_list, route_forget, farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear explicit 3D box; approach is still route-safe), pause, resume.',
+      'Unified A* autonomous actions across all modes: explore (explore outward), surface (attempt an upward route), tunnel (safe horizontal tunnel), staircase_mine (validated 45-degree ramp or 3x3 spiral staircase mine; use shape=ramp|spiral|auto; never a 1x1 vertical pit), route_plan (read-only plan with rejections), route_build (build a structured access route asynchronously), route_resume (continue a persisted route), route_list, route_forget, farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear explicit 3D box; approach is still route-safe), pause, resume.',
     inputSchema: {
       action: z.enum(['explore', 'surface', 'tunnel', 'staircase_mine', 'route_plan', 'route_build', 'route_resume', 'route_list', 'route_forget', 'farm', 'flee', 'invert', 'clear_area', 'pause', 'resume']),
       x: z.number().optional().describe('For flee/invert: threat X; for route_plan/route_build: target block X'),
       y: z.number().optional().describe('For flee/invert: threat Y; for route_plan/route_build: target block Y'),
       z: z.number().optional().describe('For flee/invert: threat Z; for route_plan/route_build: target block Z'),
+      allowBreak: z.boolean().optional().describe('Allow clearing obstacles while navigating'),
+      allowPlace: z.boolean().optional().describe('Allow temporary support blocks while navigating'),
+      replant: z.boolean().optional().describe('For farm: replant harvested crops when seeds are available'),
       originX: z.number().optional().describe('For explore: origin X'),
       originZ: z.number().optional().describe('For explore: origin Z'),
       distance: z.number().min(1).max(96).optional().describe('For flee/explore: distance in blocks'),
@@ -205,8 +209,8 @@ export const navigationTools = [
       maxPathfinderClimb: z.number().int().min(1).max(64).optional().describe('For surface: skip distant pathfinder targets above this climb height'),
       maxSteps: z.number().int().min(4).max(80).optional().describe('For surface: maximum natural staircase steps in one slice'),
       maxPillarSteps: z.number().int().min(4).max(160).optional().describe('For surface: maximum assisted scaffold steps in one slice'),
-      allowPillar: z.boolean().optional().describe('For surface: allow legitimate scaffold placement for recovery'),
-      preferVerticalPillar: z.boolean().optional().describe('For surface: prefer a vertical pillar before assisted side steps'),
+      allowPillar: z.boolean().optional().describe('Legacy option. Use allowPlace to control temporary support placement'),
+      preferVerticalPillar: z.boolean().optional().describe('Legacy option. A* does not build vertical towers'),
       staircaseBudgetMs: z.number().int().min(2000).max(12000).optional().describe('For surface: time budget reserved for natural staircase attempts'),
       timeoutMs: z.number().int().min(1000).max(1800000).optional(),
       waitMs: z.number().int().min(0).max(1800000).optional(),

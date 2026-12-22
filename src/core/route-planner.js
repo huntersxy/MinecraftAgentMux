@@ -68,7 +68,7 @@ function directionByName(name) {
 }
 
 function classify(block) {
-  if (!block || block.unknown === true) return { kind: 'unknown', name: '' };
+  if (!block || block.unknown || block.missing || block.loaded === false || block.known === false) return { kind: 'unknown', name: '' };
   const name = blockNameOfCell(block);
   if (!name) return { kind: 'unknown', name: '' };
   const air = block.isAir === true || AIR_BLOCK_NAMES.has(name);

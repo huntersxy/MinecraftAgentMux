@@ -1,11 +1,5 @@
-/**
- * Unified Baritone-inspired navigation configuration shared between
- * MineflayerNavigator and HeadlessBaritoneDriver.
- *
- * Allows AI agents to tune pathfinding, digging, bridging, parkour, hazard
- * avoidance, mob avoidance, and safety guards identically regardless of
- * whether the session uses a protocol bot or a real Baritone client.
- */
+/** Both protocol and client backends use the project-owned voxel planner. */
+export const NAV_ENGINE = 'mcagent-a-star';
 
 export const DEFAULT_NAV_CONFIG = Object.freeze({
   allowBreak: true,

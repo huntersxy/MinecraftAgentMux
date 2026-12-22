@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NAV_ENGINE } from './core/nav-config.js';
 import { formatHostPort } from './core/util.js';
 
 export const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -139,10 +140,9 @@ export function loadConfig(overrides = {}) {
     navigation: {
       ...serversCfg.navigation,
       ...navigation,
-      engine: process.env.MC_AGENT_NAV_ENGINE || navigation?.engine || serversCfg.navigation?.engine || 'mineflayer-pathfinder',
-      // High-level navigation guards shared by the Mineflayer navigator and the
-      // HeadlessMC/Baritone driver. Values are conservative so a task aborts
-      // before the bot/real client dies instead of looping into a death loop.
+      // Retain the old setting for diagnostics; it no longer forks the execution path.
+      requestedEngine: process.env.MC_AGENT_NAV_ENGINE || navigation?.engine || serversCfg.navigation?.engine || NAV_ENGINE,
+      engine: NAV_ENGINE,
       guard: {
         dangerHealth: envInt('MC_AGENT_NAV_DANGER_HEALTH', 10),
         drowningOxygen: envInt('MC_AGENT_NAV_DROWNING_OXYGEN', 6),

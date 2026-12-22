@@ -1,29 +1,34 @@
 /**
  * Closed-loop executor for the project-owned voxel planner.
  *
- * A plan is made from the bridge world snapshot, the real client moves only
+ * A plan is made from the backend world snapshot, the player moves only
  * one or two blocks at a time, and the next decision is based on a fresh state
  * read. This prevents a stale path from turning into an interaction through a
  * wall.
  */
 
 import { AgentError, CODES } from './errors.js';
-import { createNavConfig, mergeNavConfig } from './nav-config.js';
+import { NAV_ENGINE, createNavConfig, mergeNavConfig } from './nav-config.js';
+import { isSafeBuildingBlockItem, isSolidSupportBlock, isHazardBlockName } from './block-taxonomy.js';
+import { NavigationTasks } from './navigation-tasks.js';
+import { miningSpec, resumeMining } from './mining.js';
+import { digBlock, runMining } from './unified-mining.js';
+import { runFarm, tunnelSpec } from './navigation-actions.js';
 import { evaluateDanger, NAV_REASONS } from './nav-guard.js';
 import { planAccessRoute, validateRoutePlan } from './route-planner.js';
-import { executeRoutePlan, verifyRouteOpen } from './route-executor.js';
+import { executeRoutePlan } from './route-executor.js';
 import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
   goalIsSatisfied,
   isHostileEntity,
-  normalizeBlockName,
   planUnifiedPath,
 } from './unified-pathfinder.js';
 import { eyeDistanceToBlock, normalizeBlockPos, playerOverlapsFootprint } from './placement-geometry.js';
 import { clampInt, readBackendState, sleep } from './util.js';
 
 function finite(value) {
+  if (value === null || value === undefined || value === '') return null;
   return Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
@@ -38,6 +43,7 @@ function horizontalDistance(a, b) {
 
 function positionSatisfies(position, goal) {
   if (!position || !goal) return false;
+  if (goal.requiredY != null && Math.abs(position.y - goal.requiredY) > goal.verticalTolerance) return false;
   if (Array.isArray(goal.avoidPositions) && goal.avoidPositions.length && playerOverlapsFootprint(position, goal.avoidPositions)) {
     return false;
   }
@@ -45,7 +51,9 @@ function positionSatisfies(position, goal) {
     if (eyeDistanceToBlock(position, goal) > Number(goal.maxReach)) return false;
   }
   const range = Math.max(0, Number(goal.range ?? (goal.kind === 'near' ? 1 : 0)) || 0);
+  if (goal.kind === 'block') return goalIsSatisfied(position, goal);
   if (goal.kind === 'y') return Math.abs(Number(position.y) - Number(goal.y)) <= range + 0.35;
+  if (goal.kind === 'follow') return horizontalDistance(position, goal) <= range;
   if (goal.kind === 'xz') return Math.hypot(Number(position.x) - Number(goal.x), Number(position.z) - Number(goal.z)) <= range + 0.45;
   if (goal.kind === 'flee') return Math.hypot(Number(position.x) - Number(goal.x), Number(position.z) - Number(goal.z)) >= Math.max(1, Number(goal.distance || range || 8));
   return Math.hypot(Number(position.x) - Number(goal.x), Number(position.y) - Number(goal.y), Number(position.z) - Number(goal.z)) <= range + 0.55;
@@ -63,39 +71,43 @@ function yawForDirection(dx, dz) {
   return Math.atan2(-dx, dz) * 180 / Math.PI;
 }
 
-function unique(values) {
-  return [...new Set(values.filter(Boolean))];
-}
-
-function targetName(record) {
-  return normalizeBlockName(record?.name || record?.block || '');
+function matchEntity(entities, args) {
+  const name = String(args.target || args.player || args.username || args.name || args.entity || args.type || '').toLowerCase();
+  if (!name && args.entityId == null) throw new AgentError(CODES.INVALID_ARGS, 'Provide target, player, entityId or type');
+  return entities.filter((e) => e.position && (args.entityId != null
+    ? Number(e.id ?? e.entityId) === Number(args.entityId)
+    : [e.username, e.name, e.displayName, e.type].some((value) => String(value || '').toLowerCase() === name)))
+    .sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity))[0];
 }
 
 export class UnifiedNavigator {
   constructor({ backend, logger = null, config = {}, onTaskFinished = null } = {}) {
     this.backend = backend;
     this.logger = logger;
-    this.onTaskFinished = typeof onTaskFinished === 'function' ? onTaskFinished : null;
-    this.config = createNavConfig(config.navigation || {});
-    this.pathConfig = { ...DEFAULT_PATHFINDER_CONFIG, ...(config.navigation?.pathfinder || {}) };
-    this.active = null;
-    this.cancelRequested = false;
+    this.store = new NavigationTasks(backend, onTaskFinished);
+    const nav = config.navigation || {};
+    this.guard = nav.guard || {};
+    this.config = createNavConfig({ ...this.guard, ...nav });
+    this.pathConfig = { ...DEFAULT_PATHFINDER_CONFIG, ...nav.pathfinder };
+    this.worldMemory = backend.worldMemory;
+    this.hazardMemory = backend.hazardMemory;
+    this.worldMemoryScope = backend._worldMemoryScope;
     this.lastPlan = null;
-    this.history = [];
-    this._noDigWalk = false;
+    this.visibleHazards = [];
   }
 
+  get active() { return this.store.active; }
+
   _record(event, details = {}) {
-    const entry = { at: new Date().toISOString(), event, ...details };
-    this.history.push(entry);
-    if (this.history.length > 80) this.history.splice(0, this.history.length - 80);
-    return entry;
+    if (this.active && (!details.taskId || this.active.taskId === details.taskId)) {
+      this.store.addEvent(this.active, event, event, details);
+    }
   }
 
   getConfig() {
     return {
       ok: true,
-      engine: 'mcagent-a-star',
+      engine: NAV_ENGINE,
       config: { ...this.config },
       planner: { ...this.pathConfig },
       active: this.active ? { taskId: this.active.taskId, type: this.active.type, startedAt: this.active.startedAt } : null,
@@ -110,64 +122,66 @@ export class UnifiedNavigator {
     return { ...this.getConfig(), changed: merged.changed };
   }
 
-  _newTask(type, args) {
-    return {
-      taskId: 'custom-' + type + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-      type,
-      args,
-      startedAt: new Date().toISOString(),
-      startedMs: Date.now(),
-      replans: 0,
-      moves: 0,
-      failedMoves: 0,
-      blockedNodes: new Set(),
-    };
-  }
-
-  _notifyTaskFinished(task, { result = null, error = null } = {}) {
-    if (!this.onTaskFinished || !task) return;
-    const cancelled = Boolean(task.cancelled)
-      || error?.code === CODES.CANCELLED
-      || result?.reason === NAV_REASONS.CANCELLED;
-    const state = cancelled ? 'cancelled' : (error || result?.ok === false) ? 'failed' : 'completed';
-    const outcomeError = error
-      ? { code: error.code || null, reason: error.reason || error.details?.reason || null, message: error.message || String(error) }
-      : result?.ok === false
-        ? { reason: result.reason || null, message: result.message || result.reason || 'Task failed' }
-        : null;
-    try {
-      this.onTaskFinished({
-        taskId: task.taskId,
-        type: task.type,
-        state,
-        args: task.args || {},
-        elapsedMs: Math.max(0, Date.now() - Number(task.startedMs || Date.now())),
-        result: result ?? null,
-        error: outcomeError,
-      });
-    } catch {
-      /* lifecycle listeners must never affect navigation */
-    }
-  }
-
   _checkCancelled(task) {
-    if (this.cancelRequested || task?.cancelled) {
-      const err = new AgentError(CODES.CANCELLED, 'Navigation was cancelled', { taskId: task?.taskId });
-      err.reason = NAV_REASONS.CANCELLED;
-      throw err;
+    if (task.state !== 'running') throw new AgentError(CODES.CANCELLED, 'Navigation task ended', { taskId: task.taskId });
+    if (Date.now() >= task._deadline) throw new AgentError(CODES.TIMEOUT, 'Navigation timed out');
+  }
+
+  async _checkpoint(task) {
+    while (task._paused && task.state === 'running') await task._paused;
+    this._checkCancelled(task);
+  }
+
+  async _control(task, method, args) {
+    await this._checkpoint(task);
+    this._checkCancelled(task);
+    try {
+      task._control = Promise.resolve(this.backend[method](args));
+      const result = await task._control;
+      this._checkCancelled(task);
+      return result;
+    } finally {
+      task._control = null;
     }
+  }
+
+  _protected(pos) {
+    if (!this.worldMemory) return false;
+    const scope = this._routeScope();
+    return (this.config.protectBuilds && this.worldMemory.isProtectedFromMining?.({
+      scope, pos, defaultMargin: this.config.buildProtectionMargin,
+    })?.protected) || (this.config.protectRoutes && this.worldMemory.isProtectedByRoute?.({ scope, pos })?.protected) || false;
+  }
+
+  findHazardNear(position) {
+    if (!position) return null;
+    const risk = this.hazardMemory?.findRiskNear?.(position, { scope: this._routeScope() });
+    if (risk) return { name: risk.sourceName, pos: risk.position, remembered: true };
+    return this.visibleHazards?.find(({ pos }) => horizontalDistance(pos, position) <= 1 && Math.abs(pos.y - position.y) <= 1) || null;
+  }
+
+  findHazardFieldNear(position, radius = 8) {
+    if (!position) return null;
+    const nearby = this.visibleHazards?.filter(({ pos }) => horizontalDistance(pos, position) <= radius && Math.abs(pos.y - position.y) <= 3);
+    if (!nearby || nearby.length < 3) return null;
+    const center = { x: 0, y: 0, z: 0 };
+    for (const { pos } of nearby) for (const key of Object.keys(center)) center[key] += pos[key] / nearby.length;
+    return { center, count: nearby.length, blocks: nearby.slice(0, 12) };
   }
 
   async _state() {
     const state = await this.backend.state();
-    if (!state?.inWorld && !state?.connected) throw new AgentError(CODES.NOT_IN_WORLD, 'Headless client is not in a world');
+    if (state?.inWorld === false || (!state?.inWorld && !state?.connected)) throw new AgentError(CODES.NOT_IN_WORLD, 'Player is not in a world');
     if (!state?.position) throw new AgentError(CODES.NOT_IN_WORLD, 'World state has no player position');
+    const dimension = state.game?.dimension || state.dimension;
+    if (this.dimension !== dimension) this.visibleHazards = [];
+    this.dimension = dimension;
     return state;
   }
 
-  async _nearbyEntities() {
+  async _nearbyEntities(radius = 18) {
     try {
-      const observed = await this.backend.observe({ radius: 2, entityRadius: 18, includeBlocks: false, includeEntities: true, includeInventory: false, chatLimit: 0 });
+      const observed = await this.backend.observe({ radius: 2, entityRadius: radius, includeBlocks: false, includeEntities: true, includeInventory: false, chatLimit: 0 });
       return observed?.nearbyEntities?.entities || observed?.entities || [];
     } catch (error) {
       this.logger?.debug?.('custom navigator entity observation failed', { error: error.message });
@@ -178,7 +192,7 @@ export class UnifiedNavigator {
   async _readBlocksAt(positions) {
     if (!positions.length) return [];
     const result = await this.backend.blocksAt({ positions });
-    return Array.isArray(result?.blocks) ? result.blocks : [];
+    return Array.isArray(result) ? result : (result?.blocks || []);
   }
 
   _regionBounds(start, target) {
@@ -239,6 +253,7 @@ export class UnifiedNavigator {
       }
     }
     const danger = evaluateDanger({ ...state, feetBlock, headBlock }, {
+      ...this.guard,
       dangerHealth: this.config.dangerHealth,
       avoidWater: this.config.avoidHazards,
     });
@@ -258,6 +273,16 @@ export class UnifiedNavigator {
       ...(avoidPositions.length ? { avoidPositions } : {}),
       ...(maxReach !== null && maxReach > 0 ? { maxReach } : {}),
     };
+    if (args.requiredY != null) {
+      extra.requiredY = Number(args.requiredY);
+      extra.verticalTolerance = Math.max(0, finite(args.verticalTolerance) ?? 2);
+    }
+    if (rawKind === 'invert' || rawKind === 'flee') {
+      if (x === null || z === null) throw new AgentError(CODES.INVALID_ARGS, 'Flee goals need x and z');
+      return { kind: 'flee', x, z, y: current.y, distance: Math.max(1, finite(args.distance) ?? 8), ...extra };
+    }
+    if (rawKind === 'y' && y === null) throw new AgentError(CODES.INVALID_ARGS, 'Vertical goals need y');
+    if (rawKind === 'xz' && x !== null && z !== null) return { kind: 'xz', x, z, y: current.y, range: finite(args.range) ?? 1, ...extra };
     if (rawKind === 'y' || (x === null && z === null && y !== null)) {
       return { kind: 'y', x: current.x, y, z: current.z, range: Math.max(0.5, finite(args.range) ?? 0.75), ...extra };
     }
@@ -271,42 +296,78 @@ export class UnifiedNavigator {
     return { kind: 'xz', x, y: current.y, z, range: Math.max(0.35, finite(args.range) ?? 0.75), ...extra };
   }
 
-  _segmentGoal(current, goal) {
+  _segmentGoal(current, goal, args) {
     if (positionSatisfies(current, goal)) return goal;
+    if (goal.kind === 'flee') {
+      const dx = current.x - goal.x, dz = current.z - goal.z;
+      const distance = Math.hypot(dx, dz);
+      if (goal.distance - distance <= 12) return goal;
+      return { ...goal, distance: distance + 10 };
+    }
     const point = goalPoint(goal, current);
     const horizontal = horizontalDistance(current, point);
-    const segmentLength = Math.max(4, finite(this.pathConfig.segmentLength) ?? 12);
-    if (horizontal <= segmentLength + 0.5) return goal;
+    const segmentLength = clampInt(args.progressiveStep ?? this.pathConfig.segmentLength, 4, 32, 12);
+    const threshold = clampInt(args.progressiveThreshold, segmentLength, 64, segmentLength);
+    if (args.progressive === false || horizontal <= threshold + 0.5) return goal;
     const ratio = segmentLength / horizontal;
     const x = Math.round(current.x + (point.x - current.x) * ratio);
     const z = Math.round(current.z + (point.z - current.z) * ratio);
     return { kind: 'xz', x, y: current.y, z, range: 1.1 };
   }
 
-  async _planSegment(task, state, goal) {
+  async _planSegment(task, state, goal, args) {
     const start = floorPosition(state.position);
-    const segment = this._segmentGoal(state.position, goal);
+    const segment = this._segmentGoal(state.position, goal, args);
     const target = floorPosition(goalPoint(segment, start));
+    if (segment.kind === 'flee') {
+      const dx = start.x - target.x, dz = start.z - target.z;
+      const scale = Math.min(12, segment.distance) / (Math.hypot(dx, dz) || 1);
+      target.x = start.x + Math.round(dx * scale);
+      target.z = start.z + Math.round((dz || (!dx ? 1 : 0)) * scale);
+    }
     const region = await this._readRegion(start, target);
     const entities = await this._nearbyEntities();
+    this._checkCancelled(task);
+    this.visibleHazards = region.blocks.filter((b) => isHazardBlockName(b)).map(({ x, y, z, name }) => ({ pos: { x, y, z }, name }));
+    const riskCache = new Map();
     const plannerConfig = {
       ...DEFAULT_PATHFINDER_CONFIG,
       ...this.pathConfig,
       ...this.config,
-      ...(this._noDigWalk ? { allowBreak: false, allowPlace: false } : {}),
+      avoidHostileMobs: this.config.avoidHostileMobs && goal.kind !== 'flee',
+      allowBreak: this.config.allowBreak && args.allowBreak !== false,
+      allowPlace: this.config.allowPlace && args.allowPlace !== false,
+      scaffold: null,
+      isProtected: (pos) => this._protected(pos),
+      isRisky: this.config.avoidHazards && this.hazardMemory && goal.kind !== 'flee' ? (pos) => {
+        const key = blockKey(pos.x, pos.y, pos.z);
+        if (!riskCache.has(key)) riskCache.set(key, !!this.hazardMemory.findRiskNear?.(pos, { scope: this._routeScope() }));
+        return riskCache.get(key);
+      } : null,
       maxExpansions: this.pathConfig.maxExpansions ?? 18000,
       timeBudgetMs: this.pathConfig.timeBudgetMs ?? 1200,
     };
-    const result = planUnifiedPath({
+    const plan = () => planUnifiedPath({
       start,
       goal: segment,
       blocks: region.blocks,
       entities,
       config: plannerConfig,
       bounds: region.bounds,
-      blockedNodes: task.blockedNodes,
+      blockedNodes: task._blockedNodes,
     });
+    let result = plan();
+    if (!result.ok && plannerConfig.allowPlace && this.backend.inventory && this.backend.equip) {
+      const inventory = await this.backend.inventory();
+      const materials = inventory.items || Object.entries(inventory.counts || {}).map(([name, count]) => ({ name, count }));
+      plannerConfig.scaffold = materials.find((item) => item.count > 0 && isSafeBuildingBlockItem(item))?.name;
+      if (plannerConfig.scaffold) result = plan();
+    }
+    this._checkCancelled(task);
     task.replans++;
+    task.progress = { ...task.progress, position: state.position, moves: task.moves, replans: task.replans,
+      path: { status: result.reason, length: result.path?.length || 0,
+        next: result.path?.slice(1, 33).map(({ x, y, z }) => ({ x, y, z })) || [] } };
     this.lastPlan = { at: new Date().toISOString(), taskId: task.taskId, goal: segment, result: { ...result, path: undefined } };
     this._record('plan', { taskId: task.taskId, result: result.ok ? 'found' : result.reason, expanded: result.expanded, sampled: result.sampled, pathLength: result.path?.length || 0 });
     return { result, segment, entities };
@@ -316,9 +377,10 @@ export class UnifiedNavigator {
     const dx = next.x - from.x;
     const dz = next.z - from.z;
     if (Math.abs(dx) + Math.abs(dz) !== 1) return { ok: false, reason: 'INVALID_STEP' };
-    await this.backend.look({ yaw: yawForDirection(dx, dz), pitch: 0 });
+    await this._control(task, 'look', { yaw: yawForDirection(dx, dz), pitch: 0 });
     const durationMs = clampInt(args.stepMs, 80, 800, next.y > from.y ? 300 : 190);
-    const moved = await this.backend.move({
+    const moved = await this._control(task, 'move', {
+      signal: task._abort.signal,
       forward: 1,
       jump: next.y > from.y,
       sprint: args.sprint === true && this.config.allowSprint !== false,
@@ -327,6 +389,9 @@ export class UnifiedNavigator {
     task.moves++;
     if (moved?.ok === false) return { ok: false, reason: moved.reason || NAV_REASONS.STUCK, state: moved.state || null, moved };
     const state = moved?.state?.position ? moved.state : await this._state();
+    const danger = evaluateDanger(state, { ...this.guard, dangerHealth: this.config.dangerHealth, avoidWater: this.config.avoidHazards });
+    if (danger) return { ok: false, reason: danger.reason, message: danger.message, state };
+    task.progress = { ...task.progress, moves: task.moves, position: state.position, health: state.health };
     return { ok: true, state, moved };
   }
 
@@ -334,7 +399,7 @@ export class UnifiedNavigator {
     const maxNodes = clampInt(args.nodesPerPlan, 1, 8, 3);
     let currentState = await this._state();
     for (let index = 1; index < path.length && index <= maxNodes; index++) {
-      this._checkCancelled(task);
+      await this._checkpoint(task);
       const safety = await this._safety(currentState);
       if (safety.danger) return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state: currentState };
       const prevPos = currentState.position ? { x: Number(currentState.position.x), y: Number(currentState.position.y), z: Number(currentState.position.z) } : null;
@@ -344,12 +409,30 @@ export class UnifiedNavigator {
       if (!expectedFrom || from.x !== expectedFrom.x || from.y !== expectedFrom.y || from.z !== expectedFrom.z) {
         return { ok: true, arrived: positionSatisfies(currentState.position, goal), state: currentState, actual: from, replanned: true };
       }
-      for (const block of path[index].edge?.breakPositions || []) {
-        const dig = await this.backend.interact({ action: 'dig_block', x: block.x, y: block.y, z: block.z, expectedBlock: block.name, timeoutMs: 15000, taskId: task.taskId });
+      const place = next.edge?.place;
+      if (place) {
+        if (this._protected(place) || args.allowPlace === false || !this.config.allowPlace) return { ok: false, reason: 'PLACEMENT_DISABLED' };
+        const { item, ...pos } = place;
+        await this._control(task, 'equip', { item, destination: 'hand' });
+        const placed = await this._control(task, 'interact', { action: 'place_block', ...pos });
+        const [support] = await this._readBlocksAt([pos]);
+        if (placed.placed === false || !isSolidSupportBlock(support)) return { ok: false, reason: 'SCAFFOLD_UNVERIFIED' };
+        task.progress = { ...task.progress, placed: (task.progress.placed || 0) + 1 };
+      }
+      for (const block of next.edge?.breakPositions || []) {
+        if (!this.config.allowBreak || args.allowBreak === false) return { ok: false, reason: 'PROTECTED_BLOCK' };
+        const dig = await digBlock(this, task, block);
         if (dig?.ok === false || dig?.broken === false) return { ok: false, reason: NAV_REASONS.NO_PATH, message: 'Could not clear ' + block.name + ' at ' + block.x + ',' + block.y + ',' + block.z, details: dig, state: currentState };
+        task.progress = { ...task.progress, blocksDugForPath: (task.progress.blocksDugForPath || 0) + 1 };
       }
       const step = await this._moveOne(task, from, next, args);
-      if (!step.ok) return step;
+      if (!step.ok) {
+        if (step.reason === NAV_REASONS.STUCK) {
+          task.failedMoves++;
+          task._blockedNodes.add(blockKey(next.x, next.y, next.z));
+        }
+        return step;
+      }
       currentState = step.state;
       const actual = floorPosition(currentState.position);
       if (positionSatisfies(currentState.position, goal)) return { ok: true, arrived: true, state: currentState, actual };
@@ -357,7 +440,7 @@ export class UnifiedNavigator {
       const movedDistance = Math.hypot(currentState.position.x - refPos.x, currentState.position.z - refPos.z);
       if (!actual || movedDistance < 0.08) {
         task.failedMoves++;
-        task.blockedNodes.add(blockKey(next.x, next.y, next.z));
+        task._blockedNodes.add(blockKey(next.x, next.y, next.z));
         this._record('stuck', { taskId: task.taskId, from, next, failedMoves: task.failedMoves });
         return { ok: false, reason: NAV_REASONS.STUCK, state: currentState, next };
       }
@@ -366,27 +449,36 @@ export class UnifiedNavigator {
   }
 
   async _runToGoal(task, goal, args = {}) {
-    const timeoutMs = clampInt(args.timeoutMs, 1000, 20 * 60 * 1000, 120000);
-    const deadline = Date.now() + timeoutMs;
+    const timeoutMs = clampInt(args.timeoutMs, 1000, 1800000, 180000);
+    const deadline = Math.min(task._deadline, Date.now() + timeoutMs);
     let lastFailure = null;
+    let lastProgress = null;
+    const stuckMs = clampInt(args.stuckMs, 2000, 300000, this.config.stuckMs);
     while (Date.now() < deadline) {
-      this._checkCancelled(task);
+      await this._checkpoint(task);
       const state = await this._state();
       const safety = await this._safety(state);
       if (safety.danger) {
-        return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state, engine: 'mcagent-a-star', taskId: task.taskId };
+        return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state, engine: NAV_ENGINE, taskId: task.taskId };
       }
-      if (positionSatisfies(state.position, goal) || goalIsSatisfied(state.position, goal)) {
-        return { ok: true, arrived: true, reason: NAV_REASONS.ARRIVED, position: state.position, state, taskId: task.taskId, engine: 'mcagent-a-star', replans: task.replans, moves: task.moves };
+      if (positionSatisfies(state.position, goal) || (goalIsSatisfied(state.position, goal)
+        && !playerOverlapsFootprint(state.position, goal.avoidPositions || []))) {
+        return { ok: true, arrived: true, reason: NAV_REASONS.ARRIVED, position: state.position, state, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans, moves: task.moves };
       }
-      const planned = await this._planSegment(task, state, goal);
+      const cell = blockKey(state.position.x, state.position.y, state.position.z);
+      if (lastProgress?.cell !== cell || lastProgress.moves === task.moves) {
+        lastProgress = { cell, moves: task.moves, at: Date.now() };
+      } else if (Date.now() - lastProgress.at >= stuckMs) {
+        return { ok: false, reason: NAV_REASONS.STUCK, state, message: 'Repeated movement failed to leave the current cell' };
+      }
+      const planned = await this._planSegment(task, state, goal, args);
       if (!planned.result.ok) {
         lastFailure = planned.result;
         if (planned.result.reason === 'TIME_BUDGET' || planned.result.reason === 'EXPANSION_LIMIT') {
           await sleep(20);
           continue;
         }
-        return { ok: false, reason: NAV_REASONS.NO_PATH, plannerReason: planned.result.reason, message: 'Project-owned planner could not find a safe path in the sampled region', closest: planned.result.closest, state, taskId: task.taskId, engine: 'mcagent-a-star', replans: task.replans };
+        return { ok: false, reason: NAV_REASONS.NO_PATH, plannerReason: planned.result.reason, message: 'Project-owned planner could not find a safe path in the sampled region', closest: planned.result.closest, state, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans };
       }
       if (planned.result.path.length <= 1) {
         lastFailure = { reason: 'EMPTY_PATH' };
@@ -394,16 +486,16 @@ export class UnifiedNavigator {
         continue;
       }
       const executed = await this._executePath(task, planned.result.path, goal, args);
-      if (!executed.ok && executed.reason !== NAV_REASONS.STUCK) return { ...executed, taskId: task.taskId, engine: 'mcagent-a-star', replans: task.replans, moves: task.moves };
+      if (!executed.ok && executed.reason !== NAV_REASONS.STUCK) return { ...executed, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans, moves: task.moves };
       if (executed.ok && executed.arrived) {
-        return { ok: true, arrived: true, reason: NAV_REASONS.ARRIVED, position: executed.state.position, state: executed.state, taskId: task.taskId, engine: 'mcagent-a-star', replans: task.replans, moves: task.moves };
+        return { ok: true, arrived: true, reason: NAV_REASONS.ARRIVED, position: executed.state.position, state: executed.state, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans, moves: task.moves };
       }
       if (task.failedMoves > Math.max(2, this.config.maxStuckRecoveries + 1)) {
-        return { ok: false, reason: NAV_REASONS.STUCK, message: 'Repeated short-step movement made no progress', state: executed.state, taskId: task.taskId, engine: 'mcagent-a-star', replans: task.replans, moves: task.moves };
+        return { ok: false, reason: NAV_REASONS.STUCK, message: 'Repeated short-step movement made no progress', state: executed.state, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans, moves: task.moves };
       }
     }
     const state = await this._state().catch(() => null);
-    return { ok: false, reason: NAV_REASONS.TIMEOUT, message: 'Custom navigation timed out', state, lastFailure, taskId: task.taskId, engine: 'mcagent-a-star', replans: task.replans, moves: task.moves };
+    return { ok: false, reason: NAV_REASONS.TIMEOUT, message: 'Custom navigation timed out', state, lastFailure, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans, moves: task.moves };
   }
 
   /* --------------------------- structured routes ------------------------- */
@@ -414,7 +506,7 @@ export class UnifiedNavigator {
     }
     return {
       serverKey: this.backend?.host ? `${this.backend.host}:${this.backend.port || 25565}` : 'local',
-      dimension: this.backend?.state?.dimension || 'overworld',
+      dimension: this.dimension || 'overworld',
     };
   }
 
@@ -422,24 +514,18 @@ export class UnifiedNavigator {
     return {
       entrance,
       target,
+      task: extra.task,
       shape: extra.shape || this.config?.routeShape || 'auto',
       width: extra.width ?? this.config?.routeWidth ?? 1,
       headroom: extra.headroom ?? this.config?.routeHeadroom ?? 3,
       maxDepth: 64,
-      maxDrift: Math.max(32, this.config?.routeSearchRadius ?? 24),
+      maxDrift: extra.maxDrift ?? Math.max(32, this.config?.routeSearchRadius ?? 24),
       targetMode: extra.targetMode || 'adjacent',
       ...(extra.depth !== undefined ? { depth: extra.depth } : {}),
       ...(extra.direction ? { direction: extra.direction } : {}),
       protectStructures: this.config?.protectBuilds !== false,
       avoidHazards: this.config?.avoidHazards !== false,
-      isProtected: (pos) => {
-        if (this.config?.protectRoutes !== false && this.worldMemory?.isProtectedByRoute) {
-          try {
-            if (this.worldMemory.isProtectedByRoute({ scope: this._routeScope(), pos }).protected) return true;
-          } catch {}
-        }
-        return false;
-      },
+      isProtected: (pos) => this._protected(pos),
     };
   }
 
@@ -448,6 +534,7 @@ export class UnifiedNavigator {
     let last = null;
     const key = (x, y, z) => `${x},${y},${z}`;
     for (let round = 0; round < 90; round++) {
+      if (options.task) await this._checkpoint(options.task);
       const missing = new Map();
       const blockAt = (x, y, z) => {
         const k = key(x, y, z);
@@ -528,11 +615,10 @@ export class UnifiedNavigator {
         return (res?.blocks || []).map((b) => ({ ...b, x: Math.floor(b.x), y: Math.floor(b.y), z: Math.floor(b.z) }));
       },
       async dig(cell) {
-        if (task.cancelled || nav.cancelRequested) return { ok: false, reason: 'CANCELLED' };
-        const res = await nav.backend.interact({
-          action: 'dig_block', x: cell.x, y: cell.y, z: cell.z,
-          expectedBlock: cell.expectedName, timeoutMs: 25000, taskId: task.taskId,
-        });
+        if (!nav.config.allowBreak || task.args.allowBreak === false || nav._protected(cell)) return { ok: false, reason: 'PROTECTED_BLOCK' };
+        const safety = await nav._safety(await nav._state());
+        if (safety.danger) return { ok: false, reason: safety.danger.reason };
+        const res = await digBlock(nav, task, cell, { timeoutMs: 25000 });
         const broken = res?.broken === true || res?.ok === true && res?.broken !== false;
         if (broken) {
           task.moves = (task.moves || 0);
@@ -545,30 +631,23 @@ export class UnifiedNavigator {
         return result;
       },
       async isCancelled() {
-        return Boolean(task.cancelled || nav.cancelRequested);
+        if (task._paused) await task._paused;
+        return task.state !== 'running' || Date.now() >= task._deadline;
       },
     };
   }
 
-  async _runNoDigToStand(task, stand, { timeoutMs = 12000 } = {}) {
+  async _runNoDigToStand(task, stand, { timeoutMs = 12000, allowPlace = false } = {}) {
     const state = await this._state();
     const cur = floorPosition(state.position);
     if (cur.x === stand.x && cur.y === stand.y && cur.z === stand.z) return { ok: true, alreadyThere: true };
-    const prev = this._noDigWalk;
-    this._noDigWalk = true;
-    try {
-      const result = await this._runToGoal(
-        task,
-        { kind: 'near', x: stand.x, y: stand.y, z: stand.z, range: 0.35 },
-        { timeoutMs, nodesPerPlan: 3, stepMs: 140 },
-      );
-      const end = result?.ok ? floorPosition((result.state || await this._state()).position) : null;
-      return result?.ok && end && end.x === stand.x && end.y === stand.y && end.z === stand.z
-        ? { ok: true }
-        : { ok: false, reason: result?.reason || 'STAND_NOT_REACHED', end };
-    } finally {
-      this._noDigWalk = prev;
-    }
+    const result = await this._runToGoal(task,
+      { kind: 'block', x: stand.x, y: stand.y, z: stand.z, range: 0 },
+      { timeoutMs, nodesPerPlan: 3, stepMs: 140, allowBreak: false, allowPlace });
+    const end = result?.ok ? floorPosition((result.state || await this._state()).position) : null;
+    return result?.ok && end && end.x === stand.x && end.y === stand.y && end.z === stand.z
+      ? { ok: true }
+      : { ok: false, reason: result?.reason || 'STAND_NOT_REACHED', end };
   }
 
   async _executeStructuredRoute(task, plan, { reused = false, startStep = 0 } = {}) {
@@ -581,6 +660,7 @@ export class UnifiedNavigator {
       scope: this._routeScope(),
       startStep,
       onProgress: (p) => {
+        task.progress = { ...task.progress, routeId: plan.id, completed: p.completed, total: plan.steps.length };
         this._record('route_tread', { taskId: task.taskId, routeId: plan.id, completed: p.completed, total: plan.steps.length });
       },
     });
@@ -588,31 +668,43 @@ export class UnifiedNavigator {
     return result;
   }
 
-  async _approachTargetWithRoute(task, target, args = {}) {
+  async _approachTargetWithRoute(task, target, args = {}, enclosed = false) {
     const state = await this._state();
     const pos = state.position;
     const reach = (p) => Math.hypot(p.x - target.x - 0.5, p.y + 1.62 - target.y - 0.5, p.z - target.z - 0.5) <= 4.4;
-    if (reach(pos)) return { ok: true, method: 'reach' };
+    if (!enclosed && reach(pos)) return { ok: true, method: 'reach' };
     // First try to reach an already open adjacent standing cell without any
     // digging.  This handles exposed surface blocks/trees without a route.
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const stand = { x: target.x + dx, y: target.y, z: target.z + dz };
-      const retry = await this._runNoDigToStand(task, stand, { timeoutMs: 3500 });
-      if (task.cancelled) return { ok: false, reason: 'CANCELLED' };
-      if (retry.ok && reach((await this._state()).position)) return { ok: true, method: 'walk' };
+    if (!enclosed) {
+      const deadline = Date.now() + clampInt(args.perBlockTimeoutMs, 2000, 30000, 8000);
+      const stands = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+        .map(([dx, dz]) => ({ x: target.x + dx, y: target.y, z: target.z + dz }))
+        .sort((a, b) => horizontalDistance(a, pos) - horizontalDistance(b, pos));
+      for (const stand of stands) {
+        if (Date.now() >= deadline) break;
+        const retry = await this._runNoDigToStand(task, stand, {
+          timeoutMs: Math.min(3500, deadline - Date.now()), allowPlace: args.allowPlace !== false,
+        });
+        this._checkCancelled(task);
+        if (retry.ok && reach((await this._state()).position)) return { ok: true, method: 'walk' };
+      }
     }
+    await this._checkpoint(task);
     const current = floorPosition((await this._state()).position);
     const options = this._routePlanOptions(current, target, {
+      task,
       shape: args.routeShape || args.shape || this.config?.routeShape || 'auto',
       width: args.routeWidth ?? args.width,
       headroom: this.config?.routeHeadroom,
       targetMode: 'adjacent',
     });
+    if (!this.config.allowBreak || args.allowBreak === false) return { ok: false, reason: 'NO_SAFE_ROUTE' };
     const planned = await this._planRouteWithBackend(options);
     if (!planned.ok) {
       task.routeRejections = planned.rejections || [];
       return { ok: false, reason: 'NO_SAFE_ROUTE', rejections: planned.rejections || [] };
     }
+    this._checkCancelled(task);
     const record = this._persistRoute(planned, 'mine_access');
     const result = await this._executeStructuredRoute(task, record);
     if (!result.ok) return { ok: false, reason: result.reason, route: record, result };
@@ -622,151 +714,58 @@ export class UnifiedNavigator {
   }
 
   async goto(args = {}) {
-    if (this.active) throw new AgentError(CODES.ACTION_FAILED, 'A custom navigation task is already running', { taskId: this.active.taskId });
-    const state = await this._state();
-    const goal = this._normalizeGoal(args, floorPosition(state.position));
-    const task = this._newTask('goto', args);
-    task.goal = goal;
-    this.active = task;
-    this.cancelRequested = false;
-    this._record('start', { taskId: task.taskId, type: 'goto', goal });
-    let result = null;
-    let failure = null;
-    try {
-      result = await this._runToGoal(task, goal, args);
-      return result;
-    } catch (error) {
-      if (error.code === CODES.CANCELLED) {
-        result = { ok: false, reason: NAV_REASONS.CANCELLED, message: error.message, taskId: task.taskId, engine: 'mcagent-a-star' };
-        return result;
+    return this.store.run('goto', args, async (task) => {
+      const state = await this._state();
+      let target = args;
+      if (args.block) {
+        const found = await this.backend.findBlocks({ blocks: [args.block], radius: args.radius ?? 48, maxCount: 1 });
+        if (!found.blocks?.length) return { ok: false, reason: NAV_REASONS.TARGET_NOT_FOUND };
+        const { x, y, z } = found.blocks[0];
+        target = { ...args, x, y, z, goal: 'near', range: args.range ?? 2 };
+      } else if (args.target || args.player || args.username || args.type || args.entityId != null) {
+        const entity = matchEntity(await this._nearbyEntities(64), args);
+        if (!entity) return { ok: false, reason: NAV_REASONS.TARGET_NOT_FOUND };
+        target = { ...args, ...entity.position, range: args.range ?? 2 };
       }
-      failure = error;
-      throw error;
-    } finally {
-      this._record('finish', { taskId: task.taskId });
-      if (this.active === task) this.active = null;
-      this._notifyTaskFinished(task, { result, error: failure });
-    }
+      task.goal = this._normalizeGoal(target, floorPosition(state.position));
+      const result = await this._runToGoal(task, task.goal, target);
+      return { ...result, blocksDugForPath: task.progress.blocksDugForPath || 0, blocksPlaced: task.progress.placed || 0 };
+    });
   }
 
   async mine(args = {}) {
-    if (this.active) throw new AgentError(CODES.ACTION_FAILED, 'A custom navigation task is already running', { taskId: this.active.taskId });
-    const raw = args.blocks ?? args.block;
-    const blocks = unique((Array.isArray(raw) ? raw : String(raw || '').split(/[\s,]+/)).map(normalizeBlockName));
-    if (!blocks.length) throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
-    const quantity = clampInt(
-      args.all ? (args.max ?? args.count ?? args.quantity ?? 64) : (args.count ?? args.quantity),
-      1, 256, 1,
-    );
-    const task = this._newTask('mine', args);
-    this.active = task;
-    this.cancelRequested = false;
-    const mined = [];
-    const skipped = [];
-    let result = null;
-    let failure = null;
-    try {
-      for (let i = 0; i < quantity; i++) {
-        this._checkCancelled(task);
-        const found = await this.backend.findBlocks({ blocks, radius: clampInt(args.radius, 1, 64, 24), maxCount: Math.max(8, quantity * 2) });
-        let candidates = (found?.blocks || []).filter((b) => blocks.includes(targetName(b)));
-        if (!candidates.length) break;
-        candidates.sort((a, b) => Number(a.distance || 0) - Number(b.distance || 0));
-        let target = null;
-        while (candidates.length) {
-          const candidate = candidates.shift();
-          if (this.config?.protectRoutes !== false && this.worldMemory?.isProtectedByRoute) {
-            let guard = null;
-            try { guard = this.worldMemory.isProtectedByRoute({ scope: this._routeScope(), pos: candidate }); } catch {}
-            if (guard?.protected) {
-              skipped.push({ target: candidate, reason: 'ROUTE_PROTECTED', routeId: guard.routeId || null });
-              continue;
-            }
-          }
-          target = candidate;
-          break;
-        }
-        if (!target) break;
-        const tx = Math.floor(target.x), ty = Math.floor(target.y), tz = Math.floor(target.z);
-        const stands = [
-          { x: tx + 1, y: ty, z: tz }, { x: tx - 1, y: ty, z: tz },
-          { x: tx, y: ty, z: tz + 1 }, { x: tx, y: ty, z: tz - 1 },
-          { x: tx, y: ty + 1, z: tz },
-        ];
-        let navigation = { ok: false, reason: 'NOT_NEAR' };
-        for (const stand of stands) {
-          navigation = await this._runNoDigToStand(task, stand, { timeoutMs: 3500 });
-          if (navigation.ok) break;
-        }
-        if (!navigation?.ok) {
-          const approach = await this._approachTargetWithRoute(task, target, args);
-          if (!approach.ok) {
-            skipped.push({ target, reason: approach.reason || navigation?.reason || NAV_REASONS.NO_PATH, ...(approach.rejections ? { rejections: approach.rejections.slice(0, 8) } : {}) });
-            if (approach.reason === 'NO_SAFE_ROUTE') task.skippedNoRoute = (task.skippedNoRoute || 0) + 1;
-            continue;
-          }
-        }
-        const dig = await this.backend.interact({ action: 'dig_block', x: tx, y: ty, z: tz, expectedBlock: targetName(target), timeoutMs: 30000, taskId: task.taskId });
-        if (dig?.ok === false || dig?.broken === false || (dig?.ok === undefined && dig?.broken === undefined)) {
-          skipped.push({ target, reason: dig?.reason || 'DIG_FAILED', details: dig });
-          continue;
-        }
-        mined.push({ x: tx, y: ty, z: tz, block: targetName(target) });
-      }
-      const routeSummary = task.route || null;
-      const noSafeRoute = task.skippedNoRoute > 0;
-      result = { ok: mined.length > 0, mined, skipped, requested: quantity, reason: mined.length ? 'COMPLETED' : noSafeRoute ? 'NO_SAFE_ROUTE' : NAV_REASONS.NO_LOCATIONS, route: routeSummary, skippedNoRoute: task.skippedNoRoute || 0, engine: 'mcagent-a-star', taskId: task.taskId, moves: task.moves, replans: task.replans };
-      return result;
-    } catch (error) {
-      failure = error;
-      throw error;
-    } finally {
-      if (this.active === task) this.active = null;
-      this._notifyTaskFinished(task, { result, error: failure });
-    }
+    const resumed = resumeMining(args, this.store);
+    const spec = miningSpec(resumed.args);
+    return this.store.run('mine', resumed.args, (task) => runMining(this, task, spec, resumed.blacklist));
   }
 
   async follow(args = {}) {
-    if (this.active) throw new AgentError(CODES.ACTION_FAILED, 'A custom navigation task is already running', { taskId: this.active.taskId });
-    const task = this._newTask('follow', args);
-    this.active = task;
-    this.cancelRequested = false;
-    const deadline = Date.now() + clampInt(args.timeoutMs, 1000, 20 * 60 * 1000, 120000);
     const stopDistance = Math.max(1, finite(args.distance ?? args.stopDistance) ?? 3);
-    let result = null;
-    let failure = null;
-    try {
-      while (Date.now() < deadline) {
-        this._checkCancelled(task);
+    return this.store.run('follow', args, async (task) => {
+      while (Date.now() < task._deadline) {
+        await this._checkpoint(task);
         const state = await this._state();
-        const entities = await this._nearbyEntities();
-        const wanted = String(args.username || args.name || args.entity || '').toLowerCase();
-        const target = entities.filter((entity) => !wanted || String(entity.username || entity.name || entity.displayName || '').toLowerCase().includes(wanted))
-          .sort((a, b) => Number(a.distance || 999) - Number(b.distance || 999))[0];
-        if (!target?.position) {
-          result = { ok: false, reason: NAV_REASONS.TARGET_NOT_FOUND, taskId: task.taskId, engine: 'mcagent-a-star' };
-          return result;
+        const { danger } = await this._safety(state);
+        if (danger) return { ok: false, ...danger };
+        const target = matchEntity(await this._nearbyEntities(64), args);
+        if (!target) return { ok: false, reason: task.progress.following ? NAV_REASONS.TARGET_LOST : NAV_REASONS.TARGET_NOT_FOUND };
+        const distance = horizontalDistance(state.position, target.position);
+        task.progress = { ...task.progress, following: true, entityId: target.id, distance, position: state.position };
+        if (distance <= stopDistance) {
+          if (args.once) return { ok: true, arrived: true, following: true, endedBy: 'arrived', reason: NAV_REASONS.ARRIVED };
+          await sleep(200);
+          continue;
         }
-        const d = horizontalDistance(state.position, target.position);
-        if (d > stopDistance) {
-          const step = await this._runToGoal(task, { kind: 'xz', x: target.position.x, y: state.position.y, z: target.position.z, range: stopDistance }, { ...args, timeoutMs: Math.min(10000, deadline - Date.now()), nodesPerPlan: 3 });
-          if (!step.ok && step.reason !== NAV_REASONS.STUCK) {
-            result = step;
-            return result;
-          }
-        } else {
-          await sleep(250);
-        }
+        // A* nodes are cells, entities are continuous coordinates. Aim inside
+        // the stopping radius so a near miss doesn't keep returning ARRIVED.
+        task.goal = { kind: 'follow', target: target.username || target.name, x: target.position.x, y: state.position.y,
+          z: target.position.z, range: Math.max(Math.SQRT1_2, stopDistance - 0.35) };
+        const step = await this._runToGoal(task, task.goal, { ...args, timeoutMs: 1200 });
+        if (!step.ok && ![NAV_REASONS.STUCK, NAV_REASONS.TIMEOUT].includes(step.reason)) return step;
+        await sleep(50);
       }
-      result = { ok: true, reason: NAV_REASONS.TIMEOUT, taskId: task.taskId, engine: 'mcagent-a-star', moves: task.moves, replans: task.replans };
-      return result;
-    } catch (error) {
-      failure = error;
-      throw error;
-    } finally {
-      if (this.active === task) this.active = null;
-      this._notifyTaskFinished(task, { result, error: failure });
-    }
+      return { ok: !args.once, following: true, endedBy: 'timeout', reason: NAV_REASONS.TIMEOUT };
+    });
   }
 
   async navAction(args = {}) {
@@ -775,6 +774,16 @@ export class UnifiedNavigator {
     if (action === 'goto' || action === 'move') return this.goto(args);
     if (action === 'mine') return this.mine(args);
     if (action === 'follow') return this.follow(args);
+    if (action === 'pause' || action === 'resume') return this.store.pause(action === 'pause');
+    if (action === 'clear_area') {
+      if (!args.from || !args.to) throw new AgentError(CODES.INVALID_ARGS, 'clear_area requires from and to');
+      return this.mine({ ...args, all: true, max: args.max ?? 256 });
+    }
+    if (action === 'tunnel') return this.store.run('mine', args, async (task) => {
+      task.args = tunnelSpec(await this._state(), args);
+      return runMining(this, task, miningSpec(task.args), new Set());
+    });
+    if (action === 'farm') return this.store.run('farm', args, (task) => runFarm(this, task));
     if (action === 'route_list') {
       const routes = this.worldMemory?.findRoutes?.({ scope: this._routeScope(), limit: clampInt(args.limit, 1, 128, 32) }) || [];
       return { ok: true, action, routes: routes.map((r) => ({ id: r.id, shape: r.shape, status: r.status, purpose: r.purpose, entrance: r.entrance, exit: r.exit, completedSteps: r.completedSteps || 0, steps: r.steps?.length || 0, targetLevel: r.targetLevel })) };
@@ -785,134 +794,98 @@ export class UnifiedNavigator {
       return { ok: true, action, ...(this.worldMemory?.forgetRoute?.({ scope: this._routeScope(), id: routeId }) || { ok: false, removed: false }) };
     }
     if (action === 'route_plan') {
-      const state = await this._state();
-      const base = floorPosition(state.position);
-      const target = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))
-        ? { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) }
-        : null;
-      const shape = String(args.shape || args.layout || this.config?.routeShape || 'auto').toLowerCase();
-      let depth = null;
-      if (target === null) {
-        if (args.toY !== undefined && Number.isFinite(Number(args.toY))) depth = base.y - Math.floor(Number(args.toY));
-        else if (args.depth !== undefined || args.steps !== undefined) depth = Number(args.depth ?? args.steps);
-        else depth = 10;
-      }
-      const planned = await this._planRouteWithBackend(this._routePlanOptions(base, target, {
-        shape, width: args.width, headroom: args.headroom, direction: args.direction,
-        targetMode: target ? 'adjacent' : undefined,
-        ...(depth !== null ? { depth } : {}),
-      }));
+      const planned = await this._planRouteAction(action, args);
       return planned.ok
         ? { ok: true, action, route: planned, validation: validateRoutePlan(planned), entrance: planned.entrance, exit: planned.exit, shape: planned.shape }
         : { ok: false, action, reason: 'NO_SAFE_ROUTE', rejections: planned.rejections || [] };
     }
     if (action === 'route_build' || action === 'staircase_mine' || action === 'route_resume') {
-      return await this._runRouteAction(action, args);
+      return this.store.run('route_build', args, (task) => this._runRouteAction(task, action, args));
     }
+    if (['flee', 'invert', 'surface', 'explore'].includes(action)) {
+      return this.store.run('goto', { ...args, timeoutMs: args.timeoutMs ?? 30000 },
+        (task) => this._directionalGoal(task, action));
+    }
+    throw new AgentError(CODES.INVALID_ARGS, 'Unknown navigation action "' + action + '"');
+  }
+
+  async _directionalGoal(task, action) {
     const state = await this._state();
     const p = state.position;
-    if (action === 'flee') {
-      const entities = await this._nearbyEntities();
-      const hostile = entities.filter(isHostileEntity).sort((a, b) => Number(a.distance || 999) - Number(b.distance || 999))[0];
-      let dx = 0, dz = 1;
-      if (hostile?.position) {
-        dx = p.x - hostile.position.x;
-        dz = p.z - hostile.position.z;
-        const len = Math.hypot(dx, dz) || 1;
-        dx /= len; dz /= len;
-      } else {
-        const yaw = Number(state.yawDeg || 0) * Math.PI / 180;
-        dx = -Math.sin(yaw); dz = Math.cos(yaw);
-      }
-      const distance = Math.max(6, finite(args.distance) ?? 12);
-      return this.goto({ ...args, x: p.x + dx * distance, z: p.z + dz * distance, y: undefined, goal: 'xz', timeoutMs: args.timeoutMs || 30000 });
-    }
+    const { args } = task;
+    const distance = Math.max(1, finite(args.distance) ?? 12);
+    const yaw = Number(state.yawDeg || 0) * Math.PI / 180;
+    let target = { goal: 'xz', x: p.x - Math.sin(yaw) * distance, z: p.z + Math.cos(yaw) * distance };
     if (action === 'surface') {
-      return this.goto({ ...args, y: Math.max(p.y + 4, finite(args.y) ?? p.y + 12), x: undefined, z: undefined, goal: 'y', timeoutMs: args.timeoutMs || 30000 });
+      target = { goal: 'y', y: Math.max(p.y + 4, finite(args.y) ?? p.y + 12) };
+    } else if (action === 'flee' || action === 'invert') {
+      const threat = finite(args.x) !== null && finite(args.z) !== null ? args :
+        (await this._nearbyEntities()).filter(isHostileEntity).sort((a, b) => a.distance - b.distance)[0]?.position;
+      if (threat) target = { goal: 'flee', x: threat.x, z: threat.z, distance };
     }
-    if (action === 'explore') {
-      const yaw = Number(state.yawDeg || 0) * Math.PI / 180;
-      const distance = Math.max(6, finite(args.distance) ?? 12);
-      return this.goto({ ...args, x: p.x - Math.sin(yaw) * distance, z: p.z + Math.cos(yaw) * distance, goal: 'xz', timeoutMs: args.timeoutMs || 30000 });
-    }
-    throw new AgentError(CODES.INVALID_ARGS, 'Unknown custom navigation action "' + action + '"', { supported: ['goto', 'mine', 'follow', 'flee', 'surface', 'explore', 'route_plan', 'route_build', 'staircase_mine', 'route_resume', 'route_list', 'route_forget', 'stop'] });
+    task.goal = this._normalizeGoal(target, floorPosition(p));
+    return this._runToGoal(task, task.goal, args);
   }
 
-  async _runRouteAction(action, args = {}) {
-    if (this.active) throw new AgentError(CODES.ACTION_FAILED, 'A custom navigation task is already running', { taskId: this.active.taskId });
-    const task = this._newTask('route_build', args);
-    this.active = task;
-    this.cancelRequested = false;
-    this._record('start', { taskId: task.taskId, type: 'route_build', action });
-    try {
-      if (action === 'route_resume') {
-        const routeId = args.routeId || args.id;
-        if (!routeId) throw new AgentError(CODES.INVALID_ARGS, 'route_resume requires routeId');
-        const route = (this.worldMemory?.findRoutes?.({ scope: this._routeScope(), limit: 256 }) || []).find((r) => r.id === routeId);
-        if (!route) throw new AgentError(CODES.INVALID_ARGS, `Unknown route id "${routeId}"`, { reason: 'ROUTE_NOT_FOUND' });
-        if (!validateRoutePlan(route).ok) throw new AgentError(CODES.ACTION_FAILED, 'Saved route plan is structurally invalid', { reason: 'INVALID_ROUTE_PLAN' });
-        const result = await this._executeStructuredRoute(task, route, { startStep: Number(route.completedSteps) || 0 });
-        const summary = this._routeSummary(route, result, false);
-        return result.ok
-          ? { ok: true, action, routeId: route.id, shape: route.shape, stepsDone: result.completed, requestedDepth: route.depth, exitOpen: true, route: summary, taskId: task.taskId }
-          : { ok: false, action, reason: result.reason || 'ROUTE_RESUME_FAILED', routeId: route.id, completed: result.completed, stepsDone: result.completed, exitOpen: true, route: summary, taskId: task.taskId };
-      }
-      const state = await this._state();
-      const base = floorPosition(state.position);
-      const target = action === 'route_build' && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && Number.isFinite(Number(args.z))
-        ? { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) }
-        : null;
-      const shape = String(
-        args.shape || args.layout || args.routeShape
-        || (action === 'staircase_mine' ? 'ramp' : this.config?.routeShape || 'auto'),
-      ).toLowerCase();
-      let depth = null;
-      if (target === null) {
-        if (args.toY !== undefined && Number.isFinite(Number(args.toY))) depth = base.y - Math.floor(Number(args.toY));
-        else if (args.depth !== undefined || args.steps !== undefined) depth = Number(args.depth ?? args.steps);
-        else depth = action === 'staircase_mine' ? 10 : (args.depth !== undefined ? Number(args.depth) : 0);
-      }
-      if (action === 'route_build' && target === null && !depth) depth = 10;
-      const planned = await this._planRouteWithBackend(this._routePlanOptions(base, target, {
-        shape, width: args.width, headroom: args.headroom, direction: args.direction,
-        targetMode: target ? 'adjacent' : undefined,
-        ...(depth !== null ? { depth } : {}),
-      }));
-      if (!planned.ok) {
-        this._record('route_missing', { taskId: task.taskId, reason: 'NO_SAFE_ROUTE' });
-        return { ok: false, action, reason: 'NO_SAFE_ROUTE', rejections: planned.rejections || [], taskId: task.taskId };
-      }
-      const record = this._persistRoute(planned, 'mine_access');
-      const result = await this._executeStructuredRoute(task, record);
-      const summary = this._routeSummary(record, result, false);
-      task.route = summary;
-      if (result.ok) {
-        return { ok: true, action, routeId: record.id, shape: record.shape, direction: record.direction || null, entrance: record.entrance, exit: record.exit, stepsDone: result.completed, requestedDepth: record.depth, exitOpen: true, route: summary, taskId: task.taskId };
-      }
-      return { ok: false, action, reason: result.reason || 'ROUTE_BUILD_FAILED', routeId: record.id, completed: result.completed, stepsDone: result.completed, requestedDepth: record.depth, exitOpen: true, route: summary, taskId: task.taskId };
-    } finally {
-      this._record('finish', { taskId: task.taskId });
-      if (this.active === task) this.active = null;
+  async _planRouteAction(action, args, task = null) {
+    const base = floorPosition((await this._state()).position);
+    const target = action === 'staircase_mine' ? null : floorPosition(args);
+    const shape = args.shape || args.layout || args.routeShape || (action === 'staircase_mine' ? 'ramp' : this.config.routeShape);
+    const depth = finite(args.toY) !== null ? base.y - Math.floor(args.toY) : Number(args.depth ?? args.steps ?? 10);
+    return this._planRouteWithBackend(this._routePlanOptions(base, target, {
+      task, shape, width: args.width, headroom: args.headroom, direction: args.direction,
+      targetMode: args.targetMode, maxDrift: args.maxDrift, ...(!target && { depth }),
+    }));
+  }
+
+  async _runRouteAction(task, action, args) {
+    if (action === 'route_resume') {
+      const routeId = args.routeId || args.id;
+      if (!routeId) throw new AgentError(CODES.INVALID_ARGS, 'route_resume requires routeId');
+      const route = (this.worldMemory?.findRoutes?.({ scope: this._routeScope(), limit: 256 }) || []).find((r) => r.id === routeId);
+      if (!route) throw new AgentError(CODES.INVALID_ARGS, `Unknown route id "${routeId}"`, { reason: 'ROUTE_NOT_FOUND' });
+      if (!validateRoutePlan(route).ok) throw new AgentError(CODES.ACTION_FAILED, 'Saved route plan is structurally invalid', { reason: 'INVALID_ROUTE_PLAN' });
+      const result = await this._executeStructuredRoute(task, route, { startStep: Number(route.completedSteps) || 0 });
+      const summary = this._routeSummary(route, result, false);
+      return result.ok
+        ? { ok: true, action, routeId: route.id, shape: route.shape, stepsDone: result.completed, requestedDepth: route.depth, exitOpen: true, route: summary, taskId: task.taskId }
+        : { ok: false, action, reason: result.reason || 'ROUTE_RESUME_FAILED', routeId: route.id, completed: result.completed, stepsDone: result.completed, exitOpen: true, route: summary, taskId: task.taskId };
     }
+    const planned = await this._planRouteAction(action, args, task);
+    if (!planned.ok) {
+      this._record('route_missing', { taskId: task.taskId, reason: 'NO_SAFE_ROUTE' });
+      return { ok: false, action, reason: 'NO_SAFE_ROUTE', rejections: planned.rejections || [], taskId: task.taskId };
+    }
+    this._checkCancelled(task);
+    const record = this._persistRoute(planned, 'mine_access');
+    const result = await this._executeStructuredRoute(task, record);
+    const summary = this._routeSummary(record, result, false);
+    task.route = summary;
+    if (result.ok) {
+      return { ok: true, action, routeId: record.id, shape: record.shape, direction: record.direction || null, entrance: record.entrance, exit: record.exit, stepsDone: result.completed, requestedDepth: record.depth, exitOpen: true, route: summary, taskId: task.taskId };
+    }
+    return { ok: false, action, reason: result.reason || 'ROUTE_BUILD_FAILED', routeId: record.id, completed: result.completed, stepsDone: result.completed, requestedDepth: record.depth, exitOpen: true, route: summary, taskId: task.taskId };
   }
 
-  async stop({ cancelReason = 'requested' } = {}) {
-    this.cancelRequested = true;
-    if (this.active) this.active.cancelled = true;
-    return { ok: true, stopped: !!this.active, taskId: this.active?.taskId || null, state: 'idle', controlsReleased: true, engine: 'mcagent-a-star', cancelReason };
+  stop(args) {
+    return this.store.stop(args);
   }
 
-  async status() {
+  async dispose() {
+    this.store.closed = true;
+    if (this.active) await this.stop({ cancelReason: 'Client disconnecting' });
+    await this.store.draining;
+  }
+
+  async status({ taskId } = {}) {
+    const task = this.store.lookup(taskId);
     const state = await readBackendState(this.backend);
     return {
-      ok: true,
-      engine: 'mcagent-a-star',
-      active: this.active ? { taskId: this.active.taskId, type: this.active.type, goal: this.active.goal, startedAt: this.active.startedAt, replans: this.active.replans, moves: this.active.moves, failedMoves: this.active.failedMoves } : null,
-      lastPlan: this.lastPlan,
-      recent: this.history.slice(-10),
-      route: this.active?.route || null,
-      position: state?.position || null,
-      state,
+      ok: true, engine: NAV_ENGINE, active: !!this.active, paused: !!this.active?._paused,
+      task: this.store.snapshot(task), path: task?.progress?.path ?? null,
+      route: task?.route ?? task?.result?.route ?? null, config: { ...this.config },
+      lastPlan: this.lastPlan, recent: this.store.recent(10), position: state?.position || null,
+      state: state && { ...state, pathfinderMoving: !!this.active && !this.active._paused, pathfinderMining: this.active?.type === 'mine' },
     };
   }
 }

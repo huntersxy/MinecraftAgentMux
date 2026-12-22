@@ -95,7 +95,7 @@ export class McAgent extends EventEmitter {
     if (!backend) return;
     const currentScope = () => ({
       serverKey: this.session?.host ? `${this.session.host}:${this.session.port || 25565}` : 'local',
-      dimension: backend.bot?.game?.dimension || 'overworld',
+      dimension: backend.bot?.game?.dimension || backend.lastState?.game?.dimension || backend.lastState?.dimension || 'overworld',
     });
     this.incidents.setActiveScope(currentScope());
     backend.hazardMemory = this.incidents;

@@ -111,7 +111,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 | `MC_AGENT_RUN_DIR` | `run/` | 日志、状态、截图根目录 |
 | `MC_AGENT_CACHE_FILE` / `MC_AGENT_CACHE_TTL_MS` | `run/state/server-cache.json` / `21600000` | 路由缓存文件与有效期（默认 6 小时） |
 | `MC_AGENT_LOG_LEVEL` | `info` | 主程序日志级别 |
-| `MC_AGENT_NAV_ENGINE` | `mineflayer-pathfinder` | 导航引擎配置 |
+| `MC_AGENT_NAV_ENGINE` | `mcagent-a-star` | 两端统一使用项目内置 A*。旧值仍可读取，保留在 navigation.requestedEngine 供排查，不再切换执行器 |
 | `MC_AGENT_NAV_DANGER_HEALTH` / `MC_AGENT_NAV_DROWNING_OXYGEN` | `10` / `6` | 低血与溺水导航熔断阈值 |
 | `MC_AGENT_NAV_STUCK_MS` / `MC_AGENT_NAV_MAX_STUCK_RECOVERIES` | `6000` / `3` | 卡死判定时间与最大自救次数 |
 | `MC_AGENT_HEADLESSMC_ENABLED` | `true` | 设为 `false` 彻底禁用 HeadlessMC 后端 |

@@ -2,7 +2,15 @@
 
 [返回首页](../README.md) · [MCP 工具参考](tools.md) · [HeadlessMC 客户端](headlessmc.md)
 
-协议端（`mineflayer` / `adapted:<id>`）与真实客户端（`headlessmc` + `AgentBridgeServer`）共用同一套导航工具、安全防护、结构化路线规划与任务查询接口。
+协议端（Mineflayer 和适配模式）与 HeadlessMC 都从 [NavigationBackend](../src/backends/navigation-backend.js) 进入 [UnifiedNavigator](../src/core/unified-navigator.js)。两端使用相同的 [A* 规划器](../src/core/unified-pathfinder.js)、[任务管理](../src/core/navigation-tasks.js)和[采矿执行器](../src/core/unified-mining.js)。每个连接独立保存配置、当前任务和最近 20 个任务。移动、视角、方块读取与交互由当前后端完成。
+
+### 如何验证运行中的引擎
+
+1. 连接后用空参数调用 `mc_nav_config`，确认 `engine` 为 `mcagent-a-star`。历史配置 `mineflayer-pathfinder`、`unified`、`custom` 和 `a-star` 均使用同一个引擎。
+2. 以 `waitMs=0` 启动导航，记录返回的 `taskId`。`mc_path` 可按这个 ID 查询 `task.state`、`task.progress`、`task.result` 和 `task.error`。指定已结束的 ID 调用 `mc_stop` 不会打断新任务。
+3. 同一时刻一个会话只能运行一个导航任务。暂停在动作之间生效，超时仍按实际时间计算。恢复使用 `mc_nav_action` 的 `resume`，采矿失败或取消后可用 `resumeTaskId` 续作。
+
+规划器只在已读取的方块上规划，执行几步后重新读取位置。普通移动可以清障、使用背包中已有的安全方块补地面或搭台阶。不会自动采集脚手架材料。旧的跑酷、自动开门和垂直垫高开关仅为配置兼容而保留。HeadlessMC 需要可用的客户端桥接模组。
 
 ---
 
@@ -21,14 +29,14 @@
 { "tool": "mc_goto", "args": { "waypoint": "base" } }
 ```
 
-- `mc_mine` 默认 `countMode: "delta"`（本次新增挖掘量）；传 `total` 时先扣除背包存量。结果明确区分 `mined`、`collected` 与 `uncollectedDrops`。
+- `mc_mine` 默认 `countMode: "delta"`（本次新增挖掘量）；传 `total` 时先扣除背包存量。任务查询返回的 `task.result` 与直接调用返回的 `result` 都区分 `mined`、`collected` 与 `uncollectedDrops`。
 - 运行中可通过 `mc_path` 查进度、`mc_nav_action({ action: "pause" | "resume" })` 暂停/恢复、`mc_stop` 随时取消。
 
 ---
 
 ## 2. 结构化矿井与路线构筑（拒绝 1×1 垂直盲挖）
 
-默认情况下，`mc_mine`、需要破块才能到达的 `mc_goto` 以及 `mc_nav_action({ action: "staircase_mine" })` 不再放任底层寻路器自由掘进，而是由 `src/core/route-planner.js` 预先生成可校验的结构化路线，再交由统一执行器分步施工：
+地下采矿和楼梯矿道施工使用 `src/core/route-planner.js` 预先生成可校验的结构化路线，再交由统一执行器分步施工：
 
 ```json
 // 自动选型（开阔地形优先 45° 斜坡，受限空间优先 3×3 旋转楼梯）

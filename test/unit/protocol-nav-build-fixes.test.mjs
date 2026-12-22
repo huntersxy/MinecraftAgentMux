@@ -2,7 +2,7 @@
  * Regression tests for protocol-side (Mineflayer / adapted) gameplay bugs:
  *   - synchronous backend.state() must be awaited safely everywhere
  *   - MineflayerNavigator.mine() must not reference an undefined `bot`
- *   - the default protocol navigation engine uses the full MineflayerNavigator
+ *   - the protocol backend uses the same project-owned navigator as the real client
  *   - large blueprints execute in batches instead of failing with BLUEPRINT_TOO_LARGE
  */
 import test from 'node:test';
@@ -127,39 +127,20 @@ test('UnifiedNavigator.status tolerates a synchronous backend.state()', async ()
   assert.deepEqual(status.position, { x: 1, y: 2, z: 3 });
 });
 
-test('default protocol navigation engine is the full MineflayerNavigator', () => {
+test('both default and historical protocol engine settings resolve to the shared navigator', () => {
   const prev = process.env.MC_AGENT_NAV_ENGINE;
   delete process.env.MC_AGENT_NAV_ENGINE;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mc-agent-nav-default-'));
   try {
     const cfg = loadConfig({ runDir: dir, serversConfigFile: path.join(dir, 'missing-servers.json'), headlessmc: { enabled: false } });
-    assert.equal(cfg.navigation.engine, 'mineflayer-pathfinder');
-
-    const stubBot = {
-      entity: { position: new Vec3(10.5, 64, -3.5), height: 1.62 },
-      health: 20,
-      food: 20,
-      players: {},
-      entities: {},
-      registry: { blocksByName: {}, itemsByName: {} },
-      loadPlugin: () => {},
-      on: () => {},
-    };
-    const logger = { info() {}, warn() {}, debug() {} };
-    const nav = MineflayerBackend.prototype._createNavigator.call({
-      bot: stubBot,
-      logger,
-      config: { navigation: { engine: cfg.navigation.engine } },
-    });
-    assert.ok(nav instanceof MineflayerNavigator);
-    assert.equal(nav.getConfig().engine, 'mineflayer-pathfinder');
-
-    const unified = MineflayerBackend.prototype._createNavigator.call({
-      bot: stubBot,
-      logger,
-      config: { navigation: { engine: 'mcagent-a-star' } },
-    });
-    assert.ok(unified instanceof UnifiedNavigator);
+    assert.equal(cfg.navigation.engine, 'mcagent-a-star');
+    for (const engine of [cfg.navigation.engine, 'mineflayer-pathfinder', 'unified', 'a-star', 'custom']) {
+      const backend = new MineflayerBackend({ config: { navigation: { engine } }, logger: {} });
+      const nav = backend._createNavigator();
+      assert.ok(nav instanceof UnifiedNavigator);
+      assert.equal(nav.getConfig().engine, 'mcagent-a-star');
+      assert.equal(backend.describe().navigation.engine, backend.capabilities().navigationEngine);
+    }
   } finally {
     if (prev === undefined) delete process.env.MC_AGENT_NAV_ENGINE;
     else process.env.MC_AGENT_NAV_ENGINE = prev;

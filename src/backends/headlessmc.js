@@ -19,7 +19,10 @@ import path from 'node:path';
 import { AgentError, CODES } from '../core/errors.js';
 import { movement, slotClick, waitDuration } from '../core/controls.js';
 import { sleep, truncate, clampInt, flattenChat } from '../core/util.js';
-import { UnifiedNavigator } from '../core/unified-navigator.js';
+import minecraftData from 'minecraft-data';
+import { setTimeout as delay } from 'node:timers/promises';
+import { NavigationBackend } from './navigation-backend.js';
+import { NAV_ENGINE } from '../core/nav-config.js';
 import { ClientBridgeClient } from '../core/client-bridge.js';
 import { normalizeItemName, smeltingRecipesFor } from '../core/smelting-data.js';
 import { describeItem } from '../core/item-localization.js';
@@ -111,8 +114,9 @@ function shellQuote(s) {
   return `"${String(s).replace(/"/g, '\\"')}"`;
 }
 
-export class HeadlessMcBackend {
+export class HeadlessMcBackend extends NavigationBackend {
   constructor({ config, logger, decision = null, serverConfig = {}, clientMods = [] }) {
+    super();
     this.name = 'headlessmc';
     this.config = config;
     this.hmc = config.headlessmc;
@@ -148,7 +152,7 @@ export class HeadlessMcBackend {
       changes: [],
       lastError: null,
     };
-    this.driver = null;
+    this.nav = null;
     this.bridge = new ClientBridgeClient({ profileDir: this._profileDir(), logger: this.logger });
   }
 
@@ -187,7 +191,7 @@ export class HeadlessMcBackend {
       navConfig: nav,
       navAction: nav,
       customNavigator: nav,
-      navigationEngine: 'mcagent-a-star',
+      navigationEngine: NAV_ENGINE,
       baritone: legacyBaritone,
       clientBridge: br,
     };
@@ -263,6 +267,7 @@ export class HeadlessMcBackend {
       port: this.port,
       connectedAt: this.connectedAt,
       launch: this.launchInfo,
+      navigation: this._navigationSummary(),
       lastError: this.lastError,
     };
   }
@@ -667,7 +672,8 @@ export class HeadlessMcBackend {
     this.extraMods = clientMods?.length
       ? [...new Set([...this.baseExtraMods, ...clientMods])]
       : [...this.baseExtraMods];
-    this.driver = null;
+    await this.nav?.dispose?.();
+    this.nav = null;
     const t0 = Date.now();
     const inst = await this._ensureInstance();
     this.bridge.reset();
@@ -725,7 +731,7 @@ export class HeadlessMcBackend {
       this.baritone.bridgeLoaded = true;
       this.logger.info(`Client bridge API connected on 127.0.0.1:${bridge.port} (v${bridge.version})`);
     }
-    this.driver = null;
+    this.nav = this._createNavigator();
     return {
       backend: 'headlessmc',
       mode: 'headlessmc',
@@ -923,6 +929,7 @@ export class HeadlessMcBackend {
 
   _bridgeState(state) {
     this.inWorld = !!state.inWorld;
+    this.lastState = state;
     return {
       ...state,
       backend: 'headlessmc', mode: 'headlessmc', adapter: null,
@@ -1275,10 +1282,15 @@ export class HeadlessMcBackend {
     const pressed = [];
     try {
       for (const k of keys) {
+        if (args.signal?.aborted) break;
         await keyCmd(`key ${k} -indefinite`);
         pressed.push(k);
       }
-      await sleep(durationMs);
+      if (args.signal instanceof AbortSignal) {
+        await delay(durationMs, undefined, { signal: args.signal }).catch((err) => {
+          if (err.name !== 'AbortError') throw err;
+        });
+      } else await sleep(durationMs);
     } finally {
       for (const k of pressed.reverse()) {
         await keyCmd(`key ${k} -release`).catch((e) => this.logger.warn('key release failed', { key: k, error: e.message }));
@@ -1359,45 +1371,24 @@ export class HeadlessMcBackend {
 
   /* ----------------------- high-level navigation ----------------------- */
 
+  get navigationRegistry() {
+    return this.hmc.mcVersion ? minecraftData(this.hmc.mcVersion) : null;
+  }
+
+  get driver() {
+    return this.nav;
+  }
+
   _requireDriver() {
+    return this._requireNav();
+  }
+
+  _checkNavigationSession() {
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running; connect first', { mode: 'headlessmc', backend: 'headlessmc' });
-    if (!this.driver) this.driver = new UnifiedNavigator({ backend: this, logger: this.logger, config: this.config });
-    this.nav = this.driver;
-    if (this.worldMemory) this.driver.worldMemory = this.worldMemory;
-    if (this.hazardMemory) this.driver.hazardMemory = this.hazardMemory;
-    if (this._worldMemoryScope) this.driver.worldMemoryScope = this._worldMemoryScope;
-    return this.driver;
   }
 
-  async goto(args = {}) {
-    return this._requireDriver().goto(args);
-  }
-
-  async mine(args = {}) {
-    return this._requireDriver().mine(args);
-  }
-
-  async follow(args = {}) {
-    return this._requireDriver().follow(args);
-  }
-
-  async stop(args = {}) {
-    return this._requireDriver().stop(args);
-  }
-
-  async path(args = {}) {
-    return this._requireDriver().status(args);
-  }
-
-  async navConfig(args = {}) {
-    const drv = this._requireDriver();
-    const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
-    if (!keys.length) return drv.getConfig();
-    return await drv.setConfig(args);
-  }
-
-  async navAction(args = {}) {
-    return this._requireDriver().navAction(args);
+  async releaseNavigationControls(taskId) {
+    if (taskId && this.bridge.available) await this.bridge.interact({ action: 'cancel_dig', taskId }, 5000);
   }
 
   async rawTool({ tool, args = {} } = {}) {
@@ -1439,20 +1430,8 @@ export class HeadlessMcBackend {
     const wasConnected = this.connected;
     const instance = this.instance;
     const keep = !shutdown && (keepClient || this.hmc.keepClientOnDisconnect);
-    try {
-      if (this.driver) {
-        if (typeof this.driver.stop === 'function') {
-          await this.driver.stop({ cancelReason: 'Client disconnecting' }).catch(() => {});
-        } else if (this.driver.store?.active?.state === 'running') {
-          const task = this.driver._cancelActive('Client disconnecting');
-          await task?._cancelDig;
-          await this.driver._sendAndConsume('#stop', 350, null).catch(() => {});
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-    this.driver = null;
+    await this.nav?.dispose?.();
+    this.nav = null;
     let stopped = false;
     let forced = false;
     let instanceLogTail = null;

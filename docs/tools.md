@@ -76,13 +76,13 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `mc_goto` | `x,y?,z` / `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`, `range?`, `allowBreak?`, `allowPlace?`, `progressive?`, `waitMs?` | 统一寻路：优先纯步行；确需破块到达时改走结构化路线规划（45° 斜坡/旋转楼梯/水平巷道），无安全路线返回 `NO_SAFE_ROUTE`；远距离自动分段预热并绕行危险 |
-| `mc_mine` | `block`/`blocks`, `count?`, `countMode?`（默认 `delta`）, `x,y,z?`, `from`/`to?`, `radius?`, `resumeTaskId?`, `legitMine?`, `allowPlace?`, `collect?`, `routeShape?`, `routeWidth?`, `waitMs?` | 智能挖掘：自动选工具、避流体、防拆家、捡掉落，结果区分 `mined`/`collected`/`uncollectedDrops` 与 `route` 摘要；地下矿点自动修建校验过的可复走矿井，绝不隐式垂直下挖；超时可凭 `resumeTaskId` 续挖 |
+| `mc_goto` | `x,y?,z` / `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`, `range?`, `allowBreak?`, `allowPlace?`, `progressive?`, `waitMs?` | 两端共用 A* 规划、分段移动和危险检查。可按配置清障或使用背包内方块补路，无可行路径返回 `NO_PATH` |
+| `mc_mine` | `block`/`blocks`, `count?`, `countMode?`（默认 `delta`）, `x,y,z?`, `from`/`to?`, `radius?`, `resumeTaskId?`, `legitMine?`, `allowBreak?`, `allowPlace?`, `collect?`, `routeShape?`, `routeWidth?`, `waitMs?` | 按注册表选工具、检查流体和建筑保护、尝试收集掉落。结果区分 `mined`/`collected`/`uncollectedDrops` 与 `route` 摘要；地下矿点自动修建校验过的可复走矿井，绝不隐式垂直下挖；超时可凭 `resumeTaskId` 续挖 |
 | `mc_follow` | `target` 或 `type`, `stopDistance?`, `once?`, `waitMs?` | 持续跟随玩家或实体 |
-| `mc_stop` | `taskId?`, `reason?` | 立即停止当前导航、挖掘、路线施工或脚本任务；路线施工取消时停在最后完整台阶并保存可恢复进度 |
+| `mc_stop` | `taskId?`, `reason?` | 取消指定任务或当前活动任务。已结束的导航任务 ID 不会取消新的导航任务。路线施工按完整台阶保存进度 |
 | `mc_path` | `taskId?`, `probe?` | 查询活动任务进度、路径预览、路线施工级数与最近任务历史 |
-| `mc_nav_config` | `allowBreak?`, `allowPlace?`, `allow1by1towers?`, `allowParkour?`, `allowSprint?`, `canOpenDoors?`, `maxFallHeight?`, `protectBuilds?`, `avoidHazards?`, `avoidHostileMobs?`, `legitMine?`, `autoTool?`, `dangerHealth?`, `routeShape?`, `routeWidth?`, `routeHeadroom?`, `routeSearchRadius?`, `protectRoutes?` | 读取或热更新寻路安全与结构化路线参数（`noVerticalShaft` 仅保留兼容，隐式自由竖挖已始终禁止） |
-| `mc_nav_action` | `action`: `surface` / `explore` / `tunnel` / `staircase_mine` / `route_plan` / `route_build` / `route_resume` / `route_list` / `route_forget` / `farm` / `flee` / `clear_area` / `pause` / `resume`，以及 `shape?`, `width?`, `headroom?`, `direction?`, `depth?`, `toY?`, `routeId?` | 高级导航与结构化矿井管理：`route_plan` 只读返回方案与拒绝原因，`route_build`/`staircase_mine` 施工可复走斜坡或螺旋楼梯，`route_resume`/`route_list`/`route_forget` 管理持久化路线记忆 |
+| `mc_nav_config` | `allowBreak?`, `allowPlace?`, `allow1by1towers?`, `allowParkour?`, `allowSprint?`, `canOpenDoors?`, `maxFallHeight?`, `protectBuilds?`, `avoidHazards?`, `avoidHostileMobs?`, `legitMine?`, `autoTool?`, `dangerHealth?`, `routeShape?`, `routeWidth?`, `routeHeadroom?`, `routeSearchRadius?`, `protectRoutes?` | 读取或热更新统一 A* 配置。跑酷、自动开门和垂直垫高开关仅为兼容旧配置保留 |
+| `mc_nav_action` | `action`: `surface` / `explore` / `tunnel` / `staircase_mine` / `route_plan` / `route_build` / `route_resume` / `route_list` / `route_forget` / `farm` / `flee` / `clear_area` / `pause` / `resume`，以及 `allowBreak?`, `allowPlace?`, `replant?`, `shape?`, `width?`, `headroom?`, `direction?`, `depth?`, `toY?`, `routeId?` | 高级导航与结构化矿井管理。`route_plan` 只读返回方案与拒绝原因，`route_build`/`staircase_mine` 施工可复走斜坡或螺旋楼梯，`route_resume`/`route_list`/`route_forget` 管理持久化路线记忆 |
 | `mc_waypoint` | `action`: `set_home` / `home` / `save` / `list` / `get` / `delete` / `goto`, `name?`, `x,y,z?` | 持久化路标管理；绑定服务器 world identity，跨存档拒绝误用旧路点，导航前校验站立空间与地面支撑 |
 
 ---

@@ -10,6 +10,8 @@
 import {
   AIR_BLOCK_NAMES,
   isHazardBlockName,
+  isFallingBlockName,
+  isLiquidBlockName,
   isReplaceableBlock,
   isSoftObstructionBlock,
   isStructureBlockName,
@@ -68,7 +70,7 @@ export function normalizeBlockRecord(record = {}) {
   const z = integer(record.z ?? record.position?.z);
   if ([x, y, z].some((v) => v === null)) return null;
   const name = normalizeBlockName(record.name ?? record.block ?? record.type);
-  const known = record.known !== false && record.loaded !== false;
+  const known = record.known !== false && record.loaded !== false && !record.unknown && !record.missing;
   const isAir = known && (record.isAir === true || AIR_BLOCK_NAMES.has(name) || !name);
   const inferredNonSolid = isAir || record.boundingBox === 'empty' || isReplaceableBlock(record) || isSoftObstructionBlock(record);
   return {
@@ -144,6 +146,7 @@ function inBounds(pos, bounds) {
 
 function goalSatisfied(pos, goal) {
   if (!goal) return false;
+  if (goal.requiredY != null && Math.abs(pos.y - goal.requiredY) > goal.verticalTolerance) return false;
   if (Array.isArray(goal.avoidPositions) && goal.avoidPositions.length && standingNodeOverlapsFootprint(pos, goal.avoidPositions)) {
     return false;
   }
@@ -153,6 +156,7 @@ function goalSatisfied(pos, goal) {
   const range = Math.max(0, number(goal.range, goal.kind === 'near' ? 1 : 0));
   switch (goal.kind) {
     case 'y': return Math.abs(pos.y - goal.y) <= range;
+    case 'follow': return Math.hypot(pos.x + 0.5 - goal.x, pos.z + 0.5 - goal.z) <= range;
     case 'xz': return Math.hypot(pos.x - goal.x, pos.z - goal.z) <= range;
     case 'flee': return Math.hypot(pos.x - goal.x, pos.z - goal.z) >= Math.max(1, goal.distance || range || 8);
     case 'near': return pointDistance(pos, goal) <= range;
@@ -165,6 +169,7 @@ function goalDistance(pos, goal) {
   let base;
   switch (goal.kind) {
     case 'y': base = Math.max(0, Math.abs(pos.y - goal.y) - (goal.range || 0)); break;
+    case 'follow': base = Math.max(0, Math.hypot(pos.x + 0.5 - goal.x, pos.z + 0.5 - goal.z) - goal.range); break;
     case 'xz': base = Math.max(0, Math.hypot(pos.x - goal.x, pos.z - goal.z) - (goal.range || 0)); break;
     case 'flee': base = Math.max(0, (goal.distance || goal.range || 8) - Math.hypot(pos.x - goal.x, pos.z - goal.z)); break;
     default: base = Math.max(0, pointDistance(pos, goal) - (goal.range || 0)); break;
@@ -176,7 +181,7 @@ function goalDistance(pos, goal) {
 }
 
 function isHazard(block) {
-  return !!block && isHazardBlockName(block);
+  return !!block && isHazardBlockName(block, { includeWater: true, includeTnt: true });
 }
 
 function isFree(block) {
@@ -194,6 +199,7 @@ function canBreak(block, config, avoidSet = null) {
   const name = normalizeBlockName(block.name);
   if (isHazard(block) || isUnbreakableBlock(block)) return false;
   if (config.protectBuilds && isStructureBlockName(block)) return false;
+  if (config.isProtected?.(block)) return false;
   if (avoidSet) return !avoidSet.has(name);
   return !(config.blocksToAvoidBreaking || []).some((b) => normalizeBlockName(b) === name);
 }
@@ -279,7 +285,19 @@ function neighbors(node, context) {
       const sideA = blocks.get(blockKey(next.x, next.y, next.z));
       const sideB = blocks.get(blockKey(next.x, next.y + 1, next.z));
       const support = blocks.get(blockKey(next.x, next.y - 1, next.z));
-      if (!support || !isSupport(support, config)) continue;
+      // Only bridge a sampled, empty cell beside an existing support. Unknown
+      // chunks must never turn into hypothetical floors.
+      let place = null;
+      if (!isSupport(support, config)) {
+        if (!config.allowPlace || !config.scaffold || !support?.known || !support.isAir
+          || dy < 0 || config.isProtected?.(support)) continue;
+        const reference = dy === 0 ? blocks.get(blockKey(node.x, node.y - 1, node.z))
+          : blocks.get(blockKey(next.x, next.y - 2, next.z));
+        if (!isSupport(reference, config)) continue;
+        const face = dy > 0 ? 'up' : dx > 0 ? 'east' : dx < 0 ? 'west' : dz > 0 ? 'south' : 'north';
+        place = { x: support.x, y: support.y, z: support.z, face, item: config.scaffold };
+      }
+      if (config.isRisky?.(next)) continue;
       const breakPositions = [];
       if (!isFree(sideA)) {
         if (!config.allowBreak || !canBreak(sideA, config, avoidSet)) continue;
@@ -289,14 +307,19 @@ function neighbors(node, context) {
         if (!config.allowBreak || !canBreak(sideB, config, avoidSet)) continue;
         breakPositions.push({ x: next.x, y: next.y + 1, z: next.z, name: sideB.name });
       }
-      if (breakPositions.length > 2) continue;
+      if (breakPositions.length && (place || breakPositions.some((cell) => {
+        const above = blocks.get(blockKey(cell.x, cell.y + 1, cell.z));
+        if (config.dontMineUnderFallingBlock && isFallingBlockName(above)) return true;
+        return config.dontCreateFlow && (isLiquidBlockName(above) ||
+          dirs.some(([sx, sz]) => isLiquidBlockName(blocks.get(blockKey(cell.x + sx, cell.y, cell.z + sz)))));
+      }))) continue;
       if (config.avoidHazards && (isHazard(support) || isHazard(sideA) || isHazard(sideB))) continue;
       const drop = node.y - next.y;
       const mobPenalty = entityPenalty(next, entities, config);
       if (!Number.isFinite(mobPenalty)) continue;
       const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7
         + breakPositions.length * Math.max(0.1, number(config.digCost, 3)) + mobPenalty;
-      out.push({ node: next, cost, breakPositions });
+      out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, place });
     }
   }
   return out;
@@ -335,6 +358,7 @@ export function planUnifiedPath({ start, goal, blocks, entities = [], config = {
     : [];
   const g = {
     kind: goal.kind || 'near',
+    requiredY: goal.requiredY, verticalTolerance: goal.verticalTolerance ?? 2,
     x: number(goal.x, s.x), y: number(goal.y, s.y), z: number(goal.z, s.z),
     range: Math.max(0, number(goal.range, 0)), distance: number(goal.distance, null),
     ...(avoidPositions.length ? { avoidPositions } : {}),
@@ -381,7 +405,7 @@ export function planUnifiedPath({ start, goal, blocks, entities = [], config = {
       const tentative = gScore.get(current.key) + edge.cost;
       if (tentative >= (gScore.get(key) ?? Infinity)) continue;
       gScore.set(key, tentative);
-      cameFrom.set(key, { parent: current.key, node: edge.node, edge: { cost: edge.cost, breakPositions: edge.breakPositions || [] } });
+      cameFrom.set(key, { parent: current.key, node: edge.node, edge: { cost: edge.cost, breakPositions: edge.breakPositions || [], ...(edge.place && { place: edge.place }) } });
       open.push({ priority: tentative + goalDistance(edge.node, g), key, node: edge.node });
     }
   }

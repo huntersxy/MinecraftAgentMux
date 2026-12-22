@@ -5,15 +5,14 @@
  * `adapted:<id>` (server-side compatibility adapters). It never launches a
  * game client or JVM: it is a pure protocol bot talking to the server over TCP.
  */
-import { EventEmitter } from 'node:events';
+import { NavigationBackend } from './navigation-backend.js';
 import { createHash } from 'node:crypto';
 import mineflayer from 'mineflayer';
 import Vec3 from 'vec3';
 import { AgentError, CODES } from '../core/errors.js';
 import { minecraftAngles, movement, slotClick, waitDuration } from '../core/controls.js';
 import { flattenChat, truncate, sleep, clampInt, finishWithin } from '../core/util.js';
-import { MineflayerNavigator } from './mineflayer-nav.js';
-import { UnifiedNavigator } from '../core/unified-navigator.js';
+import { NAV_ENGINE } from '../core/nav-config.js';
 import { searchLoadedBlocks } from './block-search.js';
 import { installModdedBlockCompat, installRecipeDecoder } from '../core/mineflayer-compat.js';
 import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
@@ -110,38 +109,7 @@ function isDroppedItemEntity(entity) {
 
 
 
-function compactTaskResult(result) {
-  if (!result || typeof result !== 'object') return null;
-  const out = {};
-  for (const key of ['ok', 'arrived', 'reason', 'requested', 'mined', 'remaining', 'following', 'endedBy']) {
-    const value = result[key];
-    if (value === undefined || value === null || typeof value === 'number' || typeof value === 'boolean') {
-      if (value !== undefined) out[key] = value;
-    } else if (typeof value === 'string') {
-      out[key] = truncate(value, 160);
-    }
-  }
-  if (typeof result.message === 'string') out.message = truncate(result.message, 300);
-  if (Array.isArray(result.mined)) out.mined = result.mined.length;
-  if (result.collected && typeof result.collected === 'object' && !Array.isArray(result.collected)) {
-    out.collected = Object.fromEntries(Object.entries(result.collected).slice(0, 12));
-  }
-  return Object.keys(out).length ? out : { ok: result.ok !== false };
-}
-
-function compactTaskError(error) {
-  if (!error) return null;
-  if (typeof error === 'string') return { message: truncate(error, 300) };
-  const details = error.details && typeof error.details === 'object' ? error.details : null;
-  const reason = error.reason || details?.reason || null;
-  return {
-    ...(error.code ? { code: String(error.code) } : {}),
-    ...(reason ? { reason: String(reason) } : {}),
-    message: truncate(String(error.message || details?.message || reason || 'Task failed'), 300),
-  };
-}
-
-export class MineflayerBackend extends EventEmitter {
+export class MineflayerBackend extends NavigationBackend {
   constructor({ config, logger, mode = 'mineflayer', adapter = null, decision = null }) {
     super();
     this.name = 'mineflayer';
@@ -170,7 +138,7 @@ export class MineflayerBackend extends EventEmitter {
   }
 
   capabilities() {
-    return { ...CAPABILITIES };
+    return { ...CAPABILITIES, customNavigator: true, navigationEngine: NAV_ENGINE };
   }
 
   describe() {
@@ -195,11 +163,7 @@ export class MineflayerBackend extends EventEmitter {
         : null,
       worldIdentity: this.worldIdentity,
       moddedRegistry: this.moddedRegistry?.summary || null,
-      navigation: {
-        engine: this.nav?.getConfig?.().engine || this.config?.navigation?.engine || 'mineflayer-pathfinder',
-        activeTaskId: this.nav?.active?.taskId || this.nav?.store?.active?.taskId || null,
-        canDig: this.nav?.movements?.canDig ?? null,
-      },
+      navigation: this._navigationSummary(),
     };
   }
 
@@ -571,6 +535,8 @@ export class MineflayerBackend extends EventEmitter {
       this.connected = false;
       this.inWorld = false;
       this.logger.info('mineflayer bot connection ended', String(reason || ''));
+      if (this.nav) void this.nav.dispose().catch(() => {});
+      this.nav = null;
       this.emit('disconnected', { reason: String(reason || '') });
     });
     bot.on('spawn', () => {
@@ -1477,10 +1443,11 @@ export class MineflayerBackend extends EventEmitter {
       if (sprint) set('sprint', true);
       if (sneak) set('sneak', true);
       let remaining = ticks;
-      while (remaining > 0) {
+      while (remaining > 0 && !args.signal?.aborted) {
         const slice = Math.min(2, remaining);
         await this._waitTicks(slice);
         remaining -= slice;
+        if (args.signal?.aborted) break;
         if (jump && bot.entity?.onGround && remaining > 0) pulseJump();
         const feet = bot.entity?.position?.floored?.();
         const feetBlock = feet ? bot.blockAt(feet) : null;
@@ -1692,6 +1659,9 @@ export class MineflayerBackend extends EventEmitter {
         if (block.name === 'air' || block.name === 'cave_air') throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is already air`);
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
         this._checkLineOfSight(bot, target.offset(0.5, 0.5, 0.5), [target]);
+        if (args.expectedBlock && normalizeItemName(block.name) !== normalizeItemName(args.expectedBlock)) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', { reason: 'TARGET_CHANGED', actual: block.name });
+        }
         const t0 = Date.now();
         const timeoutMs = clampInt(args.timeoutMs, 500, 60000, 30000);
         if (!await finishWithin(bot.dig(block, true), timeoutMs)) {
@@ -1700,7 +1670,7 @@ export class MineflayerBackend extends EventEmitter {
         }
         await this._waitTicks(1).catch(() => {});
         const after = bot.blockAt(target);
-        const broken = after?.name === 'air' || after?.name !== block.name;
+        const broken = !!after && after.name !== block.name;
         return { ok: broken, backend: 'mineflayer', action, broken, blockBefore: block.name, blockAfter: after?.name ?? null, target: posObj(target), distance: r3(dist), elapsedMs: Date.now() - t0, state: this.state() };
       }
       case 'place_block': {
@@ -1885,109 +1855,24 @@ export class MineflayerBackend extends EventEmitter {
     return { backend: 'mineflayer', chatLog: this.chatLog.slice(-n), total: this.chatLog.length };
   }
 
-  /* ----------------------- high-level navigation ----------------------- */
-
-  /**
-   * Publish a finished background navigation task on the backend's gameEvent
-   * channel so Companion can wake the Worker. Synchronous (waitMs > 0) calls
-   * return their result directly and need no lifecycle wakeup; idle-owned
-   * tasks are filtered by Companion.
-   */
-  _emitTaskLifecycle(task) {
-    if (!task || task.state === 'running') return;
-    const args = task.args && typeof task.args === 'object' ? task.args : {};
-    if (Number(args.waitMs) !== 0) return;
-    const type = task.state === 'completed'
-      ? 'task_completed'
-      : task.state === 'failed'
-        ? 'task_failed'
-        : task.state === 'cancelled'
-          ? 'task_cancelled'
-          : null;
-    if (!type) return;
-    try {
-      this.emit('gameEvent', {
-        type,
-        data: {
-          taskId: task.taskId || null,
-          taskType: task.type || null,
-          state: task.state,
-          waitMs: 0,
-          elapsedMs: Number.isFinite(Number(task.elapsedMs)) ? Math.max(0, Math.round(Number(task.elapsedMs))) : null,
-          ...(task.result !== undefined && task.result !== null ? { result: compactTaskResult(task.result) } : {}),
-          ...(task.error ? { error: compactTaskError(task.error) } : {}),
-        },
-      });
-    } catch {
-      /* event transport must never affect task bookkeeping */
-    }
+  get navigationRegistry() {
+    return this.bot?.registry;
   }
 
-  _requireNav() {
+  _checkNavigationSession() {
     this._requireInWorld();
-    if (!this.nav || (this.nav instanceof MineflayerNavigator && this.nav.bot !== this.bot)) {
-      this.nav = this._createNavigator();
-    }
-    return this.nav;
   }
 
-  _createNavigator() {
-    const engine = String(this.config.navigation?.engine || process.env.MC_AGENT_NAV_ENGINE || 'mineflayer-pathfinder').toLowerCase();
-    // Mineflayer's full Baritone-grade navigator is the default: it implements
-    // the complete mc_goto/mc_mine/mc_follow/mc_stop/mc_path contract
-    // (count/countMode, from/to regions, collect, allowPlace, waitMs=0
-    // background tasks, resumeTaskId, progress). UnifiedNavigator remains
-    // available explicitly via MC_AGENT_NAV_ENGINE=mcagent-a-star|unified|a-star.
-    if (engine === 'mcagent-a-star' || engine === 'a-star' || engine === 'unified' || engine === 'custom') {
-      return new UnifiedNavigator({
-        backend: this,
-        logger: this.logger,
-        config: this.config,
-        onTaskFinished: (task) => this._emitTaskLifecycle(task),
-      });
-    }
-    return new MineflayerNavigator({
-      bot: this.bot,
-      logger: this.logger,
-      config: this.config,
-      onTaskFinished: (task) => this._emitTaskLifecycle(task),
-    });
-  }
-
-  async goto(args = {}) {
-    return this._requireNav().goto(args);
-  }
-
-  async mine(args = {}) {
-    return this._requireNav().mine(args);
-  }
-
-  async follow(args = {}) {
-    return this._requireNav().follow(args);
-  }
-
-  async stop(args = {}) {
-    return this._requireNav().stop(args);
-  }
-
-  async path(args = {}) {
-    return this._requireNav().status(args);
-  }
-
-  async navConfig(args = {}) {
-    const nav = this._requireNav();
-    const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
-    if (!keys.length) return nav.getConfig();
-    return nav.setConfig(args);
-  }
-
-  async navAction(args = {}) {
-    return this._requireNav().navAction(args);
+  async releaseNavigationControls() {
+    this.bot?.clearControlStates?.();
+    this.bot?.stopDigging?.();
   }
 
   async disconnect() {
     const bot = this.bot;
     if (!bot) {
+      await this.nav?.dispose?.();
+      this.nav = null;
       this.connected = false;
       this.inWorld = false;
       return { disconnected: true, wasConnected: false };
@@ -1996,7 +1881,7 @@ export class MineflayerBackend extends EventEmitter {
     this.connected = false;
     this.inWorld = false;
     try {
-      this.nav?.dispose?.();
+      await this.nav?.dispose?.();
     } catch {
       /* ignore */
     }
