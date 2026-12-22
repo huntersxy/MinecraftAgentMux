@@ -98,4 +98,12 @@ test('versioned Lua library survives restart, isolates servers, invalidates on m
   assert.equal((await call('search')).skills.length, 0);
   agent.session = session;
   assert.equal((await call('forget')).removed, 2);
+  const trial = await call('load', { code: 'return 3', verify: true });
+  assert.equal(trial.published, true);
+  assert.equal(trial.result, 'return 3');
+  assert.equal(trial.skill.ready, true);
+  const bad = await lib.handle(agent, { action: 'load', name: 'power', code: 'return {ok=false}', verify: true },
+    async input => { assert.equal(input.action, 'run'); return { ok: true, result: { ok: false } }; });
+  assert.equal(bad.published, false);
+  assert.equal((await call('get')).code, 'return 3');
 });

@@ -8,6 +8,21 @@ Windows 下的本地 NeoForge 1.21.1 多模组验证环境，服务端与可选 
 
 ---
 
+## 保留现有存档的升级和 Lua 联调
+
+在仓库根目录执行。先确认没有其他玩家，再正常停止 MCP 和测试服。已有存档请勿运行下方全量 `prepare`，它会同步整个模组目录并重新生成服端配置。
+
+```powershell
+Push-Location compat-mod
+try { .\build.cmd testLua jar } finally { Pop-Location }
+node playground/scripts/server.mjs update-compat
+node playground/scripts/start-with-mcp.mjs deepseek
+node src/index.js connect 127.0.0.1:25565 --username deepseek --mode adapted:minecraftagentmux-compat
+node src/index.js tool mc_lua '{"action":"run","code":"return mc.player.state()"}'
+```
+
+`update-compat` 仅替换已存在的兼容模组，按 SHA-256 备份和核对，拒绝在服端运行时操作。配对启动脚本检查本机端口，生成进程级随机令牌，传给服务端与 MCP。两者都需要新环境，单独重启一个进程不会继承令牌。请按实际玩家名替换示例的两处 `deepseek`。Lua 权限和查询范围见 [Lua 文档](../docs/lua.md)。
+
 ## 1. 仅启动多模组服务端（推荐）
 
 1. **安装 NeoForge 服务端**：准备 JDK 21，使用 NeoForge 21.1.268 安装器在 `playground/server/` 安装服务端（确认存在 `libraries/net/neoforged/neoforge/21.1.268/win_args.txt`），阅读并同意 EULA 后自行配置本地 `eula.txt`。

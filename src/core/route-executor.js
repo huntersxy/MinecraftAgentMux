@@ -107,10 +107,20 @@ export async function executeRoutePlan({
   const routeId = plan.id || null;
   let completed = Math.max(0, Math.min(plan.steps.length, Math.floor(Number(startStep) || 0)));
   let lastCheckpoint = completed;
-  const startedAt = Date.now();
+  let lastSaved = Date.now();
+  let persisted = plan.purpose !== 'mine_access' || completed > 0;
   const checkpoint = (status = null, force = false) => {
     if (!memory || !scope || !routeId) return;
-    if (!force && Math.abs(completed - lastCheckpoint) < 4 && Date.now() - startedAt < 1000) return;
+    if (!persisted) {
+      if (!completed) return;
+      memory.rememberRoute?.({ scope, route: { ...plan, completedSteps: completed, status: status || 'partial' } });
+      persisted = true;
+      lastSaved = Date.now();
+      lastCheckpoint = completed;
+      return;
+    }
+    if (!force && Math.abs(completed - lastCheckpoint) < 4 && Date.now() - lastSaved < 1000) return;
+    lastSaved = Date.now();
     lastCheckpoint = completed;
     memory.updateRouteProgress({
       scope,
@@ -165,7 +175,7 @@ export async function executeRoutePlan({
 
     // Re-read carved cells plus their planned floors and headroom right before
     // touching anything.  Any unexpected block/fluid/structure aborts safely.
-    const carveCells = (step.carve || []).map(floorPos).sort((a, b) => b.y - a.y || a.x - b.x || a.z - b.z);
+    const carveCells = (step.carve || []).map(c => ({ ...floorPos(c), expectedName: c.expectedName })).sort((a, b) => b.y - a.y || a.x - b.x || a.z - b.z);
     const clearCells = (step.clear || []).map(floorPos);
     const columns = new Map();
     for (const c of clearCells) {
@@ -198,7 +208,7 @@ export async function executeRoutePlan({
       if (!liveRow || liveRow.kind !== 'solid' || (cell.expectedName && liveRow.name !== cell.expectedName)) {
         return fail('ROUTE_BLOCK_CHANGED', { stepIndex: index, pos: cell, expected: cell.expectedName || 'solid', actual: liveRow?.name || null });
       }
-      const dig = await adapter.dig(cell, { task, stepIndex: index, expectedName: cell.expectedName || liveRow.name, routeId });
+      const dig = await adapter.dig({ ...cell, expectedName: cell.expectedName || liveRow.name }, { task, stepIndex: index, expectedName: cell.expectedName || liveRow.name, routeId });
       if (!dig?.ok) return fail('ROUTE_DIG_FAILED', { stepIndex: index, pos: cell, details: dig });
       builtThisRun.push({ ...cell, block: dig.blockBefore || dig.block || liveRow.name });
     }

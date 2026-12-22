@@ -12,8 +12,11 @@ export async function runLua(agent, args, env = process.env) {
   const { action, code, name } = input.data;
   if (['load', 'get', 'unload', 'verify', 'history', 'forget', 'rollback'].includes(action) && !name) throw new AgentError(CODES.INVALID_ARGS, 'name required');
   if (['check', 'load'].includes(action) && !code) throw new AgentError(CODES.INVALID_ARGS, 'code required');
-  if (action === 'run' && Boolean(name) === Boolean(code)) throw new AgentError(CODES.INVALID_ARGS, 'run requires either name or code');
-  const send = data => request(agent, session, data, env);
+  if (action === 'run' && Boolean(name) === Boolean(code)) throw new AgentError(CODES.INVALID_ARGS, 'run requires either name or code. To test and save together use action=load with name, code, verify=true');
+  const send = data => {
+    if (agent.session !== session) throw new AgentError(CODES.CANCELLED, 'Session changed during Lua request');
+    return request(agent, session, data, env);
+  };
   if (!agent.config?.stateDir || ['discover','stop','list','check'].includes(action)) return send(input.data);
   const library = agent.luaLibrary ??= new LuaLibrary(agent.config.stateDir);
   if (agent.luaBusy && !['search','history','get'].includes(action)) throw new AgentError(CODES.ACTION_FAILED, 'Lua skill in use');

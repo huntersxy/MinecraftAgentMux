@@ -102,3 +102,9 @@ node --check integrations/dsh-companion-plugin/lib/runtime-manager.js
 node --check integrations/dsh-companion-plugin/client.js
 node --test test/unit/companion-bridge.test.mjs test/unit/dsh-companion-plugin.test.mjs test/unit/dsh-companion-client.test.mjs test/unit/dsh-runtime-manager.test.mjs
 ```
+
+## 指令来源与自动唤醒
+
+DSH 的事件唤醒也可能带 `role=user`。插件在 `agent/pre-step` 核对实际接收的消息，仅允许当前用户输入或插件关联的已配置主人游戏聊天触发指令。指令原文须与消息一致，同一条消息只能转发一次。普通进度、失败回报、定时旁白及非主人聊天都不能创建主人指令或调用 `stop_worker`。
+
+MCP 对 `source=dsh_chat` 检查来源类型与消息 ID 并拒绝重复。来源字段用于关联与防误触，不是跨进程身份认证。请只向可信的本机调用方开放控制接口。升级后需要重新加载插件，旧版缺少来源字段的请求会被拒绝。

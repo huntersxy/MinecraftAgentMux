@@ -12,6 +12,7 @@ export const automationTools = [
       code: z.string().min(1).max(32768).optional(),
       description: z.string().max(300).optional(),
       revision: z.string().max(64).optional(),
+      verify: z.boolean().optional().describe('With load, trial-run code with params and publish only if it passes. Returns the trial result.'),
       query: z.string().max(96).optional(),
       params: z.record(z.string(), z.any()).optional(),
     },

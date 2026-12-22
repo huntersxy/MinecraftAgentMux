@@ -1142,6 +1142,9 @@ export class MineflayerBackend extends NavigationBackend {
       const singleList = [];
       for (let idx = 0; idx < rawRecipes.length; idx++) {
         const r = rawRecipes[idx];
+        // Keep original indices for recipeId, but don't advertise generated
+        // tag permutations a second time as independent craft options.
+        if (bot._moddedRegistry?.expandedRecipes?.has(r)) continue;
         const resultCount = r.result?.count ?? 1;
         let requiresTable = false;
         const grouped = new Map();
@@ -1722,7 +1725,7 @@ export class MineflayerBackend extends NavigationBackend {
           && (afterName !== destBeforeName
             || (destBeforeStateId !== null && Number.isInteger(after.stateId) && after.stateId !== destBeforeStateId))
         );
-        return { backend: 'mineflayer', action, placed, target: posObj(target), face: faceName, blockBefore: destBeforeName, blockAfter: after?.name ?? null, heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
+        return { ok: placed, backend: 'mineflayer', action, placed, target: posObj(target), face: faceName, blockBefore: destBeforeName, blockAfter: after?.name ?? null, heldItemAfter: itemObj(bot.heldItem, bot.registry), state: this.state() };
       }
       case 'attack_entity': {
         const radius = clampInt(args.radius, 1, 32, 8);

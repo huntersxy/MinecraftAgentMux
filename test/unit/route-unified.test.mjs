@@ -131,3 +131,74 @@ test('UnifiedNavigator returns NO_SAFE_ROUTE rather than using free-dig pathing 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('consecutive failed entrances yield to socket events and never persist speculative mine routes', async () => {
+  const blocks = world();
+  for (let i=1; i<=8; i++) blocks.set(i + ',60,0', { name: 'coal_ore', solid: true });
+  const backend = makeBackend(blocks, { x: 0.5, y: 65, z: 0.5 });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  let saves = 0, yielded = false;
+  nav.worldMemory = { rememberRoute() { saves++; }, updateRouteProgress() { saves++; } };
+  nav._runNoDigToStand = async () => ({ ok: false, reason: 'NO_PATH' });
+  setImmediate(() => { yielded = true; });
+  const result = await nav.mine({ blocks: ['coal_ore'], count: 1, radius: 12, timeoutMs: 10000 });
+  assert.equal(yielded, true);
+  assert.equal(result.reason, 'TREAD_STEP_FAILED');
+  assert.equal(result.skipped.length, 3);
+  assert.equal(result.blocker.stopper.reason, 'NO_PATH');
+  assert.equal(saves, 0);
+});
+
+test('a grounded player overlapping the previous ledge can finish a checked single descent', async () => {
+  const blocks = world();
+  const next = { x: 0, y: 64, z: 1 };
+  blocks.delete('0,64,1');
+  const backend = makeBackend(blocks, { x: 0.5, y: 65, z: 1.21 });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  const state = { health: 20, onGround: true, position: backend.getPosition() };
+  const controls = [];
+  nav._control = async (_, name, args) => {
+    controls.push(name);
+    if (name === 'move') backend.setPosition({ x: 0.5, y: 64, z: 1.7 });
+    return { ok: true };
+  };
+  const settled = await nav._settleDescent({ moves: 0, _abort: new AbortController() }, next, state);
+  assert.equal(settled.position.y, 64);
+  assert.deepEqual(controls, ['look','move']);
+  blocks.set('0,64,1', { name: 'lava', solid: false });
+  await nav._settleDescent({ moves: 0, _abort: new AbortController() }, next, state);
+  assert.equal(controls.length, 2);
+});
+
+test('replanning after a jump waits for the new support instead of using airborne feet', async () => {
+  const backend = makeBackend(world(), { x: 0.5, y: 65, z: 0.5 });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  nav._state = async () => ({ position: { x: 0.5, y: 65, z: 0.5 }, onGround: true });
+  const airborne = { position: { x: 0.5, y: 66.12, z: 0.5 }, onGround: false };
+  const state = await nav._groundedState({ state: 'running', _deadline: Date.now() + 3000 }, airborne);
+  assert.equal(state.position.y, 65);
+  assert.equal(state.onGround, true);
+});
+
+test('occluded workface retries once from the previous tread without breaking the obstruction', async () => {
+  const blocks = world();
+  const backend = makeBackend(blocks, { x: 0.5, y: 65, z: 0.5 });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  const dig = backend.interact;
+  const attempts = [];
+  backend.interact = async args => {
+    if (args.expectedBlock === 'coal_ore') {
+      attempts.push(backend.getPosition());
+      if (attempts.length === 1) throw Object.assign(Error('occluded'), { details: { reason: 'LINE_OF_SIGHT_BLOCKED' } });
+    }
+    return dig(args);
+  };
+  nav._runNoDigToStand = async (task, stand) => {
+    backend.setPosition({ x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5 });
+    return { ok: true };
+  };
+  const result = await nav.mine({ block: 'coal_ore', count: 1, radius: 12, timeoutMs: 8000 });
+  assert.equal(result.ok, true);
+  assert.equal(attempts.length, 2);
+  assert.notDeepEqual(attempts[0], attempts[1]);
+});

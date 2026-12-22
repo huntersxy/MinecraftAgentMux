@@ -164,6 +164,7 @@ export function generateRouteCandidates({
   maxCarveCells = DEFAULT_ROUTE_OPTIONS.maxCarveCells,
   direction = null,
   targetMode = 'adjacent',
+  harvestMaterial = null,
   blockAt,
   isProtected = () => false,
   protectStructures = true,
@@ -229,6 +230,10 @@ export function generateRouteCandidates({
     for (const cell of cells) {
       const c = floorPos(cell);
       const rec = read(c.x, c.y, c.z);
+      if (targetPos && !targetStandMode && (keyOf(c) === keyOf(targetPos) ||
+          (harvestMaterial && rec.name === harvestMaterial))) {
+        return { reason: 'WOULD_CARVE_HARVEST_TARGET', pos: c };
+      }
       if (isUnsafeKind(rec)) return { reason: `BLOCKED_${rec.kind.toUpperCase()}`, pos: c, name: rec.name };
       clear.push(c);
       if (protectStructures && rec.kind === 'structure') return { reason: 'PROTECTED_STRUCTURE', pos: c, name: rec.name };
@@ -244,6 +249,10 @@ export function generateRouteCandidates({
       const [x, z] = ck.split(',').map(Number);
       const floor = { x, y: minY - 1, z };
       const floorRec = read(floor.x, floor.y, floor.z);
+      if (targetPos && !targetStandMode && (keyOf(floor) === keyOf(targetPos) ||
+          (harvestMaterial && floorRec.name === harvestMaterial))) {
+        return { reason: 'HARVEST_WOULD_REMOVE_SUPPORT', pos: floor };
+      }
       if (floorRec.kind !== 'solid') return { reason: 'MISSING_FLOOR_SUPPORT', pos: floor, floorKind: floorRec.kind, name: floorRec.name };
       preserve.push(floor);
     }
@@ -526,9 +535,11 @@ export function planAccessRoute(options = {}) {
     ? options.entrances
     : [options.entrance];
   const results = [];
+  let sample;
   for (const entrance of entrances) {
     if (!entrance) continue;
     const generated = generateRouteCandidates({ ...opts, entrance });
+    sample ??= generated;
     for (const plan of generated.candidates || []) {
       const validation = validateRoutePlan(plan);
       if (!validation.ok) continue;
@@ -538,7 +549,7 @@ export function planAccessRoute(options = {}) {
   }
   results.sort((a, b) => a.cost - b.cost || Number(a.plan.shape === 'spiral') - Number(b.plan.shape === 'spiral') || a.plan.entrance.x - b.plan.entrance.x || a.plan.entrance.z - b.plan.entrance.z);
   if (!results.length) {
-    const sample = generateRouteCandidates({ ...opts, entrance: entrances[0] || options.entrance });
+    sample ??= generateRouteCandidates({ ...opts, entrance: entrances[0] || options.entrance });
     return { ok: false, reason: 'NO_SAFE_ROUTE', rejections: sample.rejections || [], candidates: [] };
   }
   // Strategy history only breaks ties among validated routes of comparable

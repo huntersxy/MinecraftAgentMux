@@ -465,6 +465,7 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
   //    AND keep full tag-preserving multi-choice recipes in recipesByResult for craft-planner!
   let craftingRecipesInjected = 0;
   const recipesByResult = {};
+  const expandedRecipes = new WeakSet();
   const idToName = (id) => {
     const def = reg.items?.[id];
     return def?.name ? normalizeItemName(def.name) : null;
@@ -472,12 +473,19 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
   for (const rec of snapshot.craftingRecipes || []) {
     const resId = Number(rec.resultId);
     if (!Number.isInteger(resId) || resId <= 0) continue;
-    const variants = rec.type === 'shaped' ? expandShapedRecipe(rec) : expandShapelessRecipe(rec);
-    if (!variants.length) continue;
-    const existing = Array.isArray(reg.recipes[resId]) ? [...reg.recipes[resId]] : [];
-    for (const v of variants) existing.push(v);
-    reg.recipes[resId] = existing;
-    craftingRecipesInjected++;
+    // Machine recipes expose ingredients for discovery, but do not describe
+    // a grid. Only vanilla grid shapes can be handed to Mineflayer's crafter.
+    if (rec.type === 'shaped' || rec.type === 'shapeless') {
+      const variants = rec.type === 'shaped' ? expandShapedRecipe(rec) : expandShapelessRecipe(rec);
+      if (!variants.length) continue;
+      const existing = Array.isArray(reg.recipes[resId]) ? [...reg.recipes[resId]] : [];
+      for (const v of variants) {
+        expandedRecipes.add(v);
+        existing.push(v);
+      }
+      reg.recipes[resId] = existing;
+      craftingRecipesInjected++;
+    } else if (rec.type !== 'processing') continue;
 
     // Build full multi-choice planner entry (preserving every plank/log/tag alternative!)
     const resName = normalizeItemName(rec.result || idToName(resId));
@@ -629,6 +637,7 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
     shortAliases: shortAliasMap,
     smeltingByOutput,
     recipesByResult,
+    expandedRecipes,
     logs: [...moddedLogs],
     planks: [...moddedPlanks],
     tags,

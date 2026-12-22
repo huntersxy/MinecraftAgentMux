@@ -340,6 +340,13 @@ test('HTTP preserves failed tool details and accepts both Lua spellings', async 
   const url = 'http://127.0.0.1:' + httpServer.address().port + '/api/tool';
   const post = async (tool, args) => (await fetch(url, { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tool, args }) })).json();
+  const schema = await (await fetch(url + 's/mc_lua')).json();
+  assert.ok(schema.result.inputSchema.properties.action.enum.includes('discover'));
+  const compact = await (await fetch(url + 's?name=lua&compact=1')).json();
+  assert.equal(compact.result.tool, 'mc_lua');
+  assert.deepEqual(compact.result.required, ['action']);
+  assert.ok(compact.result.fields.action.includes('run'));
+  assert.equal((await fetch(url + 's/nonexistent')).status, 404);
   for (const tool of ['lua', 'mc_lua']) {
     const res = await post(tool, { action: 'discover' });
     assert.equal(res.error.code, 'NOT_CONNECTED');

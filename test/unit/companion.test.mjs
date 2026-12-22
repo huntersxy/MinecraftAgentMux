@@ -250,6 +250,8 @@ test('CompanionController dispatch enforces non-blocking waitMs=0 and update hot
   // sendDirective NEVER calls stop/cancel on active tasks; audience routes player_chat -> chat and owner_directive -> worker.
   const callsBeforeDirective = calls.length;
   const queueCallsBeforeDirective = queueCalls.length;
+  await assert.rejects(companion.sendDirective({ source: 'dsh_chat', text: 'stop mining' }), /Missing DSH input origin/);
+  assert.equal(companion.pendingDirectivesCount(), 0);
   const sd = await companion.sendDirective({ text: '顺路帮我多带一组火把', mode: 'steer', urgency: 'normal', source: 'harness_chat' });
   assert.equal(sd.ok, true);
   assert.equal(sd.nonDestructive, true);

@@ -3,7 +3,7 @@
  * Prepare the playground server + client directories from mod-manifest.json.
  *
  * - server/mods/: every manifest jar whose target != "client" (10 content mods,
- *   8 dependencies, Jade) + MinecraftAgentMux-Compat 0.2.1 (minecraftagentmux-compat-0.2.1.jar)
+ *   8 dependencies, Jade) + MinecraftAgentMux-Compat 0.3.0 (minecraftagentmux-compat-0.3.0.jar)
  * - client/.minecraft/mods/: every manifest jar (including client-only JEI)
  * - server configuration: server.properties (port 25565, offline, RCON),
  *   user_jvm_args.txt, ops.json, config/minecraftagentmux_compat-common.toml
@@ -57,7 +57,7 @@ function syncDir(dir, files, extra = []) {
 const SERVER = path.join(PLAY, 'server');
 const serverOnly = process.argv.includes('--server-only');
 const serverMods = path.join(SERVER, 'mods');
-const compatJar = path.join(ROOT, 'compat-mod', 'build', 'libs', 'minecraftagentmux-compat-0.2.1.jar');
+const compatJar = path.join(ROOT, 'compat-mod', 'build', 'libs', 'minecraftagentmux-compat-0.3.0.jar');
 if (!fs.existsSync(compatJar)) throw new Error(`minecraftagentmux-compat jar missing: ${compatJar} (run compat-mod build first)`);
 
 const serverJars = manifest.mods.filter((m) => m.target !== 'client').map((m) => ({ filename: m.file.filename }));
@@ -66,7 +66,7 @@ for (const mod of manifest.mods) {
   const src = path.join(PLAY, 'downloads', mod.file.filename);
   if (!fs.existsSync(src)) throw new Error('Missing mod: ' + src + ' (run resolve-mods.mjs --locked first)');
 }
-syncDir(serverMods, serverJars, [{ filename: 'minecraftagentmux-compat-0.2.1.jar', src: compatJar }]);
+syncDir(serverMods, serverJars, [{ filename: 'minecraftagentmux-compat-0.3.0.jar', src: compatJar }]);
 
 fs.writeFileSync(
   path.join(SERVER, 'user_jvm_args.txt'),

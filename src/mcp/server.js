@@ -26,7 +26,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { registerTools } from './tools.js';
-import { validateToolArgs } from '../tools/registry.js';
+import { findTool, validateToolArgs } from '../tools/registry.js';
+import { z } from 'zod';
 import {
   COMPANION_ORCHESTRATOR_GUIDE_MD,
   MCP_SERVER_INSTRUCTIONS,
@@ -223,6 +224,21 @@ export async function runHttpServer({ agent, config, logger }) {
         const yDown = url.searchParams.has('yDown') ? Number(url.searchParams.get('yDown')) : undefined;
         const yUp = url.searchParams.has('yUp') ? Number(url.searchParams.get('yUp')) : undefined;
         return sendJson(res, 200, { ok: true, result: await captureWorldView(agent, { radius, yDown, yUp }) });
+      }
+      // A headless client can fetch one contract without loading the complete
+      // MCP catalogue or probing an action with guessed arguments.
+      if (req.method === 'GET' && (p.startsWith('/api/tools/') || (p === '/api/tools' && url.searchParams.has('name')))) {
+        const name = p === '/api/tools' ? url.searchParams.get('name') : p.slice('/api/tools/'.length);
+        const tool = findTool(name);
+        if (!tool) return sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'Unknown tool' } });
+        const schema = z.toJSONSchema(tool.schema, { io: 'input', unrepresentable: 'any' });
+        if (url.searchParams.get('compact') === '1') {
+          // Preserve enums and required fields while omitting verbose descriptions.
+          const fields = Object.fromEntries(Object.entries(schema.properties).map(([key, field]) =>
+            [key, field.enum || field.type || field.anyOf?.map(v => v.type || v.enum) || 'any']));
+          return sendJson(res, 200, { ok: true, result: { tool: tool.mcpName, required: schema.required || [], fields } });
+        }
+        return sendJson(res, 200, { ok: true, result: { tool: tool.mcpName, description: tool.description, inputSchema: schema } });
       }
       if (req.method === 'GET' && p === '/api/tools') {
         return sendJson(res, 200, { ok: true, result: agent.tools.snapshot({ capabilities: agent.backend?.capabilities?.() || null }) });

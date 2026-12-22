@@ -906,7 +906,7 @@ export class CompanionController {
         text: d.text,
         createdAt: d.createdAt,
       })),
-      hint: 'New owner directive(s) arrived without force-stopping your current task. Decide whether to continue + append/replace_pending, pause, or explicitly force-stop (stop_all / mc_stop), then call mc_companion(action="ack_directive").',
+      hint: 'New directive(s) arrived without force-stopping your current task. Decide whether to continue + append/replace_pending, pause, or explicitly force-stop (stop_all / mc_stop), then call mc_companion(action="ack_directive").',
     };
   }
 
@@ -926,6 +926,16 @@ export class CompanionController {
     const urgency = ['normal', 'high', 'immediate'].includes(rawUrgency) ? rawUrgency : 'normal';
     const source = String(args.source || 'chat_layer').trim() || 'chat_layer';
 
+    if (source === 'dsh_chat') {
+      const origin = args.metadata?.origin;
+      if (!['harness_user','minecraft_owner'].includes(origin?.kind) || typeof origin.messageId !== 'string' || !origin.messageId.trim()) {
+        throw new AgentError(CODES.INVALID_ARGS, 'Missing DSH input origin. Update the companion plugin before sending directives.');
+      }
+      if (this.directives.some(d => d.source === source && this._inScope(d)
+        && d.metadata?.origin?.kind === origin.kind && d.metadata.origin.messageId === origin.messageId)) {
+        throw new AgentError(CODES.INVALID_ARGS, 'This DSH input has already been forwarded');
+      }
+    }
     this.agent.serverMods?.observe(text, 'directive');
     const directive = {
       id: this.nextDirectiveId++,
@@ -983,7 +993,7 @@ export class CompanionController {
       kind: 'owner_directive',
       audience: 'worker',
       priority: wakeupPriority,
-      summary: `Owner directive #${directive.id} (${mode}/${urgency}): "${directive.text}"`,
+      summary: `Directive #${directive.id} (${mode}/${urgency}): "${directive.text}"`,
       sourceEvent: { id: directive.id, type: 'owner_directive', at: directive.createdAt },
       data: {
         directiveId: directive.id,

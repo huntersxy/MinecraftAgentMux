@@ -276,3 +276,51 @@ test('v3 snapshot crosses the HTTP adapter boundary and both clients see the sam
   assert.deepEqual(agent.serverMods.handle({ action: 'mods' }), client);
   assert.equal(agent.serverMods.guides.search({ query: 'example recipe' })[0].mod, 'example');
 });
+
+test('machine recipes stay discoverable but never become grid crafts; grid variants are reported once', async () => {
+  const { buildAcquirePlan } = await import('../../src/core/skills/craft-planner.js');
+  const { buildObtainPlan } = await import('../../src/core/skills/obtain-planner.js');
+  const bot = { registry: {} };
+  const input = 'demo:input', item = 'demo:output', part = 'demo:part';
+  applyModdedRegistry(bot, {
+    items: [input, item, part].map((name, i) => ({ id: i + 1, name })),
+    craftingRecipes: [
+      { id: 'demo:process', type: 'processing', station: 'mill', resultId: 2, result: item, count: 1, ingredients: [[1]] },
+      { id: 'demo:grid', type: 'shapeless', resultId: 3, result: part, count: 1, ingredients: [[1, 2]] },
+    ],
+  });
+  const provider = name => MineflayerBackend.prototype.recipes.call({ _requireBot: () => bot }, { item: name });
+  assert.equal(bot.registry.recipes[2], undefined);
+  assert.equal(bot.registry.recipes[3].length, 2);
+  const parts = (await provider(part)).crafting;
+  assert.equal(parts.length, 1);
+  assert.deepEqual(parts[0].ingredients[0].choices, [input, item]);
+  const craftingRecipes = (await provider(item)).crafting;
+  assert.equal(craftingRecipes.length, 1);
+  assert.equal(craftingRecipes[0].processing, true);
+  const inventoryCounts = { [input]: 2 };
+  const craft = buildAcquirePlan({ item, inventoryCounts, craftingRecipes });
+  assert.ok(!craft.options.some(o => o.id === 'craft_direct'));
+  const plan = await buildObtainPlan({ item, inventoryCounts, recipeProvider: provider });
+  assert.equal(plan.feasible, false);
+  assert.equal(plan.blockers[0].reason, 'PROCESSING_REQUIRED');
+  assert.deepEqual(plan.blockers[0].stations, ['mill']);
+  assert.equal(plan.steps.length, 0);
+});
+
+test('a failed first tag choice rolls back inventory, chest stock and steps before trying another material', async () => {
+  const { buildObtainPlan } = await import('../../src/core/skills/obtain-planner.js');
+  const materials = (...rows) => ({ crafting: [{ resultCount: 1, ingredients: rows.map(choices => ({ choices, count: 1 })) }] });
+  const recipes = {
+    'demo:goal': materials(['demo:expensive', 'demo:available']),
+    'demo:expensive': materials(['demo:stock'], ['demo:absent']),
+    'demo:available': materials(['demo:stock']),
+  };
+  const plan = await buildObtainPlan({ item: 'demo:goal',
+    containerEntries: [{ pos: { x: 0, y: 65, z: 0 }, counts: { 'demo:stock': 1 } }],
+    recipeProvider: async item => recipes[item],
+  });
+  assert.equal(plan.feasible, true);
+  assert.deepEqual(plan.steps.map(step => step.args.item), ['demo:stock', 'demo:available', 'demo:goal']);
+  assert.deepEqual(plan.blockers, []);
+});

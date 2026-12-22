@@ -28,7 +28,7 @@ export function failureReason(error) {
 
 // Report both actual success rates and a conservative ranking score. Only
 // observed execution outcomes contribute to these counters.
-function summarize(previous, row) {
+export function summarizeExecution(previous, row) {
   const attempts = (previous?.attempts || 0) + 1;
   const success = row.outcome === 'completed';
   const successes = (previous?.successes || 0) + Number(success);
@@ -154,7 +154,7 @@ export class TaskLearning {
             e.performance.target === row.target && e.performance.strategy === row.strategy);
           row.experienceId = previous?.id || 'exp-' + randomUUID();
           const episode = this.episodes.append(row);
-          if (episode) this.experience.learn(episode, summarize(previous?.performance, episode));
+          if (episode) this.experience.learn(episode, summarizeExecution(previous?.performance, episode));
           return episode;
         } catch (error) {
           // Persistence must not turn a successful physical action into a retry.

@@ -129,6 +129,12 @@ export class UnifiedNavigator {
   }
 
   async _checkpoint(task) {
+    // Local block reads often resolve synchronously. Yield to the socket and
+    // timers even when hundreds of candidates are rejected without any I/O.
+    if (Date.now() >= (task._yieldAt || 0)) {
+      task._yieldAt = Date.now() + 16;
+      await new Promise(resolve => setImmediate(resolve));
+    }
     while (task._paused && task.state === 'running') await task._paused;
     this._checkCancelled(task);
   }
@@ -331,6 +337,7 @@ export class UnifiedNavigator {
     this._checkCancelled(task);
     this.visibleHazards = region.blocks.filter((b) => isHazardBlockName(b)).map(({ x, y, z, name }) => ({ pos: { x, y, z }, name }));
     const riskCache = new Map();
+    const protection = new Map();
     const plannerConfig = {
       ...DEFAULT_PATHFINDER_CONFIG,
       ...this.pathConfig,
@@ -339,7 +346,11 @@ export class UnifiedNavigator {
       allowBreak: this.config.allowBreak && args.allowBreak !== false,
       allowPlace: this.config.allowPlace && args.allowPlace !== false,
       scaffold: null,
-      isProtected: (pos) => this._protected(pos),
+      isProtected: (pos) => {
+        const k = blockKey(pos.x, pos.y, pos.z);
+        if (!protection.has(k)) protection.set(k, this._protected(pos));
+        return protection.get(k);
+      },
       isRisky: this.config.avoidHazards && this.hazardMemory && goal.kind !== 'flee' ? (pos) => {
         const key = blockKey(pos.x, pos.y, pos.z);
         if (!riskCache.has(key)) riskCache.set(key, !!this.hazardMemory.findRiskNear?.(pos, { scope: this._routeScope() }));
@@ -374,6 +385,46 @@ export class UnifiedNavigator {
     return { result, segment, entities };
   }
 
+  // A voxel stand is only meaningful after the movement packet settles.
+  // A jump can be at the correct Y while its feet are still over air.
+  async _groundedState(task, state) {
+    for (let tick = 0; tick < 12 && state.onGround === false; tick++) {
+      if (state.inWater || state.inLava || state.dead || state.flying) break;
+      await sleep(50);
+      await this._checkpoint(task);
+      state = await this._state();
+    }
+    return state;
+  }
+
+  // The player's 0.6-block footprint can still rest on the old edge even
+  // after the centre has crossed into the next column. Wait for physics
+  // before sampling a new A* start, then finish only a verified single drop.
+  async _settleDescent(task, next, initial) {
+    let state = initial;
+    if (state.onGround === undefined) return state;
+    for (let pulse = 0; pulse <= 1; pulse++) {
+      state = await this._groundedState(task, state);
+      const p = state.position;
+      if (pulse || !state.onGround || !p || Math.floor(p.y) !== next.y + 1
+        || Math.floor(p.x) !== next.x || Math.floor(p.z) !== next.z) return state;
+      const dx = next.x + 0.5 - p.x, dz = next.z + 0.5 - p.z;
+      if (Math.max(Math.abs(dx), Math.abs(dz)) < 0.2) return state;
+      const cells = await this._readBlocksAt([-1, 0, 1, 2].map(dy => ({ x: next.x, y: next.y + dy, z: next.z })));
+      if (cells.length !== 4 || cells.some(b => !b?.name || b.known === false || b.unknown || b.missing
+        || b.loaded === false || isHazardBlockName(b, { includeWater: true }))) return state;
+      if (!isSolidSupportBlock(cells[0]) || !cells.slice(1).every(b => b.isAir === true)) return state;
+      if ((await this._safety(state)).danger) return state;
+      await this._control(task, 'look', { yaw: yawForDirection(dx, dz), pitch: 0 });
+      const moved = await this._control(task, 'move', { signal: task._abort.signal, forward: 1, durationMs: 100 });
+      if (moved?.ok === false) return moved.state || state;
+      task.moves++;
+      await sleep(150);
+      state = await this._state();
+    }
+    return state;
+  }
+
   async _moveOne(task, from, next, args = {}) {
     const dx = next.x - from.x;
     const dz = next.z - from.z;
@@ -389,7 +440,22 @@ export class UnifiedNavigator {
     });
     task.moves++;
     if (moved?.ok === false) return { ok: false, reason: moved.reason || NAV_REASONS.STUCK, state: moved.state || null, moved };
-    const state = moved?.state?.position ? moved.state : await this._state();
+    let state = moved?.state?.position ? moved.state : await this._state();
+    state = next.y < from.y ? await this._settleDescent(task, next, state) : await this._groundedState(task, state);
+    if (next.y > from.y && state.onGround && floorPosition(state.position)?.y === next.y) {
+      // Jumping up can land just the front edge of the hitbox on the tread.
+      // Complete the validated forward step before turning or replanning.
+      const feet = floorPosition(state.position);
+      if (feet.x === from.x && feet.z === from.z) {
+        const support = (await this._readBlocksAt([{ x: next.x, y: next.y - 1, z: next.z }]))[0];
+        if (isSolidSupportBlock(support) && !(await this._safety(state)).danger) {
+          await this._control(task, 'move', { signal: task._abort.signal, forward: 1, durationMs: 100 });
+          task.moves++;
+          await sleep(100);
+          state = await this._groundedState(task, await this._state());
+        }
+      }
+    }
     const danger = evaluateDanger(state, { ...this.guard, dangerHealth: this.config.dangerHealth, avoidWater: this.config.avoidHazards });
     if (danger) return { ok: false, reason: danger.reason, message: danger.message, state };
     task.progress = { ...task.progress, moves: task.moves, position: state.position, health: state.health };
@@ -454,10 +520,11 @@ export class UnifiedNavigator {
     const deadline = Math.min(task._deadline, Date.now() + timeoutMs);
     let lastFailure = null;
     let lastProgress = null;
+    let resampledAtMove = -1;
     const stuckMs = clampInt(args.stuckMs, 2000, 300000, this.config.stuckMs);
     while (Date.now() < deadline) {
       await this._checkpoint(task);
-      const state = await this._state();
+      const state = await this._groundedState(task, await this._state());
       const safety = await this._safety(state);
       if (safety.danger) {
         return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state, engine: NAV_ENGINE, taskId: task.taskId };
@@ -475,6 +542,13 @@ export class UnifiedNavigator {
       const planned = await this._planSegment(task, state, goal, args);
       if (!planned.result.ok) {
         lastFailure = planned.result;
+        if (planned.result.reason === 'START_BLOCKED' && resampledAtMove !== task.moves) {
+          // The centre may be on the previous side of the grid boundary for
+          // several ticks after landing. Never invent a floor in the planner.
+          resampledAtMove = task.moves;
+          await sleep(220);
+          continue;
+        }
         if (planned.result.reason === 'TIME_BUDGET' || planned.result.reason === 'EXPANSION_LIMIT') {
           await sleep(20);
           continue;
@@ -526,6 +600,9 @@ export class UnifiedNavigator {
       maxDepth: 64,
       maxDrift: extra.maxDrift ?? Math.max(32, this.config?.routeSearchRadius ?? 24),
       targetMode: extra.targetMode || 'adjacent',
+      // An automatic server-side multi-break can remove adjacent ore even
+      // with local stance assistance off. Don't use that material as a floor.
+      harvestMaterial: target?.name && this.backend.serverMods?.harvestHelper?.(target.name) ? target.name : null,
       ...(extra.depth !== undefined ? { depth: extra.depth } : {}),
       ...(extra.direction ? { direction: extra.direction } : {}),
       protectStructures: this.config?.protectBuilds !== false,
@@ -536,6 +613,12 @@ export class UnifiedNavigator {
 
   async _planRouteWithBackend(options = {}) {
     const cache = new Map();
+    const protection = new Map();
+    const isProtected = pos => {
+      const k = blockKey(pos.x, pos.y, pos.z);
+      if (!protection.has(k)) protection.set(k, Boolean(options.isProtected?.(pos)));
+      return protection.get(k);
+    };
     let last = null;
     const key = (x, y, z) => `${x},${y},${z}`;
     for (let round = 0; round < 90; round++) {
@@ -547,9 +630,23 @@ export class UnifiedNavigator {
         missing.set(k, { x, y, z });
         return null;
       };
-      last = planAccessRoute({ ...options, blockAt });
+      last = planAccessRoute({ ...options, blockAt, isProtected });
       if (last.ok) return last;
       if (!missing.size) return last;
+      // Fetch nearby clearance, floor and drift cells together. Re-planning
+      // after each individual unknown block multiplies work for deep routes.
+      const seeds = [...missing.values()];
+      if (this.backend.bot && seeds.length <= 64) {
+        for (const pos of seeds) {
+          for (let dy = -1; dy <= 3; dy++) {
+            for (const [dx, dz] of [[0,0], [1,0], [-1,0], [0,1], [0,-1]]) {
+              const x = pos.x + dx, y = pos.y + dy, z = pos.z + dz;
+              const k = key(x, y, z);
+              if (!cache.has(k)) missing.set(k, { x, y, z });
+            }
+          }
+        }
+      }
       const positions = [...missing.values()];
       const fetched = [];
       for (let i = 0; i < positions.length; i += 512) {
@@ -582,6 +679,8 @@ export class UnifiedNavigator {
       createdAt: plan.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    // Access candidates are speculative until the first verified step.
+    if (purpose === 'mine_access' && !record.completedSteps) return record;
     try {
       this.worldMemory?.rememberRoute?.({ scope: this._routeScope(), route: record });
     } catch (e) {
@@ -647,13 +746,18 @@ export class UnifiedNavigator {
     const state = await this._state();
     const cur = floorPosition(state.position);
     if (cur.x === stand.x && cur.y === stand.y && cur.z === stand.z) return { ok: true, alreadyThere: true };
+    if (cur.x === stand.x && cur.z === stand.z && cur.y === stand.y + 1) {
+      const settled = await this._settleDescent(task, stand, state);
+      const pos = floorPosition(settled.position);
+      if (settled.onGround && pos.x === stand.x && pos.y === stand.y && pos.z === stand.z) return { ok: true };
+    }
     const result = await this._runToGoal(task,
       { kind: 'block', x: stand.x, y: stand.y, z: stand.z, range: 0 },
       { timeoutMs, nodesPerPlan: 3, stepMs: 140, allowBreak: false, allowPlace });
-    const end = result?.ok ? floorPosition((result.state || await this._state()).position) : null;
+    const end = floorPosition((result?.state || await this._state()).position);
     return result?.ok && end && end.x === stand.x && end.y === stand.y && end.z === stand.z
       ? { ok: true }
-      : { ok: false, reason: result?.reason || 'STAND_NOT_REACHED', end };
+      : { ok: false, reason: result?.reason || 'STAND_NOT_REACHED', plannerReason: result?.plannerReason, end };
   }
 
   async _executeStructuredRoute(task, plan, { reused = false, startStep = 0 } = {}) {
@@ -677,9 +781,15 @@ export class UnifiedNavigator {
         },
       });
       task.route = this._routeSummary(plan, result, reused);
+      // A shared entrance failure across ore candidates is one observation,
+      // not independent evidence against every route in the vein.
+      const repeated = !result.ok && result.completed === startStep;
+      const failures = task._routeFailures ??= new Set();
+      const key = [plan.shape, result.reason, result.stopper?.reason, result.stopper?.plannerReason].join(':');
+      const score = startStep < plan.steps.length && (!repeated || !failures.has(key));
+      if (repeated) failures.add(key);
       attempt?.finish(result.ok ? 'completed' : result.completed > startStep ? 'partial' : 'failed',
-        { reason: result.reason, requested: plan.steps.length - startStep, achieved: result.completed - startStep,
-          scored: startStep < plan.steps.length });
+        { reason: result.reason, requested: plan.steps.length - startStep, achieved: result.completed - startStep, scored: score });
       return result;
     } catch (error) {
       attempt?.finish('failed', { reason: failureReason(error) });

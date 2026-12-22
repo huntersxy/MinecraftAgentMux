@@ -1,5 +1,9 @@
 # MCP 工具参考
 
+无头客户端可请求 `GET /api/tools/mc_mine?compact=1`，只取参数名、类型、枚举和必填项。完整 JSON Schema 通过 `GET /api/tools/mc_mine` 或 `GET /api/tools?name=mine` 读取。无查询参数的 `GET /api/tools` 仍返回工具运行统计。
+
+机器配方保留 `processing:true` 和 `station` 供检索，不能当作普通合成网格执行。`PROCESSING_REQUIRED` 表示需要查询该模组的加工流程。配方标签有多个合法材料时，规划器会回退不可行的材料选择。
+
 [返回首页](../README.md) · [配置与排错](configuration.md) · [导航与矿井](navigation.md) · [四层代理架构](agent-architecture.md)
 
 工具名和参数 Schema 按领域存放在 [src/tools/](../src/tools/)，由[注册表](../src/tools/registry.js)汇总。运行时可通过 MCP `tools/list` 查看当前 `MC_AGENT_TOOLSETS` 生效的完整列表。下表中 `?` 表示可选参数。

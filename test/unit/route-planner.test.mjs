@@ -209,6 +209,7 @@ test('structured executor digs only planned cells, preserves floors, checkpoints
       const k = `${cell.x},${cell.y},${cell.z}`;
       const live = blocks.get(k);
       if (!live || live.name === 'air') return { ok: true, broken: false };
+      assert.equal(cell.expectedName, live.name, 'executor must preserve expected material for auto-tool');
       dug.push({ ...cell, name: live.name });
       blocks.delete(k);
       return { ok: true, broken: true, blockBefore: live.name };
@@ -283,4 +284,21 @@ test('WorldMemory persists routes, protects floors/corridors and supports progre
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('mining ramps keep target and helper-linked veins out of treads and supports', () => {
+  const blocks = flatWorld();
+  const entrance = { x: 0, y: 65, z: 0 };
+  const target = { x: 0, y: 60, z: 5 };
+  blocks.set('0,60,5', { name: 'demo:ore', solid: true });
+  const options = { entrance, target, shape: 'ramp', direction: 'south', blockAt: blockReader(blocks) };
+  const direct = planAccessRoute(options);
+  assert.equal(direct.ok, false);
+  assert.equal(direct.rejections[0].reason, 'WOULD_CARVE_HARVEST_TARGET');
+  const alternate = planAccessRoute({ ...options, direction: 'east' });
+  assert.equal(alternate.ok, true);
+  blocks.set('1,63,0', { name: 'demo:ore', solid: true });
+  const risky = planAccessRoute({ ...options, direction: 'east', harvestMaterial: 'demo:ore' });
+  assert.equal(risky.ok, false);
+  assert.equal(risky.rejections[0].reason, 'HARVEST_WOULD_REMOVE_SUPPORT');
 });

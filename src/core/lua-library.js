@@ -94,12 +94,20 @@ export class LuaLibrary {
       const row = { server, name, code, revision, environment: env, updatedAt: stamp(),
         description: args.description || prior?.description || latest?.description || '',
         verified: false, misses: 0, runs: 0, successes: 0 };
+      // One model turn can test and publish, but never replace the previous
+      // revision on a failed observation or failed script assertion.
+      let trial;
+      if (args.verify === true) {
+        trial = await send({ action: 'run', code, params: args.params });
+        if (!trial.ok || trial.result?.ok === false) return { ...trial, ok: false, published: false };
+        Object.assign(row, { verified: true, runs: 1, successes: 1, lastRun: stamp() });
+      }
       const result = await send({ action: 'load', code, name });
       if (!result.ok) return result;
       const keep = this.entries.filter(e => e.server !== server || e.name !== name);
       const history = versions.filter(e => e.revision !== revision).slice(0, 4);
       this.save([row, ...history, ...keep].slice(0, 256));
-      return { ...result, skill: metadata(row, env) };
+      return { ...result, ...(trial && { ...trial, published: true }), skill: metadata(row, env) };
     }
     if (action === 'verify' && !latest) throw new AgentError(CODES.INVALID_ARGS, 'No saved skill to verify');
     if (latest && (action === 'run' || action === 'verify')) {

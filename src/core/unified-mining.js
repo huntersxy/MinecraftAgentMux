@@ -127,6 +127,22 @@ async function extract(nav, task, target, spec) {
   if (nav.config.protectBuilds && await nearConstruction(nav, target)) return { ok: false, reason: 'PROTECTED_BLOCK' };
   const approach = await nav._approachTargetWithRoute(task, target, task.args, rejected === 'ENCLOSED');
   if (!approach.ok) return approach;
+  try {
+    return await harvestFromStand(nav, task, target, spec);
+  } catch (error) {
+    // At the lip of a workface the ceiling can obstruct the eye-to-centre
+    // ray. Step back on the already verified route; never dig the obstruction.
+    const previous = approach.route?.stands?.at(-2);
+    if (error.details?.reason !== 'LINE_OF_SIGHT_BLOCKED' || !previous ||
+        (previous.x === target.x && previous.z === target.z) || distance(previous, target) > 3) throw error;
+    const retreat = await nav._runNoDigToStand(task, previous, { timeoutMs: 4000 });
+    if (!retreat.ok) throw error;
+    await nav._checkpoint(task);
+    return harvestFromStand(nav, task, target, spec);
+  }
+}
+
+async function harvestFromStand(nav, task, target, spec) {
   const state = await nav._state();
   const p = state.position;
   if (target.y < Math.floor(p.y) && Math.abs(p.x - target.x - 0.5) < 0.8 && Math.abs(p.z - target.z - 0.5) < 0.8) {
@@ -143,11 +159,17 @@ async function extract(nav, task, target, spec) {
 }
 
 async function collectNearby(nav, task, mined) {
-  await sleep(200);
+  // Let the server publish the dropped stack and its initial velocity.
+  await sleep(350);
   await nav._checkpoint(task);
   const relevant = (e) => e.position && (e.itemName || e.name === 'item')
     && mined.some(({ pos }) => distance(pos, e.position) <= 3);
   const drops = (await nav._nearbyEntities(12)).filter(relevant);
+  if (!drops.length) {
+    await sleep(250);
+    await nav._checkpoint(task);
+    drops.push(...(await nav._nearbyEntities(12)).filter(relevant));
+  }
   for (const drop of drops.slice(0, 8)) {
     await nav._runToGoal(task, { kind: 'near', ...drop.position, range: 1 },
       { timeoutMs: 3000, allowBreak: false, allowPlace: false });
@@ -167,6 +189,7 @@ export async function runMining(nav, task, spec, blacklist) {
   const skipped = [];
   const visited = new Set(blacklist);
   let skippedNoRoute = 0;
+  let failedStarts = 0;
   const update = (currentTarget = null) => {
     const mined = minedBlocks.length;
     const remaining = Math.max(0, requested - mined);
@@ -197,6 +220,7 @@ export async function runMining(nav, task, spec, blacklist) {
         dig = { ok: false, reason, message: err.message };
       }
       if (dig?.broken === true || (dig?.ok && dig.broken !== false)) {
+        failedStarts = 0;
         minedBlocks.push({ block: target.name, pos: coords(target) });
         for (const extra of dig.verifiedExtra || []) {
           const id = blockKey(extra.pos);
@@ -208,11 +232,20 @@ export async function runMining(nav, task, spec, blacklist) {
         const reason = dig?.reason || 'DIG_FAILED';
         if (reason === 'NO_SAFE_ROUTE') skippedNoRoute++;
         blacklist.add(key);
-        if (skipped.length < 64) skipped.push({ target, reason, rejections: dig?.rejections?.slice(0, 8) });
+        const route = dig?.result;
+        const diagnostic = route && { stepIndex: route.stepIndex, stand: route.stand, stopper: route.stopper, details: route.details };
+        if (skipped.length < 64) skipped.push({ target, reason, rejections: dig?.rejections?.slice(0, 8), ...diagnostic });
+        // Retrying the same failed entrance for every ore in a vein can
+        // starve keepalives and damage the surroundings. Return control.
+        if (route && !route.completed && ++failedStarts >= 3) {
+          task.progress.blocker = { reason, target, ...diagnostic };
+          update();
+          break;
+        }
       }
       update();
     }
-    if (spec.coords || previousSize === visited.size) break;
+    if (task.progress.blocker || spec.coords || previousSize === visited.size) break;
   }
   const uncollectedDrops = minedBlocks.length && spec.collect && nav.backend.inventory
     ? await collectNearby(nav, task, minedBlocks) : [];
@@ -221,7 +254,7 @@ export async function runMining(nav, task, spec, blacklist) {
     task.progress = { ...task.progress, remaining: 0, resumeState: null };
   }
   const ok = task.progress.remaining === 0;
-  const reason = ok ? 'COMPLETED' : minedBlocks.length ? 'PARTIAL' : skippedNoRoute ? 'NO_SAFE_ROUTE' : skipped[0]?.reason || 'NO_LOCATIONS';
+  const reason = ok ? 'COMPLETED' : minedBlocks.length ? 'PARTIAL' : task.progress.blocker?.reason || (skippedNoRoute ? 'NO_SAFE_ROUTE' : skipped[0]?.reason) || 'NO_LOCATIONS';
   return { ...task.progress, ok, reason, alreadySatisfied: requested === 0, all: spec.all,
     minedBlocks, collected, uncollectedDrops, collectionIncomplete: uncollectedDrops.length > 0,
     skipped, skippedNoRoute, route: task.route || null };

@@ -4,6 +4,7 @@
  *
  *   node playground/scripts/server.mjs start [--timeout 420]
  *   node playground/scripts/server.mjs stop
+ *   node playground/scripts/server.mjs update-compat
  *   node playground/scripts/server.mjs status
  *   node playground/scripts/server.mjs logs [lines]
  *   node playground/scripts/server.mjs rcon <command...>
@@ -13,6 +14,7 @@
  * State (PIDs, console logs) stays under playground/run/.
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
@@ -131,6 +133,35 @@ async function waitReady({ timeoutMs = 420000 } = {}) {
     await sleep(700);
   }
   return { ok: false, reason: 'timeout', tail: tail(CONSOLE_LOG, 40) };
+}
+
+// Unlike prepare.mjs, never sync the mods directory or rewrite an existing world configuration.
+async function updateCompat() {
+  const info = readPid();
+  if ((info && isAlive(info.pid)) || await tcpOpen('127.0.0.1', SERVER_PORT)) {
+    throw new Error('Stop the playground server before updating Compat');
+  }
+  const name = 'minecraftagentmux-compat-0.3.0.jar';
+  const source = path.resolve(PLAY, '../compat-mod/build/libs', name);
+  const targets = [name, 'minecraftagentmux-compat-0.2.1.jar'].map(file => path.join(SERVER, 'mods', file)).filter(file => fs.existsSync(file));
+  if (targets.length !== 1) throw new Error('Expected one existing Compat jar. Refusing to install a duplicate.');
+  const [target] = targets;
+  if (!fs.lstatSync(target).isFile()) throw new Error('Expected a regular Compat jar');
+  const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const expected = hash(source);
+  const previous = hash(target);
+  if (previous !== expected) {
+    ensureDirs();
+    const backup = path.join(RUN, 'compat-' + previous + '.bak');
+    if (!fs.existsSync(backup)) fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
+    if (hash(backup) !== previous) throw new Error('Cannot verify previous Compat backup');
+    const staged = target + '.new';
+    fs.copyFileSync(source, staged, fs.constants.COPYFILE_EXCL);
+    if (hash(staged) !== expected) throw new Error('Incomplete Compat staging copy');
+    fs.renameSync(staged, target);
+  }
+  if (hash(target) !== expected) throw new Error('Installed Compat failed verification');
+  console.log('[server] verified ' + path.basename(target) + ' sha256=' + expected);
 }
 
 async function start({ timeoutMs = 420000 } = {}) {
@@ -268,6 +299,8 @@ if (cmd === 'start') {
   const ti = rest.indexOf('--timeout');
   const timeoutMs = ti >= 0 ? Number(rest[ti + 1]) * 1000 : 420000;
   code = await start({ timeoutMs });
+} else if (cmd === 'update-compat') {
+  await updateCompat();
 } else if (cmd === 'stop') {
   code = await stop();
 } else if (cmd === 'status') {
@@ -297,7 +330,7 @@ if (cmd === 'start') {
   else console.error(`[server] not ready (${ready.reason})\n${ready.tail}`);
   code = ready.ok ? 0 : 1;
 } else {
-  console.error('usage: node server.mjs <start|stop|status|logs|rcon|wait-ready> ...');
+  console.error('usage: node server.mjs <start|stop|update-compat|status|logs|rcon|wait-ready> ...');
   code = 2;
 }
 process.exit(code);

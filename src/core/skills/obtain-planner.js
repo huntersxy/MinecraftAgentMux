@@ -298,6 +298,25 @@ export async function buildObtainPlan({
     return await acquire(minTier, 1, visiting, depth + 1);
   };
 
+  // Recipe and tag alternatives share one reversible simulation. Snapshot
+  // quantities, not registry data, and bound the number of speculative paths.
+  let alternativesLeft = 256;
+  const checkpoint = () => {
+    const before = { ...inv };
+    const counts = containers.map(c => ({ ...c.counts }));
+    const mark = { steps: steps.length, stepSeq, blockers: blockers.length, hasTableNearby, hasFurnaceNearby };
+    return () => {
+      for (const key of Object.keys(inv)) delete inv[key];
+      Object.assign(inv, before);
+      containers.forEach((c, i) => { c.counts = counts[i]; });
+      steps.length = mark.steps;
+      blockers.length = mark.blockers;
+      stepSeq = mark.stepSeq;
+      hasTableNearby = mark.hasTableNearby;
+      hasFurnaceNearby = mark.hasFurnaceNearby;
+    };
+  };
+
   const acquireChoice = async (choices, need, visiting, depth) => {
     // 1) Spend from inventory across any acceptable choice
     let remaining = need;
@@ -335,24 +354,22 @@ export async function buildObtainPlan({
     }
     if (remaining <= 0) return true;
 
-    // 3) Pick best choice to produce (prefer one whose precursor is already in inv/chests, else primary choice)
-    let chosen = choices[0];
-    if (choices.length > 1) {
-      // For planks, prefer the wood type whose log we already have!
-      for (const ch of choices) {
-        if (ch.endsWith('_planks')) {
-          const log = ch.replace(/_planks$/, '_log');
-          if ((inv[log] || 0) > 0 || containers.some((c) => (c.counts[log] || 0) > 0)) {
-            chosen = ch;
-            break;
-          }
-        }
+    // A mod tag can put an expensive intermediate before a simple material
+    // whose precursors we already have. Don't commit to the first registry id.
+    const priority = name => {
+      const log = name.endsWith('_planks') && name.replace(/_planks$/, '_log');
+      if (log && (inv[log] || containers.some(c => c.counts[log]))) return 0;
+      return Object.hasOwn(BUILTIN_RECIPES, name) ? 1 : 2;
+    };
+    const candidates = [...new Set(choices)].sort((a, b) => priority(a) - priority(b));
+    for (const [index, chosen] of candidates.entries()) {
+      if (index > 0 && alternativesLeft-- <= 0) break;
+      const undo = checkpoint();
+      if (await acquire(chosen, remaining, visiting, depth)) {
+        inv[chosen] = Math.max(0, (inv[chosen] || 0) - remaining);
+        return true;
       }
-    }
-    const ok = await acquire(chosen, remaining, visiting, depth);
-    if (ok) {
-      inv[chosen] = Math.max(0, (inv[chosen] || 0) - remaining);
-      return true;
+      undo();
     }
     return false;
   };
@@ -435,20 +452,13 @@ export async function buildObtainPlan({
         }
         return sc;
       };
-      const ranked = rec.crafting.map((recipe) => ({ recipe, score: scoreRecipe(recipe) }))
+      const ranked = rec.crafting.filter(r => !r.processing).map((recipe) => ({ recipe, score: scoreRecipe(recipe) }))
         .sort((a, b) => a.score - b.score).map((entry) => entry.recipe);
 
-      for (const chosenRecipe of ranked) {
+      for (const [index, chosenRecipe] of ranked.entries()) {
+        if (index > 0 && alternativesLeft-- <= 0) break;
         if (!chosenRecipe.ingredients?.length) continue;
-        // Snapshot simulation state so we can rollback cleanly if this recipe variant fails
-        const snapInv = { ...inv };
-        const snapContainers = containers.map((c) => ({ ...c, counts: { ...c.counts } }));
-        const snapStepsLen = steps.length;
-        const snapStepSeq = stepSeq;
-        const snapBlockersLen = blockers.length;
-        const snapTable = hasTableNearby;
-        const snapFurnace = hasFurnaceNearby;
-
+        const undo = checkpoint();
         const resultCount = Math.max(1, Number(chosenRecipe.resultCount) || 1);
         const ops = Math.ceil(remaining / resultCount);
         let ok = true;
@@ -477,15 +487,7 @@ export async function buildObtainPlan({
           inv[name] = (inv[name] || 0) + ops * resultCount;
           return true;
         }
-        // Rollback and try next recipe variant
-        for (const k of Object.keys(inv)) delete inv[k];
-        Object.assign(inv, snapInv);
-        for (let i = 0; i < containers.length; i++) containers[i] = snapContainers[i];
-        steps.length = snapStepsLen;
-        stepSeq = snapStepSeq;
-        blockers.length = snapBlockersLen;
-        hasTableNearby = snapTable;
-        hasFurnaceNearby = snapFurnace;
+        undo();
       }
     }
 
@@ -533,6 +535,13 @@ export async function buildObtainPlan({
       }
     }
 
+    const processing = rec.crafting?.filter(r => r.processing);
+    if (processing?.length) {
+      const stations = [...new Set(processing.map(r => r.station || 'processing'))];
+      blockers.push({ item: name, reason: 'PROCESSING_REQUIRED', stations,
+        recipes: processing.map(r => r.id), message: name + ' requires machine processing: ' + stations.join(', ') });
+      return false;
+    }
     blockers.push({ item: name, reason: 'NO_SOURCE', message: `No known chest stock, mine source, crafting recipe, or smelting recipe for "${name}"` });
     return false;
   };

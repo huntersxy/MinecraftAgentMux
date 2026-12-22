@@ -56,6 +56,16 @@ return { count = #found, machines = found }
 - LuaJ 3 的 Lua 5.2 子集，提供基础运算、`math`、`string`、`table`、`pcall`、`print` 等。无文件、网络、反射、模块加载和命令接口。仅返回一个 JSON 值，表使用连续数组或字符串键，空表编码为对象，nil 为 null。
 - 每服最多保存 32 份源码，每份 32768 字符，单次请求最多 128 KiB。一次只执行一个脚本，最多 50 万条 Lua 指令、48 次调用、5 秒、48 MiB 子进程堆。游戏线程查询间隔至少 50 ms，等待单次查询最多 750 ms。超时不能抢占已进入第三方模组的 Java 方法。每次最多 24 条日志，每条 256 字符，返回结构深度最多 12，编码预算 32768 单位。大结果请筛选并分页。
 
+## 缩短调试回合
+
+已有明确验收条件时，用一次 `load` 请求传入 `verify:true`。Agent 先在游戏中试跑，成功才替换旧版本并返回本次结果。脚本可通过断言或返回 `{ok=false}` 拒绝发布。只检查语法仍可用 `check`。按名调用时只传 `name`，内联试跑时只传 `code`。
+
+```json
+{"action":"load","name":"inventory_totals","verify":true,"code":"local t = {}; for _,s in ipairs(mc.inventory.list()) do if s.count > 0 then t[s.id] = (t[s.id] or 0) + s.count end end; return t"}
+```
+
+计数时使用完整物品 ID 或经过核对的标签，避免把工具当作原材料。要验证游戏目标，请把脚本结果和独立的背包、容器或方块状态交叉核对。
+
 ## 跨重启复用
 
 `load` 编译成功后将源码写入 Agent 私有的 `stateDir/lua-skills.json`，可同时提供 `description`。每个名字最多保存 5 个版本，整个文件最多 256 条。不要将凭据写入源码。服务器重启后可直接按名称调用，Agent 会提交所保存的指定版本。服务启动不会执行库中的脚本。

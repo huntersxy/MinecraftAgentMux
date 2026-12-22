@@ -145,6 +145,7 @@ function createFakeCtx(cwd) {
   const ctx = {
     logger: { info() {}, warn() {}, debug() {}, error() {} },
     on(name, listener) {
+      if (name === 'agent/pre-step') ctx.preStep = listener;
       if (name === 'agent/created') {
         agentCreatedListeners.push(listener);
         return () => {
@@ -561,7 +562,22 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     await waitFor(() => mock.requests.some((r) => r.path === '/api/companion/wakeups/ack' && r.body?.ids?.includes(13)));
     assert.equal(chatAgent.steered.length, 2, 'leave presence must not steer Chat');
 
+    mock.sse.worker[0].send({ id: 14, event: 'task_failed', data: {
+      event: 'mc_companion_wakeup', wakeupId: 14, kind: 'task_failed', priority: 'urgent',
+      wakeup: { id: 14, kind: 'task_failed', priority: 'urgent', summary: 'Mining timed out', data: { taskId: 'external-mine' } },
+    } });
+    await waitFor(() => mock.requests.some(r => r.path === '/api/companion/wakeups/ack' && r.body?.ids?.includes(14)));
+    assert.equal(fake.activations.length, 0, 'a failed external job is not a new instruction');
+
     // Natural conversation directive writes to the non-destructive Directive Mailbox only.
+    const admit = (kind, text, id) => fake.ctx.preStep({ agent: chatAgent, step: 1 }, async () => ({
+      kind: 'accept', messages: [{ id, role: 'user', source: { kind }, content: [{ type: 'text', text }] }],
+    }));
+    await admit('mc-companion', 'task timed out', 'auto-1');
+    await assert.rejects(runModeTool(fake.tools, { action: 'directive', text: 'stop mining' }, chatAgent), /fresh direct/);
+    await assert.rejects(runModeTool(fake.tools, { action: 'stop_worker' }, chatAgent), /fresh direct/);
+    await admit('user', '挖完顺路砍点橡木', 'real-1');
+    await assert.rejects(runModeTool(fake.tools, { action: 'directive', text: 'stop mining' }, chatAgent), /fresh direct/);
     const tell = await runModeTool(fake.tools, { action: 'directive', text: '挖完顺路砍点橡木' }, chatAgent);
     assert.match(tell, /Directive #1 queued/);
     assert.match(tell, /without stopping its active task/);
@@ -569,6 +585,8 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(tellCall.body.text, '挖完顺路砍点橡木');
     assert.equal(tellCall.body.mode, 'steer');
     assert.equal(tellCall.body.source, 'dsh_chat');
+    assert.deepEqual(tellCall.body.metadata.origin, { kind: 'harness_user', messageId: 'real-1' });
+    await assert.rejects(runModeTool(fake.tools, { action: 'directive', text: '挖完顺路砍点橡木' }, chatAgent), /fresh direct/);
     assert.equal(mock.requests.some((r) => r.path === '/api/companion/update' || r.path === '/api/companion/dispatch'), false);
 
     const nonChatAgent = { id: 'session-other' };
@@ -815,6 +833,7 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(fake.sentMessages.length, 0);
     assert.equal(fake.activations.length, 2);
 
+    await admit('user', '保护我', 'real-posture');
     const posture = await runModeTool(fake.tools, { action: 'posture', posture: 'bodyguard' }, chatAgent);
     assert.match(posture, /bodyguard/);
     const postureCall = mock.requests.filter((r) => r.path === '/api/companion/configure' && r.body?.posture === 'bodyguard');
@@ -831,6 +850,7 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.match(status, new RegExp(`active child=${secondRun.childId}`));
     assert.doesNotMatch(status, /Worker session:/);
 
+    await admit('user', '停止工作', 'real-2');
     const stop = await runModeTool(fake.tools, { action: 'stop_worker', reason: '主人紧急召回' }, chatAgent);
     assert.match(stop, /stop_all requested/);
     const stopCall = mock.requests.find((r) => r.path === '/api/companion/update');
@@ -865,6 +885,7 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.notEqual(thirdRun.childId, secondRun.childId);
     assert.equal(workerSection.text({ agent: thirdRun.agent }).includes('Worker Layer'), true);
 
+    await admit('user', '关闭陪伴模式', 'real-3');
     const off = await runModeTool(fake.tools, { action: 'stop' }, chatAgent);
     assert.match(off, /disabled/);
     assert.match(off, /No persistent Worker session is retained/);
@@ -1180,4 +1201,21 @@ test('Worker role guide derives mc_lua preload and allowlist from one list, keep
   assert.deepEqual(JSON.parse(chatMatch[1]), ['mc_chat']);
   assert.equal(chat.includes(lua), false);
   assert.equal(chat.includes('mc_lua'), false);
+});
+
+test('only locally correlated owner chat can turn an internal wakeup into a directive', async () => {
+  const { DirectiveOrigin } = await import('../../integrations/dsh-companion-plugin/lib/directive-origin.js');
+  const origin = new DirectiveOrigin();
+  const agent = {};
+  const message = { id: 'bridge-message', role: 'user', source: { kind: 'mc-companion' } };
+  const admit = () => origin.admit({ agent, step: 1 }, { messages: [message] });
+  const data = { isOwner: true, body: 'go home' };
+  origin.registerWakeup(message, [{ id: 1, kind: 'worker_report', data }]);
+  admit();
+  assert.throws(() => origin.claim(agent, 'go home'), /fresh direct/);
+  origin.registerWakeup(message, [{ id: 2, kind: 'player_chat', data }]);
+  admit();
+  assert.deepEqual(origin.claim(agent, 'go home'), { kind: 'minecraft_owner', messageId: '2' });
+  admit();
+  assert.throws(() => origin.claim(agent, 'go home'), /fresh direct/);
 });

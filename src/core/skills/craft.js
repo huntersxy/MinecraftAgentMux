@@ -206,6 +206,10 @@ async function executeCraft(skills, args, ctx, plan, { chosenStrategy, targetIte
     if (!recipe) {
       throw new AgentError(CODES.ACTION_FAILED, `No crafting recipe found for "${targetItem}"`, { plan });
     }
+    if (recipe.processing) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Recipe requires processing at ' + (recipe.station || 'a machine'),
+        { reason: 'PROCESSING_REQUIRED', station: recipe.station, recipeId: recipe.id });
+    }
     if (chosenStrategy === 'withdraw_and_craft' && recipe.withdrawPlan?.length) {
       for (const wp of recipe.withdrawPlan) {
         const w = await skills.container({ action: 'withdraw', x: wp.pos.x, y: wp.pos.y, z: wp.pos.z, items: wp.items });

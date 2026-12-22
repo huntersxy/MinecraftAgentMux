@@ -409,21 +409,24 @@ export function buildAcquirePlan({
     });
   }
 
-  if (bestRecipe?.canCraftFromInventory) {
+  if (bestRecipe?.processing) {
+    const station = bestRecipe.station || 'machine';
+    options.push({ id: 'processing', feasible: false, station, label: 'Use ' + station,
+      summary: 'Machine processing required. Inspect the station and mod guide before handling ingredients.' });
+  }
+  if (bestRecipe?.canCraftFromInventory && !bestRecipe.processing) {
     const tableReady = ready(bestRecipe);
     options.push({
       id: 'craft_direct',
       label: `Craft ${desiredCount}x ${targetItem} directly from inventory`,
       feasible: tableReady,
-      summary: bestRecipe.processing
-        ? `Ingredients available, but requires processing station (${bestRecipe.station || bestRecipe.recipeType || 'machine'}).`
-        : bestRecipe.requiresTable
-          ? (nearestCraftingTable
-              ? `All ingredients in inventory; craft at nearby crafting_table (${nearestCraftingTable.x},${nearestCraftingTable.y},${nearestCraftingTable.z}).`
-              : hasCraftingTableInInventory
-                ? 'All ingredients in inventory; place crafting_table from inventory and craft.'
-                : 'All ingredients in inventory, but a crafting_table is required (none nearby or in inventory).')
-          : 'All ingredients in inventory; craft in 2x2 inventory grid.',
+      summary: bestRecipe.requiresTable
+        ? (nearestCraftingTable
+            ? `All ingredients in inventory; craft at nearby crafting_table (${nearestCraftingTable.x},${nearestCraftingTable.y},${nearestCraftingTable.z}).`
+            : hasCraftingTableInInventory
+              ? 'All ingredients in inventory; place crafting_table from inventory and craft.'
+              : 'All ingredients in inventory, but a crafting_table is required (none nearby or in inventory).')
+        : 'All ingredients in inventory; craft in 2x2 inventory grid.',
       suggestedCall: {
         tool: 'mc_craft',
         args: { item: targetItem, count: desiredCount, mode: 'execute', strategy: 'craft_direct', recipeIndex: bestRecipe.recipeIndex },
@@ -431,7 +434,7 @@ export function buildAcquirePlan({
     });
   }
 
-  if (bestRecipe?.canCraftWithContainers && !bestRecipe.canCraftFromInventory) {
+  if (bestRecipe?.canCraftWithContainers && !bestRecipe.canCraftFromInventory && !bestRecipe.processing) {
     const tableReady = ready(bestRecipe);
     options.push({
       id: 'withdraw_and_craft',
