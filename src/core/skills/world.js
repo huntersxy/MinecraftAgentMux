@@ -20,6 +20,7 @@ export const WORLD_ACTIONS = Object.freeze({
   render_structure: renderStructure,
   enter_pen: enterPen,
   modded_registry: moddedRegistry,
+  mod_guide: ({ skills }, args) => skills.agent.serverMods.guides.read(args),
   find_entities: findEntities,
   sleep: sleepInBed,
   use_block: useBlock,
@@ -29,7 +30,7 @@ export const WORLD_ACTIONS = Object.freeze({
 
 export async function world(skills, args = {}) {
   const action = String(args.action || '').toLowerCase();
-  const backend = skills._backend('state');
+  const backend = action === 'mod_guide' ? null : skills._backend('state');
   if (!Object.hasOwn(WORLD_ACTIONS, action)) {
     throw new AgentError(CODES.INVALID_ARGS, `Unknown world action "${args.action}". Supported: ${Object.keys(WORLD_ACTIONS).join(', ')}`);
   }
@@ -159,18 +160,22 @@ async function enterPen({ skills, backend, action }, args) {
   return { ok: closed, action, gate, inside, entered, insideDistance, gateBefore: beforeGate, gateAfter: afterGate, move, state: afterMove, gateClosed: closed };
 }
 
-async function moddedRegistry({ backend }, args) {
+async function moddedRegistry({ backend, skills }, args) {
+  if (args.kind === 'mods') return skills.agent.serverMods.handle({ ...args, action: 'mods' });
   const reg = backend.moddedRegistry || backend.bot?._moddedRegistry || null;
+  const serverMods = skills.agent?.serverMods?.summary();
   if (!reg) {
     return {
       ok: true,
       action: 'modded_registry',
       loaded: false,
+      serverMods,
       note: 'No modded registry snapshot loaded for this session (either vanilla server or compat-mod < 0.3.0 without registry bridge).',
     };
   }
   return {
     action: 'modded_registry',
+    serverMods,
     ...reg.search({ query: args.query, kind: args.kind || 'all', mod: args.mod, limit: args.maxCount ?? args.limit ?? 100 }),
   };
 }

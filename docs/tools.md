@@ -77,7 +77,7 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
 | `mc_goto` | `x,y?,z` / `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`, `range?`, `allowBreak?`, `allowPlace?`, `progressive?`, `waitMs?` | 两端共用 A* 规划、分段移动和危险检查。可按配置清障或使用背包内方块补路，无可行路径返回 `NO_PATH` |
-| `mc_mine` | `block`/`blocks`, `count?`, `countMode?`（默认 `delta`）, `x,y,z?`, `from`/`to?`, `radius?`, `resumeTaskId?`, `legitMine?`, `allowBreak?`, `allowPlace?`, `collect?`, `routeShape?`, `routeWidth?`, `waitMs?` | 按注册表选工具、检查流体和建筑保护、尝试收集掉落。结果区分 `mined`/`collected`/`uncollectedDrops` 与 `route` 摘要；地下矿点自动修建校验过的可复走矿井，绝不隐式垂直下挖；超时可凭 `resumeTaskId` 续挖 |
+| `mc_mine` | `block`/`blocks`, `count?`, `countMode?`（默认 `delta`）, `x,y,z?`, `from`/`to?`, `radius?`, `resumeTaskId?`, `legitMine?`, `useHelpers?`, `allowBreak?`, `allowPlace?`, `collect?`, `routeShape?`, `routeWidth?`, `waitMs?` | 按注册表选工具、检查流体和建筑保护、尝试收集掉落。结果区分 `mined`/`collected`/`uncollectedDrops` 与 `route` 摘要；地下矿点自动修建校验过的可复走矿井，绝不隐式垂直下挖；超时可凭 `resumeTaskId` 续挖 |
 | `mc_follow` | `target` 或 `type`, `stopDistance?`, `once?`, `waitMs?` | 持续跟随玩家或实体 |
 | `mc_stop` | `taskId?`, `reason?` | 取消指定任务或当前活动任务。已结束的导航任务 ID 不会取消新的导航任务。路线施工按完整台阶保存进度 |
 | `mc_path` | `taskId?`, `probe?` | 查询活动任务进度、路径预览、路线施工级数与最近任务历史 |
@@ -101,6 +101,35 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 | `mc_world` | `action`: `describe_scene` / `find_blocks` / `blocks_at` / `raycast` / `region_scan` / `inspect_entrance` / `render_structure` / `enter_pen` / `modded_registry` / `find_entities` / `sleep` / `use_block` / `place_block` / `combat_engage` | 场景观测、方块/实体检索、射线检测、区域扫描、结构渲染、穿门核验、模组注册表查询、睡觉、带朝向校验的放置与低血保护战斗 |
 | `mc_build` | `action`: `presets` / `plan` / `verify` / `prepare_site` / `execute` / `repair`, `preset?`, `origin?`, `blueprint?`/`blocks?`, `strictValidation?`, `protectionMargin?` | 参数化建筑预设（`starter_shelter`/`animal_pen`/`crop_farm`/`workstation_hub`/`bridge`/`staircase_entrance`）与蓝图建造：材料预检、场地平整、逐块放置回读校验、结构可用性检查与自动登记建筑保护区 |
 | `mc_memory` | `action`: `search` / `rag_search` / `context_pack` / `stats` / `reindex` + `remember` / `recall` / `forget` / `snapshot` / `stations` / `structures` / `is_protected` + `incidents` / `deaths` / `recent` / `candidates` / `risks` / `risk_at` + `remember_experience` / `search_experiences` / `experiences` / `forget_experience` / `experience_stats`，配合 `domains?`、`query?`、`position?`、`task?`、`summary?`、`lessons?`、`tags?`、`tools?`、`outcome?`、`id?` | **统一 RAG 记忆中枢（`MemoryHub`）**：融合世界记忆、任务经验、受伤死亡危险与箱子记忆四大库，底层由共享混合 RAG 引擎（BM25 + 中英双语分词 + 可选远程向量 Embedding + RRF + 空间/时效加权）驱动，支持单次 `search` / `context_pack` 跨库召回并输出可直接注入的 `contextBlock` |
+
+### 模组清单、教程和辅助采集
+
+先用 `mc_memory` 查询当前服务器的模组信息。`mc_world` 的 `modded_registry` 加 `kind:"mods"` 也会返回这份清单。以下为独立的 HTTP 工具请求。
+
+```json
+{"tool":"mc_memory","args":{"action":"mods","limit":30,"offset":0}}
+```
+
+`mods` 列出探测结果，`reports` 是玩家或手动补充的记录，`helpers` 是与采集相关的提示。`complete:true` 表示服务端完成了加载器枚举。来源 `loader` 表示模组实际加载，`namespace` 仅代表注册内容的命名空间，`ping` 可能只是部分信息。安装情况不能证明当前开关、绑定或权限。`mc_status.serverMods` 和 `mc_companion brief` 会给出简要信息。
+
+**读教程。** 例如想知道 AE2 充能器没有电网时怎么用，可以这样查。
+
+```json
+{"tool":"mc_world","args":{"action":"mod_guide","mod":"ae2","query":"充能器 手摇供电"}}
+```
+
+`source:"book"` 是模组随附书页，`source:"reference"` 是有出处的攻略摘要。继续阅读时，传入上一次的 `page`（结果中的 `path` 或 `url`）和 `offset`（结果中的 `nextOffset`）。`online:true` 会尝试读取最相关的预设 HTTPS 参考文章，正文在 `onlineText` 中。未匹配、超时或离线时保留本地结果。`versionMismatch` 标记跨版本参考。精简工具集可使用 `mc_assist` 的 `observe` 命令，在 `args` 中传入同样的参数。
+
+**记录服务器规则。** 游戏聊天和玩家指令中的明确陈述会被提取为服务器级提示，提问和猜测会被过滤。普通玩家说法仅供参考。无法自动识别的模组，也可以明确记录名称和用法。下例仅适用于已经核实需要潜行的服务器。
+
+```json
+{"tool":"mc_memory","args":{"action":"remember_mod","mod":"本服的伐木助手","capability":"tree_felling","trigger":"sneak","enabled":true}}
+```
+
+- `capability` 可省略，已接入的批量采集能力为 `tree_felling` 和 `vein_mining`。`trigger` 支持 `unknown`、`automatic`、`sneak`、`standing`、`key`。可用 `note` 记录补充信息。`enabled:false` 表示停用。`forget_mod` 需要提供 `mod`，只清除当前服务器的提示。
+- 手动记录、配置的主人、指令、普通玩家按此顺序优先。自动潜行仅使用主人或手动确认的规则。专用客户端热键只提示，不会直接执行聊天或网页中的按键、命令和脚本。
+- `mc_mine` 对批量按名称采集进行检查。只有工具合适、同类连通方块已知且数量不超过剩余需求时才尝试主动触发。单点、区域、精确开采和施工禁用辅助触发。`useHelpers:false` 关闭本次 AI 辅助，服务器自身的自动连锁仍可能生效。
+- 返回的 `result.helper` 给出来源、触发方式、是否主动潜行及实际观察到的额外破块数。连续两次未观察到额外破块会在本次任务中回退。`collected` 单独报告背包净增量。请以服务端实际配方、现场方块和背包结果为准。
 
 ### 记忆的查询与删除
 

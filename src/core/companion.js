@@ -684,6 +684,9 @@ export class CompanionController {
     const mentioned = Boolean(parsed.whisper)
       || (botName && new RegExp(`(?:^|\\b|@)${botName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\b|[,:：!！?？\\s]|$)`, 'i').test(parsed.body));
     const isOwner = Boolean(this.config.owner && senderLower === this.config.owner.toLowerCase());
+    if (parsed.kind === 'player_chat' && parsed.sender) {
+      this.agent.serverMods?.observe(parsed.body, isOwner ? 'owner' : 'player');
+    }
     const isCompanion = this.config.companions.some((c) => c.toLowerCase() === senderLower);
     const direct = Boolean(parsed.direct || mentioned);
 
@@ -1123,6 +1126,7 @@ export class CompanionController {
     const urgency = ['normal', 'high', 'immediate'].includes(rawUrgency) ? rawUrgency : 'normal';
     const source = String(args.source || 'chat_layer').trim() || 'chat_layer';
 
+    this.agent.serverMods?.observe(text, 'directive');
     const directive = {
       id: this.nextDirectiveId++,
       scope: this._experienceScope(),
@@ -1736,6 +1740,7 @@ export class CompanionController {
       at: nowIso(),
       bot,
       companion: this.summary(),
+      serverMods: this.agent.serverMods?.summary(),
       idle: idleSummary ? { enabled: !!idleSummary.enabled, active: !!idleSummary.active, preset: idleSummary.preset || null, mode: idleSummary.mode || 'off', lastAction: idleSummary.lastAction || null } : null,
       activeGoal: goalSummary?.active || null,
       queue: queue ? {

@@ -109,14 +109,18 @@ export const skillTools = [
     skillMethod: 'world', capability: 'state',
     title: 'World search, sleep, combat & auto-approach block actions (unified)',
     description:
+      'Use modded_registry with kind=mods to inspect installed mods and player reports. mod_guide searches bundled in-game books and curated versioned tutorials. Prefer it for unfamiliar mechanics, then verify recipes and actual state. ' +
       'Unified world utility shortcuts across all modes. Actions: describe_scene (one planning pulse with exact nearby block states/properties, entities, hazards, interactables and line of sight), find_blocks (sorted coordinates), blocks_at (including block properties and stateId), raycast (crosshair line-of-sight hit), region_scan (bounded cuboid with block states), inspect_entrance (door clearance, standing columns and level gap), render_structure (line3d black-background white-outline isometric render by default, or plan for a top/side audit, with pink structures, block orientation, fence connections, gate state and entities), enter_pen (open a gate, manually cross into an inside coordinate, close it, and verify the final gate state), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + optional yaw/pitch orientation + place), combat_engage (tactical combat: auto-equips best weapon & offhand shield, supports hostile=true auto-targeting, weapon-accurate attack cooldowns, creeper hit-and-backstep kiting, shield blocking vs ranged mobs, and low-health auto-flee).',
     inputSchema: {
-      action: z.enum(['describe_scene', 'find_blocks', 'blocks_at', 'raycast', 'region_scan', 'inspect_entrance', 'render_structure', 'enter_pen', 'modded_registry', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
+      action: z.enum(['describe_scene', 'find_blocks', 'blocks_at', 'raycast', 'region_scan', 'inspect_entrance', 'render_structure', 'enter_pen', 'modded_registry', 'mod_guide', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
       block: z.union([z.string(), z.array(z.string())]).optional(),
       blocks: z.union([z.string(), z.array(z.string())]).optional(),
       positions: z.array(z.object({ x: z.number(), y: z.number(), z: z.number() })).optional().describe('For blocks_at: list of block coordinates to inspect'),
-      query: z.string().optional().describe('For modded_registry: substring search over modded block/item/entity/recipe names'),
-      kind: z.enum(['all', 'blocks', 'items', 'entities', 'recipes']).optional().describe('For modded_registry: filter category'),
+      query: z.string().optional().describe('Search registry names or guide topics, e.g. ae2:charger or 充能器'),
+      page: z.string().max(500).optional().describe('Exact page path or reference URL from a previous mod_guide result'),
+      offset: z.number().int().min(0).max(12000).optional().describe('Resume a guide at nextOffset'),
+      online: z.boolean().optional().describe('Explicitly read the best matching curated HTTPS reference. Defaults to local text only.'),
+      kind: z.enum(['all', 'blocks', 'items', 'entities', 'recipes', 'mods']).optional().describe('For modded_registry: filter category'),
       mod: z.string().optional().describe('For modded_registry: filter by mod namespace, e.g. "farmersdelight"'),
       item: z.union([z.string(), z.boolean()]).optional().describe('For place_block: block item to equip & place; for find_entities: true to filter dropped items'),
       x: z.number().optional(),
@@ -228,12 +232,18 @@ export const skillTools = [
     description:
       'Unified persistent memory module combining WorldMemory (facts, stations, protected structures, routes), ExperienceMemory (reusable task lessons), IncidentMemory (deaths, damage, confirmed risks), and ChestMemory (inspected containers) behind a shared Hybrid RAG Engine (BM25 + CJK bigrams + optional OpenAI-compatible vector embeddings + RRF + spatial/recency boosts). ' +
       'Unified RAG actions: search / rag_search / query (cross-domain semantic & lexical search across world/experience/incidents/chests with optional domains[] filter and prompt-ready contextBlock), context_pack (compact grouped RAG bundle for a task), stats / rag_status, reindex. ' +
+      'mods lists loader evidence and server-specific helper facts. remember_mod requires mod, plus optional capability, enabled, trigger and note. forget_mod removes a remembered fact by mod name. ' +
       'episodes lists raw scoped terminal observations. strategy_stats returns observed success rates for tool, target and strategy. clear_episodes requires confirm=true and does not erase learned experience. ' +
       'Deletion requires a key (forget) or id (forget_experience). clear_world and clear_experiences require confirm=true and affect only the current server/save/dimension. World actions: remember, recall, forget, snapshot, stations, structures, is_protected. Incident actions: incidents, deaths, recent, candidates, risks, risk_at. Experience actions: remember_experience, search_experiences, experiences, forget_experience, experience_stats.',
     inputSchema: {
-      action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats', 'clear_experiences', 'clear_world', 'episodes', 'strategy_stats', 'clear_episodes']).optional(),
+      action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats', 'clear_experiences', 'clear_world', 'episodes', 'strategy_stats', 'clear_episodes', 'mods', 'remember_mod', 'forget_mod']).optional(),
       domains: z.array(z.enum(['world', 'experience', 'incidents', 'chests'])).optional().describe('For search/rag_search/reindex: restrict to specific memory domains (default all 4)'),
       minScore: z.number().min(0).max(2).optional().describe('For search/rag_search: minimum relevance score threshold (default 0.05)'),
+      mod: z.string().min(1).max(100).optional().describe('For server mod memory: mod id, name or capability'),
+      offset: z.number().int().min(0).max(3000).optional().describe('For mods: number of loader entries to skip'),
+      capability: z.enum(['tree_felling', 'vein_mining']).optional().describe('Optional harvest helper capability'),
+      enabled: z.boolean().optional().describe('Whether this server currently enables the helper'),
+      trigger: z.enum(['unknown', 'automatic', 'sneak', 'standing', 'key']).optional().describe('Verified activation mode. Custom hotkeys remain advisory.'),
       confirm: z.boolean().optional().describe('Explicit confirmation for a scoped clear operation'),
       tool: z.string().optional().describe('For episodes/strategy_stats: short tool name, e.g. craft or route'),
       target: z.string().optional().describe('For episodes/strategy_stats: normalized item, block or task family'),

@@ -1387,6 +1387,20 @@ export class HeadlessMcBackend extends NavigationBackend {
     if (!this.instance) throw new AgentError(CODES.NOT_CONNECTED, 'HeadlessMC client is not running; connect first', { mode: 'headlessmc', backend: 'headlessmc' });
   }
 
+  async digWithStance({ signal, ...args }) {
+    const instance = this.instance;
+    const setShift = (flag) => this._tool('game_command',
+      { instance, command: 'key left.shift ' + flag, timeoutSeconds: 5 }, { timeoutMs: 8000 });
+    try {
+      const out = await setShift('-indefinite');
+      if (/Failed to find key|Unknown|Exception|not found/i.test(out)) throw new AgentError(CODES.ACTION_FAILED, 'Sneak key unavailable');
+      if (signal.aborted || instance !== this.instance) throw new AgentError(CODES.CANCELLED, 'Harvest interrupted');
+      return await this.interact(args);
+    } finally {
+      await setShift('-release').catch((error) => this.logger.warn('Harvest key release failed', error.message));
+    }
+  }
+
   async releaseNavigationControls(taskId) {
     if (taskId && this.bridge.available) await this.bridge.interact({ action: 'cancel_dig', taskId }, 5000);
   }

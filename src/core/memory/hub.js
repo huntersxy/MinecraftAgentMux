@@ -59,11 +59,13 @@ export class MemoryHub {
     maxEntries = 500,
     maxExperiences = 500,
     maxEpisodes = 2000,
+    serverMods = null,
     currentScope = null,
     logger = null,
     fetchImpl = globalThis.fetch,
   } = {}) {
     this.stateDir = stateDir;
+    this.serverMods = serverMods;
     this.logger = logger;
 
     this.world = world || new WorldMemory(
@@ -353,6 +355,7 @@ export class MemoryHub {
     return {
       ok: true,
       action: 'context_pack',
+      ...(this.serverMods && !domains && { modHints: this.serverMods.hints(query) }),
       mode: res.mode,
       query: res.query,
       count: res.count,
@@ -373,7 +376,7 @@ export class MemoryHub {
       ...pack, hits: pack.grouped.experience.slice(0, 5),
     }, scope);
     const facts = pack.hits.filter((hit) => hit.domain !== 'experience').slice(0, 5);
-    return { experiences, context: this.formatContextBlock(facts).slice(0, 1200) };
+    return { experiences, context: [pack.modHints, this.formatContextBlock(facts).slice(0, 1200)].filter(Boolean).join('\n') };
   }
 
   async reindex({ domains = null, scope = null } = {}) {
@@ -423,6 +426,10 @@ export class MemoryHub {
   async handle(args = {}, scope = null, { position = null } = {}) {
     const action = String(args.action || 'recall').trim().toLowerCase();
     const refPos = args.position || args.pos || position || null;
+
+    if (this.serverMods && ['mods', 'remember_mod', 'forget_mod'].includes(action)) {
+      return this.serverMods.handle({ ...args, action });
+    }
 
     // Raw episodes are queried deliberately, never fed into embeddings or
     // Worker context. Only the reusable summary participates in RAG.

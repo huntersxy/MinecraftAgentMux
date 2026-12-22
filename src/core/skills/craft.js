@@ -78,6 +78,10 @@ export async function craft(skills, args = {}) {
     plan.strategyDecision = decision;
   }
 
+  if (!available.length) {
+    const hints = skills.agent?.serverMods?.hints(targetItem);
+    if (hints) plan.modHints = hints;
+  }
   if (mode === 'plan') {
     return {
       ...plan,

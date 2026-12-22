@@ -1,3 +1,5 @@
+import { prepareHarvest, verifyHarvest } from './mods/harvest.js';
+import { scoreEquipmentItem } from './smelting-data.js';
 import { AgentError, CODES } from './errors.js';
 import { blockKey, collectedItems, countHeld, MINING_SKIP_BLOCKS, regionPositions } from './mining.js';
 import { isFallingBlockName, isLiquidBlockName, isStructureBlockName, isUnbreakableBlock } from './block-taxonomy.js';
@@ -10,29 +12,46 @@ const adjacent = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0
 
 // Use the session's block and item registries. Numeric IDs belong to that
 // registry only, so never interpret a bridge slot number as an item ID.
-export async function digBlock(nav, task, target, { harvest = false, timeoutMs = 15000 } = {}) {
+export async function digBlock(nav, task, target, { harvest = false, helper = null, timeoutMs = 15000 } = {}) {
   const expectedBlock = normalizeBlockName(target.name ?? target.expectedName);
   if (nav._protected(target) || nav.config.blocksToAvoidBreaking.includes(expectedBlock)) {
     return { ok: false, reason: 'PROTECTED_BLOCK' };
   }
   const registry = nav.backend.navigationRegistry;
   const block = registry?.blocksByName?.[expectedBlock];
-  if (nav.config.autoTool && block && typeof nav.backend.equip === 'function') {
-    const required = block.harvestTools && Object.keys(block.harvestTools).length ? block.harvestTools : null;
-    const speeds = registry.materials?.[block.material] || {};
-    if (required || Object.keys(speeds).length) {
+  let equipped = false;
+  if (nav.config.autoTool && (block || helper) && typeof nav.backend.equip === 'function') {
+    const required = block?.harvestTools && Object.keys(block.harvestTools).length ? block.harvestTools : null;
+    const speeds = registry?.materials?.[block?.material] || {};
+    if (required || Object.keys(speeds).length || helper) {
       const inv = await nav.backend.inventory();
       const items = inv.items || Object.keys(inv.counts || {}).filter((name) => inv.counts[name] > 0).map((name) => ({ name }));
-      const tools = items.map(({ name }) => registry.itemsByName?.[normalizeBlockName(name)])
+      const tools = items.map(({ name }) => registry?.itemsByName?.[normalizeBlockName(name)])
         .filter((item) => item && (required ? required[item.id] : speeds[item.id] > 1))
         .sort((a, b) => (speeds[b.id] || 0) - (speeds[a.id] || 0));
       if (required && harvest && !tools.length) return { ok: false, reason: 'MISSING_HARVEST_TOOL' };
-      if (tools.length && inv.heldItem?.name !== tools[0].name) {
-        await nav._control(task, 'equip', { item: tools[0].name, destination: 'hand' });
+      if (helper && !required && !tools.length) {
+        const ranked = items.map(({ name }) => ({ name, score: scoreEquipmentItem(name, helper.rule.tool) }))
+          .filter((it) => it.score > 0).sort((a, b) => b.score - a.score);
+        if (ranked.length) tools.push(ranked[0]);
+      }
+      if (tools.length) {
+        equipped = inv.heldItem?.name === tools[0].name ||
+          (await nav._control(task, 'equip', { item: tools[0].name, destination: 'hand' }))?.ok !== false;
       }
     }
   }
-  return nav._control(task, 'interact', {
+  const activate = !!helper?.canActivate && equipped;
+  if (activate) {
+    await nav._checkpoint(task);
+    const current = await nav._state();
+    const { danger } = await nav._safety(current);
+    if (danger) throw new AgentError(CODES.ACTION_FAILED, danger.message, { reason: danger.reason });
+    if (nav._protected(target)) return { ok: false, reason: 'PROTECTED_BLOCK' };
+  }
+  if (helper) helper.activated = activate;
+  return nav._control(task, activate ? 'digWithStance' : 'interact', {
+    ...(activate && { signal: task._abort.signal }),
     action: 'dig_block', ...coords(target), expectedBlock, taskId: task.taskId,
     timeoutMs: Math.min(timeoutMs, task._deadline - Date.now()),
   });
@@ -117,7 +136,10 @@ async function extract(nav, task, target, spec) {
   if (safety.danger) throw new AgentError(CODES.ACTION_FAILED, safety.danger.message, { reason: safety.danger.reason });
   const changed = await inspect(nav, target, spec);
   if (changed) return { ok: false, reason: changed === 'ENCLOSED' ? 'NO_SAFE_ROUTE' : changed };
-  return digBlock(nav, task, target, { harvest: true, timeoutMs: 30000 });
+  const helper = await prepareHarvest(nav, task, target, spec, p);
+  if (helper?.blocked) return { ok: false, reason: helper.blocked };
+  const result = await digBlock(nav, task, target, { harvest: true, helper, timeoutMs: 30000 });
+  return verifyHarvest(nav, task, helper, target, result);
 }
 
 async function collectNearby(nav, task, mined) {
@@ -147,7 +169,7 @@ export async function runMining(nav, task, spec, blacklist) {
   let skippedNoRoute = 0;
   const update = (currentTarget = null) => {
     const mined = minedBlocks.length;
-    const remaining = requested - mined;
+    const remaining = Math.max(0, requested - mined);
     const resumeState = { requested, mined, remaining, blocks: spec.blocks, blacklist: [...blacklist].slice(-64) };
     task.progress = { ...task.progress, requested, mined, remaining, currentTarget, resumeState };
   };
@@ -176,6 +198,12 @@ export async function runMining(nav, task, spec, blacklist) {
       }
       if (dig?.broken === true || (dig?.ok && dig.broken !== false)) {
         minedBlocks.push({ block: target.name, pos: coords(target) });
+        for (const extra of dig.verifiedExtra || []) {
+          const id = blockKey(extra.pos);
+          if (visited.has(id)) continue;
+          visited.add(id);
+          minedBlocks.push(extra);
+        }
       } else {
         const reason = dig?.reason || 'DIG_FAILED';
         if (reason === 'NO_SAFE_ROUTE') skippedNoRoute++;

@@ -118,6 +118,7 @@ export async function describeScene(agent, args = {}) {
     capturedAt: new Date().toISOString(),
     origin,
     state: compactState(state),
+    serverMods: agent.serverMods?.summary(),
     inventory: args.includeInventory === false ? null : (entitiesObs?.inventory || null),
     chat: entitiesObs?.chat || [],
     blocks: exactBlocks,

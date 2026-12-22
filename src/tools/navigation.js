@@ -64,6 +64,7 @@ export const navigationTools = [
       all: z.boolean().optional().describe('Mine all matching blocks up to max'),
       collect: z.boolean().optional().describe('Walk to dropped items (default true)'),
       legitMine: z.boolean().optional().describe('Only mine exposed/visible blocks'),
+      useHelpers: z.boolean().optional().describe('For bulk harvesting only, use known server helper rules and verify affected blocks. False disables agent assistance, not server-side effects.'),
       allowBreak: z.boolean().optional().describe('Allow construction of an access route to the target. Does not disable explicit mining.'),
       allowPlace: z.boolean().optional().describe('Allow temporary supports on approaches. Structured route walks never place blocks.'),
       routeShape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Access route shape: auto (default; picks safe ramp/spiral), ramp (45-degree descending stair), spiral (3x3 spiral staircase around a preserved centre pillar)'),

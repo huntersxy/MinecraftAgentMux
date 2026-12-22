@@ -73,7 +73,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class CompatRegistryExporter {
     private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
-    private static final int SCHEMA_VERSION = 2;
+    private static final int SCHEMA_VERSION = 3;
     private static final int MAX_RECIPE_CHOICES = 128;
 
     private record LangBundle(Map<String, String> zh, Map<String, String> en) {}
@@ -108,7 +108,21 @@ public final class CompatRegistryExporter {
         Map<Integer, Map<String, Object>> itemById = new LinkedHashMap<>();
         Map<String, List<String>> tags = new LinkedHashMap<>();
 
-        LangBundle lang = loadModLangMaps(server);
+        // Registry namespaces miss server-only utilities that register no content.
+        List<Map<String, String>> loadedMods = new ArrayList<>();
+        boolean modListComplete = false;
+        try {
+            for (var mod : net.neoforged.fml.ModList.get().getMods()) {
+                loadedMods.add(Map.of("id", mod.getModId(), "name", mod.getDisplayName(),
+                        "version", mod.getVersion().toString()));
+            }
+            loadedMods.sort(Comparator.comparing(row -> row.get("id")));
+            modListComplete = true;
+        } catch (RuntimeException e) {
+            LOG.warn("Could not enumerate loaded mods", e);
+        }
+        CompatGuides guides = new CompatGuides();
+        LangBundle lang = loadModLangMaps(server, guides);
         exportBlocks(blocks, blockByStateId, modNamespaces, lang);
         exportItems(items, itemById, modNamespaces, lang);
         exportEntities(entities, modNamespaces, lang);
@@ -120,6 +134,8 @@ public final class CompatRegistryExporter {
         String generatedAt = Instant.now().toString();
         Map<String, Object> counts = new LinkedHashMap<>();
         counts.put("mods", modNamespaces.size());
+        counts.put("loadedMods", loadedMods.size());
+        counts.put("guides", guides.pages().size());
         counts.put("blocks", blocks.size());
         counts.put("blockStates", blockByStateId.size());
         counts.put("items", items.size());
@@ -136,6 +152,10 @@ public final class CompatRegistryExporter {
         payload.put("adapter", CompatConfig.adapterId());
         payload.put("modVersion", McAgentCompatMod.VERSION);
         payload.put("mods", new ArrayList<>(modNamespaces));
+        payload.put("loadedMods", loadedMods);
+        payload.put("modListComplete", modListComplete);
+        payload.put("guides", guides.pages());
+        payload.put("guidesTruncated", guides.truncated());
         payload.put("counts", counts);
         payload.put("tags", tags);
         payload.put("blocks", blocks);
@@ -161,6 +181,8 @@ public final class CompatRegistryExporter {
         summary.put("hash", hash);
         summary.put("generatedAt", generatedAt);
         summary.put("mods", new ArrayList<>(modNamespaces));
+        summary.put("loadedMods", loadedMods);
+        summary.put("modListComplete", modListComplete);
         summary.put("counts", counts);
         summary.put("snapshotBytes", utf8Bytes.length);
 
@@ -644,9 +666,10 @@ public final class CompatRegistryExporter {
         }
     }
 
-    private static LangBundle loadModLangMaps(MinecraftServer server) {
+    private static LangBundle loadModLangMaps(MinecraftServer server, CompatGuides guides) {
         Map<String, String> zh = new HashMap<>();
         Map<String, String> en = new HashMap<>();
+        Set<Path> visited = new LinkedHashSet<>();
 
         // 1) Try NeoForge ModList files (works in dev & production jars)
         try {
@@ -655,7 +678,7 @@ public final class CompatRegistryExporter {
                 for (var mf : modList.getModFiles()) {
                     Path filePath = mf.getFile().getFilePath();
                     if (filePath != null && Files.isRegularFile(filePath) && filePath.toString().endsWith(".jar")) {
-                        readLangFromJar(filePath, zh, en);
+                        if (visited.add(filePath.toAbsolutePath().normalize())) readLangFromJar(filePath, zh, en, guides);
                     }
                 }
             }
@@ -669,7 +692,8 @@ public final class CompatRegistryExporter {
             if (Files.isDirectory(modsDir)) {
                 try (Stream<Path> files = Files.list(modsDir)) {
                     files.filter(p -> Files.isRegularFile(p) && p.toString().toLowerCase(Locale.ROOT).endsWith(".jar"))
-                            .forEach(p -> readLangFromJar(p, zh, en));
+                            .filter(p -> visited.add(p.toAbsolutePath().normalize()))
+                            .forEach(p -> readLangFromJar(p, zh, en, null));
                 } catch (Throwable ignored) {
                     /* best effort */
                 }
@@ -678,13 +702,14 @@ public final class CompatRegistryExporter {
         return new LangBundle(zh, en);
     }
 
-    private static void readLangFromJar(Path jarPath, Map<String, String> zh, Map<String, String> en) {
+    private static void readLangFromJar(Path jarPath, Map<String, String> zh, Map<String, String> en, CompatGuides guides) {
         try (ZipFile zip = new ZipFile(jarPath.toFile(), StandardCharsets.UTF_8)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry ze = entries.nextElement();
                 if (ze.isDirectory()) continue;
                 String name = ze.getName().toLowerCase(Locale.ROOT);
+                if (guides != null) guides.read(zip, ze, name);
                 boolean isZh = name.startsWith("assets/") && name.endsWith("/lang/zh_cn.json");
                 boolean isEn = name.startsWith("assets/") && name.endsWith("/lang/en_us.json");
                 if (!isZh && !isEn) continue;

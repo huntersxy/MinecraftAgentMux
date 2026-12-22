@@ -59,6 +59,14 @@ build.cmd jar
 
 ---
 
+## 模组清单与教程书页
+
+注册表格式 v3 在 `/registry/summary` 与 `/registry/snapshot` 保留旧的 `mods` 命名空间列表，并增加 `loadedMods`（NeoForge 加载器报告的 ID、显示名、版本）和 `modListComplete`。纯服务端辅助模组即使没有注册物品也能出现在清单中。
+
+完整快照还包含 `guides` 和 `guidesTruncated`。从已加载的模组包中读取 GuideME 风格 Markdown 与 Patchouli 的中文、英文条目，提取文本和物品引用。单个源文件最多 64 KiB，每页最多 6000 个字符，合计最多 600 页和 150 万字符。仅保留包内资源路径，不提供任意文件读取。纯客户端资料、动态界面和仅含图片的说明可能缺失。
+
+启用注册表 HTTP 桥时，有权读取快照的客户端也能读取这些资料。更新服务端 JAR 后需重新启动该服务端，使新快照生效。
+
 ## 游戏内命令与标准菜单
 
 [CompatCommands.java](src/main/java/dev/mcagent/compat/CompatCommands.java) 注册 `/mcagent` 命令族，每条回复均以 `[mcagent:json] ` 为前缀，便于协议端直接解析：

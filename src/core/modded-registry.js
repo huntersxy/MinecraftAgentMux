@@ -260,6 +260,20 @@ function expandShapelessRecipe(rec) {
   return variants;
 }
 
+// The server loader list and embedded guide pages do not depend on a
+// protocol bot. A real client can use them without mutating its registry.
+export function serverModInfo(snapshot) {
+  return {
+    summary: {
+      hash: snapshot.hash || null, mods: Array.isArray(snapshot.mods) ? snapshot.mods : [],
+      modListComplete: snapshot.modListComplete === true && Array.isArray(snapshot.loadedMods),
+      guidesTruncated: snapshot.guidesTruncated === true,
+    },
+    loadedMods: Array.isArray(snapshot.loadedMods) ? snapshot.loadedMods : [],
+    guides: Array.isArray(snapshot.guides) ? snapshot.guides : [],
+  };
+}
+
 /**
  * Hot-inject a modded registry snapshot into a Mineflayer bot's `bot.registry` instance.
  * Returns structured metadata (`bot._moddedRegistry`) for use by skills, pathfinder, and tools.
@@ -586,15 +600,16 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
     smeltingRecipesInjected++;
   }
 
+  const meta = serverModInfo(snapshot);
   const summary = {
+    ...meta.summary,
     loaded: true,
-    hash: snapshot.hash || null,
     source,
     url,
     fromCache,
-    mods: Array.isArray(snapshot.mods) ? snapshot.mods : [],
     counts: {
-      mods: Array.isArray(snapshot.mods) ? snapshot.mods.length : 0,
+      mods: meta.summary.mods.length,
+      loadedMods: meta.loadedMods.length, guides: meta.guides.length,
       blocks: blocksInjected,
       blockStates: statesInjected,
       items: itemsInjected,
@@ -605,6 +620,7 @@ export function applyModdedRegistry(bot, snapshot, { source = 'http', url = null
   };
 
   const handle = {
+    ...meta,
     summary,
     foods: foodScores,
     armor: armorMeta,

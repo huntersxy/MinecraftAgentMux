@@ -28,6 +28,8 @@ import { EventHub } from './event-hub.js';
 import { IdleController } from './idle-controller.js';
 import { ToolMonitor } from './tool-monitor.js';
 import { normalizeChatArgs } from './text-encoding.js';
+import { ServerMods } from './mods/server-mods.js';
+import { fetchModdedRegistry, serverModInfo } from './modded-registry.js';
 import { MemoryHub } from './memory/index.js';
 import { GoalManager } from './goal-manager.js';
 import { dispatchAssistant } from './assistant.js';
@@ -75,7 +77,9 @@ export class McAgent extends EventEmitter {
     this.queue = new ActionQueue(this);
     this.idle = new IdleController(this);
     this.tools = new ToolMonitor(this);
+    this.serverMods = new ServerMods(this);
     this.memoryHub = new MemoryHub({
+      serverMods: this.serverMods,
       stateDir: config.stateDir,
       chests: this.skills.chestMemory,
       maxExperiences: config.memory?.maxExperiences,
@@ -101,6 +105,7 @@ export class McAgent extends EventEmitter {
     this.incidents.resetEvidence();
     this.idle?.resetSessionEvidence?.();
     this.incidents.setActiveScope(currentScope());
+    this.serverMods.bind(backend, this.lastProbe?.ping);
     backend.taskLearning = this.memoryHub.learning;
     backend.hazardMemory = this.incidents;
     backend.worldMemory = this.memory;
@@ -331,6 +336,16 @@ export class McAgent extends EventEmitter {
     return await this.backends.connect(backend, { target, req, probe, args, decision });
   }
 
+  async _loadClientModInfo({ host, port }, registry, probe) {
+    const marker = /\[(?:minecraftagentmux|mc-agent):adapter=/i.test(probe?.ping?.descriptionText || '');
+    if (!marker && !registry.url && !registry.port && !registry.snapshotFile) return null;
+    const result = await fetchModdedRegistry({
+      host, serverPort: port, registryUrl: registry.url, registryPort: registry.port,
+      snapshotFile: registry.snapshotFile, cacheDir: this.config.cacheDir, logger: this.logger,
+    }).catch(() => null);
+    return result?.snapshot ? serverModInfo(result.snapshot) : null;
+  }
+
   _canReuseActiveSession({ host, port, req, args }) {
     if (!this.backend || !this.session) return false;
     if (args.reconnect === true || args.forceReconnect === true || args.forceProbe === true) return false;
@@ -382,9 +397,14 @@ export class McAgent extends EventEmitter {
         // Do not evict a working session on an invalid/unreachable target.
         if (this.backend) await this._disconnect({ silent: true });
         backend = this._makeBackend(decision, req, probe);
+        const registry = req.serverCfg?.moddedRegistry || this.config.moddedRegistry || {};
+        backend.registryOptions = registry;
         info = await this._connectBackend(backend, decision, req, probe, args);
         if (info?.state?.inWorld === false || backend.connected === false) {
           throw new AgentError(CODES.CONNECT_FAILED, 'Connection ended before the player entered the world');
+        }
+        if (decision.backend === 'headlessmc') {
+          backend.serverModInfo = await this._loadClientModInfo(target, registry, probe);
         }
         break;
       } catch (error) {
@@ -463,6 +483,7 @@ export class McAgent extends EventEmitter {
       version: session.version,
       fromCache: !!fromCache,
       connectDurationMs: duration,
+      serverMods: this.serverMods.summary(),
       processModel: this.backends.describeProcessModel({ backend, info }),
       session,
       decision: describeDecision(decision),
@@ -531,6 +552,7 @@ export class McAgent extends EventEmitter {
     }
     this.backend = null;
     this.session = null;
+    this.serverMods.unbind();
     this.incidents.setActiveScope(scopeFromAgent(this));
     const out = { ok: true, ...res, backend: backend.name, mode: session?.mode || null, previousSession: session ? { mode: session.mode, backend: session.backend, host: session.host, port: session.port, username: session.username, connectedAt: session.connectedAt, adapter: session.adapter } : null };
     if (!silent) this.history.push({ at: nowIso(), event: 'disconnect', mode: session?.mode, host: session?.host, port: session?.port });
@@ -946,6 +968,7 @@ export class McAgent extends EventEmitter {
       session: this.session,
       decision: this.session.decision ? describeDecision(this.session.decision) : null,
       capabilities: this.backend.capabilities(),
+      serverMods: this.serverMods.summary(),
       lastProbeDigest: session.decision?.probeDigest || null,
       idle: this.idle?.summary?.() || null,
     };

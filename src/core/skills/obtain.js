@@ -52,6 +52,10 @@ export async function obtain(skills, args = {}) {
     }
   }
 
+  if (!plan.feasible) {
+    const hints = skills.agent.serverMods?.hints(targetItem);
+    if (hints) plan.modHints = hints;
+  }
   if (mode === 'plan') {
     return {
       ...plan, strategy, ...(decision && { strategyDecision: decision }),

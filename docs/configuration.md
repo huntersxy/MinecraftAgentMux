@@ -76,6 +76,32 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 - **结构化矿井参数**：`navigation.settings` 可预设 `routeShape`（`auto`/`ramp`/`spiral`）、`routeWidth`（1–3）、`routeHeadroom`（2–3）、`routeSearchRadius`（4–64）与 `protectRoutes`（默认 `true`），详见 [docs/navigation.md](navigation.md)。
 - **生效时机**：配置文件在进程启动时读取，修改后需重启服务。
 - **多整合包隔离**：为不同 HeadlessMC 整合包指定独立 `headlessmcProfile` 与 `clientMods`（相对路径以仓库根目录为基准），详见 [docs/headlessmc.md](headlessmc.md)。
+### 服务器模组与教程来源
+
+新版 [服务端兼容模组](../compat-mod/README.md) 在注册表快照中提供实际加载的模组清单和部分书页。适配协议端自动读取。HeadlessMC 发现兼容标记或明确配置注册表地址后也会读取，保留客户端本身的注册表。`servers` 内的单服配置可以添加 `moddedRegistry`，例如 `{"url":"http://127.0.0.1:25595"}`。也支持 `port` 或 `snapshotFile`。旧快照仍可使用，未出现的模组只能视为未知。
+
+`run/state/server-mods.json` 以服务器地址及端口为范围，保存最多 1000 条结构化模组提示。它们跨维度和重连复用，不参与坐标记忆与远程向量索引。更换注册表后，带旧快照标记的主动触发规则需重新确认。若同一地址改用另一套整合包，可通过 `forget_mod` 或 `remember_mod` 更正。
+
+默认附带 [AE2 1.21.1 指南](https://guide.appliedenergistics.org/1.21.1/getting-started/) 的中文要点。可以在 `config/servers.json` 顶层追加其他模组的可信资料。只在显式请求 `online:true` 时读取预设的 HTTPS 页面，不跟随重定向，不发送聊天、任务和服务器地址。网络文章按纯文本抽取，不执行网页脚本。以下为配置格式示例，需替换示例域名。
+
+```json
+{
+  "modGuides": [{
+    "mod": "example",
+    "name": "Example Machines",
+    "aliases": ["示例机械"],
+    "minecraft": "1.21.1",
+    "root": "https://docs.example.org/manual/",
+    "pages": [{
+      "path": "starter/",
+      "title": "机器入门",
+      "topics": ["动力", "power"],
+      "text": "先核对机器的供能面和电压等级。"
+    }]
+  }]
+}
+```
+
 ### 存档隔离和向量服务
 
 世界事实、路线、工作站、箱子、路标、经验与危险点按服务器、存档和维度分别使用。协议端优先使用登录数据提供的存档标识。种子和世界信息相同的副本可能无法自动区分。真实客户端或服务端没有提供可靠标识时，系统使用当前连接的临时标识，重连后默认不沿用旧坐标。

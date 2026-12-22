@@ -186,19 +186,20 @@ export class MineflayerBackend extends NavigationBackend {
     // Pre-fetch modded registry snapshot BEFORE createBot() so bot.registry can be patched
     // before prismarine-block / prismarine-item / prismarine-recipe initialize on inject_allowed.
     let fetchedModReg = null;
+    const registry = this.registryOptions || this.config?.moddedRegistry || {};
     const shouldFetchModReg =
       this.mode.startsWith('adapted:') ||
       Boolean(this.adapter) ||
-      Boolean(this.config?.moddedRegistry?.url) ||
-      Boolean(this.config?.moddedRegistry?.snapshotFile);
+      Boolean(registry.url || registry.port) ||
+      Boolean(registry.snapshotFile);
     if (shouldFetchModReg) {
       try {
         fetchedModReg = await fetchModdedRegistry({
           host,
           serverPort: port,
-          registryPort: this.config?.moddedRegistry?.port ?? null,
-          registryUrl: this.config?.moddedRegistry?.url ?? null,
-          snapshotFile: this.config?.moddedRegistry?.snapshotFile ?? null,
+          registryPort: registry.port ?? null,
+          registryUrl: registry.url ?? null,
+          snapshotFile: registry.snapshotFile ?? null,
           cacheDir: this.config?.cacheDir || null,
           logger: this.logger,
         });
@@ -1849,6 +1850,21 @@ export class MineflayerBackend extends NavigationBackend {
 
   _checkNavigationSession() {
     this._requireInWorld();
+  }
+
+  async digWithStance({ signal, ...args }) {
+    const bot = this._requireInWorld();
+    const previous = !!bot.getControlState('sneak');
+    try {
+      if (!previous) {
+        bot.setControlState('sneak', true);
+        await this._waitTicks(1);
+      }
+      if (signal.aborted || this.bot !== bot) throw new AgentError(CODES.CANCELLED, 'Harvest interrupted');
+      return await this.interact(args);
+    } finally {
+      if (!previous) bot.setControlState('sneak', false);
+    }
   }
 
   async releaseNavigationControls() {

@@ -170,6 +170,8 @@ export function loadConfig(overrides = {}) {
       },
     },
     servers: serversCfg.servers || {},
+    moddedRegistry: serversCfg.moddedRegistry || {},
+    modGuides: serversCfg.modGuides || [],
     headlessmc,
     memory: {
       maxExperiences: envInt('MC_AGENT_EXPERIENCE_MAX', 500),
