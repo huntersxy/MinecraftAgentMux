@@ -270,3 +270,142 @@ test('Idle v2 replan trigger wakes Worker via CompanionController and default in
     cleanup();
   }
 });
+
+test('Idle v2 supports AI ad-hoc inline script behaviors, syntax preflight, and disk persistence across restarts', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mc-agent-idle-persist-'));
+  let lookCount = 0;
+
+  const makeAgent = () => {
+    const cfg = loadConfig({ runDir: dir });
+    const agent = new McAgent({ config: cfg });
+    const mockBackend = {
+      connected: true,
+      inWorld: true,
+      username: 'AgentBot',
+      capabilities: () => ({ look: true, state: true, observe: true }),
+      nav: { store: { active: null }, findHazardNear: () => null, findHazardFieldNear: () => null },
+      state: async () => ({
+        connected: true,
+        inWorld: true,
+        dead: false,
+        username: 'AgentBot',
+        position: { x: 0, y: 64, z: 0 },
+        blockPosition: { x: 0, y: 64, z: 0 },
+        health: 20,
+        food: 20,
+        oxygen: 20,
+        game: { dimension: 'minecraft:overworld', gameMode: 'survival' },
+        time: { isDay: true },
+        weather: { isRaining: false, thunderState: 0 },
+        players: ['AgentBot'],
+      }),
+      inventory: async () => ({ items: [], armor: [], offHand: null, counts: {}, emptySlots: 36 }),
+      observe: async () => ({ nearbyEntities: { entities: [] } }),
+      look: async () => { lookCount++; return { ok: true }; },
+      stop: async () => ({ ok: true, stopped: true }),
+    };
+    agent.backend = mockBackend;
+    agent.session = { host: '127.0.0.1', port: 25565, username: 'AgentBot', mode: 'mineflayer' };
+    return agent;
+  };
+
+  const agent1 = makeAgent();
+  let agent2 = null;
+  try {
+    // 1) Syntax error in inline script fails fast with INVALID_ARGS
+    await assert.rejects(
+      () => agent1.dispatch('idle', {
+        action: 'set_plan',
+        plan: {
+          summary: 'bad syntax',
+          activities: [{ behavior: 'script', params: { code: 'const x = (((' } }],
+        },
+      }),
+      (e) => e.code === 'INVALID_ARGS' && /syntax error/i.test(e.message),
+    );
+
+    // 2) Temporary non-persisted ad-hoc script runs without self-preempting
+    const tempRes = await agent1.dispatch('idle', {
+      action: 'set_plan',
+      plan: {
+        summary: '临时看一眼天空',
+        activities: [
+          {
+            behavior: 'script',
+            weight: 3,
+            cooldownMs: 1000,
+            params: { name: 'glance_sky', code: 'await mc.look({ yaw: 0, pitch: -30 }); return { ok: true };' },
+          },
+        ],
+      },
+    });
+    assert.equal(tempRes.ok, true);
+    assert.equal(tempRes.persistedTools, undefined);
+    agent1.idle._lastBusyAt = 0;
+    agent1.idle._lastActionAt = 0;
+    await agent1.idle._tick();
+    assert.equal(lookCount, 1);
+    assert.equal(agent1.idle.summary().lastAction.action, 'idle_script');
+
+    // 3) Persisted AI-authored script + persisted IdlePlan survive restart
+    const savedRes = await agent1.dispatch('idle', {
+      action: 'set_plan',
+      persist: true,
+      planName: 'camp_patrol_v1',
+      plan: {
+        summary: '持久化营地巡视方案',
+        anchor: { type: 'current', radius: 16, preferSurface: false },
+        activities: [
+          {
+            behavior: 'script',
+            weight: 3,
+            cooldownMs: 1000,
+            params: {
+              saveAs: 'idle_patrol_look',
+              title: '营地巡视张望',
+              persist: true,
+              code: 'await mc.look({ yaw: 90, pitch: 0 }); return { ok: true };',
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(savedRes.ok, true);
+    assert.deepEqual(savedRes.persistedTools, ['idle_patrol_look']);
+    assert.equal(savedRes.savedPlan.name, 'camp_patrol_v1');
+    // Rewritten to reference the persisted custom tool
+    assert.equal(savedRes.plan.activities[0].behavior, 'custom_tool');
+    assert.equal(savedRes.plan.activities[0].params.name, 'idle_patrol_look');
+
+    agent1.idle.stop();
+
+    // 4) Reload in a brand-new McAgent instance using the same stateDir
+    agent2 = makeAgent();
+    const ctx2 = await agent2.dispatch('idle', { action: 'plan_context' });
+    assert.ok(ctx2.context.savedPlans.some((p) => p.name === 'camp_patrol_v1'));
+    assert.ok(ctx2.context.savedIdleTools.some((t) => t.name === 'idle_patrol_look'));
+
+    const listed = await agent2.dispatch('idle', { action: 'list_plans' });
+    assert.equal(listed.plans.length, 1);
+    assert.equal(listed.plans[0].name, 'camp_patrol_v1');
+
+    const loaded = await agent2.dispatch('idle', { action: 'load_plan', planName: 'camp_patrol_v1' });
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.enabled, true);
+    assert.equal(loaded.loadedPlan, 'camp_patrol_v1');
+
+    agent2.idle._lastBusyAt = 0;
+    agent2.idle._lastActionAt = 0;
+    await agent2.idle._tick();
+    assert.equal(lookCount, 2, 'reloaded persisted plan should execute persisted custom tool');
+    assert.equal(agent2.idle.summary().lastAction.action, 'idle_custom_tool');
+
+    const delRes = await agent2.dispatch('idle', { action: 'delete_plan', planName: 'camp_patrol_v1' });
+    assert.equal(delRes.deleted, true);
+    assert.equal(delRes.plans.length, 0);
+  } finally {
+    agent1.idle.stop();
+    agent2?.idle?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

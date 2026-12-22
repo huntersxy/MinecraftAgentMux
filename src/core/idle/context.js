@@ -113,6 +113,15 @@ export async function buildIdleContextDigest(agent, { reason = null, availableBe
 
   const idleSummary = agent?.idle?.summary?.() || null;
   const currentPlan = agent?.idle?.activePlanSummary?.() || null;
+  const savedPlans = typeof agent?.idle?.planStore?.list === 'function'
+    ? agent.idle.planStore.list().slice(0, 12)
+    : [];
+  const savedIdleTools = typeof agent?.tools?.listCustomTools === 'function'
+    ? agent.tools.listCustomTools()
+      .filter((t) => t.enabled !== false)
+      .slice(0, 12)
+      .map((t) => ({ name: t.name, title: t.title || t.name, kind: t.kind, tags: t.tags || [] }))
+    : [];
 
   return {
     generatedAt: new Date().toISOString(),
@@ -143,6 +152,8 @@ export async function buildIdleContextDigest(agent, { reason = null, availableBe
       reflexes: idleSummary.reflexes,
       currentPlan,
     } : null,
+    savedPlans,
+    savedIdleTools,
     availableBehaviors,
   };
 }

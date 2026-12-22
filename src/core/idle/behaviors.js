@@ -17,6 +17,7 @@ import {
   isSolidSupportBlock,
 } from '../block-taxonomy.js';
 import { DEFAULT_GATHER_BLOCKS } from './presets.js';
+import { runScript, runSequence } from '../skills/pipeline.js';
 
 function isOverworldDimension(dim) {
   if (!dim) return true;
@@ -644,10 +645,54 @@ export const BEHAVIOR_REGISTRY = Object.freeze({
     },
   },
 
+  script: {
+    id: 'script',
+    category: 'ambient',
+    description: 'AI 临时编写的沙盒 JS 脚本或步骤流水线（支持 params.persist=true / params.saveAs 持久化为可复用工具）',
+    defaultWeight: 2,
+    defaultCooldownMs: 25000,
+    async run(ctx, params = {}) {
+      const { ctrl, epoch } = ctx;
+      const label = String(params.saveAs || params.name || 'inline').trim();
+      ctrl._markActivity(`script:${label}`);
+      const timeoutMs = Math.max(1000, Math.min(30000, Number(params.timeoutMs) || 12000));
+      const maxCalls = Math.max(1, Math.min(40, Number(params.maxCalls) || 12));
+      const runInside = typeof ctrl.agent._runAsIdleScript === 'function'
+        ? (fn) => ctrl.agent._runAsIdleScript(fn)
+        : (fn) => fn();
+
+      ctrl._idleScriptRunning = true;
+      try {
+        let res = null;
+        if (typeof params.code === 'string' && params.code.trim()) {
+          res = await runInside(() => runScript(ctrl.agent, {
+            code: params.code,
+            params: params.args || params.params || {},
+            timeoutMs,
+            maxCalls,
+          })).catch(() => null);
+        } else if (Array.isArray(params.steps) && params.steps.length) {
+          res = await runInside(() => runSequence(ctrl.agent, {
+            steps: params.steps,
+            waitMs: timeoutMs,
+          })).catch(() => null);
+        }
+        if (ctrl._isStale(epoch)) return false;
+        if (res && res.ok !== false) {
+          ctrl._record('idle_script', { name: label, persisted: Boolean(params.persistedAs) });
+          return true;
+        }
+        return false;
+      } finally {
+        ctrl._idleScriptRunning = false;
+      }
+    },
+  },
+
   custom_tool: {
     id: 'custom_tool',
     category: 'ambient',
-    description: '在闲置轮换中调用已注册的持久化自定义工具（params: { name, args }）',
+    description: '在闲置轮换中调用已持久化注册的自定义工具（params: { name, args }）',
     defaultWeight: 1,
     defaultCooldownMs: 30000,
     async run(ctx, params = {}) {
@@ -655,13 +700,21 @@ export const BEHAVIOR_REGISTRY = Object.freeze({
       const toolName = String(params.name || '').trim();
       if (!toolName || typeof ctrl.agent.runCustomTool !== 'function') return false;
       ctrl._markActivity(`custom_tool:${toolName}`);
-      const res = await ctrl.agent.runCustomTool(toolName, params.args || {}).catch(() => null);
-      if (ctrl._isStale(epoch)) return false;
-      if (res && res.ok !== false) {
-        ctrl._record('idle_custom_tool', { name: toolName });
-        return true;
+      const runInside = typeof ctrl.agent._runAsIdleScript === 'function'
+        ? (fn) => ctrl.agent._runAsIdleScript(fn)
+        : (fn) => fn();
+      ctrl._idleScriptRunning = true;
+      try {
+        const res = await runInside(() => ctrl.agent.runCustomTool(toolName, params.args || {})).catch(() => null);
+        if (ctrl._isStale(epoch)) return false;
+        if (res && res.ok !== false) {
+          ctrl._record('idle_custom_tool', { name: toolName });
+          return true;
+        }
+        return false;
+      } finally {
+        ctrl._idleScriptRunning = false;
       }
-      return false;
     },
   },
 });

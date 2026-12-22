@@ -13,6 +13,7 @@
  *     duration cap, or consecutive no-op ticks, emits `idle_replan_needed` so
  *     CompanionController wakes Worker once with a fresh progression digest.
  */
+import path from 'node:path';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, readBackendState } from '../util.js';
 import { normalizeItemName, scoreEquipmentItem } from '../smelting-data.js';
@@ -29,6 +30,7 @@ import {
 import { SurvivalReflexEngine } from './reflexes.js';
 import { BEHAVIOR_REGISTRY, listBehaviors } from './behaviors.js';
 import { buildIdleContextDigest } from './context.js';
+import { IdlePlanStore, normalizePlanName } from './plan-store.js';
 
 const ARMOR_SLOTS = Object.freeze([
   ['helmet', 'head'],
@@ -62,6 +64,11 @@ export class IdleController {
   constructor(agent) {
     this.agent = agent;
     this.reflexes = new SurvivalReflexEngine(this);
+    this.planStore = new IdlePlanStore(
+      agent?.config?.stateDir ? path.join(agent.config.stateDir, 'idle-plans.json') : null,
+      { logger: agent?.logger },
+    );
+    this._idleScriptRunning = false;
     this.config = {
       enabled: false,
       preset: null,
@@ -309,6 +316,13 @@ export class IdleController {
   }
 
   _preemptIdleTask(reason = 'Preempted by explicit command') {
+    if (this._idleScriptRunning && typeof this.agent._activeScriptCancel === 'function') {
+      try {
+        this.agent._activeScriptCancel(reason);
+      } catch {
+        /* ignore */
+      }
+    }
     const taskId = this._idleTaskId;
     this._idleTaskId = null;
     if (!taskId) return;
@@ -508,6 +522,42 @@ export class IdleController {
 
   ownsTask(taskId) {
     return Boolean(taskId && this._idleTaskId && String(taskId) === String(this._idleTaskId));
+  }
+
+  _persistInlineScripts(plan) {
+    const persistedTools = [];
+    if (!plan || !Array.isArray(plan.activities) || !this.agent?.tools) return persistedTools;
+    for (const act of plan.activities) {
+      if (act.behavior !== 'script') continue;
+      const p = act.params || {};
+      if (!p.persist && !p.saveAs) continue;
+      const rawName = String(p.saveAs || p.name || `idle_script_${Date.now().toString(36)}`).trim();
+      const safeName = rawName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^[^a-zA-Z0-9]+/, '').slice(0, 48) || `idle_${Date.now().toString(36)}`;
+      const isCode = typeof p.code === 'string' && p.code.trim().length > 0;
+      const toolPayload = {
+        name: safeName,
+        title: String(p.title || safeName),
+        description: String(p.description || `AI-authored idle behavior (${plan.summary || 'idle'})`),
+        kind: isCode ? 'script' : 'sequence',
+        ...(isCode ? { code: p.code } : { steps: p.steps }),
+        timeoutMs: Math.max(1000, Math.min(30000, Number(p.timeoutMs) || 12000)),
+        maxCalls: Math.max(1, Math.min(40, Number(p.maxCalls) || 12)),
+        tags: ['idle', 'ai_generated'],
+      };
+      if (this.agent.tools.getCustomTool?.(safeName)) {
+        this.agent.tools.updateCustomTool(safeName, toolPayload);
+      } else {
+        this.agent.tools.registerCustomTool(toolPayload);
+      }
+      persistedTools.push(safeName);
+      // Rewrite plan activity to reference the persisted custom tool so reloaded plans stay self-contained
+      act.behavior = 'custom_tool';
+      act.params = {
+        name: safeName,
+        args: p.args || p.params || {},
+      };
+    }
+    return persistedTools;
   }
 
   _statusPayload(extra = {}) {
@@ -1129,7 +1179,9 @@ export class IdleController {
           const cd = spec.cooldownMs ?? def.defaultCooldownMs;
           const cdKey = spec.behavior === 'custom_tool' && spec.params?.name
             ? `custom_tool:${spec.params.name}`
-            : spec.behavior;
+            : spec.behavior === 'script'
+              ? `script:${spec.params?.saveAs || spec.params?.name || 'inline'}`
+              : spec.behavior;
           if (this._onCooldown(cdKey, cd)) continue;
           const ok = await def.run(ctx, spec.params);
           if (ok) {
@@ -1266,6 +1318,66 @@ export class IdleController {
       };
     }
 
+    if (action === 'list_plans') {
+      return {
+        ok: true,
+        action: 'list_plans',
+        plans: this.planStore.list(),
+      };
+    }
+
+    if (action === 'save_plan') {
+      const targetPlan = args.plan ? normalizeIdlePlan(args.plan, { source: 'worker' }) : this._plan;
+      if (!targetPlan) {
+        throw new AgentError(CODES.INVALID_ARGS, 'No active idle plan to save; provide plan or call set_plan first');
+      }
+      const persistedTools = this._persistInlineScripts(targetPlan);
+      const saved = this.planStore.save(targetPlan, {
+        name: args.planName || args.name || targetPlan.name,
+        markActive: this._plan === targetPlan,
+      });
+      return this._statusPayload({
+        action: 'save_plan',
+        savedPlan: saved,
+        persistedTools,
+      });
+    }
+
+    if (action === 'load_plan') {
+      const ref = args.planName || args.name;
+      const loaded = ref ? this.planStore.get(ref) : this.planStore.getLastActive();
+      if (!loaded) {
+        throw new AgentError(CODES.INVALID_ARGS, ref ? `Saved idle plan "${ref}" not found` : 'No saved idle plan available to load');
+      }
+      const plan = normalizeIdlePlan(loaded, { source: loaded.source || 'worker' });
+      plan.name = loaded.name;
+      this._applyPlanFields(plan);
+      if (plan.anchor?.type === 'home' || plan.anchor?.type === 'home_or_current') {
+        if (!this.config.homeWaypoint) await this._tryAutoBindHomeWaypoint();
+      }
+      if (args.enabled !== false) {
+        this.config.enabled = true;
+        this._saveConfigIfMeaningful();
+        this._ensureTimer();
+      } else {
+        await this.disable({ reason: 'Loaded idle plan while disabled' });
+      }
+      return this._statusPayload({ action: 'load_plan', loadedPlan: plan.name });
+    }
+
+    if (action === 'delete_plan') {
+      const ref = args.planName || args.name;
+      if (!ref) throw new AgentError(CODES.INVALID_ARGS, 'delete_plan requires planName (or name)');
+      const deleted = this.planStore.delete(ref);
+      return {
+        ok: true,
+        action: 'delete_plan',
+        name: String(ref),
+        deleted,
+        plans: this.planStore.list(),
+      };
+    }
+
     if (action === 'plan_context') {
       const digest = await buildIdleContextDigest(this.agent, {
         reason: args.reason || 'requested',
@@ -1309,6 +1421,14 @@ export class IdleController {
 
     if (action === 'set_plan' || args.plan !== undefined) {
       const plan = normalizeIdlePlan(args.plan, { source: 'worker' });
+      const persistedTools = this._persistInlineScripts(plan);
+      const shouldPersistPlan = args.persist === true || Boolean(args.planName) || Boolean(plan.name);
+      let savedPlan = null;
+      if (shouldPersistPlan) {
+        const planName = normalizePlanName(args.planName || args.name || plan.name || plan.id);
+        plan.name = planName;
+        savedPlan = this.planStore.save(plan, { name: planName, markActive: true });
+      }
       this._applyPlanFields(plan);
       if (plan.anchor?.type === 'home' || plan.anchor?.type === 'home_or_current') {
         if (!this.config.homeWaypoint) await this._tryAutoBindHomeWaypoint();
@@ -1329,7 +1449,11 @@ export class IdleController {
       } else {
         await this.disable({ reason: 'Idle plan pre-configured while disabled' });
       }
-      return this._statusPayload({ action: action || 'set_plan' });
+      return this._statusPayload({
+        action: action || 'set_plan',
+        ...(savedPlan ? { savedPlan: { name: savedPlan.name, id: savedPlan.id } } : {}),
+        ...(persistedTools.length ? { persistedTools } : {}),
+      });
     }
 
     // Handle preset="off" / "none" shorthand

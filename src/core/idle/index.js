@@ -16,3 +16,4 @@ export {
 export { SurvivalReflexEngine } from './reflexes.js';
 export { BEHAVIOR_REGISTRY, listBehaviors, bestPickaxeTier, requiredPickaxeTier } from './behaviors.js';
 export { buildIdleContextDigest } from './context.js';
+export { IdlePlanStore, normalizePlanName } from './plan-store.js';

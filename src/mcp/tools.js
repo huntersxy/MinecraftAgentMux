@@ -1233,9 +1233,13 @@ export function registerTools(rawServer, agent) {
         'AI switch: enabled=true/false or action="enable"|"disable"|"on"|"off"|"toggle"|"pause"|"resume"|"start"|"stop". Immediately preempts and yields whenever any explicit tool or queue runs.',
       inputSchema: {
         enabled: z.boolean().optional().describe('Master AI switch for Layer B ambient idle: true to enable (restores saved plan/config or defaults to survival_chill), false to disable while preserving config & Layer A survival reflexes'),
-        action: z.enum(['status', 'enable', 'disable', 'on', 'off', 'toggle', 'start', 'stop', 'pause', 'resume', 'presets', 'list_presets', 'set_home', 'set_plan', 'plan_context', 'behaviors', 'reflexes']).optional().describe('Control action: set_plan (Worker dynamic IdlePlan), plan_context (compact progression digest), behaviors (list building blocks), reflexes (configure Layer A survival reflexes), enable/disable/toggle/stop/status/presets/set_home'),
+        action: z.enum(['status', 'enable', 'disable', 'on', 'off', 'toggle', 'start', 'stop', 'pause', 'resume', 'presets', 'list_presets', 'set_home', 'set_plan', 'save_plan', 'list_plans', 'load_plan', 'delete_plan', 'plan_context', 'behaviors', 'reflexes']).optional().describe('Control action: set_plan (Worker dynamic IdlePlan, supports inline ad-hoc script & persist=true), save_plan/list_plans/load_plan/delete_plan (persist & reload plans on disk), plan_context (compact progression digest), behaviors (list building blocks), reflexes (configure Layer A survival reflexes), enable/disable/toggle/stop/status/presets/set_home'),
+        persist: z.boolean().optional().describe('For set_plan: persist this IdlePlan to disk (<stateDir>/idle-plans.json) for reuse across restarts'),
+        planName: z.string().optional().describe('Name for saving, loading, or deleting a persisted IdlePlan (e.g. "early_game", "farm_loop")'),
+        name: z.string().optional().describe('Alias for planName in save_plan / load_plan / delete_plan'),
         preset: z.enum(['survival_chill', 'companion', 'camp_caretaker', 'gatherer', 'bodyguard', 'explorer', 'statue_safe', 'off']).optional().describe('One-click starter idle preset template'),
         plan: z.object({
+          name: z.string().optional().describe('Optional persistent plan name (auto-persists to disk when provided)'),
           summary: z.string().optional().describe('Short summary of the Worker-designed idle plan'),
           anchor: z.object({
             type: z.enum(['home', 'current', 'home_or_current', 'player', 'position']).optional(),
@@ -1248,10 +1252,10 @@ export function registerTools(rawServer, agent) {
           activities: z.array(z.union([
             z.string(),
             z.object({
-              behavior: z.string().describe('Behavior building block ID (e.g. gather_nearby, tend_farm, collect_drops, collect_furnace, inspect_chest, auto_sleep, night_safety, follow_player, explore, wander, look_around, self_defense, custom_tool)'),
+              behavior: z.string().describe('Behavior building block ID (e.g. gather_nearby, tend_farm, collect_drops, collect_furnace, inspect_chest, auto_sleep, night_safety, follow_player, explore, wander, look_around, self_defense, script, custom_tool)'),
               weight: z.number().min(1).max(10).optional().describe('Relative selection weight (1-10)'),
               cooldownMs: z.number().int().min(1000).max(600000).optional(),
-              params: z.record(z.string(), z.any()).optional().describe('Behavior-specific parameters (e.g. blocks, radius, maxPerRun, replant, origin, target, name, args)'),
+              params: z.record(z.string(), z.any()).optional().describe('Behavior-specific parameters (for behavior="script": { code|steps, name?, saveAs?, persist?: true, timeoutMs?, maxCalls?, args? }; for gather_nearby/tend_farm/etc.: blocks, radius, maxPerRun, replant, origin, target)'),
             }),
           ])).min(1).describe('Ordered/weighted list of behavior building blocks for this idle session'),
           replanWhen: z.object({
@@ -1285,7 +1289,7 @@ export function registerTools(rawServer, agent) {
         intervalMs: z.number().int().min(1000).max(30000).optional(),
         actionCooldownMs: z.number().int().min(1000).max(120000).optional().describe('Minimum interval between ambient idle actions'),
         idleDelayMs: z.number().int().min(0).max(60000).optional().describe('Grace period after explicit commands finish before idle autonomy resumes (default 3000ms)'),
-        activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'tend_farm', 'auto_sleep', 'night_safety', 'gather_nearby', 'explore', 'look_around', 'wander', 'custom_tool'])).optional().describe('Custom activity whitelist overriding preset defaults'),
+        activities: z.array(z.enum(['self_defense', 'follow_player', 'collect_drops', 'collect_furnace', 'inspect_chest', 'tend_farm', 'auto_sleep', 'night_safety', 'gather_nearby', 'explore', 'look_around', 'wander', 'script', 'custom_tool'])).optional().describe('Custom activity whitelist overriding preset defaults'),
         gatherBlocks: z.array(z.string()).optional().describe('Custom block names for gather_nearby (e.g. ["oak_log","iron_ore","create:zinc_ore"])'),
       },
       annotations: ACTION,

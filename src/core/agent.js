@@ -84,6 +84,7 @@ export class McAgent extends EventEmitter {
     this.goals = new GoalManager(this, path.join(config.stateDir, 'goals.json'));
     this.companion = new CompanionController(this, path.join(config.stateDir, 'companion.json'));
     this._activeScriptCancel = null;
+    this._idleScriptStore = new AsyncLocalStorage();
     this._hmcEventPoller = null;
   }
 
@@ -546,6 +547,14 @@ export class McAgent extends EventEmitter {
     return backend;
   }
 
+  _isInIdleScript() {
+    return Boolean(this._idleScriptStore?.getStore()?.idleScript);
+  }
+
+  _runAsIdleScript(fn) {
+    return this._idleScriptStore.run({ idleScript: true }, fn);
+  }
+
   async runCustomTool(name, params = {}, { allowDisabled = false } = {}) {
     const def = this.tools.getCustomTool(name);
     if (!def) {
@@ -570,7 +579,7 @@ export class McAgent extends EventEmitter {
       async () => {
         let busyAcquired = false;
         const isTopLevel = stack.length === 0;
-        if (isTopLevel && this.idle?.beginBusy) {
+        if (isTopLevel && this.idle?.beginBusy && !this._isInIdleScript()) {
           await this.idle.beginBusy({ preempt: true });
           busyAcquired = true;
         }
@@ -778,7 +787,7 @@ export class McAgent extends EventEmitter {
       || (tool === 'smelt' && action && action !== 'plan');
 
     let busyAcquired = false;
-    if (isBusyTool && this.idle) {
+    if (isBusyTool && this.idle && !this._isInIdleScript()) {
       if (typeof this.idle.beginBusy === 'function') {
         await this.idle.beginBusy({ preempt: tool !== 'stop' });
         busyAcquired = true;

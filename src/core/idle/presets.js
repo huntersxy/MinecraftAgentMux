@@ -4,6 +4,7 @@
  * Presets are starter templates compiled into the same unified IdlePlan shape
  * that the Worker model produces dynamically via `mc_idle({ action: "set_plan", plan })`.
  */
+import vm from 'node:vm';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt } from '../util.js';
 
@@ -39,6 +40,7 @@ export const SUPPORTED_ACTIVITIES = Object.freeze(new Set([
   'explore',
   'look_around',
   'wander',
+  'script',
   'custom_tool',
 ]));
 
@@ -57,6 +59,10 @@ export const SUPPORTED_ACTIONS = Object.freeze(new Set([
   'list_presets',
   'set_home',
   'set_plan',
+  'save_plan',
+  'list_plans',
+  'load_plan',
+  'delete_plan',
   'plan_context',
   'behaviors',
   'reflexes',
@@ -221,6 +227,30 @@ export function normalizeIdlePlan(rawPlan, { source = 'worker' } = {}) {
     const params = entry.params && typeof entry.params === 'object' && !Array.isArray(entry.params)
       ? { ...entry.params }
       : {};
+    // Validate inline ad-hoc script/sequence definitions upfront so syntax errors fail fast
+    if (behavior === 'script') {
+      const code = typeof params.code === 'string' ? params.code : (typeof entry.code === 'string' ? entry.code : '');
+      const steps = Array.isArray(params.steps) ? params.steps : (Array.isArray(entry.steps) ? entry.steps : null);
+      if (!code.trim() && (!steps || !steps.length)) {
+        throw new AgentError(CODES.INVALID_ARGS, 'idle behavior "script" requires params.code (JS async body) or params.steps (sequence array)');
+      }
+      if (code.trim()) {
+        if (code.length > 32768) {
+          throw new AgentError(CODES.INVALID_ARGS, 'idle script code exceeds 32KB limit');
+        }
+        try {
+          // Syntax preflight only (not executed here)
+          new vm.Script(`(async () => {\n${code}\n})`);
+        } catch (err) {
+          throw new AgentError(CODES.INVALID_ARGS, `Idle script syntax error: ${err.message}`);
+        }
+        params.code = code;
+      }
+      if (steps?.length) params.steps = steps;
+      if (entry.name && !params.name) params.name = String(entry.name);
+      if (entry.saveAs && !params.saveAs) params.saveAs = String(entry.saveAs);
+      if (entry.persist !== undefined && params.persist === undefined) params.persist = Boolean(entry.persist);
+    }
     activities.push({
       behavior,
       weight,
@@ -257,6 +287,7 @@ export function normalizeIdlePlan(rawPlan, { source = 'worker' } = {}) {
 
   return {
     id: rawPlan.id ? String(rawPlan.id) : `idle-plan-${Date.now().toString(36)}`,
+    ...(rawPlan.name ? { name: String(rawPlan.name).trim() } : {}),
     source,
     summary: String(rawPlan.summary || rawPlan.goal || 'Dynamic idle plan').trim().slice(0, 200),
     createdAt: new Date().toISOString(),
