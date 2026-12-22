@@ -72,18 +72,23 @@ export class WaypointStore {
       ...(note ? { note: String(note) } : {}),
       savedAt: new Date().toISOString(),
     };
-    bucket[key] = entry;
+    // Keep legacy rows readable and preserve same-named waypoints in other saves.
+    if (worldId && bucket[key]?.worldId === worldId) delete bucket[key];
+    bucket[worldId ? JSON.stringify([String(worldId), key]) : key] = entry;
     this._save();
     return entry;
   }
 
-  get({ serverKey, dimension = 'overworld', name }) {
+  get({ serverKey, dimension = 'overworld', name, worldId, checkMismatch = false }) {
     const bucket = this._bucket(serverKey, dimension, false);
-    if (!bucket) return null;
-    return bucket[normalizeKey(name)] || null;
+    const entries = Object.values(bucket || {}).filter((wp) => normalizeKey(wp.name) === normalizeKey(name));
+    const match = entries.find((wp) => (wp.worldId || null) === (worldId || null));
+    if (match) return match;
+    if (checkMismatch || (worldId === undefined && entries.length === 1)) return entries[0] || null;
+    return null;
   }
 
-  list({ serverKey, dimension = null, tag = null } = {}) {
+  list({ serverKey, dimension = null, worldId = null, tag = null } = {}) {
     const sk = normalizeKey(serverKey || 'default');
     const srv = this.data.servers?.[sk];
     if (!srv) return [];
@@ -93,6 +98,7 @@ export class WaypointStore {
       const bucket = srv[d];
       if (!bucket) continue;
       for (const wp of Object.values(bucket)) {
+        if ((wp.worldId || null) !== worldId) continue;
         if (tag && normalizeKey(wp.tag) !== normalizeKey(tag)) continue;
         out.push(wp);
       }
@@ -101,11 +107,12 @@ export class WaypointStore {
     return out;
   }
 
-  delete({ serverKey, dimension = 'overworld', name }) {
+  delete({ serverKey, dimension = 'overworld', name, worldId = null }) {
     const bucket = this._bucket(serverKey, dimension, false);
     if (!bucket) return false;
-    const key = normalizeKey(name);
-    if (!bucket[key]) return false;
+    const key = Object.keys(bucket).find((k) => normalizeKey(bucket[k].name) === normalizeKey(name) &&
+      (bucket[k].worldId || null) === worldId);
+    if (!key) return false;
     delete bucket[key];
     this._save();
     return true;

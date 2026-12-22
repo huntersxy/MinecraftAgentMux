@@ -5,6 +5,8 @@
  * The exact sample includes block properties, so doors, gates, stairs and
  * connected decorative blocks can be reasoned about without trusting pixels.
  */
+import { isPlayerSource } from './damage-assessment.js';
+import { scopeFromAgent } from './memory/scope.js';
 import { clampInt } from './util.js';
 import { isHostileEntityName, normalizeItemName } from './smelting-data.js';
 import { isHazardBlockName, isOpenableBlock } from './block-taxonomy.js';
@@ -59,10 +61,11 @@ export async function describeScene(agent, args = {}) {
   const state = await backend.state();
   if (!state?.position || state.inWorld === false) return { ok: true, action: 'describe_scene', inWorld: false, state: compactState(state), blocks: [], entities: [], hazards: [] };
   const origin = state.blockPosition || { x: Math.floor(state.position.x), y: Math.floor(state.position.y), z: Math.floor(state.position.z) };
+  const scope = agent.session ? scopeFromAgent(agent, state) : agent.incidents?.activeScope;
   const rememberedHazardsRaw = typeof agent.incidents?.activeHazards === 'function'
-    ? (agent.incidents.activeHazards({ scope: agent.incidents.activeScope, limit: 100 }) || [])
+    ? (agent.incidents.activeHazards({ scope, limit: 100 }) || [])
     : typeof agent.incidents?.recent === 'function'
-      ? (agent.incidents.recent({ scope: agent.incidents.activeScope, limit: 100 }).hazards || [])
+      ? (agent.incidents.recent({ scope, limit: 100 }).hazards || [])
       : [];
   const rememberedHazards = rememberedHazardsRaw
     .map((hazard) => ({
@@ -98,7 +101,7 @@ export async function describeScene(agent, args = {}) {
   const entities = (entitiesObs?.nearbyEntities?.entities || []).slice(0, 64);
   const interactables = nonAir.filter((b) => isOpenableBlock(b) || INTERACTABLE_RE.test(normalizeItemName(b.name))).sort((a, b) => distance(a, origin) - distance(b, origin)).slice(0, 64).map(compactBlock);
   const hazards = nonAir.filter((b) => isHazardBlockName(b) || normalizeItemName(b.name) === 'void').sort((a, b) => distance(a, origin) - distance(b, origin)).slice(0, 64).map(compactBlock);
-  const hostileEntities = entities.filter((e) => isHostileEntityName(e.name) || agent.incidents?.isKnownEntityHostile?.(e.name)).slice(0, 16);
+  const hostileEntities = entities.filter((e) => !isPlayerSource(e) && (isHostileEntityName(e.name) || agent.incidents?.isKnownEntityHostile?.(e.name, scope))).slice(0, 16);
   let lineOfSight = null;
   if (typeof backend.raycast === 'function') {
     lineOfSight = await backend.raycast({ yaw: state.yaw ?? state.yawDeg, pitch: state.pitch ?? state.pitchDeg, maxDistance: Number(args.maxDistance) || 32 }).catch((error) => ({ ok: false, error: error.message }));

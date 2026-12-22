@@ -11,6 +11,8 @@
  * (BM25 + CJK bigrams + optional remote embeddings + RRF + spatial/recency boosts)
  * so a single `search` or `context_pack` call retrieves cross-domain knowledge.
  */
+import { finishWithin } from '../util.js';
+import { normalizeScope, sameScope } from './scope.js';
 import path from 'node:path';
 import { WorldMemory } from '../world-memory.js';
 import { ExperienceMemory } from '../experience-memory.js';
@@ -84,12 +86,10 @@ export class MemoryHub {
 
   _collectWorldDocs() {
     const docs = [];
+    this.world?.pruneExpired?.();
     const scopes = this.world?.data?.scopes || {};
     for (const [sk, bucket] of Object.entries(scopes)) {
-      const scope = {
-        serverKey: bucket.serverKey || parseScopeKey(sk).serverKey,
-        dimension: bucket.dimension || parseScopeKey(sk).dimension,
-      };
+      const scope = normalizeScope(bucket.serverKey ? bucket : parseScopeKey(sk));
       for (const entry of Object.values(bucket.entries || {})) {
         if (!entry) continue;
         const valText = entry.value && typeof entry.value === 'object'
@@ -145,7 +145,7 @@ export class MemoryHub {
         updatedAt: entry.updatedAt || entry.createdAt || null,
         text,
         textHash: hashText(text),
-        embedding: Array.isArray(entry.embedding) && entry.embedding.length ? entry.embedding : null,
+        embedding: entry.embeddingModel === this.rag.embeddingModel && Array.isArray(entry.embedding) && entry.embedding.length ? entry.embedding : null,
         summary: `[experience/${entry.outcome || 'completed'}] ${entry.task}: ${entry.summary}${lessonHint}`,
         data: {
           task: entry.task,
@@ -161,11 +161,10 @@ export class MemoryHub {
     return docs;
   }
 
-  _collectIncidentDocs() {
+  _collectIncidentDocs(filterScope = null) {
     const docs = [];
-    const hazards = this.incidents?.data?.hazards || {};
-    for (const [key, h] of Object.entries(hazards)) {
-      if (!h) continue;
+    for (const h of this.incidents.activeHazards({ scope: filterScope, limit: this.incidents.hazardLimit })) {
+      const key = h.key;
       const scope = h.scope || parseScopeKey(key.split('|').slice(0, 2).join('|'));
       const pos = h.position || null;
       const text = [
@@ -197,11 +196,7 @@ export class MemoryHub {
       });
     }
 
-    const recentIncidents = Array.isArray(this.incidents?.data?.incidents)
-      ? this.incidents.data.incidents.slice(-80)
-      : [];
-    for (const inc of recentIncidents) {
-      if (!inc) continue;
+    for (const inc of this.incidents.searchableIncidents(filterScope)) {
       const pos = inc.position || null;
       const text = [
         inc.type,
@@ -254,7 +249,7 @@ export class MemoryHub {
             docId: `chest:${serverKey}|${dimension}|${coordKey}`,
             domain: 'chests',
             id: `${serverKey}|${dimension}|${coordKey}`,
-            scope: { serverKey, dimension },
+            scope: normalizeScope(entry.scope || { serverKey, dimension }),
             pos: entry.pos || null,
             updatedAt: entry.lastInspectedAt || null,
             text,
@@ -273,12 +268,12 @@ export class MemoryHub {
     return docs;
   }
 
-  _collectDocuments({ domains = null } = {}) {
+  _collectDocuments({ domains = null, scope = null } = {}) {
     const active = normalizeDomains(domains);
     const docs = [];
     if (active.includes('world')) docs.push(...this._collectWorldDocs());
     if (active.includes('experience')) docs.push(...this._collectExperienceDocs());
-    if (active.includes('incidents')) docs.push(...this._collectIncidentDocs());
+    if (active.includes('incidents')) docs.push(...this._collectIncidentDocs(scope));
     if (active.includes('chests')) docs.push(...this._collectChestDocs());
     return { domains: active, docs };
   }
@@ -301,7 +296,7 @@ export class MemoryHub {
     minScore = 0.05,
     useRemote = true,
   } = {}) {
-    const { domains: activeDomains, docs } = this._collectDocuments({ domains });
+    const { domains: activeDomains, docs } = this._collectDocuments({ domains, scope: allScopes ? null : scope });
     const res = await this.rag.search(docs, {
       query,
       scope,
@@ -326,13 +321,15 @@ export class MemoryHub {
 
   async contextPack({
     query = '',
+    domains = null,
+    useRemote = true,
     scope = null,
     position = null,
     limit = 8,
     allScopes = false,
   } = {}) {
     const res = await this.search({
-      query,
+      query, domains, useRemote,
       scope,
       allScopes,
       position,
@@ -355,9 +352,24 @@ export class MemoryHub {
     };
   }
 
-  async reindex({ domains = null } = {}) {
-    const { domains: activeDomains, docs } = this._collectDocuments({ domains });
-    const result = await this.rag.indexDocuments(docs, { background: false });
+  async directiveHints({ scope, query, position }) {
+    // Keep directive delivery responsive on slow or unavailable remote services.
+    const options = { scope, query, position, limit: 10 };
+    const pending = this.contextPack(options);
+    const pack = await finishWithin(pending, 500)
+      ? await pending
+      : await this.contextPack({ ...options, useRemote: false });
+    const { experiences } = this.experience.searchResult({
+      ...pack, hits: pack.grouped.experience.slice(0, 5),
+    }, scope);
+    const facts = pack.hits.filter((hit) => hit.domain !== 'experience').slice(0, 5);
+    return { experiences, context: this.formatContextBlock(facts).slice(0, 1200) };
+  }
+
+  async reindex({ domains = null, scope = null } = {}) {
+    const { domains: activeDomains, docs } = this._collectDocuments({ domains, scope });
+    const selected = scope ? docs.filter((doc) => sameScope(doc.scope, scope)) : docs;
+    const result = await this.rag.indexDocuments(selected, { background: false });
     return {
       ok: true,
       action: 'reindex',
@@ -368,19 +380,15 @@ export class MemoryHub {
   }
 
   stats({ scope = null } = {}) {
-    const worldSum = this.world?.summary?.() || { scopes: 0, entries: 0 };
-    const expSum = this.experience?.summary?.() || { entries: 0 };
+    const inScope = (item) => !scope || sameScope(item.scope, scope);
+    const worldSum = this.world.summary(scope);
+    const expSum = this.experience.summary(scope);
     const incSum = {
-      incidents: Array.isArray(this.incidents?.data?.incidents) ? this.incidents.data.incidents.length : 0,
-      hazards: Object.keys(this.incidents?.data?.hazards || {}).length,
-      candidates: Object.keys(this.incidents?.data?.candidates || {}).length,
+      incidents: this.incidents.data.incidents.filter(inScope).length,
+      hazards: this.incidents.activeHazards({ scope, limit: 1000 }).length,
+      candidates: Object.values(this.incidents.data.candidates).filter(inScope).length,
     };
-    let chestCount = 0;
-    for (const dims of Object.values(this.chests?.data?.servers || {})) {
-      for (const bucket of Object.values(dims || {})) {
-        chestCount += Object.keys(bucket || {}).length;
-      }
-    }
+    const chestCount = this._collectChestDocs().filter(inScope).length;
     return {
       ok: true,
       action: 'stats',
@@ -420,6 +428,7 @@ export class MemoryHub {
     if (action === 'context_pack') {
       return await this.contextPack({
         query: args.query || args.task || '',
+        domains: args.domains,
         scope,
         position: refPos,
         limit: args.limit ?? 8,
@@ -427,18 +436,27 @@ export class MemoryHub {
       });
     }
     if (action === 'reindex') {
-      return await this.reindex({ domains: args.domains });
+      return await this.reindex({ domains: args.domains, scope: args.allScopes === true ? null : scope });
     }
     if (['stats', 'rag_status', 'hub_stats'].includes(action)) {
-      return this.stats({ scope });
+      return this.stats({ scope: args.allScopes === true ? null : scope });
+    }
+
+    // Preserve the experience-specific response while sharing the same
+    // filtering, scoring and remote fallback as all other public searches.
+    if (['search_experiences', 'experience_search', 'search_experience'].includes(action)) {
+      const res = await this.search({
+        query: args.query || args.text || args.task || '', domains: ['experience'], scope,
+        allScopes: args.allScopes === true, limit: args.limit ?? 5, minScore: args.minScore,
+      });
+      return this.experience.searchResult(res, scope);
     }
 
     // 2) Experience memory actions
     if ([
       'remember_experience', 'experience_remember', 'experience', 'record',
-      'search_experiences', 'experience_search', 'search_experience',
       'experiences', 'experience_list', 'list_experiences', 'recent_experiences',
-      'forget_experience', 'experience_forget', 'delete_experience',
+      'forget_experience', 'experience_forget', 'delete_experience', 'clear_experiences',
       'experience_stats', 'experience_summary',
     ].includes(action)) {
       return await this.experience.handle(args, scope);

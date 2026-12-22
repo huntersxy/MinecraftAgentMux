@@ -155,23 +155,6 @@ export async function dispatchAssistant(agent, raw = {}) {
 
   let result;
   if (delegatedTool === 'goals') result = await agent.goals.handle(delegatedArgs);
-  else if (delegatedTool === 'memory') {
-    const scope = await agent._memoryScope();
-    const action = String(delegatedArgs.action || '').toLowerCase();
-    if ([
-      'remember_experience', 'experience_remember', 'experience', 'record',
-      'search_experiences', 'experience_search', 'search_experience', 'rag_search',
-      'experiences', 'experience_list', 'list_experiences', 'recent_experiences',
-      'forget_experience', 'experience_forget', 'delete_experience',
-      'experience_stats', 'experience_summary', 'rag_status',
-    ].includes(action) && agent.experienceMemory?.handle) {
-      result = await agent.experienceMemory.handle(delegatedArgs, scope);
-    } else {
-      result = ['incidents', 'deaths', 'candidates', 'risks', 'risk_at'].includes(action)
-        ? await agent.incidents.handle(delegatedArgs, scope)
-        : await agent.memory.handle(delegatedArgs, scope);
-    }
-  }
   else result = await agent.dispatch(delegatedTool, delegatedArgs);
   return { ok: result?.ok !== false, command, delegatedTool, result };
 }

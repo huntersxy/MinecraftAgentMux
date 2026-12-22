@@ -4,7 +4,7 @@ import { transferItems } from './transfer.js';
 import { isContainerWithLid } from '../block-taxonomy.js';
 import { CONTAINER_BLOCKS, normalizeItemName } from '../smelting-data.js';
 
-export async function openContainerAt(skills, backend, pos, { block = 'chest', serverKey, dimension, timeoutMs = 45000 } = {}) {
+export async function openContainerAt(skills, backend, pos, { block = 'chest', serverKey, dimension, worldId, timeoutMs = 45000 } = {}) {
   await skills._approachBlock(backend, pos, { reach: 3.8, timeoutMs });
   // Close any previously open container first
   await backend.closeContainer().catch(() => {});
@@ -37,15 +37,15 @@ export async function openContainerAt(skills, backend, pos, { block = 'chest', s
       },
     );
   }
-  const recorded = recordContainer(skills.chestMemory, cont, { serverKey, dimension, pos, block: useRes?.block || block });
+  const recorded = recordContainer(skills.chestMemory, cont, { serverKey, dimension, worldId, pos, block: useRes?.block || block });
   return { cont, recorded };
 }
 
-function recordContainer(memory, cont, { serverKey, dimension, pos, block }) {
+function recordContainer(memory, cont, { serverKey, dimension, worldId, pos, block }) {
   const items = (cont.slots || [])
     .filter((s) => !s.isPlayerSlot && s.item)
     .map((s) => ({ slot: s.index, name: s.item.name, displayName: s.item.displayName, count: s.item.count }));
-  return memory.record({ serverKey, dimension, pos, block, title: cont.title || null, items });
+  return memory.record({ serverKey, dimension, worldId, pos, block, title: cont.title || null, items });
 }
 
 export async function refreshOpenContainerMemory(skills, backend, location) {
@@ -64,13 +64,13 @@ export async function depositToOpenContainer(backend, { items, allExcept }) {
 
 export async function container(skills, args = {}) {
   const action = String(args.action || 'scan').toLowerCase();
-  const { backend, serverKey, dimension, origin } = await skills._context();
+  const { backend, serverKey, dimension, worldId, origin } = await skills._context();
   const radius = clampInt(args.radius, 2, 48, 24);
 
   if (action === 'scan') {
     const found = await backend.findBlocks({ blocks: CONTAINER_BLOCKS, radius, maxCount: clampInt(args.maxCount, 1, 64, 32) });
     const containers = (found.blocks || []).map((b) => {
-      const mem = skills.chestMemory.get({ serverKey, dimension, pos: b });
+      const mem = skills.chestMemory.get({ serverKey, dimension, worldId, pos: b });
       const ageMs = mem?.lastInspectedAt ? Math.max(0, Date.now() - Date.parse(mem.lastInspectedAt)) : null;
       return {
         pos: { x: b.x, y: b.y, z: b.z },
@@ -105,7 +105,7 @@ export async function container(skills, args = {}) {
       const limit = clampInt(args.limit, 1, 16, 4);
       for (const b of found.blocks || []) {
         if (targets.length >= limit) break;
-        const mem = skills.chestMemory.get({ serverKey, dimension, pos: b });
+        const mem = skills.chestMemory.get({ serverKey, dimension, worldId, pos: b });
         const age = mem?.lastInspectedAt ? Date.now() - Date.parse(mem.lastInspectedAt) : Infinity;
         if (!onlyUnindexed || !mem || age > staleMs) targets.push(b);
       }
@@ -114,7 +114,7 @@ export async function container(skills, args = {}) {
     const errors = [];
     for (const t of targets) {
       try {
-        const { recorded } = await skills._openContainerAt(backend, t, { block: t.name, serverKey, dimension, timeoutMs: args.timeoutMs ?? 45000 });
+        const { recorded } = await skills._openContainerAt(backend, t, { block: t.name, serverKey, dimension, worldId, timeoutMs: args.timeoutMs ?? 45000 });
         await backend.closeContainer().catch(() => {});
         inspected.push(recorded);
       } catch (e) {
@@ -138,7 +138,7 @@ export async function container(skills, args = {}) {
     const inv = await backend.inventory();
     const results = {};
     for (const itemName of wantedList) {
-      const memFound = skills.chestMemory.findItem({ serverKey, dimension, item: itemName, origin, radius });
+      const memFound = skills.chestMemory.findItem({ serverKey, dimension, worldId, item: itemName, origin, radius });
       results[itemName] = {
         inInventory: inv.counts?.[itemName] || 0,
         inContainers: memFound.totalCount,
@@ -162,18 +162,18 @@ export async function container(skills, args = {}) {
       : null;
     if (!pos) {
       // Auto-select nearest remembered container holding the first requested item
-      const found = skills.chestMemory.findItem({ serverKey, dimension, item: itemsReq[0].item, origin, radius });
+      const found = skills.chestMemory.findItem({ serverKey, dimension, worldId, item: itemsReq[0].item, origin, radius });
       if (!found.matches.length) {
         throw new AgentError(CODES.ACTION_FAILED, `No known nearby container contains "${itemsReq[0].item}". Run mc_container action="inspect" first or pass x,y,z.`);
       }
       pos = found.matches[0].pos;
     }
     const invBefore = (await backend.inventory()).counts || {};
-    await skills._openContainerAt(backend, pos, { serverKey, dimension, timeoutMs: args.timeoutMs ?? 45000 });
+    await skills._openContainerAt(backend, pos, { serverKey, dimension, worldId, timeoutMs: args.timeoutMs ?? 45000 });
     let taken = {};
     try {
       taken = await transferItems(backend, itemsReq, false);
-      await skills._refreshOpenContainerMemory(backend, { pos, block: 'chest', serverKey, dimension });
+      await skills._refreshOpenContainerMemory(backend, { pos, block: 'chest', serverKey, dimension, worldId });
     } finally {
       await backend.closeContainer().catch(() => {});
     }
@@ -200,11 +200,11 @@ export async function container(skills, args = {}) {
       : args.item
         ? [{ item: normalizeItemName(args.item), count: args.count }]
         : null;
-    await skills._openContainerAt(backend, pos, { serverKey, dimension, timeoutMs: args.timeoutMs ?? 45000 });
+    await skills._openContainerAt(backend, pos, { serverKey, dimension, worldId, timeoutMs: args.timeoutMs ?? 45000 });
     let deposited = {};
     try {
       deposited = await skills._depositToOpenContainer(backend, { items: itemsReq, allExcept: args.allExcept });
-      await skills._refreshOpenContainerMemory(backend, { pos, block: 'chest', serverKey, dimension });
+      await skills._refreshOpenContainerMemory(backend, { pos, block: 'chest', serverKey, dimension, worldId });
     } finally {
       await backend.closeContainer().catch(() => {});
     }

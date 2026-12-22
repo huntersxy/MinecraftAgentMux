@@ -228,11 +228,12 @@ export const skillTools = [
     description:
       'Unified persistent memory module combining WorldMemory (facts, stations, protected structures, routes), ExperienceMemory (reusable task lessons), IncidentMemory (deaths, damage, confirmed risks), and ChestMemory (inspected containers) behind a shared Hybrid RAG Engine (BM25 + CJK bigrams + optional OpenAI-compatible vector embeddings + RRF + spatial/recency boosts). ' +
       'Unified RAG actions: search / rag_search / query (cross-domain semantic & lexical search across world/experience/incidents/chests with optional domains[] filter and prompt-ready contextBlock), context_pack (compact grouped RAG bundle for a task), stats / rag_status, reindex. ' +
-      'World actions: remember, recall, forget, snapshot, stations, structures, is_protected. Incident actions: incidents, deaths, recent, candidates, risks, risk_at. Experience actions: remember_experience, search_experiences, experiences, forget_experience, experience_stats.',
+      'Deletion requires a key (forget) or id (forget_experience). clear_world and clear_experiences require confirm=true and affect only the current server/save/dimension. World actions: remember, recall, forget, snapshot, stations, structures, is_protected. Incident actions: incidents, deaths, recent, candidates, risks, risk_at. Experience actions: remember_experience, search_experiences, experiences, forget_experience, experience_stats.',
     inputSchema: {
-      action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats']).optional(),
+      action: z.enum(['search', 'rag_search', 'query', 'retrieve', 'context_pack', 'stats', 'rag_status', 'reindex', 'remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats', 'clear_experiences', 'clear_world']).optional(),
       domains: z.array(z.enum(['world', 'experience', 'incidents', 'chests'])).optional().describe('For search/rag_search/reindex: restrict to specific memory domains (default all 4)'),
       minScore: z.number().min(0).max(2).optional().describe('For search/rag_search: minimum relevance score threshold (default 0.05)'),
+      confirm: z.boolean().optional().describe('Explicit confirmation for clear_world or clear_experiences only'),
       key: z.string().optional(),
       category: z.string().optional(),
       kind: z.string().optional().describe('For structures: optional structure kind filter'),

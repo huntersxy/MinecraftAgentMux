@@ -76,6 +76,22 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 - **结构化矿井参数**：`navigation.settings` 可预设 `routeShape`（`auto`/`ramp`/`spiral`）、`routeWidth`（1–3）、`routeHeadroom`（2–3）、`routeSearchRadius`（4–64）与 `protectRoutes`（默认 `true`），详见 [docs/navigation.md](navigation.md)。
 - **生效时机**：配置文件在进程启动时读取，修改后需重启服务。
 - **多整合包隔离**：为不同 HeadlessMC 整合包指定独立 `headlessmcProfile` 与 `clientMods`（相对路径以仓库根目录为基准），详见 [docs/headlessmc.md](headlessmc.md)。
+### 存档隔离和向量服务
+
+世界事实、路线、工作站、箱子、路标、经验与危险点按服务器、存档和维度分别使用。协议端优先使用登录数据提供的存档标识。种子和世界信息相同的副本可能无法自动区分。真实客户端或服务端没有提供可靠标识时，系统使用当前连接的临时标识，重连后默认不沿用旧坐标。
+
+需要让 Mineflayer 与 HeadlessMC 在同一存档中持续共享记忆时，请在对应服务器配置中设置固定的 `memoryWorldId`。更换存档时也要更换这个值。下面的配置仅作示例。
+
+```json
+{
+  "servers": {
+    "127.0.0.1:25565": { "memoryWorldId": "survival-a" }
+  }
+}
+```
+
+旧版未绑定存档的记录保留在原文件，不自动归入任何已识别存档。需要核对时，可以给查询明确传入 `allScopes: true`，确认归属后在当前存档重新记录。旧版已被覆盖的摘要无法从现有记录还原。
+
 - **经验记忆与检索**：状态目录下 `experience-memory.json` 保存 Worker 终态提炼的可复用经验。默认使用本地词法 RAG；在 `servers.json` 的 `memory.embedding`（或环境变量）配置 OpenAI 兼容 `/embeddings` 地址即可启用远程 embedding 混合检索（本地 + 余弦相似度），远程失败自动降级为本地检索：
   ```json
   {
@@ -92,6 +108,9 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
   }
   ```
   `mode` 可为 `auto`（有 `url` 用远程，否则本地）、`local`（强制本地）或 `remote`；`url` 也可只写到 `/v1`，程序会自动补 `/embeddings`。
+
+  两条检索路径共用配置。设置 `MC_AGENT_EMBEDDING_MODE=local` 可强制禁用所有 Embedding 请求，即使配置中保留了远程 URL。启用远程时，索引和查询可能发送任务、经验、世界事实、容器内容和事故摘要，请选择可信端点。Worker 自动检索最多等待 500 毫秒，然后使用本地结果。后台向量请求仍受各自的超时设置限制。
+
 
 ---
 
@@ -126,6 +145,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 | `MC_AGENT_BARITONE_ENABLED` / `MC_AGENT_BARITONE_INSTALL` | `false` / `false` | 可选旧版 Baritone 兼容开关（常规导航不再依赖 Baritone） |
 | `MC_AGENT_EXPERIENCE_MAX` | `500` | 经验记忆最多保留条目数 |
 | `MC_AGENT_EMBEDDING_MODE` | `auto` | 经验检索模式：`auto` / `local` / `remote` |
+| `MC_AGENT_EMBEDDING_MODE` | `auto` | local 强制本地，auto 和 remote 需要有效 URL 才会发起远程请求 |
 | `MC_AGENT_EMBEDDING_URL` | 空 | OpenAI 兼容 embedding 端点（如 `https://host/v1/embeddings`）；为空只用本地词法 RAG |
 | `MC_AGENT_EMBEDDING_MODEL` | `text-embedding-3-small` | 远程 embedding 模型名 |
 | `MC_AGENT_EMBEDDING_API_KEY` | 空 | 远程 embedding Bearer Token（可选） |

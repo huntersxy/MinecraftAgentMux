@@ -62,7 +62,7 @@ export const sessionTools = [
       reportSummary: z.string().optional().describe('For ack_directive: optional 1-line summary automatically emitted as a worker_report to Chat'),
       summary: z.string().optional().describe('For report: concise milestone/blocker update sent from Worker to Chat'),
       priority: z.enum(['urgent', 'normal', 'low']).optional().describe('For report: report priority'),
-      directiveId: z.number().int().min(1).optional().describe('For report: optional related directive id'),
+      directiveId: z.number().int().min(1).optional().describe('For report: original directive id. Required for automatic task attribution unless data.experience.task or a known goalId is supplied.'),
       goalId: z.string().optional().describe('For report: optional related goal id'),
       needsOwnerInput: z.boolean().optional().describe('For report: set true when Worker is blocked and needs an owner decision via Chat'),
       data: z.record(z.string(), z.any()).optional().describe('For report: optional structured payload'),

@@ -6,6 +6,7 @@
  * path + home waypoint. Works across both Mineflayer (direct in-memory world
  * reads) and HeadlessMC / mock backends (batched `blocksAt` fallback).
  */
+import { scopeFromAgent } from './memory/scope.js';
 import { Vec3 } from 'vec3';
 import { clampInt } from './util.js';
 import { isHostileEntityName, normalizeItemName } from './smelting-data.js';
@@ -71,8 +72,8 @@ function extractActivePath(backend) {
 function extractHomeWaypoint(agent, dimension) {
   try {
     if (!agent?.skills?.waypoints || !agent?.session) return null;
-    const serverKey = `${agent.session.host || 'local'}:${agent.session.port || 25565}`;
-    const wp = agent.skills.waypoints.get({ serverKey, dimension: dimension || 'overworld', name: 'home' });
+    const scope = scopeFromAgent(agent, { dimension });
+    const wp = agent.skills.waypoints.get({ ...scope, worldId: scope.worldId || null, name: 'home' });
     return wp ? { x: wp.x, y: wp.y, z: wp.z, name: wp.name } : null;
   } catch {
     return null;
@@ -284,7 +285,7 @@ export async function captureWorldView(agent, args = {}) {
   const dimension = st.game?.dimension || st.dimension || 'overworld';
   const { path, goal, taskType } = extractActivePath(backend);
   const home = extractHomeWaypoint(agent, dimension);
-  const incidentScope = agent.incidents?.activeScope || null;
+  const incidentScope = backend._worldMemoryScope?.() || agent.incidents?.activeScope || null;
   const rememberedHazards = typeof agent.incidents?.activeHazards === 'function'
     ? agent.incidents.activeHazards({ scope: incidentScope, limit: 100 }) || []
     : typeof agent.incidents?.recent === 'function'
@@ -418,12 +419,11 @@ export async function buildDashboardSnapshot(agent) {
   const tools = agent.tools.snapshot({ capabilities: status.capabilities || null });
 
   const serverKey = agent.session ? `${agent.session.host || 'local'}:${agent.session.port || 25565}` : null;
-  const dimension = status.game?.dimension || status.dimension || 'overworld';
   const waypoints = serverKey && agent.skills?.waypoints
-    ? agent.skills.waypoints.list({ serverKey, dimension })
+    ? agent.skills.waypoints.list(scopeFromAgent(agent, status))
     : [];
   const chestMemoryCount = serverKey && agent.skills?.chestMemory
-    ? agent.skills.chestMemory.listNearby({ serverKey, dimension, origin: status.blockPosition || { x: 0, y: 64, z: 0 }, radius: 10000 }).length
+    ? agent.skills.chestMemory.listNearby({ ...scopeFromAgent(agent, status), origin: status.blockPosition || { x: 0, y: 64, z: 0 }, radius: 10000 }).length
     : 0;
   const moddedReg = backend?.moddedRegistry || backend?.bot?._moddedRegistry || null;
   const moddedSummary = moddedReg

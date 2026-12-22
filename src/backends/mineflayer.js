@@ -503,6 +503,7 @@ export class MineflayerBackend extends NavigationBackend {
         id: entity.id,
         name: entity.name || entity.displayName || entity.type || 'unknown entity',
         type: entity.type || null,
+        player: Boolean(entity.player || entity.username),
         position: posObj(entity.position),
         distance: Math.round(distance * 10) / 10,
         archetype: profile.archetype,
@@ -557,44 +558,31 @@ export class MineflayerBackend extends NavigationBackend {
       });
     });
     let prevHealth = typeof bot.health === 'number' ? bot.health : null;
-    let lastAttackEventAt = 0;
+    // Damage Event uses optional entity IDs encoded as id + 1. Prefer the
+    // responsible entity over the projectile. Proximity alone is not blame.
+    let source = null;
+    bot._client?.on?.('damage_event', (packet) => {
+      if (packet.entityId !== bot.entity?.id) return;
+      const cause = packet.sourceCauseId || packet.sourceDirectId;
+      const e = cause ? bot.entities?.[cause - 1] : null;
+      source = { at: Date.now(), attacker: e && e !== bot.entity ? {
+        id: e.id, name: e.name || e.type, username: e.username, type: e.type, player: Boolean(e.player),
+        position: e.position ? posObj(e.position) : null,
+      } : null };
+    });
     bot.on('health', () => {
       const hp = bot.health;
       if (typeof hp === 'number' && typeof prevHealth === 'number' && hp < prevHealth && hp > 0) {
         const damage = Math.round((prevHealth - hp) * 10) / 10;
-        const now = Date.now();
-        if (now - lastAttackEventAt >= 800) {
-          lastAttackEventAt = now;
-          const selfPos = bot.entity?.position;
-          let attacker = null;
-          if (selfPos) {
-            const nearby = Object.values(bot.entities || {})
-              .filter((e) => e && e !== bot.entity && e.position)
-              .map((e) => ({ e, profile: classifyHostile(e.name), d: e.position.distanceTo(selfPos) }))
-              .filter((x) => x.profile.hostile && x.d <= 16)
-              .sort((a, b) => a.d - b.d);
-            for (const cand of nearby) {
-              const probes = sampleBarrierPositions(selfPos, cand.e.position);
-              const blocked = probes.some((p) => isSolidBarrierBlock(bot.blockAt(new Vec3(p.x, p.y, p.z))));
-              if (!blocked) {
-                attacker = {
-                  id: cand.e.id,
-                  name: cand.e.name,
-                  archetype: cand.profile.archetype,
-                  distance: Math.round(cand.d * 10) / 10,
-                  position: posObj(cand.e.position),
-                };
-                break;
-              }
-            }
-          }
-          const context = this._collectDamageContext(selfPos);
-          this.emit('gameEvent', {
-            type: 'under_attack',
-            data: { damage, health: hp, food: bot.food, attacker, position: posObj(selfPos), ...context },
-          });
-        }
+        const selfPos = bot.entity?.position;
+        const attacker = source && Date.now() - source.at <= 1000 ? source.attacker : null;
+        source = null;
+        this.emit('gameEvent', {
+          type: 'under_attack',
+          data: { damage, health: hp, food: bot.food, attacker, position: posObj(selfPos), ...this._collectDamageContext(selfPos) },
+        });
       }
+      if (hp <= 0 || hp > prevHealth) source = null;
       if (typeof hp === 'number') prevHealth = hp;
       if (typeof hp === 'number' && hp > 0 && hp <= 10) {
         this.emit('gameEvent', { type: 'health_low', data: { health: hp, food: bot.food } });

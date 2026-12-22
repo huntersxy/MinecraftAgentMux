@@ -47,8 +47,8 @@ export class ChestMemory {
     }
   }
 
-  _bucket(serverKey, dimension = 'overworld', create = false) {
-    const sk = normKey(serverKey || 'default');
+  _bucket(serverKey, dimension = 'overworld', worldId, create = false) {
+    const sk = normKey(serverKey || 'default') + (worldId ? '|save:' + encodeURIComponent(worldId) : '');
     const dk = normKey(dimension || 'overworld');
     if (!this.data.servers) this.data.servers = {};
     if (!this.data.servers[sk]) {
@@ -62,8 +62,8 @@ export class ChestMemory {
     return this.data.servers[sk][dk];
   }
 
-  record({ serverKey, dimension = 'overworld', pos, block = 'chest', title = null, items = [] }) {
-    const bucket = this._bucket(serverKey, dimension, true);
+  record({ serverKey, dimension = 'overworld', worldId, pos, block = 'chest', title = null, items = [] }) {
+    const bucket = this._bucket(serverKey, dimension, worldId, true);
     const key = posKey(pos);
     const counts = {};
     const cleanItems = [];
@@ -76,6 +76,7 @@ export class ChestMemory {
       counts[name] = (counts[name] || 0) + count;
     }
     const entry = {
+      scope: { serverKey, dimension, ...(worldId && { worldId }) },
       pos: { x: Math.floor(Number(pos.x)), y: Math.floor(Number(pos.y)), z: Math.floor(Number(pos.z)) },
       block: normalizeItemName(block || 'chest'),
       title: title || null,
@@ -89,14 +90,14 @@ export class ChestMemory {
     return entry;
   }
 
-  get({ serverKey, dimension = 'overworld', pos }) {
-    const bucket = this._bucket(serverKey, dimension, false);
+  get({ serverKey, dimension = 'overworld', worldId, pos }) {
+    const bucket = this._bucket(serverKey, dimension, worldId, false);
     if (!bucket) return null;
     return bucket[posKey(pos)] || null;
   }
 
-  remove({ serverKey, dimension = 'overworld', pos }) {
-    const bucket = this._bucket(serverKey, dimension, false);
+  remove({ serverKey, dimension = 'overworld', worldId, pos }) {
+    const bucket = this._bucket(serverKey, dimension, worldId, false);
     if (!bucket) return false;
     const key = posKey(pos);
     if (!bucket[key]) return false;
@@ -105,8 +106,8 @@ export class ChestMemory {
     return true;
   }
 
-  listNearby({ serverKey, dimension = 'overworld', origin, radius = 32 } = {}) {
-    const bucket = this._bucket(serverKey, dimension, false);
+  listNearby({ serverKey, dimension = 'overworld', worldId, origin, radius = 32 } = {}) {
+    const bucket = this._bucket(serverKey, dimension, worldId, false);
     if (!bucket) return [];
     const out = [];
     for (const entry of Object.values(bucket)) {
@@ -121,9 +122,9 @@ export class ChestMemory {
     return out;
   }
 
-  findItem({ serverKey, dimension = 'overworld', item, origin = null, radius = 32 } = {}) {
+  findItem({ serverKey, dimension = 'overworld', worldId, item, origin = null, radius = 32 } = {}) {
     const wanted = normalizeItemName(item);
-    const nearby = this.listNearby({ serverKey, dimension, origin, radius });
+    const nearby = this.listNearby({ serverKey, dimension, worldId, origin, radius });
     const matches = [];
     let totalCount = 0;
     for (const entry of nearby) {

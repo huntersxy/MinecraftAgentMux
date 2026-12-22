@@ -7,6 +7,8 @@
  */
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { scopeFromAgent } from './memory/scope.js';
 import { EventEmitter } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig, serverConfigFor } from '../config.js';
@@ -93,10 +95,9 @@ export class McAgent extends EventEmitter {
   _bindBackendEvents(backend) {
     this._unbindBackendEvents();
     if (!backend) return;
-    const currentScope = () => ({
-      serverKey: this.session?.host ? `${this.session.host}:${this.session.port || 25565}` : 'local',
-      dimension: backend.bot?.game?.dimension || backend.lastState?.game?.dimension || backend.lastState?.dimension || 'overworld',
-    });
+    const currentScope = () => scopeFromAgent(this);
+    this.incidents.resetEvidence();
+    this.idle?.resetSessionEvidence?.();
     this.incidents.setActiveScope(currentScope());
     backend.hazardMemory = this.incidents;
     backend.worldMemory = this.memory;
@@ -115,21 +116,31 @@ export class McAgent extends EventEmitter {
       if (this.queue.running || this.queue.pending.length) this.queue.handle({ action: 'cancel', reason: 'Connection lost' }).catch(() => {});
       this.events.emitEvent('disconnected', info || {});
     };
-    if (typeof backend.on === 'function') {
-      const onGameEvent = ({ type, data }) => {
-        this.events.emitEvent(type, data);
-        const scope = currentScope();
-        this.incidents.setActiveScope(scope);
-        const botName = this.session?.username || backend.username || this.config?.defaults?.username || 'AgentBot';
-        if (type === 'chat') this.incidents.observeChat(data, { username: botName, scope, position: backend.bot?.entity?.position });
-        if (type === 'under_attack') this.incidents.recordDamage(data, { scope });
-        if (type === 'death') this.incidents.recordDeath(data, { scope });
-        if (type === 'under_attack') {
-          this.idle?.notifyUnderAttack?.(data);
-        } else if (type === 'respawn') {
-          this.idle?.notifyRespawn?.();
+    const onGameEvent = ({ type, data }) => {
+      if (this.backend !== backend) return;
+      const scope = currentScope();
+      this.incidents.setActiveScope(scope);
+      const botName = this.session?.username || backend.username || this.config?.defaults?.username || 'AgentBot';
+      if (type === 'chat') this.incidents.observeChat(data, {
+        username: botName, scope, position: backend.bot?.entity?.position || backend.lastState?.position,
+        players: [...Object.keys(backend.bot?.players || {}), this.companion?.config?.owner].filter(Boolean),
+      });
+      if (type === 'death') this.incidents.recordDeath(data, { scope });
+      if (type === 'under_attack') {
+        const playerName = data.attacker?.name;
+        if (data.sourceKind === 'player' || (playerName && Object.hasOwn(backend.bot?.players || {}, playerName))) {
+          data = { ...data, attacker: { ...data.attacker, type: 'player' } };
         }
-      };
+        const incident = this.incidents.recordDamage(data, { scope });
+        const { danger, reason, heavy, repeated } = incident.details;
+        data = { ...data, danger, reason, heavy, repeated };
+        if (!danger) type = 'damage_taken';
+      }
+      this.events.emitEvent(type, data);
+      if (type === 'under_attack') this.idle?.notifyUnderAttack?.(data);
+      if (type === 'respawn') this.idle?.notifyRespawn?.();
+    };
+    if (typeof backend.on === 'function') {
       backend.on('gameEvent', onGameEvent);
       backend.on('disconnected', onDisc);
       this._boundBackendCleanup = () => {
@@ -143,6 +154,7 @@ export class McAgent extends EventEmitter {
       let seenAtLastTime = 0;
       let dead = false;
       let lowHealth = false;
+      let previousHealth = null;
       this._hmcEventPoller = setInterval(async () => {
         if (polling || this.backend !== backend || !backend.bridge?.available) return;
         polling = true;
@@ -159,8 +171,17 @@ export class McAgent extends EventEmitter {
             return;
           }
           if (st?.inWorld) {
-            if (st.dead && !dead) this.events.emitEvent('death', { position: st.position });
-            if (!st.dead && dead) this.events.emitEvent('respawn', { position: st.position });
+            backend.lastState = st;
+            this.incidents.setActiveScope(currentScope());
+            if (!dead && !st.dead && Number.isFinite(previousHealth) && st.health > 0 && st.health < previousHealth) {
+              onGameEvent({ type: 'under_attack', data: {
+                damage: previousHealth - st.health, health: st.health, food: st.food, position: st.position,
+                attacker: st.lastDamageSource || null,
+              } });
+            }
+            previousHealth = st.dead ? null : st.health;
+            if (st.dead && !dead) onGameEvent({ type: 'death', data: { position: st.position } });
+            if (!st.dead && dead) onGameEvent({ type: 'respawn', data: { position: st.position } });
             dead = !!st.dead;
             const low = st.health > 0 && st.health <= 10;
             if (low && !lowHealth) this.events.emitEvent('health_low', { health: st.health, food: st.food });
@@ -175,7 +196,7 @@ export class McAgent extends EventEmitter {
               seenAtLastTime = skip = 0;
             }
             seenAtLastTime++;
-            this.events.emitEvent('chat', entry);
+            onGameEvent({ type: 'chat', data: entry });
           }
         } catch {
           /* a transient bridge error should not stop polling */
@@ -389,6 +410,10 @@ export class McAgent extends EventEmitter {
     this.backend = backend;
     const usedCache = !!decision.fromCache;
     this.session = {
+      // A real client may not expose a stable save identity. Never borrow
+      // coordinates from an earlier connection just because the port matches.
+      memoryWorldId: this._serverCfg(host, port)?.memoryWorldId || null,
+      unverifiedWorldId: 'session-' + randomUUID(),
       mode: decision.mode,
       backend: decision.backend,
       adapter: decision.adapter || null,
@@ -503,6 +528,7 @@ export class McAgent extends EventEmitter {
     }
     this.backend = null;
     this.session = null;
+    this.incidents.setActiveScope(scopeFromAgent(this));
     const out = { ok: true, ...res, backend: backend.name, mode: session?.mode || null, previousSession: session ? { mode: session.mode, backend: session.backend, host: session.host, port: session.port, username: session.username, connectedAt: session.connectedAt, adapter: session.adapter } : null };
     if (!silent) this.history.push({ at: nowIso(), event: 'disconnect', mode: session?.mode, host: session?.host, port: session?.port });
     if (this.history.length > 100) this.history.shift();
@@ -761,11 +787,13 @@ export class McAgent extends EventEmitter {
     if (tool === 'goals') return this.goals.handle(args);
     if (tool === 'companion') return attachCtx(await this.companion.handle(args));
     if (tool === 'memory') {
-      const scope = await this._memoryScope();
-      const pos = this.backend?.bot?.entity?.position
-        ? { x: this.backend.bot.entity.position.x, y: this.backend.bot.entity.position.y, z: this.backend.bot.entity.position.z }
-        : null;
-      return this.memoryHub.handle(args, scope, { position: pos });
+      const backend = this.backend;
+      const state = await readBackendState(backend);
+      if (this.backend !== backend || this.session !== session) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Session changed while resolving memory scope');
+      }
+      const scope = scopeFromAgent(this, state);
+      return this.memoryHub.handle(args, scope, { position: state?.position || this.backend?.bot?.entity?.position || null });
     }
 
     // Track explicit physical/skill tool execution with refcount & preempt any background idle micro-task
@@ -852,6 +880,7 @@ export class McAgent extends EventEmitter {
   }
 
   async status() {
+    const memoryScope = scopeFromAgent(this);
     const entries = this.cache.list();
     const base = {
       agent: { name: 'minecraft-agent-mux', version: this.config.version, root: this.config.root, pid: process.pid, time: nowIso() },
@@ -875,9 +904,9 @@ export class McAgent extends EventEmitter {
       idle: this.idle?.summary?.() || null,
       goals: this.goals?.summary?.() || null,
       companion: this.companion?.summary?.() || null,
-      memory: this.memory?.summary?.() || null,
-      experienceMemory: this.experienceMemory?.summary?.() || null,
-      incidents: this.incidents?.summary?.() || null,
+      memory: this.memory?.summary?.(memoryScope) || null,
+      experienceMemory: this.experienceMemory?.summary?.(memoryScope) || null,
+      incidents: this.incidents?.summary?.(memoryScope) || null,
     };
     const { backend, session } = this;
     if (!backend || !session) return base;
@@ -920,16 +949,7 @@ export class McAgent extends EventEmitter {
   }
 
   async _memoryScope(state = null) {
-    let st = state;
-    if (!st && this.backend?.state) {
-      try {
-        const result = this.backend.state();
-        st = result && typeof result.then === 'function' ? await result : result;
-      } catch {
-        st = null;
-      }
-    }
-    return this.memory.scopeFromAgent(this, st);
+    return scopeFromAgent(this, state || await readBackendState(this.backend));
   }
 
   _exists(p) {

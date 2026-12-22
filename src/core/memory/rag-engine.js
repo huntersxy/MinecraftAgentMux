@@ -10,6 +10,8 @@
  *   3. Reciprocal Rank Fusion (RRF) + scope, spatial proximity, and recency
  *      boosts so multi-domain Minecraft memories rank naturally together.
  */
+import { sameScope } from './scope.js';
+import { embeddingConfig } from './embedding-config.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -94,11 +96,12 @@ export class RagEngine {
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.maxVectors = Math.max(100, Number(maxVectors) || 2000);
 
-    this.embeddingMode = String(embedding?.mode || process.env.MC_AGENT_EMBEDDING_MODE || 'auto').trim().toLowerCase();
-    this.embeddingUrl = String(embedding?.url || process.env.MC_AGENT_EMBEDDING_URL || '').trim();
-    this.embeddingModel = String(embedding?.model || process.env.MC_AGENT_EMBEDDING_MODEL || 'text-embedding-3-small').trim();
-    this.embeddingApiKey = String(embedding?.apiKey || process.env.MC_AGENT_EMBEDDING_API_KEY || '').trim();
-    this.embeddingTimeoutMs = Math.max(500, Number(embedding?.timeoutMs) || 8000);
+    const settings = embeddingConfig(embedding);
+    this.embeddingMode = settings.mode;
+    this.embeddingUrl = settings.url;
+    this.embeddingModel = settings.model;
+    this.embeddingApiKey = settings.apiKey;
+    this.embeddingTimeoutMs = settings.timeoutMs;
 
     this._queryCache = new Map();
     this._pendingJobs = new Set();
@@ -217,7 +220,7 @@ export class RagEngine {
     }
     const missing = [];
     for (const doc of docs) {
-      if (!doc?.docId || !doc?.text) continue;
+      if (!doc?.docId || !doc?.text || doc.embedding?.length) continue;
       const h = doc.textHash || hashText(doc.text);
       const cached = this._vectors.get(doc.docId);
       if (cached && cached.hash === h) continue;
@@ -276,16 +279,7 @@ export class RagEngine {
   } = {}) {
     const cleanQuery = String(query || '').trim();
     const maxResults = Math.max(1, Math.min(100, Number(limit) || 10));
-    const targetServer = scope?.serverKey ? String(scope.serverKey).toLowerCase() : null;
-    const targetDim = scope?.dimension ? String(scope.dimension).toLowerCase() : null;
-
-    const filtered = allScopes || !targetServer
-      ? docs
-      : docs.filter((d) => {
-        const ds = String(d.scope?.serverKey || 'local').toLowerCase();
-        const dd = String(d.scope?.dimension || 'overworld').toLowerCase();
-        return ds === targetServer && (!targetDim || dd === targetDim);
-      });
+    const filtered = allScopes || !scope ? docs : docs.filter((doc) => sameScope(doc.scope, scope));
 
     if (!filtered.length) {
       return { mode: this.remoteEnabled() ? 'hybrid' : 'local', totalCandidates: 0, hits: [] };
@@ -295,11 +289,12 @@ export class RagEngine {
     if (!cleanQuery) {
       const ranked = filtered
         .map((doc) => {
-          const dist = position && doc.pos
+          const dist = position && doc.pos && (!scope || sameScope(doc.scope, scope))
             ? Math.round(Math.hypot(doc.pos.x - position.x, (doc.pos.y ?? position.y) - position.y, doc.pos.z - position.z) * 10) / 10
             : null;
           return {
-            ...doc,
+            docId: doc.docId, id: doc.id, domain: doc.domain, scope: doc.scope, pos: doc.pos,
+            summary: doc.summary, updatedAt: doc.updatedAt, data: doc.data,
             distance: dist,
             score: 1,
             lexicalScore: 0,
@@ -397,16 +392,11 @@ export class RagEngine {
       let score = rawBlend * 0.8 + Math.min(1, rrf * RRF_K) * 0.2;
 
       // Scope match bonus when searching across allScopes
-      if (allScopes && targetServer) {
-        const sameServer = String(doc.scope?.serverKey || '').toLowerCase() === targetServer;
-        const sameDim = !targetDim || String(doc.scope?.dimension || '').toLowerCase() === targetDim;
-        if (sameServer && sameDim) score *= 1.15;
-        else if (sameServer) score *= 1.05;
-      }
+      if (allScopes && scope && sameScope(doc.scope, scope)) score *= 1.15;
 
       // Spatial proximity bonus
       let dist = null;
-      if (position && doc.pos && Number.isFinite(Number(doc.pos.x)) && Number.isFinite(Number(doc.pos.z))) {
+      if (position && doc.pos && (!scope || sameScope(doc.scope, scope)) && Number.isFinite(Number(doc.pos.x)) && Number.isFinite(Number(doc.pos.z))) {
         dist = Math.round(Math.hypot(
           Number(doc.pos.x) - Number(position.x),
           (Number(doc.pos.y ?? position.y) - Number(position.y)),

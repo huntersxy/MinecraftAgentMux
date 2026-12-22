@@ -6,6 +6,7 @@
  * is disabled or in post-task standby. Every reflex can still be explicitly
  * toggled off via `mc_idle({ action: "reflexes", reflexes: { ... } })`.
  */
+import { isPlayerSource } from '../damage-assessment.js';
 import { readBackendState } from '../util.js';
 import { foodScore } from '../smelting-data.js';
 import {
@@ -513,7 +514,7 @@ export class SurvivalReflexEngine {
         .catch(() => []);
 
     const botPos = st?.position || null;
-    const nonBlacklisted = entities.filter((e) => !this.ctrl._isEntityBlacklisted(e.id));
+    const nonBlacklisted = entities.filter((e) => !isPlayerSource(e) && !this.ctrl._isEntityBlacklisted(e.id));
     const provokedIds = this.ctrl._activeProvokedSet();
     const threats = await filterReachableHostiles(nonBlacklisted, botPos, {
       blocksAt: typeof this.agent.backend?.blocksAt === 'function' ? (a) => this.agent.backend.blocksAt(a) : null,

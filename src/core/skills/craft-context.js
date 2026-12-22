@@ -3,7 +3,7 @@ import { posKey } from './chest-memory.js';
 import { CONTAINER_BLOCKS, FURNACE_BLOCKS, normalizeItemName } from '../smelting-data.js';
 
 export async function gatherCraftContext(skills, { item, radius, inspectUnindexedChests, maxChestsToInspect }) {
-  const { backend, serverKey, dimension, origin } = await skills._context();
+  const { backend, serverKey, dimension, worldId, origin } = await skills._context();
   const targetItem = normalizeItemName(item);
   // Independent reads. Keep separate result limits so a large chest wall
   // cannot crowd a crafting table or furnace out of the nearest hits.
@@ -20,7 +20,7 @@ export async function gatherCraftContext(skills, { item, radius, inspectUnindexe
     const k = posKey(b);
     if (seenKeys.has(k)) continue;
     seenKeys.add(k);
-    if (!skills.chestMemory.get({ serverKey, dimension, pos: b })) {
+    if (!skills.chestMemory.get({ serverKey, dimension, worldId, pos: b })) {
       unindexed.push({ x: b.x, y: b.y, z: b.z, block: b.name, distance: b.distance });
     }
   }
@@ -30,7 +30,7 @@ export async function gatherCraftContext(skills, { item, radius, inspectUnindexe
     const limit = clampInt(maxChestsToInspect, 1, 12, 4);
     for (const u of unindexed.slice(0, limit)) {
       try {
-        const { recorded } = await skills._openContainerAt(backend, u, { block: u.block, serverKey, dimension, timeoutMs: 30000 });
+        const { recorded } = await skills._openContainerAt(backend, u, { block: u.block, serverKey, dimension, worldId, timeoutMs: 30000 });
         await backend.closeContainer().catch(() => {});
         inspectedNow.push(recorded);
       } catch {
@@ -39,11 +39,11 @@ export async function gatherCraftContext(skills, { item, radius, inspectUnindexe
     }
   }
 
-  const remainingUnindexed = unindexed.filter((u) => !skills.chestMemory.get({ serverKey, dimension, pos: u }));
-  const knownContainers = skills.chestMemory.listNearby({ serverKey, dimension, origin, radius })
+  const remainingUnindexed = unindexed.filter((u) => !skills.chestMemory.get({ serverKey, dimension, worldId, pos: u }));
+  const knownContainers = skills.chestMemory.listNearby({ serverKey, dimension, worldId, origin, radius })
     .filter((c) => nearbyContRes.truncated || seenKeys.has(posKey(c.pos)));
 
-  const scope = { serverKey, dimension };
+  const scope = { serverKey, dimension, worldId };
   const mergeRememberedStations = async (liveBlocks, names, maxRememberedDistance = Math.max(radius, 64)) => {
     const merged = [...(liveBlocks || [])];
     const seen = new Set(merged.map((b) => posKey(b)));

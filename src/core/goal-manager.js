@@ -6,6 +6,7 @@
  * the physical work to existing skills, records progress and stops after
  * repeated no-progress failures instead of looping forever.
  */
+import { sameScope, scopeFromAgent } from './memory/scope.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -127,17 +128,13 @@ export class GoalManager {
   }
 
   async _scope() {
-    const session = this.agent.session || {};
     let state = null;
     try {
       state = this.agent.backend?.state ? await this.agent.backend.state() : null;
     } catch {
       state = null;
     }
-    return {
-      serverKey: session.host ? `${session.host}:${session.port || 25565}` : 'local',
-      dimension: state?.game?.dimension || state?.dimension || 'overworld',
-    };
+    return scopeFromAgent(this.agent, state);
   }
 
   _touch(goal) {
@@ -161,7 +158,7 @@ export class GoalManager {
     const params = inferParams(args, kind);
     const scope = await this._scope();
     if (args.replace !== false) {
-      for (const old of this.data.goals.filter((g) => g.state === 'active' || g.state === 'running')) {
+      for (const old of this.data.goals.filter((g) => sameScope(g.scope, scope) && ['active', 'running'].includes(g.state))) {
         this._setState(old, 'cancelled', { blocker: 'Replaced by a newer goal' });
         if (old.activeJobId) await this.agent.queue?.handle?.({ action: 'cancel', reason: 'Goal replaced' }).catch(() => {});
       }
@@ -289,13 +286,16 @@ export class GoalManager {
   async handle(args = {}) {
     const action = String(args.action || (args.goal || args.objective || args.item ? 'start' : 'status')).toLowerCase();
     if (action === 'start' || action === 'goal' || action === 'run') return this.start(args);
+    const scope = await this._scope();
+    const goals = this.data.goals.filter((goal) => sameScope(goal.scope, scope));
+    const selected = args.id ? goals.find((g) => g.id === String(args.id)) : goals.find((g) => ['active', 'running', 'paused'].includes(g.state));
     if (action === 'status' || action === 'get') {
-      const goal = args.id ? this._find(args.id) : this.data.goals.find((g) => ['active', 'running', 'paused'].includes(g.state)) || this.data.goals[0] || null;
-      return { ok: true, action: 'status', goal: this._public(goal), goals: this.data.goals.slice(0, 12).map((g) => this._public(g)) };
+      const goal = selected || (!args.id && goals[0]) || null;
+      return { ok: true, action: 'status', goal: this._public(goal), goals: goals.slice(0, 12).map((g) => this._public(g)) };
     }
-    if (action === 'list') return { ok: true, action, goals: this.data.goals.slice(0, Math.max(1, Math.min(40, Number(args.limit) || 12))).map((g) => this._public(g)) };
+    if (action === 'list') return { ok: true, action, goals: goals.slice(0, Math.max(1, Math.min(40, Number(args.limit) || 12))).map((g) => this._public(g)) };
     if (action === 'pause' || action === 'resume' || action === 'cancel') {
-      const goal = this._find(args.id) || this.data.goals.find((g) => ['active', 'running', 'paused'].includes(g.state));
+      const goal = selected;
       if (!goal) return { ok: false, action, message: 'No active goal' };
       if (action === 'pause') {
         await this.agent.queue?.handle?.({ action: 'pause', reason: 'Goal paused' }).catch(() => {});
@@ -313,7 +313,7 @@ export class GoalManager {
     }
     if (action === 'clear') {
       const before = this.data.goals.length;
-      this.data.goals = this.data.goals.filter((g) => ['active', 'running', 'paused'].includes(g.state));
+      this.data.goals = this.data.goals.filter((g) => !sameScope(g.scope, scope) || ['active', 'running', 'paused'].includes(g.state));
       this._write();
       return { ok: true, action, removed: before - this.data.goals.length };
     }
@@ -321,8 +321,10 @@ export class GoalManager {
   }
 
   summary() {
-    const active = this.data.goals.find((g) => ['active', 'running', 'paused'].includes(g.state));
-    return { file: this.file, total: this.data.goals.length, active: active ? this._public(active) : null };
+    const scope = scopeFromAgent(this.agent);
+    const goals = this.data.goals.filter((goal) => sameScope(goal.scope, scope));
+    const active = goals.find((g) => ['active', 'running', 'paused'].includes(g.state));
+    return { file: this.file, total: goals.length, active: active ? this._public(active) : null };
   }
 
   async shutdown() {

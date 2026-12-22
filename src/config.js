@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { embeddingConfig } from './core/memory/embedding-config.js';
 import { NAV_ENGINE } from './core/nav-config.js';
 import { formatHostPort } from './core/util.js';
 
@@ -172,19 +173,9 @@ export function loadConfig(overrides = {}) {
     headlessmc,
     memory: {
       maxExperiences: envInt('MC_AGENT_EXPERIENCE_MAX', 500),
-      embedding: {
-        mode: process.env.MC_AGENT_EMBEDDING_MODE || 'auto', // auto | local | remote
-        url: process.env.MC_AGENT_EMBEDDING_URL || '',
-        model: process.env.MC_AGENT_EMBEDDING_MODEL || 'text-embedding-3-small',
-        apiKey: process.env.MC_AGENT_EMBEDDING_API_KEY || '',
-        timeoutMs: envInt('MC_AGENT_EMBEDDING_TIMEOUT_MS', 8000),
-      },
       ...(serversCfg.memory || {}),
       ...(memoryOverrides || {}),
-      embedding: {
-        ...(serversCfg.memory?.embedding || {}),
-        ...(memoryOverrides?.embedding || {}),
-      },
+      embedding: embeddingConfig({ ...serversCfg.memory?.embedding, ...memoryOverrides?.embedding }),
     },
     version: '0.1.0',
     ...other,

@@ -3,6 +3,7 @@
  * backend on each call. Cross-skill calls go through this instance so callers
  * can override a skill without replacing the rest of the session.
  */
+import { scopeFromAgent } from '../memory/scope.js';
 import path from 'node:path';
 import { WaypointStore } from '../waypoints.js';
 import {
@@ -43,12 +44,8 @@ export class AgentSkills {
   async _context() {
     const backend = this._backend('state');
     const st = await backend.state();
-    const host = this.agent.session?.host || 'local';
-    const port = this.agent.session?.port || 25565;
-    const serverKey = `${host}:${port}`;
-    const dimension = st?.game?.dimension || st?.dimension || 'overworld';
+    const { serverKey, dimension, worldId } = scopeFromAgent(this.agent, st);
     const origin = st?.blockPosition || (st?.position ? { x: Math.floor(st.position.x), y: Math.floor(st.position.y), z: Math.floor(st.position.z) } : null);
-    const worldId = backend.worldIdentity?.id || st?.worldIdentity?.id || null;
     return { backend, state: st, serverKey, dimension, origin, worldId };
   }
 

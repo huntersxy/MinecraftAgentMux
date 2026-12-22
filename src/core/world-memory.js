@@ -5,6 +5,8 @@
  * execution state, while this store keeps facts that are useful after a
  * reconnect, such as a home entrance, a farm location or a known danger.
  */
+import { AgentError, CODES } from './errors.js';
+import { normalizeScope, scopeKey, scopeFromAgent } from './memory/scope.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -27,17 +29,6 @@ function safeJson(file) {
   }
 }
 
-function normalizeScope(scope = {}) {
-  const serverKey = String(scope.serverKey || 'local').trim().toLowerCase();
-  const dimension = String(scope.dimension || 'overworld').trim().toLowerCase();
-  return { serverKey, dimension };
-}
-
-function scopeKey(scope) {
-  const s = normalizeScope(scope);
-  return `${s.serverKey}|${s.dimension}`;
-}
-
 export class WorldMemory {
   constructor(file, { maxEntries = 500 } = {}) {
     this.file = file;
@@ -54,12 +45,7 @@ export class WorldMemory {
   }
 
   scopeFromAgent(agent, state = null) {
-    const session = agent?.session || {};
-    const dimension = state?.game?.dimension || state?.dimension || 'overworld';
-    return normalizeScope({
-      serverKey: session.host ? `${session.host}:${session.port || 25565}` : 'local',
-      dimension,
-    });
+    return scopeFromAgent(agent, state);
   }
 
   _scope(scope, create = true) {
@@ -97,6 +83,7 @@ export class WorldMemory {
   remember({ scope, key, category = 'general', value = null, note = null, pos = null, ttlMs = null } = {}) {
     if (!key || typeof key !== 'string') throw new Error('memory key is required');
     const bucket = this._scope(scope);
+    this._pruneExpired(false);
     const old = bucket.entries[key] || {};
     const at = now();
     const entry = {
@@ -115,7 +102,7 @@ export class WorldMemory {
     bucket.entries[key] = entry;
     this._trim();
     this._write();
-    return clone({ ok: true, action: 'remember', scope: { serverKey: bucket.serverKey, dimension: bucket.dimension }, entry });
+    return clone({ ok: true, action: 'remember', scope: normalizeScope(bucket), entry });
   }
 
   recall({ scope, key, category, query, limit = 50 } = {}) {
@@ -129,15 +116,20 @@ export class WorldMemory {
       .filter((entry) => !q || JSON.stringify(entry).toLowerCase().includes(q))
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
       .slice(0, Math.max(1, Math.min(200, Number(limit) || 50)));
-    return { ok: true, action: 'recall', scope: { serverKey: bucket.serverKey, dimension: bucket.dimension }, count: list.length, entries: clone(list) };
+    return { ok: true, action: 'recall', scope: normalizeScope(bucket), count: list.length, entries: clone(list) };
   }
 
   forget({ scope, key, category } = {}) {
+    if (typeof key !== 'string' || !key.trim()) throw new AgentError(CODES.INVALID_ARGS, 'forget requires a non-empty key');
+    return this._remove(scope, (entry) => entry.key === key && (!category || entry.category === category));
+  }
+
+  _remove(scope, matches) {
     const bucket = this._scope(scope, false);
     if (!bucket) return { ok: true, action: 'forget', removed: 0 };
     let removed = 0;
     for (const [entryKey, entry] of Object.entries(bucket.entries || {})) {
-      if ((!key || entryKey === key) && (!category || entry.category === category)) {
+      if (matches(entry)) {
         delete bucket.entries[entryKey];
         removed++;
       }
@@ -160,17 +152,23 @@ export class WorldMemory {
     this._pruneExpired();
     const scopes = scope ? [this._scope(scope, false)].filter(Boolean) : Object.values(this.data.scopes || {});
     const entries = scopes.flatMap((s) => Object.values(s.entries || {}).map((entry) => ({
-      scope: { serverKey: s.serverKey, dimension: s.dimension },
+      scope: normalizeScope(s),
       ...entry,
     })));
     entries.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     return { ok: true, version: this.data.version, scopes: scopes.length, count: entries.length, entries: clone(entries.slice(0, Math.max(1, Math.min(500, Number(limit) || 200)))) };
   }
 
-  summary() {
+  pruneExpired() {
+    return this._pruneExpired(false);
+  }
+
+  summary(filter = null) {
+    this._pruneExpired(false);
     let count = 0;
     let scopes = 0;
     for (const scope of Object.values(this.data.scopes || {})) {
+      if (filter && scopeKey(filter) !== scopeKey(scope)) continue;
       scopes++;
       count += Object.keys(scope.entries || {}).length;
     }
@@ -411,7 +409,16 @@ export class WorldMemory {
     if (action === 'remember' || action === 'save') return this.remember({ ...args, scope });
     if (action === 'recall' || action === 'get' || action === 'list') return this.recall({ ...args, scope });
     if (action === 'forget' || action === 'delete') return this.forget({ ...args, scope });
-    if (action === 'snapshot') return this.snapshot({ scope: args.allScopes ? null : scope, limit: args.limit });
+    if (action === 'clear_world') {
+      if (!scope?.serverKey || !scope.dimension || args.confirm !== true || args.allScopes) {
+        throw new AgentError(CODES.INVALID_ARGS, 'clear_world requires confirm=true and a single current scope');
+      }
+      if (args.category !== undefined && (typeof args.category !== 'string' || !args.category.trim())) {
+        throw new AgentError(CODES.INVALID_ARGS, 'Expected a non-empty category');
+      }
+      return { ...this._remove(scope, (entry) => !args.category || entry.category === args.category), action, scope };
+    }
+    if (action === 'snapshot') return this.snapshot({ scope: args.allScopes === true ? null : scope, limit: args.limit });
     if (action === 'stations' || action === 'placements') {
       const items = this.findPlacements({
         scope,

@@ -102,6 +102,20 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 | `mc_build` | `action`: `presets` / `plan` / `verify` / `prepare_site` / `execute` / `repair`, `preset?`, `origin?`, `blueprint?`/`blocks?`, `strictValidation?`, `protectionMargin?` | 参数化建筑预设（`starter_shelter`/`animal_pen`/`crop_farm`/`workstation_hub`/`bridge`/`staircase_entrance`）与蓝图建造：材料预检、场地平整、逐块放置回读校验、结构可用性检查与自动登记建筑保护区 |
 | `mc_memory` | `action`: `search` / `rag_search` / `context_pack` / `stats` / `reindex` + `remember` / `recall` / `forget` / `snapshot` / `stations` / `structures` / `is_protected` + `incidents` / `deaths` / `recent` / `candidates` / `risks` / `risk_at` + `remember_experience` / `search_experiences` / `experiences` / `forget_experience` / `experience_stats`，配合 `domains?`、`query?`、`position?`、`task?`、`summary?`、`lessons?`、`tags?`、`tools?`、`outcome?`、`id?` | **统一 RAG 记忆中枢（`MemoryHub`）**：融合世界记忆、任务经验、受伤死亡危险与箱子记忆四大库，底层由共享混合 RAG 引擎（BM25 + 中英双语分词 + 可选远程向量 Embedding + RRF + 空间/时效加权）驱动，支持单次 `search` / `context_pack` 跨库召回并输出可直接注入的 `contextBlock` |
 
+### 记忆的查询与删除
+
+`mc_assist` 的 memory 命令和 `mc_memory` 共用 MemoryHub。search、rag_search 和 context_pack 默认只检索当前服务器、存档及维度。search_experiences 使用同一套评分并仅返回经验。experiences 可查看每个结果最近 20 次尝试的 history。不同结果分开保存。
+
+| 操作 | 需要的参数 | 影响范围 |
+| --- | --- | --- |
+| forget | 非空 key | 当前范围内的一条世界事实 |
+| forget_experience | 非空 id | 当前范围内的一条经验 |
+| clear_world | confirm=true，可选非空 category | 当前范围内的世界记忆，包含建筑保护和路线，谨慎使用 |
+| clear_experiences | confirm=true | 当前范围内的经验 |
+
+省略删除目标不会清空数据。批量清理不接受 allScopes=true。跨范围读取必须显式使用 allScopes=true，空间距离只对当前范围计算。reindex 默认只处理当前范围，过期世界事实和失效危险点不再参与检索。
+
+
 ---
 
 ## 5. 异步编排、陪伴总线、事件、闲置与可编程接口（7 个）

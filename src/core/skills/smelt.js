@@ -5,7 +5,7 @@ import { FUEL_ITEMS, chooseFuel, FURNACE_BLOCKS, normalizeItemName } from '../sm
 
 export async function smelt(skills, args = {}) {
   const action = String(args.action || 'plan').toLowerCase();
-  const { backend, serverKey, dimension, origin } = await skills._context();
+  const { backend, serverKey, dimension, worldId, origin } = await skills._context();
   const radius = clampInt(args.radius, 4, 48, 24);
   const explicit = ['x', 'y', 'z'].some((k) => args[k] !== undefined);
   if (explicit && ![args.x, args.y, args.z].every(Number.isFinite)) {
@@ -41,7 +41,7 @@ export async function smelt(skills, args = {}) {
   // reporting that the furnace is simply missing. This keeps smelting from
   // silently losing iron or fuel and also repairs stale ChestMemory entries.
   if (!furnacePos && action === 'collect') {
-    const remembered = skills.chestMemory.listNearby({ serverKey, dimension, origin, radius })
+    const remembered = skills.chestMemory.listNearby({ serverKey, dimension, worldId, origin, radius })
       .filter((entry) => stations.includes(entry.block))
       .sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity))[0] || null;
     if (remembered) {
@@ -50,7 +50,7 @@ export async function smelt(skills, args = {}) {
       if (actual && stations.includes(actual.name)) {
         furnacePos = actual;
       } else {
-        skills.chestMemory.remove({ serverKey, dimension, pos: remembered.pos });
+        skills.chestMemory.remove({ serverKey, dimension, worldId, pos: remembered.pos });
       }
     }
     if (!furnacePos) {
@@ -80,7 +80,7 @@ export async function smelt(skills, args = {}) {
     : `No compatible furnace within ${radius} blocks`, { stations });
 
   if (action === 'status') {
-    await skills._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
+    await skills._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension, worldId });
     try {
       const cont = await backend.container();
       return {
@@ -98,7 +98,7 @@ export async function smelt(skills, args = {}) {
 
   if (action === 'collect') {
     const invBefore = (await backend.inventory()).counts || {};
-    await skills._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
+    await skills._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension, worldId });
     try {
       const cont = await backend.container();
       if (cont.slots?.[2]?.item && (!args.item || normalizeItemName(cont.slots[2].item.name) === normalizeItemName(args.item))) {
@@ -128,7 +128,7 @@ export async function smelt(skills, args = {}) {
     const fuel = chooseFuel(count, spare);
     const fuelItem = normalizeItemName(args.fuel) || fuel?.fuel || Object.keys(FUEL_ITEMS).find((f) => spare[f] > 0);
     const fuelCount = clampInt(args.fuelCount, 1, 64, Math.ceil(count / (FUEL_ITEMS[fuelItem] || 1)));
-    await skills._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension });
+    await skills._openContainerAt(backend, furnacePos, { block: furnacePos.name, serverKey, dimension, worldId });
     try {
       let cont = await backend.container();
       const load = async (item, slot, amount) => {

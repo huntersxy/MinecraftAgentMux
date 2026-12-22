@@ -6,6 +6,8 @@
  * evidence with a confidence score, and lets navigation reject remembered risk
  * locations later.
  */
+import { assessDamage, isPlayerSource } from './damage-assessment.js';
+import { normalizeScope, scopeKey, sameScope } from './memory/scope.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -23,6 +25,7 @@ function isTransientEnvironmentSource(value) {
 }
 
 function isActiveEntityEvidence(value, atMs = Date.now()) {
+  if (value?.sourceKind === 'player' || (value?.sourceKind === 'entity' && isPlayerSource({ name: value.sourceName }))) return false;
   if (value?.sourceKind !== 'entity' && !isTransientEnvironmentSource(value)) return true;
   const lastAt = Date.parse(value?.lastAt || value?.at || '');
   if (!Number.isFinite(lastAt)) return false;
@@ -35,18 +38,6 @@ function isActiveEntityEvidence(value, atMs = Date.now()) {
 function clone(value) {
   if (value === undefined) return undefined;
   return JSON.parse(JSON.stringify(value));
-}
-
-function normalizeScope(scope = {}) {
-  return {
-    serverKey: String(scope.serverKey || 'local').toLowerCase(),
-    dimension: String(scope.dimension || 'overworld').toLowerCase(),
-  };
-}
-
-function scopeKey(scope) {
-  const s = normalizeScope(scope);
-  return `${s.serverKey}|${s.dimension}`;
 }
 
 function posValue(pos) {
@@ -151,6 +142,7 @@ export class IncidentMemory {
     this.candidateLimit = Math.max(100, Number(candidateLimit) || 1000);
     this.data = this._load();
     this.activeScope = { serverKey: 'local', dimension: 'overworld' };
+    this.hits = [];
     this.lastDamage = null;
     this.lastDeathEvidence = null;
   }
@@ -177,7 +169,14 @@ export class IncidentMemory {
     renameSync(temp, this.file);
   }
 
+  resetEvidence() {
+    this.hits = [];
+    this.lastDamage = null;
+    this.lastDeathEvidence = null;
+  }
+
   setActiveScope(scope) {
+    if (!sameScope(scope, this.activeScope)) this.resetEvidence();
     this.activeScope = normalizeScope(scope);
   }
 
@@ -203,7 +202,7 @@ export class IncidentMemory {
     if (this.data.incidents.length > this.incidentLimit) this.data.incidents.length = this.incidentLimit;
 
     // Only high-confidence, positioned evidence becomes a navigable hazard.
-    if (pos && incident.confidence >= 0.65 && incident.sourceName !== 'unknown') {
+    if (pos && incident.sourceKind !== 'player' && details?.danger !== false && incident.confidence >= 0.65 && incident.sourceName !== 'unknown') {
       const key = `${scopeKey(normalizedScope)}|${Math.round(pos.x)},${Math.round(pos.y)},${Math.round(pos.z)}|${incident.sourceName.toLowerCase()}`;
       const old = this.data.hazards[key] || {};
       this.data.hazards[key] = {
@@ -247,7 +246,8 @@ export class IncidentMemory {
       const block = compactNearbyBlock(rawBlock);
       const key = this._candidateKey(normalizedScope, block);
       if (!key) continue;
-      const old = this.data.candidates[key];
+      const prev = this.data.candidates[key];
+      const old = prev && Date.now() - Date.parse(prev.lastAt) <= 30000 ? prev : null;
       const horizontalDistance = originPos
         ? Math.hypot(block.position.x - originPos.x, block.position.z - originPos.z)
         : Infinity;
@@ -340,22 +340,31 @@ export class IncidentMemory {
   }
 
   isKnownEntityHostile(name, scope = null) {
-    return Boolean(this._rememberedEntitySource(name, scope));
+    return !isPlayerSource({ name }) && Boolean(this._rememberedEntitySource(name, scope));
   }
 
   recordDamage(data = {}, { scope = null } = {}) {
-    const attacker = data.attacker;
+    const attacker = data.sourceKind === 'player' ? { ...data.attacker, type: 'player' } : data.attacker;
+    this.setActiveScope(scope || this.activeScope);
+    const time = Date.now();
+    const actor = attacker
+      ? [isPlayerSource(attacker) ? 'player' : 'entity', attacker.username ?? attacker.id ?? attacker.name].join(':')
+      : 'unknown';
+    this.hits = this.hits.filter((hit) => time - hit.at <= 5000).slice(-32);
+    const assessment = assessDamage({ ...data, attacker }, this.hits.filter((hit) => hit.actor === actor));
+    this.hits.push({ at: time, actor, damage: Number(data.damage) || 0 });
+    const playerNearby = data.nearbyEntities?.some?.((e) => isPlayerSource(e) && (e.distance ?? 0) <= 6);
     const nearbyBlocks = Array.isArray(data.nearbyBlocks) ? data.nearbyBlocks.map(compactNearbyBlock).filter(Boolean).slice(0, 32) : [];
     const nearbyEntities = Array.isArray(data.nearbyEntities) ? data.nearbyEntities.map(compactNearbyEntity).filter(Boolean).slice(0, 16) : [];
-    const rememberedEntity = !attacker
+    const rememberedEntity = !attacker && !playerNearby && data.damage >= 2
       ? nearbyEntities.map((entity) => ({ entity, evidence: this._rememberedEntitySource(entity.name, scope || this.activeScope) })).find((entry) => entry.evidence)?.entity
       : null;
     const effectiveAttacker = attacker || (rememberedEntity ? { ...rememberedEntity, remembered: true } : null);
     const sourceConfidence = attacker ? 0.9 : rememberedEntity ? 0.75 : 0.2;
     const incident = this._record({
-      type: effectiveAttacker ? 'combat_damage' : 'unattributed_damage',
-      sourceName: effectiveAttacker?.name || 'unknown environmental source',
-      sourceKind: effectiveAttacker ? 'entity' : 'unknown',
+      type: assessment.player ? 'player_damage' : effectiveAttacker ? 'combat_damage' : 'unattributed_damage',
+      sourceName: effectiveAttacker?.username || effectiveAttacker?.name || (assessment.player ? 'player' : 'unknown source'),
+      sourceKind: assessment.player ? 'player' : effectiveAttacker ? 'entity' : 'unknown',
       sourceId: effectiveAttacker?.id ?? null,
       confidence: sourceConfidence,
       position: data.position,
@@ -363,13 +372,15 @@ export class IncidentMemory {
       health: data.health,
       scope,
       details: {
+        ...assessment,
+        danger: assessment.danger || Boolean(rememberedEntity),
         ...(effectiveAttacker ? { attacker: clone(effectiveAttacker) } : { needsCorrelation: true }),
         ...(rememberedEntity ? { rememberedEntity: true } : {}),
         ...(nearbyBlocks.length ? { nearbyBlocks } : {}),
         ...(nearbyEntities.length ? { nearbyEntities } : {}),
       },
     });
-    if (!effectiveAttacker && nearbyBlocks.length) {
+    if (!effectiveAttacker && !playerNearby && nearbyBlocks.length) {
       const learned = this._learnEnvironmentalCandidates(nearbyBlocks, scope || this.activeScope, data.position);
       // Three independent damage observations at the same contact-like block
       // are enough to create a cautious navigable risk even when the server
@@ -391,6 +402,9 @@ export class IncidentMemory {
 
   recordDeath(data = {}, { scope = null } = {}) {
     const normalizedScope = normalizeScope(scope || this.activeScope);
+    this.setActiveScope(normalizedScope);
+    this.hits = [];
+    if (this.lastDamage && (Date.now() - Date.parse(this.lastDamage.at) > 10000 || this.lastDamage.details?.danger === false)) this.lastDamage = null;
     const nearbyBlocks = Array.isArray(data.nearbyBlocks)
       ? data.nearbyBlocks.map(compactNearbyBlock).filter(Boolean).slice(0, 32)
       : [];
@@ -418,25 +432,32 @@ export class IncidentMemory {
       nearbyEntities,
       incident: clone(incident),
     };
-    if (nearbyBlocks.length && this.lastDamage?.sourceKind !== 'entity') {
+    if (nearbyBlocks.length && !['entity', 'player'].includes(this.lastDamage?.sourceKind)) {
       this._learnEnvironmentalCandidates(nearbyBlocks, normalizedScope, position);
       this._write();
     }
-    this.lastDamage = incident;
+    this.lastDamage = null;
     return incident;
   }
 
-  observeChat(entry = {}, { username = 'AgentBot', scope = null, position = null } = {}) {
+  observeChat(entry = {}, { username = 'AgentBot', scope = null, position = null, players = [] } = {}) {
     if (entry.position && entry.position !== 'system' && entry.position !== 'chat') return null;
     const parsed = parseSystemDamage(entry.text, username);
     if (!parsed) return null;
     const normalizedScope = normalizeScope(scope || this.activeScope);
+    this.setActiveScope(normalizedScope);
     const deathEvidence = this.lastDeathEvidence
+      && Date.now() - Date.parse(this.lastDeathEvidence.incident.at) < 10000
       && scopeKey(this.lastDeathEvidence.scope) === scopeKey(normalizedScope)
       ? this.lastDeathEvidence
       : null;
-    const evidencePosition = position || deathEvidence?.position;
-    if (deathEvidence?.nearbyBlocks?.length) {
+    const evidencePosition = deathEvidence?.position || position;
+    const source = normalizeName(parsed.sourceName);
+    const playerKill = players.some((name) => source === normalizeName(name) || source.startsWith(normalizeName(name) + ' using '));
+    if (parsed.sourceKind === 'entity' && (playerKill || deathEvidence?.incident?.sourceKind === 'player')) {
+      parsed.sourceKind = 'player';
+    }
+    if (deathEvidence?.nearbyBlocks?.length && parsed.sourceKind === 'environment') {
       this._learnEnvironmentalCandidates(deathEvidence.nearbyBlocks, normalizedScope, evidencePosition);
     }
     const incident = this._record({ ...parsed, position: evidencePosition, scope: normalizedScope });
@@ -465,7 +486,7 @@ export class IncidentMemory {
     return clone(Object.values(this.data.hazards)
       .filter((hazard) => (!wanted || scopeKey(hazard.scope) === wanted) && isActiveEntityEvidence(hazard, atMs))
       .sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)))
-      .slice(0, Math.max(1, Math.min(200, Number(limit) || 100))));
+      .slice(0, Math.max(1, Math.min(this.hazardLimit, Number(limit) || 100))));
   }
 
   recent({ scope = null, limit = 30 } = {}) {
@@ -473,7 +494,7 @@ export class IncidentMemory {
     return {
       ok: true,
       incidents: clone(this.data.incidents.filter((x) => !wanted || scopeKey(x.scope) === wanted).slice(0, Math.max(1, Math.min(200, Number(limit) || 30)))),
-      hazards: clone(Object.values(this.data.hazards).filter((x) => !wanted || scopeKey(x.scope) === wanted).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt))).slice(0, 100)),
+      hazards: this.activeHazards({ scope, limit: 100 }),
       candidates: clone(Object.values(this.data.candidates).filter((x) => !wanted || scopeKey(x.scope) === wanted).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt))).slice(0, 100)),
     };
   }
@@ -490,14 +511,25 @@ export class IncidentMemory {
       .slice(0, Math.max(1, Math.min(100, Number(limit) || 20))));
   }
 
-  summary() {
-    return { file: this.file, incidents: this.data.incidents.length, hazards: Object.keys(this.data.hazards).length, candidates: Object.keys(this.data.candidates).length, activeScope: this.activeScope, lastIncident: this.data.incidents[0] || null };
+  searchableIncidents(scope = null, limit = 80) {
+    return this.data.incidents.filter((entry) => (!scope || sameScope(entry.scope, scope)) &&
+      entry.details?.danger !== false && (entry.type === 'death' || isActiveEntityEvidence(entry))).slice(0, limit);
+  }
+
+  summary(scope = null) {
+    const matches = (entry) => !scope || sameScope(entry.scope, scope);
+    const incidents = this.data.incidents.filter(matches);
+    return {
+      file: this.file, incidents: incidents.length, hazards: this.activeHazards({ scope, limit: this.hazardLimit }).length,
+      candidates: Object.values(this.data.candidates).filter(matches).length,
+      activeScope: scope || this.activeScope, lastIncident: incidents[0] || null,
+    };
   }
 
   handle(args = {}, scope = null) {
     const action = String(args.action || 'recent').toLowerCase();
-    if (action === 'recent' || action === 'incidents' || action === 'candidates' || action === 'risks' || action === 'list') return { ok: true, action, ...this.recent({ scope: args.allScopes ? null : scope, limit: args.limit }) };
-    if (action === 'deaths') return { ok: true, action, deaths: this.recentDeaths({ scope: args.allScopes ? null : scope, withinMs: args.withinMs, limit: args.limit }) };
+    if (action === 'recent' || action === 'incidents' || action === 'candidates' || action === 'risks' || action === 'list') return { ok: true, action, ...this.recent({ scope: args.allScopes === true ? null : scope, limit: args.limit }) };
+    if (action === 'deaths') return { ok: true, action, deaths: this.recentDeaths({ scope: args.allScopes === true ? null : scope, withinMs: args.withinMs, limit: args.limit }) };
     if (action === 'risk_at') return { ok: true, action, risk: this.findRiskNear(args.pos || args.position, { scope, radius: args.radius, minConfidence: args.minConfidence }) };
     throw new Error(`Unknown incident-memory action "${args.action}". Supported: recent, incidents, candidates, risks, risk_at`);
   }

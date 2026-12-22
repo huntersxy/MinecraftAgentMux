@@ -57,17 +57,15 @@ test('assistant facade maps high-level collection and scene commands', async () 
   assert.equal(calls[3].args.mode, 'execute');
 });
 
-test('assistant memory command routes recent deaths to incident memory', async () => {
+test('assistant sends every memory action through the same public dispatch as mc_memory', async () => {
   const calls = [];
-  const agent = {
-    _memoryScope: async () => ({ serverKey: 'local', dimension: 'overworld' }),
-    memory: { handle: async (args) => ({ ok: true, source: 'world', args }) },
-    incidents: { handle: async (args, scope) => { calls.push({ args, scope }); return { ok: true, deaths: [] }; } },
-  };
-  const result = await dispatchAssistant(agent, { command: 'memory', args: { action: 'deaths', withinMs: 120000 } });
-  assert.equal(result.result.ok, true);
-  assert.equal(calls[0].args.action, 'deaths');
-  assert.equal(calls[0].scope.serverKey, 'local');
+  const agent = { dispatch: async (tool, args) => { calls.push({ tool, args }); return { ok: true }; } };
+  for (const action of ['deaths', 'search', 'context_pack', 'rag_search', 'stats', 'remember_experience']) {
+    const args = { action, query: 'test' };
+    const result = await dispatchAssistant(agent, { command: 'memory', args });
+    assert.equal(result.result.ok, true);
+    assert.deepEqual(calls.at(-1), { tool: 'memory', args });
+  }
 });
 
 test('goal manager completes a deterministic obtain goal and reloads it', async () => {

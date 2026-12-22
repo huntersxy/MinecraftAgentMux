@@ -32,6 +32,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { scopeFromAgent, sameScope } from './memory/scope.js';
 import { AgentError, CODES } from './errors.js';
 import { clampInt, nowIso } from './util.js';
 import { IDLE_PRESETS } from './idle-controller.js';
@@ -437,16 +438,17 @@ const EVENT_CLASSIFIERS = Object.freeze({
   under_attack(ev, ctx) {
     const d = ev.data || {};
     const hp = Number(d.health);
-    if (!Number.isFinite(hp) || hp > ctx.config.dangerHealthThreshold) return null;
-    const attackerName = d.attacker?.name || d.attacker?.type || 'unknown threat';
+    if (d.danger === false || !Number.isFinite(hp)) return null;
+    if (hp > ctx.config.dangerHealthThreshold && !d.heavy && !d.repeated) return null;
+    const attackerName = d.attacker?.username || d.attacker?.name || d.attacker?.type || 'unknown source';
     return {
       kind: 'danger_critical',
       audience: 'worker',
       priority: 'urgent',
       dedupeKey: 'danger_critical',
-      summary: `Under attack by ${attackerName} at critical health (${hp}/20 HP).`,
+      summary: `Damage alert from ${attackerName} (${hp}/20 HP).`,
       data: { health: hp, damage: d.damage ?? null, attacker: d.attacker || null, position: d.position || null, source: 'under_attack' },
-      recommendedAction: 'Self-defense reflex is active; check brief or instruct retreat/posture change asynchronously if needed.',
+      recommendedAction: 'Check health and seek safety. Do not retaliate against players or infer a permanent location hazard from a hit.',
     };
   },
   disconnected(ev) {
@@ -847,6 +849,7 @@ export class CompanionController {
   _pushWakeup({ at = nowIso(), kind, audience = 'both', priority = 'normal', summary, sourceEvent = null, data = {}, recommendedAction = '' }) {
     const wakeup = {
       id: this.nextWakeupId++,
+      scope: this._experienceScope(),
       at,
       kind,
       audience,
@@ -1056,6 +1059,7 @@ export class CompanionController {
       : (typeof kinds === 'string' && kinds.trim() ? new Set(kinds.split(',').map((k) => k.trim().toLowerCase()).filter(Boolean)) : null);
 
     const matched = this.inbox.filter((w) => {
+      if (!this._inScope(w)) return false;
       if (w.id <= sid) return false;
       if (unackedOnly && w.acknowledged) return false;
       if (minP && !meetsPriority(w.priority, minP)) return false;
@@ -1065,7 +1069,7 @@ export class CompanionController {
     });
     const slice = matched.slice(-lim);
     const lastId = this.inbox.length ? this.inbox[this.inbox.length - 1].id : sid;
-    const unackedCount = this.inbox.filter((w) => !w.acknowledged && (!aud || matchesAudience(w.audience, aud))).length;
+    const unackedCount = this.inbox.filter((w) => this._inScope(w) && !w.acknowledged && (!aud || matchesAudience(w.audience, aud))).length;
     return {
       ok: true,
       sinceId: sid,
@@ -1080,11 +1084,11 @@ export class CompanionController {
   /* -------- Non-Destructive Directive Mailbox (Chat -> Worker) -------- */
 
   pendingDirectivesCount() {
-    return this.directives.filter((d) => d.status === 'pending').length;
+    return this.directives.filter((d) => this._inScope(d) && d.status === 'pending').length;
   }
 
   pendingDirectivesSummary(limit = 5) {
-    const pending = this.directives.filter((d) => d.status === 'pending');
+    const pending = this.directives.filter((d) => this._inScope(d) && d.status === 'pending');
     if (!pending.length) return null;
     const slice = pending.slice(-clampInt(limit, 1, 20, 5));
     return {
@@ -1121,6 +1125,7 @@ export class CompanionController {
 
     const directive = {
       id: this.nextDirectiveId++,
+      scope: this._experienceScope(),
       revision: ++this.directiveRevision,
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -1164,7 +1169,9 @@ export class CompanionController {
 
     // Attach previously distilled experiences relevant to this task so the
     // Worker can reuse proven approaches/pitfalls before planning.
-    const relatedExperiences = await this._searchExperiences(directive.text, 5);
+    const hints = await this._memoryHints(directive);
+    const relatedExperiences = hints.experiences;
+    if (!this._inScope(directive)) return { ok: true, action: 'send_directive', directive, deferred: true };
 
     const wakeupPriority = urgency === 'normal' ? 'normal' : 'urgent';
     const wakeup = this._pushWakeup({
@@ -1177,6 +1184,8 @@ export class CompanionController {
       data: {
         directiveId: directive.id,
         revision: directive.revision,
+        scope: directive.scope,
+        ...(hints.context && { memoryContext: hints.context }),
         text: directive.text,
         mode: directive.mode,
         urgency: directive.urgency,
@@ -1204,53 +1213,51 @@ export class CompanionController {
   }
 
   _experienceScope() {
-    try {
-      const dimension = this.agent?.backend?.bot?.game?.dimension
-        || this.agent?.backend?.state?.dimension
-        || 'overworld';
-      const scope = this.agent?.memory?.scopeFromAgent?.(this.agent, { dimension });
-      if (scope?.serverKey) return scope;
-    } catch {
-      /* fall through */
-    }
-    const session = this.agent?.session;
-    return {
-      serverKey: session?.host ? `${session.host}:${session.port || 25565}` : 'local',
-      dimension: this.agent?.backend?.bot?.game?.dimension || 'overworld',
-    };
+    return scopeFromAgent(this.agent);
   }
 
-  async _searchExperiences(query, limit = 5) {
-    const store = this.agent?.experienceMemory;
-    if (!store?.search) return [];
+  _inScope(entry) {
+    return sameScope(entry.scope, this._experienceScope());
+  }
+
+  async _memoryHints({ text, scope }) {
     try {
-      const result = await store.search({ scope: this._experienceScope(), query, limit });
-      return Array.isArray(result?.experiences) ? result.experiences : [];
+      if (this.agent.memoryHub) {
+        const position = this.agent.backend?.bot?.entity?.position || this.agent.backend?.lastState?.position;
+        return await this.agent.memoryHub.directiveHints({ scope, query: text, position });
+      }
+      // Standalone companion integrations may supply only the experience store.
+      const result = await this.agent.experienceMemory?.search?.({ scope, query: text, limit: 5 });
+      return { experiences: result?.experiences || [] };
     } catch (error) {
-      this.agent?.logger?.debug?.(`experience search failed: ${error.message}`);
-      return [];
+      this.agent?.logger?.debug?.('memory retrieval failed: ' + error.message);
+      return { experiences: [] };
     }
   }
 
   _rememberReportExperience(report) {
-    const store = this.agent?.experienceMemory;
+    const store = this.agent.memoryHub?.experience || this.agent.experienceMemory;
     if (!store?.record) return null;
-    const status = String(report?.status || '').trim().toLowerCase();
-    if (!['completed', 'complete', 'failed', 'blocked'].includes(status)) return null;
-    const lastDirective = report.directiveId !== null && report.directiveId !== undefined
-      ? this.directives.find((d) => d.id === Number(report.directiveId))
-      : [...this.directives].reverse().find((d) => d.text);
-    const exp = report.data?.experience && typeof report.data.experience === 'object' ? report.data.experience : {};
+    const status = String(report.status).trim().toLowerCase();
+    if (!['completed', 'complete', 'failed', 'blocked', 'partial'].includes(status)) return null;
+    const directive = this.directives.find((d) => d.id === Number(report.directiveId));
+    const goal = this.agent.goals?.data?.goals?.find((g) => g.id === report.goalId);
+    const exp = report.data?.experience || {};
+    const skip = (reason) => { report.experienceSkipped = reason; return null; };
+    if (report.directiveId != null && !directive) return skip('UNKNOWN_DIRECTIVE');
+    if (report.goalId != null && !directive && !goal) return skip('UNKNOWN_GOAL');
+    if ((directive && !this._inScope(directive)) || (goal && !this._inScope(goal))) return skip('SCOPE_MISMATCH');
+    // Never guess from the last message: several tasks may be in flight.
+    const task = String(exp.task || directive?.text || goal?.goal || '').trim();
+    if (!task) return skip('MISSING_TASK_REFERENCE');
     return store.record({
-      scope: this._experienceScope(),
-      task: exp.task || lastDirective?.text || report.goalId || 'Worker task',
+      scope: report.scope, task,
       summary: exp.summary || report.summary,
       lessons: exp.lessons || exp.lesson || [],
       tags: exp.tags || [],
       tools: exp.tools || report.data?.tools || [],
       outcome: status === 'complete' ? 'completed' : status,
-      status,
-      directiveId: report.directiveId ?? lastDirective?.id ?? null,
+      status, directiveId: directive?.id ?? null,
       source: 'worker_report',
     });
   }
@@ -1259,6 +1266,7 @@ export class CompanionController {
     const sid = Number.isFinite(Number(sinceId)) ? Number(sinceId) : 0;
     const lim = clampInt(limit, 1, 100, 50);
     const matched = this.directives.filter((d) => {
+      if (!this._inScope(d)) return false;
       if (d.id <= sid) return false;
       if (pendingOnly && d.status !== 'pending') return false;
       return true;
@@ -1286,6 +1294,7 @@ export class CompanionController {
     let updated = 0;
     let lastDirective = null;
     for (const d of this.directives) {
+      if (!this._inScope(d)) continue;
       if (d.status !== 'pending') continue;
       const match = all
         || (targetId !== null && d.id === targetId)
@@ -1333,6 +1342,7 @@ export class CompanionController {
     const prio = needsOwnerInput ? 'urgent' : normalizePriority(priority, 'normal');
     const report = {
       id: this.nextReportId++,
+      scope: this._experienceScope(),
       at: nowIso(),
       priority: prio,
       status: String(status || 'update').trim(),
@@ -1342,11 +1352,14 @@ export class CompanionController {
       needsOwnerInput: Boolean(needsOwnerInput),
       ...(data && typeof data === 'object' ? { data } : {}),
     };
+    const experience = this._rememberReportExperience(report);
+    if (report.experienceSkipped === 'SCOPE_MISMATCH') {
+      return { ok: false, action: 'report', report, reason: report.experienceSkipped };
+    }
     this.reports.push(report);
     if (this.reports.length > 100) {
       this.reports.splice(0, this.reports.length - 100);
     }
-    const experience = this._rememberReportExperience(report);
     if (experience?.entry?.id) report.experienceId = experience.entry.id;
 
     const wakeup = this._pushWakeup({
@@ -1374,7 +1387,7 @@ export class CompanionController {
   listReports({ sinceId = 0, limit = 20 } = {}) {
     const sid = Number.isFinite(Number(sinceId)) ? Number(sinceId) : 0;
     const lim = clampInt(limit, 1, 100, 20);
-    const slice = this.reports.filter((r) => r.id > sid).slice(-lim);
+    const slice = this.reports.filter((r) => this._inScope(r) && r.id > sid).slice(-lim);
     return {
       ok: true,
       action: 'reports',
@@ -1391,6 +1404,7 @@ export class CompanionController {
     const idSet = Array.isArray(ids) ? new Set(ids.map((n) => Number(n)).filter(Number.isFinite)) : null;
     const upTo = upToId !== null && upToId !== undefined && Number.isFinite(Number(upToId)) ? Number(upToId) : null;
     for (const w of this.inbox) {
+      if (!this._inScope(w)) continue;
       if (w.acknowledged) continue;
       const match = all
         || (idSet && idSet.has(w.id))
@@ -1405,7 +1419,7 @@ export class CompanionController {
       ok: true,
       action: 'ack',
       acked,
-      unackedCount: this.inbox.filter((w) => !w.acknowledged).length,
+      unackedCount: this.inbox.filter((w) => this._inScope(w) && !w.acknowledged).length,
       lastId: this.inbox.length ? this.inbox[this.inbox.length - 1].id : 0,
     };
   }
@@ -1760,9 +1774,9 @@ export class CompanionController {
       coalesceWindowMs: this.config.coalesceWindowMs,
       inactivityWakeupMs: this.config.inactivityWakeupMs,
       notifyMcp: this.config.notifyMcp,
-      unackedWakeups: this.inbox.filter((w) => !w.acknowledged).length,
-      unackedChatWakeups: this.inbox.filter((w) => !w.acknowledged && matchesAudience(w.audience, 'chat')).length,
-      unackedWorkerWakeups: this.inbox.filter((w) => !w.acknowledged && matchesAudience(w.audience, 'worker')).length,
+      unackedWakeups: this.inbox.filter((w) => this._inScope(w) && !w.acknowledged).length,
+      unackedChatWakeups: this.inbox.filter((w) => this._inScope(w) && !w.acknowledged && matchesAudience(w.audience, 'chat')).length,
+      unackedWorkerWakeups: this.inbox.filter((w) => this._inScope(w) && !w.acknowledged && matchesAudience(w.audience, 'worker')).length,
       pendingDirectives: this.pendingDirectivesCount(),
       directiveRevision: this.directiveRevision,
       lastWakeupId: this.inbox.length ? this.inbox[this.inbox.length - 1].id : 0,

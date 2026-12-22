@@ -6,6 +6,7 @@
  * indexed chests, and environment so the Worker model can design a tailored
  * IdlePlan in a single reasoning turn.
  */
+import { scopeFromAgent } from '../memory/scope.js';
 import { readBackendState } from '../util.js';
 import { foodScore, scoreEquipmentItem } from '../smelting-data.js';
 
@@ -49,14 +50,11 @@ function summarizeToolsAndGear(inv) {
   };
 }
 
-function summarizeWorldFacilities(agent) {
+function summarizeWorldFacilities(agent, st) {
+  const scope = scopeFromAgent(agent, st);
   const memory = agent?.memory;
-  const structures = typeof memory?.listStructures === 'function'
-    ? memory.listStructures({ limit: 16 })
-    : [];
-  const stations = typeof memory?.listStations === 'function'
-    ? memory.listStations({ limit: 16 })
-    : [];
+  const structures = memory?.findStructures?.({ scope, limit: 16 }) ?? memory?.listStructures?.({ scope, limit: 16 }) ?? [];
+  const stations = memory?.findPlacements?.({ scope, limit: 16 }) ?? memory?.listStations?.({ scope, limit: 16 }) ?? [];
 
   const structureKinds = new Set();
   const facilities = [];
@@ -76,9 +74,8 @@ function summarizeWorldFacilities(agent) {
   }
 
   const chestMemory = agent?.skills?.chestMemory;
-  const indexedChests = typeof chestMemory?.list === 'function'
-    ? chestMemory.list().length
-    : (chestMemory?.entries instanceof Map ? chestMemory.entries.size : null);
+  const indexedChests = chestMemory?.listNearby?.({ ...scope, radius: null })?.length
+    ?? chestMemory?.list?.()?.length ?? chestMemory?.entries?.size ?? null;
 
   return {
     hasHomeWaypoint: Boolean(agent?.idle?.config?.homeWaypoint),
@@ -138,7 +135,7 @@ export async function buildIdleContextDigest(agent, { reason = null, availableBe
       thundering: (st.weather?.thunderState ?? 0) > 0,
     } : null,
     inventory: summarizeToolsAndGear(inv),
-    worldFacilities: summarizeWorldFacilities(agent),
+    worldFacilities: summarizeWorldFacilities(agent, st),
     players: {
       online: onlinePlayers.slice(0, 12),
       owner,

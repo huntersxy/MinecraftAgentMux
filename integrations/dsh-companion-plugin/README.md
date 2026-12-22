@@ -27,8 +27,9 @@ DeepSeek Harness（DSH）原生双层陪伴插件，落地 [docs/companion-harne
 4. **长任务陪伴旁白**：
    - Worker 任务运行且被跟踪玩家在线时，每 `chat.commentaryIntervalMs`（默认 `15000` ms，设为 `0` 禁用）检查一次，**仅有新的真实经历/汇报时**才唤醒 Chat；Chat 可选择 **Wait/静默**（不调用 `mc_chat`，直接结束回合），有值得分享的情况才发一条 20–50 字（最多 80 字）的简短游戏内消息，禁止复述进度或凑废话（任务结束、玩家离线、仅闲置自主行为或无新经历时不触发）。
 5. **可复用经验记忆与检索**：
-   - Worker 预加载 `mc_memory`；`send_directive` 由服务端检索相似历史经验并随 `Past reusable experiences` 附带在指令唤醒中。
-   - Worker 最终终态 `report` 尽量附带 `data.experience = { task, summary, lessons, tags, tools }`，服务端自动合并/持久化到经验记忆；下次相似任务可本地词法 RAG 或远程 embedding 混合检索复用（详见根 README/docs/configuration.md）。
+   - 指令唤醒附带当前服务器、存档和维度内的任务经验、世界事实、箱子及风险摘要。历史信息仅供参考，执行前核对实时状态。切换范围后会重新建立 Worker 上下文。
+   - 终态 report 请携带原指令的 directiveId 和准确的 status。可附带 `data.experience = { task, summary, lessons, tags, tools }`。没有指令 ID 时可用已知 goalId 或明确的经验任务文本，无法确认归属时跳过学习，不使用最近一条指令猜测。迟到的旧指令报告不会结束当前新任务。
+   - 成功、失败、受阻与部分完成分别保存，同一结果保留最近 20 次尝试。玩家普通轻击不会生成危险提醒。
 6. **随附 MCP 连接**：
    - `cordis.patch.yml` 自动注册 `@deepseek-ai/dsh-mcp-client`（`serverName: minecraft-agent-mux`，`toolLoading: on-demand`，指向 `http://127.0.0.1:8767/mcp`）。
 

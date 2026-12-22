@@ -25,7 +25,7 @@ export async function waypoint(skills, args = {}) {
   const { backend, state, serverKey, dimension, worldId } = await skills._context();
 
   const resolveWaypoint = async (name) => {
-    const wp = skills.waypoints.get({ serverKey, dimension, name });
+    const wp = skills.waypoints.get({ serverKey, dimension, name, worldId: worldId || null, checkMismatch: !!worldId });
     if (!wp) throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${name}" not found in ${dimension}`);
     if (worldId && !wp.worldId) {
       throw new AgentError(CODES.ACTION_FAILED, `Waypoint "${name}" has no world identity and cannot be used in the active save`, {
@@ -55,7 +55,7 @@ export async function waypoint(skills, args = {}) {
   };
 
   if (action === 'list') {
-    const list = skills.waypoints.list({ serverKey, dimension: args.allDimensions ? null : dimension, tag: args.tag });
+    const list = skills.waypoints.list({ serverKey, worldId, dimension: args.allDimensions ? null : dimension, tag: args.tag });
     return { ok: true, action: 'list', serverKey, dimension, count: list.length, waypoints: list };
   }
   if (action === 'set_home') {
@@ -104,7 +104,7 @@ export async function waypoint(skills, args = {}) {
   }
   if (action === 'delete' || action === 'remove') {
     if (!args.name) throw new AgentError(CODES.INVALID_ARGS, 'delete requires name');
-    const deleted = skills.waypoints.delete({ serverKey, dimension, name: args.name });
+    const deleted = skills.waypoints.delete({ serverKey, dimension, worldId, name: args.name });
     return { ok: deleted, action: 'delete', name: args.name, deleted };
   }
   if (action === 'goto') {

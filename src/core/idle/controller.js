@@ -13,6 +13,7 @@
  *     duration cap, or consecutive no-op ticks, emits `idle_replan_needed` so
  *     CompanionController wakes Worker once with a fresh progression digest.
  */
+import { assessDamage, isPlayerSource } from '../damage-assessment.js';
 import path from 'node:path';
 import { AgentError, CODES } from '../errors.js';
 import { clampInt, readBackendState } from '../util.js';
@@ -362,8 +363,16 @@ export class IdleController {
     this._lastBusyAt = Date.now();
   }
 
+  resetSessionEvidence() {
+    this._provokedIds.clear();
+    this._pendingUnderAttack = null;
+    this._anchorDimension = null;
+    this.config.anchorPos = null;
+  }
+
   notifyUnderAttack(data = {}) {
-    if (data?.attacker?.id !== undefined && data.attacker.id !== null) {
+    if (!(data.danger ?? assessDamage(data).danger)) return;
+    if (!isPlayerSource(data.attacker) && data?.attacker?.id !== undefined && data.attacker.id !== null) {
       this._provokedIds.set(data.attacker.id, Date.now() + 45000);
     }
     const ambientDefense = this._isActive() && this._effectiveActivities().includes('self_defense');

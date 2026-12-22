@@ -4,6 +4,7 @@
  * Data-driven building blocks that Worker-designed IdlePlans (and built-in
  * starter templates) compose with weights, cooldowns, and parameters.
  */
+import { scopeFromAgent } from '../memory/scope.js';
 import {
   BED_BLOCKS,
   FURNACE_BLOCKS,
@@ -365,8 +366,10 @@ export const BEHAVIOR_REGISTRY = Object.freeze({
       const radius = Math.min(32, Number(params.radius) || Math.max(16, ctrl.config.radius));
       // If WorldMemory has a remembered crop_farm and we are far from it, walk near it first
       let farmOrigin = params.origin || null;
-      if (!farmOrigin && typeof ctrl.agent.memory?.listStructures === 'function') {
-        const farms = ctrl.agent.memory.listStructures({ limit: 16 })
+      if (!farmOrigin) {
+        const memory = ctrl.agent.memory;
+        const opts = { scope: scopeFromAgent(ctrl.agent, st), limit: 16 };
+        const farms = (memory?.findStructures?.(opts) ?? memory?.listStructures?.(opts) ?? [])
           .filter((s) => /farm/i.test(String(s?.preset || s?.kind || s?.name || '')));
         if (farms.length && st?.position) {
           farms.sort((a, b) => {
