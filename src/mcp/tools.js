@@ -1125,9 +1125,9 @@ export function registerTools(rawServer, agent) {
     {
       title: 'Scoped world memory',
       description:
-        'Persistent facts scoped by server and dimension. Actions are remember, recall, forget, snapshot, stations (list remembered workstations/beds/chests), structures (list protected built zones), is_protected (check if a coordinate is inside a mining-exclusion zone), incidents, deaths, recent, candidates, risks and risk_at. Use it for home entrances, farm locations, dangers and project notes. It never replaces a fresh block read when exact current state matters.',
+        'Persistent facts scoped by server and dimension, plus reusable experience memory with local lexical RAG and optional remote embeddings. World actions: remember, recall, forget, snapshot, stations (list remembered workstations/beds/chests), structures (list protected built zones), is_protected (check if a coordinate is inside a mining-exclusion zone), incidents, deaths, recent, candidates, risks and risk_at. Experience actions: remember_experience, search_experiences (query -> relevant past tasks with lessons/tags/outcome), experiences, forget_experience, experience_stats. Terminal Worker reports (completed/failed/blocked) are auto-distilled into experience memory; include data.experience { summary, lessons[], tags[], tools[] } in the final report for the best lessons. Search results are hints from past tasks, never a replacement for a fresh block read when exact current state matters.',
       inputSchema: {
-        action: z.enum(['remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at']).optional(),
+        action: z.enum(['remember', 'recall', 'forget', 'snapshot', 'stations', 'structures', 'is_protected', 'incidents', 'deaths', 'recent', 'candidates', 'risks', 'risk_at', 'remember_experience', 'search_experiences', 'experiences', 'forget_experience', 'experience_stats']).optional(),
         key: z.string().optional(),
         category: z.string().optional(),
         kind: z.string().optional().describe('For structures: optional structure kind filter'),
@@ -1145,6 +1145,13 @@ export function registerTools(rawServer, agent) {
         position: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For risk_at / is_protected / stations: reference position'),
         radius: z.number().min(0.1).max(256).optional().describe('For risk_at / stations: search radius around position'),
         minConfidence: z.number().min(0).max(1).optional().describe('For risk_at: minimum evidence confidence'),
+        task: z.string().optional().describe('For experience memory: task/directive text this experience belongs to'),
+        summary: z.string().optional().describe('For remember_experience: concise outcome/lesson summary'),
+        lessons: z.union([z.string(), z.array(z.string())]).optional().describe('For remember_experience: reusable lessons/pitfalls'),
+        tags: z.array(z.string()).optional().describe('For remember_experience/search_experiences: topic tags'),
+        tools: z.array(z.string()).optional().describe('For remember_experience: tools/strategies that helped'),
+        outcome: z.enum(['completed', 'failed', 'blocked', 'partial']).optional().describe('For remember_experience: task outcome'),
+        id: z.string().optional().describe('For forget_experience: experience entry id'),
       },
       annotations: ACTION,
     },

@@ -1142,6 +1142,10 @@ export class CompanionController {
     }
     this._persist();
 
+    // Attach previously distilled experiences relevant to this task so the
+    // Worker can reuse proven approaches/pitfalls before planning.
+    const relatedExperiences = await this._searchExperiences(directive.text, 5);
+
     const wakeupPriority = urgency === 'normal' ? 'normal' : 'urgent';
     const wakeup = this._pushWakeup({
       at: directive.createdAt,
@@ -1157,8 +1161,9 @@ export class CompanionController {
         mode: directive.mode,
         urgency: directive.urgency,
         source: directive.source,
+        ...(relatedExperiences.length ? { experiences: relatedExperiences } : {}),
       },
-      recommendedAction: 'Active task was NOT force-stopped. Idle mode was turned off and will not auto-restore bodyguard after the task; explicitly configure an idle preset later only if you decide it is appropriate. Evaluate current progress and choose: smooth update (mc_companion update append/prepend/replace_pending), pause, or explicit force-stop (stop_all/mc_stop). Then call mc_companion(action="ack_directive", id=' + directive.id + ').',
+      recommendedAction: 'Active task was NOT force-stopped. Idle mode was turned off and will not auto-restore bodyguard after the task; explicitly configure an idle preset later only if you decide it is appropriate. Reuse any attached past experiences only when still applicable. Evaluate current progress and choose: smooth update (mc_companion update append/prepend/replace_pending), pause, or explicit force-stop (stop_all/mc_stop). Then call mc_companion(action="ack_directive", id=' + directive.id + ').',
     });
 
     return {
@@ -1169,12 +1174,65 @@ export class CompanionController {
       idleDisabled,
       directive,
       wakeupId: wakeup.id,
+      ...(relatedExperiences.length ? { experiences: relatedExperiences } : {}),
       ...(idleResult ? { idle: idleResult } : {}),
       orchestration: this._orchestrationHint(
         'Directive queued for Worker without interrupting the running task. Reply briefly to the owner and yield your Chat turn immediately.',
         { directiveId: directive.id, revision: directive.revision, audience: 'worker' },
       ),
     };
+  }
+
+  _experienceScope() {
+    try {
+      const dimension = this.agent?.backend?.bot?.game?.dimension
+        || this.agent?.backend?.state?.dimension
+        || 'overworld';
+      const scope = this.agent?.memory?.scopeFromAgent?.(this.agent, { dimension });
+      if (scope?.serverKey) return scope;
+    } catch {
+      /* fall through */
+    }
+    const session = this.agent?.session;
+    return {
+      serverKey: session?.host ? `${session.host}:${session.port || 25565}` : 'local',
+      dimension: this.agent?.backend?.bot?.game?.dimension || 'overworld',
+    };
+  }
+
+  async _searchExperiences(query, limit = 5) {
+    const store = this.agent?.experienceMemory;
+    if (!store?.search) return [];
+    try {
+      const result = await store.search({ scope: this._experienceScope(), query, limit });
+      return Array.isArray(result?.experiences) ? result.experiences : [];
+    } catch (error) {
+      this.agent?.logger?.debug?.(`experience search failed: ${error.message}`);
+      return [];
+    }
+  }
+
+  _rememberReportExperience(report) {
+    const store = this.agent?.experienceMemory;
+    if (!store?.record) return null;
+    const status = String(report?.status || '').trim().toLowerCase();
+    if (!['completed', 'complete', 'failed', 'blocked'].includes(status)) return null;
+    const lastDirective = report.directiveId !== null && report.directiveId !== undefined
+      ? this.directives.find((d) => d.id === Number(report.directiveId))
+      : [...this.directives].reverse().find((d) => d.text);
+    const exp = report.data?.experience && typeof report.data.experience === 'object' ? report.data.experience : {};
+    return store.record({
+      scope: this._experienceScope(),
+      task: exp.task || lastDirective?.text || report.goalId || 'Worker task',
+      summary: exp.summary || report.summary,
+      lessons: exp.lessons || exp.lesson || [],
+      tags: exp.tags || [],
+      tools: exp.tools || report.data?.tools || [],
+      outcome: status === 'complete' ? 'completed' : status,
+      status,
+      directiveId: report.directiveId ?? lastDirective?.id ?? null,
+      source: 'worker_report',
+    });
   }
 
   listDirectives({ sinceId = 0, pendingOnly = false, limit = 50 } = {}) {
@@ -1268,6 +1326,8 @@ export class CompanionController {
     if (this.reports.length > 100) {
       this.reports.splice(0, this.reports.length - 100);
     }
+    const experience = this._rememberReportExperience(report);
+    if (experience?.entry?.id) report.experienceId = experience.entry.id;
 
     const wakeup = this._pushWakeup({
       at: report.at,
@@ -1287,6 +1347,7 @@ export class CompanionController {
       action: 'report',
       report,
       wakeupId: wakeup.id,
+      ...(experience ? { experience } : {}),
     };
   }
 

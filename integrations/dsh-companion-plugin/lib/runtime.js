@@ -51,7 +51,7 @@ const WORKER_MCP_TOOLS = Object.freeze([
   'mc_companion', 'mc_assist', 'mc_status', 'mc_stop', 'mc_events', 'mc_screenshot',
   'mc_observe', 'mc_state', 'mc_world', 'mc_inventory', 'mc_mine', 'mc_craft',
   'mc_queue', 'mc_goto', 'mc_follow', 'mc_move', 'mc_look', 'mc_nav_action',
-  'mc_script', 'mc_obtain', 'mc_idle',
+  'mc_script', 'mc_obtain', 'mc_idle', 'mc_memory',
 ]);
 // Hard tool allowlist for the lean Worker child (applied with
 // agent.ctx.tools.restrict). It keeps Minecraft action tools and the on-demand
@@ -201,7 +201,7 @@ export function buildGuides(config) {
       '- Worker report: treat it as a status from your silent executor. If needsOwnerInput is true, ask the owner concisely (in-game via mc_chat and/or here) and forward the owner\'s decision as a directive when they answer. If false, share a brief update only when useful. Never ask the Worker to talk to the owner.',
       '- Worker reports are your own body\'s status updates. When speaking to the player, phrase them as your own first-person results ("我挖到煤了，这就回来"), not "Worker 报告……". Only discuss plugin/Worker internals in Harness chat if the owner explicitly asks about the architecture.',
       '- player_presence means a player joined; the runtime has already switched the bot to bodyguard idle posture. A short greeting is optional. Leave events are routed only to the Worker (never wake Chat for a leave) so it can decide whether to enter an idle mode. For death / disconnected, give a brief update if useful; the Worker handles recovery asynchronously.',
-      '- 长任务陪伴旁白: messages beginning "[Minecraft Companion · Chat Layer · 长任务陪伴旁白]" are plugin-generated companionship beats (about every 15s while the Worker is busy and a tracked player is online). They summarize the Worker\'s recent real actions, progress, failures, and reports. Treat them as your own lived experiences, react with a short natural in-game `mc_chat` line (for example, cute shock if the farm suddenly got demolished), and end your turn. Never call other tools, never start/stop/steer tasks, never repeat the last line, and never mention Worker/tools/logs to the player.',
+      '- 长任务陪伴旁白: messages beginning "[Minecraft Companion · Chat Layer · 长任务陪伴旁白]" are plugin-generated companionship beats while the Worker is busy and a tracked player is online. They contain the Worker\'s recent real experiences only when there is something new. Treat them as your own lived experiences. **You may choose silence/Wait**: if there is nothing genuinely worth sharing, do not call `mc_chat`; just end your turn (optionally output WAIT). Only when something notable, surprising, funny, or important happened, send ONE very short natural in-game `mc_chat` line (20–50 Chinese characters preferred, hard max 80), never filler or progress recitation, never repeat the last line, never mention Worker/tools/logs to the player, and never start/stop/steer tasks or call other tools.',
     ].join('\n'),
   ].join('\n\n');
 
@@ -225,6 +225,7 @@ export function buildGuides(config) {
       `- After handling directives call \`${t.companion}\` action="ack_directive" with the directive id or upToId, status, and resolution (for example appended, paused, force_stopped, continued).`,
       `- On real milestones, completion, blockers, or when the owner must decide something, send ONE concise update to the Chat Layer with \`${t.companion}\` action="report" (set needsOwnerInput=true when you are blocked; set status="completed" when the whole task is truly finished so this task-scoped child can be retired). Do not report internal detours or intermediate waypoints.`,
       '- If you notice a surprising or notable world change during work (for example the farm was unexpectedly demolished, a building was damaged, a mob broke in, or you got trapped), send ONE short `report` (status="update" or "milestone") describing what you actually saw. Chat uses these experiences to react to the player in character; do not invent details or spam routine steps.',
+      '- Reuse experience memory: owner_directive wakeups include relevant `Past reusable experiences` from earlier similar tasks. Absorb useful approaches/pitfalls before planning, but verify current world state; fresh observation wins on conflict. You may search proactively with the preloaded `mc_memory` action="search_experiences" query="...". On final completion/failure/blocker report, include `data.experience` = { task, summary, lessons:[1-3 concrete reusable lessons/pitfalls], tags:[...], tools:[...] }; the server auto-distills terminal reports into persistent experience memory for future tasks. Keep lessons general and reusable, never raw logs or one-off coordinate dumps.',
       '- Mining/navigation routes are built by the deterministic route system: dispatch ordinary `mc_assist collect mine` / `mc_mine` or `mc_assist navigate action="nav_action" subAction="staircase_mine"` requests; the runtime automatically chooses a safe 45-degree ramp or 3x3 spiral staircase and refuses 1x1 vertical shafts. Never try to bypass a `NO_SAFE_ROUTE` result with raw goto/script digging; move to open safe ground, try another direction, or report the blocker.',
       '- Use MCP tools only for in-world execution, observation, and control. Do not read repository source code or touch DSH files. Do not call mc_companion enable/configure/stop or manage SSE; the plugin owns those.',
       '- Keep the bot connected and persistent; never call mc_disconnect unless the owner explicitly asks to leave the server.',
@@ -404,19 +405,41 @@ export function formatCompanionBeat({ brief = null, events = [], reports = [], d
 
   return [
     '[Minecraft Companion · Chat Layer · 长任务陪伴旁白]',
-    `这是长时任务进行中的陪伴节拍（约每 ${intervalLabel}一次）。下面是你自己的身体/执行半（Worker）最近的真实经历和进度；请把它当成你自己的亲身经历，用统一的“我/咱们”口吻在游戏里自然地聊一句。`,
+    `这是长时任务进行中的陪伴检查节拍（约每 ${intervalLabel}检查一次，不是必须发言）。下面是你自己的身体/执行半（Worker）最近的真实经历和进度；请把它当成你自己的亲身经历，用统一的“我/咱们”口吻决定要不要在游戏里说一句。`,
     `当前任务：${directiveText ? String(directiveText).slice(0, 500) : '（未记录指令原文，按当前进度理解）'}`,
     `当前进展：${progressParts.join('，')}；血量=${hp}；姿态=${posture}；在线玩家=${onlineText}`,
     eventLines.length ? `最近经历：\n${eventLines.join('\n')}` : `最近经历：这 ${intervalLabel}没有新的动作或事件，任务仍在进行中。`,
     reportLines.length ? `刚收到的内部汇报：\n${reportLines.join('\n')}` : '',
     [
       '要求：',
-      `- 必须调用 MCP \`${t.chat}\` 发送恰好一条简短、自然的游戏内消息（不超过 120 字）；不要调用其他工具。`,
-      '- 对意外、好笑、糟糕或重复受挫的事做出鲜活反应（例如发现农田莫名其妙被拆掉了，可以可爱地震惊一下）；普通进度就自然吐槽或汇报。',
-      '- 用“我/咱们”，绝对不要提 Worker、子代理、工具名、日志、模型或内部层级；不要编造上面没有的事实；不要重复上一句。',
-      '- 不要派发、修改、暂停或停止任务，不要发 directive；发送后立刻结束回合。',
+      '- 允许静默/Wait：如果最近只是普通、重复、没什么值得分享的进度，不要调用 mc_chat，直接结束回合即可（可以只输出 WAIT）。不要为了每 15 秒凑一句废话。',
+      `- 只有确实遇到值得分享的新情况（意外、失败、受伤、重要里程碑、好笑/可爱的瞬间）才调用 MCP \`${t.chat}\` 发一条消息；尽量 20–50 字，最多不超过 80 字，只发一条，不要复述进度数字或重复上一句。`,
+      '- 对意外、好笑、糟糕或重复受挫的事做出鲜活反应（例如发现农田莫名其妙被拆掉了，可以可爱地震惊一下）；没有新意就安静。',
+      '- 用“我/咱们”，绝对不要提 Worker、子代理、工具名、日志、模型或内部层级；不要编造上面没有的事实。',
+      '- 只允许发这一条 mc_chat 或保持静默；不要调用其他工具，不要派发、修改、暂停或停止任务，不要发 directive；完成后立刻结束回合。',
     ].join('\n'),
   ].filter(Boolean).join('\n\n');
+}
+
+function formatExperienceHints(wakeups = []) {
+  const seen = new Set();
+  const experiences = [];
+  for (const wakeup of Array.isArray(wakeups) ? wakeups : []) {
+    for (const exp of wakeup?.data?.experiences || []) {
+      if (!exp || typeof exp !== 'object') continue;
+      const key = exp.id || `${exp.task}:${exp.summary}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      experiences.push(exp);
+    }
+  }
+  if (!experiences.length) return '';
+  const lines = experiences.slice(0, 5).map((exp) => {
+    const lessons = Array.isArray(exp.lessons) ? exp.lessons.filter(Boolean).slice(0, 3).join('；') : '';
+    const tags = Array.isArray(exp.tags) ? exp.tags.filter(Boolean).slice(0, 6).join(', ') : '';
+    return `- [${exp.outcome || 'experience'}] task: ${String(exp.task || '').slice(0, 180)} | summary: ${String(exp.summary || '').slice(0, 260)}${lessons ? ` | lessons: ${String(lessons).slice(0, 320)}` : ''}${tags ? ` | tags: ${tags}` : ''}`;
+  });
+  return ['Past reusable experiences (from earlier similar tasks; reuse only if still applicable, verify current world state first):', ...lines].join('\n');
 }
 
 export function formatChatUpdate(update, config) {
@@ -474,6 +497,7 @@ export function formatWorkerUpdate(update, config) {
       `New owner directive(s) arrived (${directives.length || wakeups.length} pending). Your active task was NOT force-stopped.`,
       lines.filter((line) => line.trim() && line !== '- ').join('\n') || '- (pending directive content unavailable; call mc_companion action="directives" pendingOnly=true)',
       `Bot state: ${formatBotState(latestBotState(wakeups))}`,
+      formatExperienceHints(wakeups),
       workerSilenceRule(t),
       [
         'ACT NOW, NOT RESEARCH: if no task is running and the directive is a clear in-world action, make your FIRST response an in-world tool call or async dispatch. Do NOT call brief/status/guide/load_tools/memory/observe for discovery before acting; at most one cheap read if a coordinate is truly missing. Dispatch the WHOLE task as one chained async ActionQueue or goal (`mc_companion` action="dispatch") — or execute the short task directly with the preloaded action tools (`mc_mine`/`mc_craft`/`mc_goto`/`mc_follow`/`mc_move`/`mc_observe`/`mc_world`). Only a truly single-step request may use one atomic dispatch. Ack the directive and end your turn immediately.',
@@ -514,6 +538,7 @@ export function formatWorkerUpdate(update, config) {
     `Summary: ${w.summary || '(no summary)'}`,
     details ? `Details: ${details}` : '',
     `Bot state: ${formatBotState(w.botContext)}`,
+    formatExperienceHints([w]),
     `Handling: ${handling}`,
     workerSilenceRule(t),
   ].filter(Boolean).join('\n\n');
@@ -1272,6 +1297,10 @@ export class CompanionRuntime {
       if (!queueRunning && !goalActive && !inFlight) return;
       // Idle autonomy is not a Worker task; do not narrate idle micro-actions.
       if (brief?.idle?.active && !queueRunning && !goalActive) return;
+      // Silence by default: without a new real experience or report there is
+      // nothing worth waking Chat about (prevents "I'm still checking..." filler).
+      const experienceEvents = events.filter(isExperienceEvent);
+      if (!experienceEvents.length && !newReports.length) return;
 
       const bot = brief?.bot || {};
       let players = Array.isArray(bot.players) ? bot.players.filter(Boolean) : null;
@@ -1304,7 +1333,7 @@ export class CompanionRuntime {
 
       const text = formatCompanionBeat({
         brief,
-        events,
+        events: experienceEvents,
         reports: newReports,
         directiveText: this._latestDirectiveText || '',
         config: this.config,

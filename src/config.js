@@ -33,7 +33,7 @@ export function loadConfig(overrides = {}) {
   const runDir = overrides.runDir || process.env.MC_AGENT_RUN_DIR || path.join(root, 'run');
   const serversConfigFile = overrides.serversConfigFile || process.env.MC_AGENT_SERVERS_FILE || path.join(root, 'config', 'servers.json');
   const serversCfg = readJson(serversConfigFile) || {};
-  const { http, headlessmc: client, navigation, probe, defaults: defaultOverrides, ...other } = overrides;
+  const { http, headlessmc: client, navigation, probe, defaults: defaultOverrides, memory: memoryOverrides, ...other } = overrides;
   const clientCfg = { ...serversCfg.headlessmc, ...client };
 
   const isWin = process.platform === 'win32';
@@ -170,6 +170,22 @@ export function loadConfig(overrides = {}) {
     },
     servers: serversCfg.servers || {},
     headlessmc,
+    memory: {
+      maxExperiences: envInt('MC_AGENT_EXPERIENCE_MAX', 500),
+      embedding: {
+        mode: process.env.MC_AGENT_EMBEDDING_MODE || 'auto', // auto | local | remote
+        url: process.env.MC_AGENT_EMBEDDING_URL || '',
+        model: process.env.MC_AGENT_EMBEDDING_MODEL || 'text-embedding-3-small',
+        apiKey: process.env.MC_AGENT_EMBEDDING_API_KEY || '',
+        timeoutMs: envInt('MC_AGENT_EMBEDDING_TIMEOUT_MS', 8000),
+      },
+      ...(serversCfg.memory || {}),
+      ...(memoryOverrides || {}),
+      embedding: {
+        ...(serversCfg.memory?.embedding || {}),
+        ...(memoryOverrides?.embedding || {}),
+      },
+    },
     version: '0.1.0',
     ...other,
   };

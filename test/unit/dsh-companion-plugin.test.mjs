@@ -646,7 +646,7 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(bootstrapSection.text({ agent: workerAgent }), '');
     await waitFor(() => mock.requests.some((r) => r.path === '/api/companion/wakeups/ack' && r.body?.ids?.includes(20)));
     await waitFor(() => fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_companion')));
-    assert.equal(fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_mine') && entry.tools.includes('mc_world') && entry.tools.includes('mc_idle')), true);
+    assert.equal(fake.preloaded.some((entry) => entry.agentId === workerAgent.id && entry.tools.includes('mc_mine') && entry.tools.includes('mc_world') && entry.tools.includes('mc_idle') && entry.tools.includes('mc_memory')), true);
     await assert.rejects(
       () => runModeTool(fake.tools, { action: 'directive', text: 'wrong session' }, workerAgent),
       /bound Chat conversation/,
@@ -951,6 +951,8 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   assert.match(guides.worker, /Idle autonomy/);
   assert.match(guides.worker, /mc_idle/);
   assert.match(guides.worker, /30 minutes/);
+  assert.match(guides.worker, /search_experiences/);
+  assert.match(guides.worker, /data\.experience/);
 
   const completed = formatWorkerUpdate({
     type: 'event',
@@ -983,13 +985,28 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
 
   const directive = formatWorkerUpdate({
     type: 'owner_directives',
-    wakeups: [],
+    wakeups: [{
+      id: 70,
+      data: {
+        experiences: [{
+          id: 'exp-farm-1',
+          outcome: 'completed',
+          task: '回基地维护农田并补种小麦',
+          summary: '补种了 41 块空地，水源完好。',
+          lessons: ['先检查水渠是否被堵', '收割成熟作物后再补种同种作物'],
+          tags: ['农田', '小麦'],
+        }],
+      },
+    }],
     directives: [{ id: 7, revision: 7, text: '插火把', mode: 'steer', urgency: 'normal', source: 'dsh_chat' }],
   }, config);
   assert.match(directive, /WHOLE task/);
   assert.match(directive, /Plain final assistant text is NOT sent/);
   assert.match(directive, /Idle mode was turned off/);
   assert.match(directive, /NOT auto-restore bodyguard/);
+  assert.match(directive, /Past reusable experiences/);
+  assert.match(directive, /先检查水渠是否被堵/);
+  assert.match(directive, /农田/);
   assert.doesNotMatch(directive, /simplest async action/i);
 });
 
@@ -1022,6 +1039,9 @@ test('companion beat digest turns Worker experiences into a cute first-person Ch
   assert.match(text, /农田的作物全都不见了/);
   assert.match(text, /可爱地震惊/);
   assert.match(text, /mcp__minecraft-agent-mux__mc_chat/);
+  assert.match(text, /允许静默\/Wait/);
+  assert.match(text, /不要为了每 15 秒凑一句废话/);
+  assert.match(text, /最多不超过 80 字/);
   assert.match(text, /绝对不要提 Worker/);
   assert.doesNotMatch(text, /开始 chat/);
 });
@@ -1087,13 +1107,20 @@ test('long-task companionship beat steers Chat with recent Worker experiences wh
     assert.match(text, /mcp__minecraft-agent-mux__mc_chat/);
     assert.equal(chatAgent.steered[0].source.kind, 'mc-companion');
 
-    // Still running with no new events: one more beat, but the old report is not repeated.
+    // Still running with no new events/reports: stay silent (no filler wakeup).
+    await runtime._commentaryTick();
+    assert.equal(chatAgent.steered.length, 1);
+
+    // A new real event wakes Chat again; old reports stay excluded.
+    mock.runtimeState.events.push({ id: 4, type: 'step_failed', data: { message: '补种小麦 -> failed', error: { message: 'NO_SEEDS' } } });
     await runtime._commentaryTick();
     assert.equal(chatAgent.steered.length, 2);
+    assert.match(chatAgent.steered[1].content[0].text, /补种小麦/);
     assert.doesNotMatch(chatAgent.steered[1].content[0].text, /农田的作物全都不见了/);
 
     // No tracked player online: stay silent.
     mock.runtimeState.brief.bot.players = ['deepseek'];
+    mock.runtimeState.events.push({ id: 5, type: 'step_failed', data: { message: '补种小麦 -> failed' } });
     await runtime._commentaryTick();
     assert.equal(chatAgent.steered.length, 2);
   } finally {

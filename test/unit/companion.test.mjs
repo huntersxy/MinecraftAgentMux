@@ -7,6 +7,7 @@ import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 
 import { CompanionController, parseChatMessage } from '../../src/core/companion.js';
+import { ExperienceMemory } from '../../src/core/experience-memory.js';
 import { EventHub } from '../../src/core/event-hub.js';
 import { dispatchAssistant } from '../../src/core/assistant.js';
 import { McAgent } from '../../src/core/agent.js';
@@ -388,6 +389,56 @@ test('30-minute inactivity watchdog wakes Worker once per quiet window when not 
   companion._lastActivityAt = Date.now() - 30 * 60 * 1000 - 1;
   assert.equal(companion._checkInactivity(), null);
   companion.shutdown();
+});
+
+test('terminal Worker reports are distilled into experience memory and similar directives reuse them', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-comp-experience-'));
+  try {
+    const { agent } = makeMockAgent();
+    agent.experienceMemory = new ExperienceMemory(path.join(dir, 'experience-memory.json'), {
+      embedding: { mode: 'local' },
+    });
+    const companion = new CompanionController(agent, null);
+    agent.companion = companion;
+    await companion.enable({ owner: 'Alex', posture: 'companion', chatPolicy: 'owner_or_mention' });
+
+    const first = await companion.sendDirective({ text: '回基地把农田维护一遍并补种小麦', source: 'test' });
+    assert.equal(first.experiences, undefined);
+    const reported = companion.reportToChat({
+      status: 'completed',
+      summary: '补种了 41 块空耕地的小麦，原有 2 株没动，水源完好。',
+      directiveId: first.directive.id,
+      data: {
+        experience: {
+          lessons: ['先检查水渠是否被堵', '收割成熟作物后再补种同种作物'],
+          tags: ['农田', '小麦'],
+          tools: ['mine', 'inventory'],
+        },
+      },
+    });
+    assert.ok(reported.experience?.entry?.id);
+    assert.equal(agent.experienceMemory.summary().entries, 1);
+    const stored = agent.experienceMemory.list({ allScopes: true }).experiences[0];
+    assert.match(stored.task, /农田/);
+    assert.ok(stored.lessons.includes('先检查水渠是否被堵'));
+    assert.equal(stored.status, 'completed');
+
+    const second = await companion.sendDirective({ text: '再去看看农田，把缺的小麦补种上', source: 'test' });
+    assert.ok(Array.isArray(second.experiences));
+    assert.equal(second.experiences.length, 1);
+    assert.match(second.experiences[0].task, /农田/);
+    const workerWakeups = companion.listWakeups({ audience: 'worker' }).wakeups.filter((w) => w.kind === 'owner_directive');
+    const latestWakeup = workerWakeups[workerWakeups.length - 1];
+    assert.equal(latestWakeup.data.experiences.length, 1);
+    assert.ok(latestWakeup.data.experiences[0].lessons.includes('先检查水渠是否被堵'));
+
+    // Non-terminal progress reports must not create experience entries.
+    companion.reportToChat({ status: 'milestone', summary: '正在补种第 10 块地', directiveId: second.directive.id });
+    assert.equal(agent.experienceMemory.summary().entries, 1);
+    companion.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('HTTP /api/companion/* endpoints, SSE stream, HMAC webhook and MCP prompts/resources work end-to-end', async () => {

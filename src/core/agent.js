@@ -30,6 +30,7 @@ import { GoalManager } from './goal-manager.js';
 import { dispatchAssistant } from './assistant.js';
 import { IncidentMemory } from './incident-memory.js';
 import { CompanionController } from './companion.js';
+import { ExperienceMemory } from './experience-memory.js';
 
 function normalizeTarget(args = {}) {
   const endpoints = [args?.host, args?.hostPort].filter((v) => v != null && v !== '').map((v) => parseHostPort(v, null));
@@ -74,6 +75,11 @@ export class McAgent extends EventEmitter {
     this.idle = new IdleController(this);
     this.tools = new ToolMonitor(this);
     this.memory = new WorldMemory(path.join(config.stateDir, 'world-memory.json'));
+    this.experienceMemory = new ExperienceMemory(path.join(config.stateDir, 'experience-memory.json'), {
+      maxEntries: config.memory?.maxExperiences,
+      embedding: config.memory?.embedding,
+      logger: this.logger,
+    });
     this.incidents = new IncidentMemory(path.join(config.stateDir, 'incident-memory.json'));
     this.goals = new GoalManager(this, path.join(config.stateDir, 'goals.json'));
     this.companion = new CompanionController(this, path.join(config.stateDir, 'companion.json'));
@@ -742,7 +748,17 @@ export class McAgent extends EventEmitter {
     if (tool === 'companion') return attachCtx(await this.companion.handle(args));
     if (tool === 'memory') {
       const scope = await this._memoryScope();
-      if (['incidents', 'deaths', 'candidates', 'risks', 'risk_at'].includes(String(args.action || '').toLowerCase())) return this.incidents.handle(args, scope);
+      const memoryAction = String(args.action || '').toLowerCase();
+      if ([
+        'remember_experience', 'experience_remember', 'experience', 'record',
+        'search_experiences', 'experience_search', 'search_experience', 'rag_search',
+        'experiences', 'experience_list', 'list_experiences', 'recent_experiences',
+        'forget_experience', 'experience_forget', 'delete_experience',
+        'experience_stats', 'experience_summary', 'rag_status',
+      ].includes(memoryAction)) {
+        return await this.experienceMemory.handle(args, scope);
+      }
+      if (['incidents', 'deaths', 'candidates', 'risks', 'risk_at'].includes(memoryAction)) return this.incidents.handle(args, scope);
       return this.memory.handle(args, scope);
     }
 
@@ -897,6 +913,7 @@ export class McAgent extends EventEmitter {
       goals: this.goals?.summary?.() || null,
       companion: this.companion?.summary?.() || null,
       memory: this.memory?.summary?.() || null,
+      experienceMemory: this.experienceMemory?.summary?.() || null,
       incidents: this.incidents?.summary?.() || null,
     };
     const { backend, session } = this;
