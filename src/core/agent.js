@@ -12,6 +12,7 @@ import { scopeFromAgent } from './memory/scope.js';
 import { EventEmitter } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig, serverConfigFor } from '../config.js';
+import { runLua } from './lua.js';
 import { findTool } from '../tools/registry.js';
 import { Logger } from './logger.js';
 import { AdapterRegistry } from './adapters.js';
@@ -808,6 +809,7 @@ export class McAgent extends EventEmitter {
     };
 
     if (tool === 'status') return this.status();
+    if (tool === 'lua') return attachCtx(await runLua(this, args));
     if (tool === 'assist') return dispatchAssistant(this, args);
     if (tool === 'goals') return this.goals.handle(args);
     if (tool === 'companion') return attachCtx(await this.companion.handle(args));

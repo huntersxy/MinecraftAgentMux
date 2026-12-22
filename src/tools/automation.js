@@ -3,6 +3,20 @@ import { ACTION } from './annotations.js';
 
 export const automationTools = [
   {
+    name: 'lua', category: 'orchestration', label: '兼容模组 Lua 脚本',
+    title: 'Discover, debug and hot-load server Lua scripts',
+    description: 'Local NeoForge compat bridge. discover lists mc.* read APIs, optionally filter with query. check compiles code. run accepts inline code OR a loaded name, params become args. Use print() and inspect logs, trace and error. load compiles and atomically replaces name in server memory. list/get/unload manage scripts. stop interrupts the current worker. No game writes.',
+    inputSchema: {
+      action: z.enum(['discover', 'check', 'run', 'load', 'list', 'get', 'unload', 'stop']),
+      name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,47}$/).optional(),
+      code: z.string().min(1).max(32768).optional(),
+      query: z.string().max(96).optional(),
+      params: z.record(z.string(), z.any()).optional(),
+    },
+    response: 'checked',
+    annotations: ACTION,
+  },
+  {
     name: 'sequence', category: 'orchestration', label: '多步组合流水线',
     busy: true,
     title: 'Run a composable multi-step pipeline with parallel & lookahead support (unified)',

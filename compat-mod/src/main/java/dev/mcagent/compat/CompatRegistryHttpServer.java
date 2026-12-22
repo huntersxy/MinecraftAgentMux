@@ -17,7 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Ultra-lightweight read-only HTTP server (JDK built-in HttpServer, zero external deps)
+ * Read-only registry HTTP server with an opt-in loopback Lua endpoint
  * exposing the NeoForge server's modded registry snapshot to MinecraftAgentMux protocol bots.
  *
  * <p>Endpoints:
@@ -32,6 +32,8 @@ public final class CompatRegistryHttpServer {
     private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
 
     private static volatile HttpServer serverInstance = null;
+    private static LuaRuntime scripts;
+    private static java.util.concurrent.ExecutorService executor;
     private static volatile int boundPort = -1;
     private static volatile byte[] gzippedSnapshot = null;
 
@@ -50,6 +52,7 @@ public final class CompatRegistryHttpServer {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", CompatConfig.registryHttpEnabled());
         m.put("running", isRunning());
+        m.put("luaEnabled", scripts != null);
         m.put("port", boundPort > 0 ? boundPort : CompatConfig.registryHttpPort());
         if (snap != null) {
             m.put("hash", snap.hash());
@@ -102,11 +105,23 @@ public final class CompatRegistryHttpServer {
             http.createContext("/registry/summary", CompatRegistryHttpServer::handleSummary);
             http.createContext("/registry/snapshot", CompatRegistryHttpServer::handleSnapshot);
             http.createContext("/registry/lookup", CompatRegistryHttpServer::handleLookup);
-            http.setExecutor(Executors.newFixedThreadPool(2, r -> {
+            String token = System.getenv("MC_AGENT_LUA_TOKEN");
+            String player = System.getenv("MC_AGENT_LUA_PLAYER");
+            if (token != null && token.matches("[A-Za-z0-9_-]{32,128}") && player != null && !player.isBlank()) {
+                try {
+                    LuaApi api = new LuaApi(mcServer, player);
+                    scripts = new LuaRuntime(api.docs, api);
+                    http.createContext("/lua", new LuaEndpoint(scripts, token, player, mcServer.getPort())::handle);
+                } catch (Exception e) {
+                    LOG.warn("Lua bridge unavailable", e);
+                }
+            }
+            executor = Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "mcagent-registry-http");
                 t.setDaemon(true);
                 return t;
-            }));
+            });
+            http.setExecutor(executor);
             http.start();
             serverInstance = http;
             boundPort = http.getAddress().getPort();
@@ -116,6 +131,7 @@ public final class CompatRegistryHttpServer {
         } catch (Throwable t) {
             LOG.warn("[minecraftagentmux-compat] failed to start registry HTTP bridge: {}", t.toString());
             try { http.stop(0); } catch (Throwable ignored) {}
+            stop();
             serverInstance = null;
             boundPort = -1;
         }
@@ -125,6 +141,12 @@ public final class CompatRegistryHttpServer {
         HttpServer http = serverInstance;
         serverInstance = null;
         boundPort = -1;
+        if (scripts != null) {
+            try { scripts.close(); } catch (IOException e) { LOG.warn("Lua cleanup failed", e); }
+            scripts = null;
+        }
+        if (executor != null) executor.shutdownNow();
+        executor = null;
         if (http != null) {
             try {
                 http.stop(0);

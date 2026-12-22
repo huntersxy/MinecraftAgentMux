@@ -90,3 +90,7 @@ build.cmd jar
 - 自动路由适配器 ID：`minecraftagentmux-compat`
 - Java 包名：`dev.mcagent.compat`
 - 测试模组 ID：`mcagent_testmod`（命名空间 `mcagent_test:*`）
+
+## 可选 Lua 查询桥
+
+参见 [启用说明、权限与热加载示例](../docs/lua.md)。默认关闭。配置服务端 `MC_AGENT_LUA_TOKEN` 和 `MC_AGENT_LUA_PLAYER` 后，注册表 HTTP 服务额外接受经过鉴权的本机 `POST /lua`。运行 `.\build.cmd testLua jar` 可在不启动游戏服的情况下验证独立 Lua 运行包和桥接协议。

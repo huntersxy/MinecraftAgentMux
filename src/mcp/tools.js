@@ -12,6 +12,7 @@ const TOOLSET_PROFILES = Object.freeze({
   // The preferred surface for small models and interactive agents. The old
   // catalogue remains available through all/build/admin and direct HTTP calls.
   assistant: new Set([
+    'mc_lua',
     'mc_status', 'mc_connect', 'mc_disconnect', 'mc_companion', 'mc_assist', 'mc_stop', 'mc_events', 'mc_screenshot',
   ]),
   // Ultra-focused async companion surface: main agent orchestrates & yields.
@@ -24,25 +25,30 @@ const TOOLSET_PROFILES = Object.freeze({
   ]),
   // Two-tier plugin Worker Layer surface: continuous async execution via mc_assist + directive/report bus.
   companion_worker: new Set([
+    'mc_lua',
     'mc_status', 'mc_companion', 'mc_assist', 'mc_stop', 'mc_events', 'mc_screenshot',
   ]),
   play: new Set([
+    'mc_lua',
     'mc_status', 'mc_connect', 'mc_disconnect', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
     'mc_chat', 'mc_move', 'mc_look', 'mc_interact', 'mc_click', 'mc_wait', 'mc_logs',
     'mc_goto', 'mc_follow', 'mc_stop', 'mc_path', 'mc_world', 'mc_waypoint',
     'mc_craft', 'mc_container', 'mc_inventory', 'mc_smelt', 'mc_recipes', 'mc_events', 'mc_script',
   ]),
   build: new Set([
+    'mc_lua',
     'mc_status', 'mc_connect', 'mc_disconnect', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
     'mc_world', 'mc_goto', 'mc_mine', 'mc_stop', 'mc_path', 'mc_nav_config', 'mc_nav_action',
     'mc_interact', 'mc_inventory', 'mc_craft', 'mc_container', 'mc_smelt', 'mc_recipes', 'mc_waypoint', 'mc_build', 'mc_memory', 'mc_events', 'mc_script', 'mc_custom_tool',
   ]),
   admin: new Set([
+    'mc_lua',
     'mc_status', 'mc_probe', 'mc_connect', 'mc_disconnect', 'mc_adapters', 'mc_cache',
     'mc_state', 'mc_observe', 'mc_screen', 'mc_world', 'mc_chat', 'mc_events', 'mc_logs',
     'mc_game_command', 'mc_backend_raw',
   ]),
   compact: new Set([
+    'mc_lua',
     'mc_status', 'mc_connect', 'mc_disconnect', 'mc_companion', 'mc_assist', 'mc_state', 'mc_observe', 'mc_screen', 'mc_screenshot',
     'mc_chat', 'mc_move', 'mc_look', 'mc_interact', 'mc_wait', 'mc_goto', 'mc_mine', 'mc_stop', 'mc_path',
     'mc_world', 'mc_craft', 'mc_container', 'mc_inventory', 'mc_smelt', 'mc_recipes', 'mc_waypoint',
@@ -117,7 +123,7 @@ function screenshotResult(result) {
   return res;
 }
 
-const formatters = { json: jsonResult, navigation: navResult, screenshot: screenshotResult };
+const formatters = { json: jsonResult, navigation: navResult, checked: navResult, screenshot: screenshotResult };
 
 function summarizeToolArgs(args) {
   if (!args || typeof args !== 'object') return undefined;

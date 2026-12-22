@@ -18,7 +18,7 @@
 | **可验证写操作** | `place_block` 支持 `facing` 并放置后回读校验；`mc_build` 支持参数化预设、场地平整、逐块建造回读、维修及自动登记建筑保护区 |
 | **WebUI 3D 审计** | WebUI 第三人称视口展示压缩体素、表面方块属性（`voxelStates`）、实体、活动路径、路标与记忆危险区 |
 | **目标与记忆** | `GoalManager`（可恢复目标与重复失败熔断）、`WorldMemory`（工作站去重、建筑保护区、结构化路线）、`ChestMemory` 与 `IncidentMemory`（受伤/死亡危险自学习） |
-| **高层入口与工具集** | `mc_assist` 统一分发 16 类领域指令；`MC_AGENT_TOOLSETS` 支持 `assistant`（8）、`companion`（8）、`companion_chat`（6）、`companion_worker`（6）、`compact`（32）、`play`（27）、`build`（27）、`admin`（15）、`all`（46）及 `readonly` 修饰符 |
+| **高层入口与工具集** | `mc_assist` 统一分发 16 类领域指令；`MC_AGENT_TOOLSETS` 支持 `assistant`（9）、`companion`（8）、`companion_chat`（6）、`companion_worker`（7）、`compact`（33）、`play`（28）、`build`（28）、`admin`（16）、`all`（47）及 `readonly` 修饰符 |
 
 ## 设计边界
 

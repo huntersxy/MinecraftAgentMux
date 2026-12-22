@@ -24,7 +24,7 @@ function catalogue(toolsets) {
 
 test('MCP, telemetry, skill methods and backend capabilities agree for the whole catalogue', () => {
   const tools = catalogue('all');
-  assert.equal(tools.size, 46);
+  assert.equal(tools.size, 47);
   assert.deepEqual(new Set(BUILTIN_TOOLS.map((t) => t.mcpName)), new Set(tools.keys()));
   assert.equal(BUILTIN_TOOLS.find((t) => t.name === 'companion').category, 'assistant');
   const backends = [

@@ -50,3 +50,33 @@ jar {
         )
     }
 }
+
+// Keep Lua and its classpath entirely outside the game VM.
+sourceSets { luaWorker }
+dependencies {
+    luaWorkerImplementation 'org.luaj:luaj-jse:3.0.1'
+    luaWorkerImplementation 'com.google.code.gson:gson:2.10.1'
+}
+def workerJar = tasks.register('luaWorkerJar', Jar) {
+    archiveFileName = 'lua-worker.jar'
+    destinationDirectory = layout.buildDirectory.dir('worker')
+    from sourceSets.luaWorker.output
+    from { configurations.luaWorkerRuntimeClasspath.collect { zipTree(it) } }
+    exclude 'META-INF/**', 'module-info.class'
+    manifest { attributes 'Main-Class': 'sandbox.LuaWorker' }
+}
+tasks.named('processResources') { from workerJar }
+
+
+sourceSets {
+    luaTest {
+        compileClasspath += sourceSets.main.output + configurations.luaWorkerRuntimeClasspath
+        runtimeClasspath += compileClasspath
+    }
+}
+tasks.register('testLua', JavaExec) {
+    dependsOn 'luaTestClasses'
+    classpath = sourceSets.luaTest.runtimeClasspath
+    mainClass = 'dev.mcagent.compat.LuaRuntimeTest'
+}
+tasks.named('check') { dependsOn 'testLua' }

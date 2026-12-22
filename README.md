@@ -10,7 +10,7 @@
 
 ## 核心特性
 
-- **三后端统一入口**：协议端（`mineflayer` / `adapted:*`）与真实客户端（`headlessmc` + `AgentBridgeServer`）共用 46 个 `mc_*` 工具与统一状态/能力模型。连接后通过 `mc_status.capabilities` 确认当前会话支持的操作。
+- **三后端统一入口**：协议端（`mineflayer` / `adapted:*`）与真实客户端（`headlessmc` + `AgentBridgeServer`）共用 47 个 `mc_*` 工具与统一状态/能力模型。连接后通过 `mc_status.capabilities` 确认当前会话支持的操作。
 - **高层助手与聚焦工具集**：`mc_assist` 将观察、导航、采集、合成、建造、求生、任务、记忆与陪伴收敛为 16 个领域指令；通过 `MC_AGENT_TOOLSETS` 可按场景选择 `assistant`、`companion`、`companion_chat`、`companion_worker`、`compact`、`play`、`build`、`admin`、`all`、`readonly`。
 - **结构化安全导航与矿井构筑**：地下挖矿与需破块到达的目标由 `route-planner` 规划可原路返回的 45° 斜坡或 3×3 旋转楼梯矿井，自动校验净空、楼板、流体、下落方块与建筑保护区，拒绝隐式 1×1 垂直下挖（无合法方案返回 `NO_SAFE_ROUTE`）；支持路点 world identity 校验，防止跨存档误用旧坐标。
 - **高阶生存技能与可验证建造**：
@@ -176,7 +176,7 @@ Windows 也可使用后台启停脚本：
 | **感知与底层控制** | `mc_state`, `mc_observe`, `mc_screen`, `mc_screenshot`, `mc_chat`, `mc_move`, `mc_look`, `mc_interact`, `mc_click`, `mc_wait`, `mc_logs`, `mc_set_text`, `mc_press_key`, `mc_game_command`, `mc_backend_raw` |
 | **统一导航与路标** | `mc_goto`, `mc_mine`, `mc_follow`, `mc_stop`, `mc_path`, `mc_nav_config`, `mc_nav_action`, `mc_waypoint` |
 | **高阶生存与建造** | `mc_assist`, `mc_obtain`, `mc_craft`, `mc_smelt`, `mc_recipes`, `mc_container`, `mc_inventory`, `mc_world`, `mc_build`, `mc_memory` |
-| **编排、陪伴、闲置与脚本** | `mc_companion`, `mc_queue`, `mc_sequence`, `mc_events`, `mc_idle`, `mc_script`, `mc_custom_tool` |
+| **编排、陪伴、闲置与脚本** | `mc_companion`, `mc_queue`, `mc_sequence`, `mc_events`, `mc_idle`, `mc_script`, [`mc_lua`](docs/lua.md), `mc_custom_tool` |
 
 ### 7 套闲置预设（`mc_idle`）
 

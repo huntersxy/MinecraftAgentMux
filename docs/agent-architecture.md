@@ -96,13 +96,13 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
 
 | 工具集 | 工具数 | 说明与包含入口 |
 | --- | --- | --- |
-| `all`（默认） | 46 | 注册全部工具，适合完整调试与自由编排 |
-| `assistant` | 8 | 日常推荐：`mc_status`, `mc_connect`, `mc_disconnect`, `mc_companion`, `mc_assist`, `mc_stop`, `mc_events`, `mc_screenshot` |
+| `all`（默认） | 47 | 注册全部工具，适合完整调试与自由编排 |
+| `assistant` | 9 | 日常推荐：`mc_status`, `mc_connect`, `mc_disconnect`, `mc_companion`, `mc_assist`, `mc_stop`, `mc_events`, `mc_screenshot`, `mc_lua` |
 | `companion` | 8 | 单 Agent 陪伴：`mc_status`, `mc_connect`, `mc_disconnect`, `mc_companion`, `mc_assist`, `mc_stop`, `mc_chat`, `mc_events` |
 | `companion_chat` | 6 | 双层插件 Chat 层：`mc_status`, `mc_connect`, `mc_disconnect`, `mc_companion`, `mc_chat`, `mc_stop` |
-| `companion_worker` | 6 | 双层插件 Worker 层：`mc_status`, `mc_companion`, `mc_assist`, `mc_stop`, `mc_events`, `mc_screenshot` |
-| `compact` | 32 | 高频核心工具合集（保留传统分项工具） |
-| `play` | 27 | 生存游玩常用工具 |
-| `build` | 27 | 观察、导航、挖掘、交互、建筑与记忆工具 |
-| `admin` | 15 | 探测、连接、管理与底层命令工具 |
+| `companion_worker` | 7 | 双层插件 Worker 层：`mc_status`, `mc_companion`, `mc_assist`, `mc_stop`, `mc_events`, `mc_screenshot`, `mc_lua` |
+| `compact` | 33 | 高频核心工具合集（保留传统分项工具） |
+| `play` | 28 | 生存游玩常用工具 |
+| `build` | 28 | 观察、导航、挖掘、交互、建筑与记忆工具 |
+| `admin` | 16 | 探测、连接、管理与底层命令工具 |
 | `readonly` | 11（单独使用） | 等价于 `all,readonly`，也可搭配其他工具集，仅在 MCP 注册时保留带 `readOnlyHint` 的工具 |
