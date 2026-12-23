@@ -20,6 +20,15 @@ const ENTITY_HAZARD_TTL_MS = 10 * 60 * 1000;
 const REPEATED_ENTITY_HAZARD_TTL_MS = 30 * 60 * 1000;
 const TRANSIENT_ENVIRONMENT_TTL_MS = 5 * 60 * 1000;
 
+// A navigation hazard is a property of a place. Only site-bound environmental
+// evidence qualifies. Entity damage is recorded where the bot happened to stand,
+// so treating it as a hazard would blacklist the chase/flee trail (or a nearby
+// workstation) instead of the moving attacker. Entity incidents are still kept
+// for identity recognition and live entity avoidance.
+function isSiteBoundHazard(value) {
+  return value?.sourceKind === 'environment';
+}
+
 function isTransientEnvironmentSource(value) {
   return /^(?:water|flowing water|bubble column|seagrass|tall seagrass|kelp|fire|campfire)$/i.test(String(value?.sourceName || '').trim());
 }
@@ -153,7 +162,11 @@ export class IncidentMemory {
       return {
         version: 2,
         incidents: Array.isArray(raw?.incidents) ? raw.incidents : [],
-        hazards: raw?.hazards && typeof raw.hazards === 'object' ? raw.hazards : {},
+        // Ignore legacy mobile-entity "hazards" from older snapshots. Incidents
+        // still retain the attacker evidence; only the static location cache is dropped.
+        hazards: raw?.hazards && typeof raw.hazards === 'object'
+          ? Object.fromEntries(Object.entries(raw.hazards).filter(([, hazard]) => isSiteBoundHazard(hazard)))
+          : {},
         candidates: raw?.candidates && typeof raw.candidates === 'object' ? raw.candidates : {},
       };
     } catch {
@@ -201,8 +214,9 @@ export class IncidentMemory {
     this.data.incidents.unshift(incident);
     if (this.data.incidents.length > this.incidentLimit) this.data.incidents.length = this.incidentLimit;
 
-    // Only high-confidence, positioned evidence becomes a navigable hazard.
-    if (pos && incident.sourceKind !== 'player' && details?.danger !== false && incident.confidence >= 0.65 && incident.sourceName !== 'unknown') {
+    // Only high-confidence, positioned environmental evidence becomes a site
+    // hazard. Moving entities stay in incident history and are avoided live.
+    if (pos && isSiteBoundHazard(incident) && details?.danger !== false && incident.confidence >= 0.65 && incident.sourceName !== 'unknown') {
       const key = `${scopeKey(normalizedScope)}|${Math.round(pos.x)},${Math.round(pos.y)},${Math.round(pos.z)}|${incident.sourceName.toLowerCase()}`;
       const old = this.data.hazards[key] || {};
       this.data.hazards[key] = {
@@ -474,6 +488,7 @@ export class IncidentMemory {
     const wantedScope = scopeKey(scope || this.activeScope);
     return Object.values(this.data.hazards)
       .filter((hazard) => scopeKey(hazard.scope) === wantedScope
+        && isSiteBoundHazard(hazard)
         && hazard.confidence >= minConfidence
         && isActiveEntityEvidence(hazard, atMs))
       .map((hazard) => ({ hazard, distance: distance(pos, hazard.position) }))
@@ -484,7 +499,9 @@ export class IncidentMemory {
   activeHazards({ scope = null, limit = 100, now: atMs = Date.now() } = {}) {
     const wanted = scope ? scopeKey(scope) : null;
     return clone(Object.values(this.data.hazards)
-      .filter((hazard) => (!wanted || scopeKey(hazard.scope) === wanted) && isActiveEntityEvidence(hazard, atMs))
+      .filter((hazard) => isSiteBoundHazard(hazard)
+        && (!wanted || scopeKey(hazard.scope) === wanted)
+        && isActiveEntityEvidence(hazard, atMs))
       .sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)))
       .slice(0, Math.max(1, Math.min(this.hazardLimit, Number(limit) || 100))));
   }
@@ -534,4 +551,3 @@ export class IncidentMemory {
     throw new Error(`Unknown incident-memory action "${args.action}". Supported: recent, incidents, candidates, risks, risk_at`);
   }
 }
-

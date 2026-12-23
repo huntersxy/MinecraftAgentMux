@@ -187,8 +187,13 @@ test('world-view: surface-culled voxel extraction encodes exposed blocks, entiti
       position: { x: 16, y: 64, z: 26 },
       attacker: { id: 78, name: 'skeleton', position: { x: 16, y: 64, z: 26 } },
     }, { scope: agent.incidents.activeScope });
+    agent.incidents.observeChat(
+      { position: 'system', text: 'AgentBot walked into a cactus' },
+      { username: 'AgentBot', scope: agent.incidents.activeScope, position: { x: 12, y: 64, z: 20 } },
+    );
     const withHazard = await captureWorldView(agent, { radius: 4, yDown: 4, yUp: 3 });
-    assert.equal(withHazard.hazards.some((hazard) => hazard.sourceName === 'zombie'), true);
+    assert.equal(withHazard.hazards.some((hazard) => hazard.sourceName === 'cactus'), true);
+    assert.equal(withHazard.hazards.some((hazard) => hazard.sourceName === 'zombie'), false);
     assert.equal(withHazard.hazards.some((hazard) => hazard.sourceName === 'skeleton'), false);
   } finally {
     agent.idle.stop();

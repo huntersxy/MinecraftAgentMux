@@ -87,8 +87,12 @@ test('memory and assistant use identical four-domain retrieval and exclude expir
   agent.memory.remember({ scope, key: 'bluegate', value: 'bluegate' });
   agent.memory.remember({ scope, key: 'stale', value: 'bluegate', ttlMs: 1 });
   agent.experienceMemory.record({ scope, task: 'bluegate', summary: 'use gate' });
-  agent.incidents.recordDamage({ damage: 3, attacker: { name: 'bluegate' }, position: { x: 0, y: 64, z: 2 } }, { scope });
+  agent.incidents.observeChat(
+    { position: 'system', text: 'AgentBot walked into a cactus' },
+    { username: 'AgentBot', scope, position: { x: 0, y: 64, z: 2 } },
+  );
   const hazard = Object.values(agent.incidents.data.hazards)[0];
+  assert.equal(hazard.sourceName, 'cactus');
   hazard.lastAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   await new Promise((resolve) => setTimeout(resolve, 10));
   for (const action of ['search', 'rag_search', 'context_pack', 'stats', 'rag_status']) {
@@ -112,6 +116,13 @@ test('facts, stations, hazards, containers, waypoints and experience are isolate
   agent.memory.rememberPlacement({ scope: a, blockName: 'furnace', pos });
   agent.experienceMemory.record({ scope: a, task: 'furnace', summary: 'fuel' });
   agent.incidents.recordDamage({ attacker: { name: 'zombie' }, damage: 2, position: pos }, { scope: a });
+  assert.equal(agent.incidents.isKnownEntityHostile('zombie', a), true);
+  assert.equal(agent.incidents.findRiskNear(pos, { scope: a }), null);
+  agent.incidents.observeChat(
+    { position: 'system', text: 'AgentBot walked into a cactus' },
+    { username: 'AgentBot', scope: a, position: pos },
+  );
+  assert.equal(agent.incidents.findRiskNear(pos, { scope: a }).sourceName, 'cactus');
   agent.skills.chestMemory.record({ ...a, pos, items: [{ name: 'furnace', count: 1 }] });
   await agent.skills.waypoint({ action: 'save', name: 'base', ...pos });
   for (const [worldId, dimension] of [['A', 'the_nether'], ['B', 'overworld']]) {

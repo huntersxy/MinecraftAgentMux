@@ -19,7 +19,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
 - 玩家位置、朝向、生命、饱食度、氧气、游戏时间与维度
 - 局部精确方块名称、状态属性与 `stateId`
 - 门、栅栏门、箱子、工作台、熔炉、床等交互目标
-- 岩浆、火焰、仙人掌、粉雪、附近敌对实体及 `IncidentMemory` 记录的危险点（`rememberedHazards`）
+- 岩浆、火焰、仙人掌、粉雪、附近敌对实体及 `IncidentMemory` 记录的环境接触型地点危险（`rememberedHazards`）；实体攻击不会被硬编码成固定禁区，而是按其身份与当前位置进行动态规避
 - 视线射线命中结果（`raycast`）
 - 可配合 WebUI 3D 体素视图（`GET /api/world/view`）或 `render_structure` 做空间审计
 
@@ -40,7 +40,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
 
 ### 统一 RAG 记忆中枢（`MemoryHub`：`src/core/memory/`）与目标监督
 
-- **`MemoryHub` + `RagEngine`**：将原本分散的四大持久化记忆库——**世界记忆**（`WorldMemory`：基地、工作站、建筑保护区、矿井路线）、**经验记忆**（`ExperienceMemory`：Worker 终态报告自动提炼的可复用经验与坑点）、**事故危险记忆**（`IncidentMemory`：受伤/死亡现场与自学习模组危险点）和**箱子记忆**（`ChestMemory`：盘点过的容器库存）——收拢为一个统一大模块。
+- **`MemoryHub` + `RagEngine`**：将原本分散的四大持久化记忆库——**世界记忆**（`WorldMemory`：基地、工作站、建筑保护区、矿井路线）、**经验记忆**（`ExperienceMemory`：Worker 终态报告自动提炼的可复用经验与坑点）、**事故危险记忆**（`IncidentMemory`：受伤/死亡事件、攻击者身份与仅限环境接触的自学习地点危险点；移动实体伤害发生的位置不是固定危险区）和**箱子记忆**（`ChestMemory`：盘点过的容器库存）——收拢为一个统一大模块。
 - **混合 RAG 检索引擎**：内置离线可用的 **BM25 + 中英双语分词（ASCII 标识符拆词 + CJK 单字/双字）**，配合可选的 OpenAI 兼容远程 Embedding（持久化向量缓存 `memory-rag-index.json`，远程失败自动降级本地 BM25）与 **RRF（倒数排名融合）+ 作用域 + 空间距离 + 时效加权**。通过 `mc_memory({ action: "search" | "context_pack", query, domains? })` 一次跨库召回相关坐标、箱子物资、历史经验与周边风险。
 - **`GoalManager`**：维护可恢复目标（启动、查询、暂停、恢复、取消、清理）并定期监视后台队列；当结果连续重复或失败达到阈值时自动进入 `blocked` 状态，防止无限重试。
 - **自主求生与夜间反射**：导航会评估已加载区块的危险方块密度，密集区优先整体撤出；`bodyguard` 预设在主人离线的夜间触发 `night_safety` 反射，优先寻床或天然遮蔽且全程禁止挖掘与放置。

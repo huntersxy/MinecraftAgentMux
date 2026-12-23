@@ -73,7 +73,8 @@ test('a player tap near a zombie is a fact, not a threat, hostile label, hazard 
   assert.equal(defenses.length, 0);
   hit(2, monster);
   assert.equal(defenses.length, 1);
-  assert.equal(agent.incidents.findRiskNear(position).sourceName, 'zombie');
+  assert.equal(agent.incidents.findRiskNear(position), null);
+  assert.equal(agent.incidents.isKnownEntityHostile('zombie'), true);
 });
 
 test('rapid repeated damage escalates once without teaching a permanent player hazard', (t) => {

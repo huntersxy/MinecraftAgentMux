@@ -25,7 +25,7 @@ test('incident memory learns a generic environmental hazard from a death message
   }
 });
 
-test('incident memory records attacker evidence and keeps unknown damage low confidence', () => {
+test('incident memory remembers attacker identity without turning its hit position into a site hazard', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-incidents-'));
   try {
     const memory = new IncidentMemory(path.join(dir, 'incidents.json'));
@@ -37,7 +37,9 @@ test('incident memory records attacker evidence and keeps unknown damage low con
       attacker: { id: 9, name: 'modded:thorn_beast', position: { x: 3, y: 70, z: 4 } },
     }, { scope });
     assert.equal(attacker.sourceKind, 'entity');
-    assert.equal(memory.findRiskNear({ x: 2, y: 70, z: 4 }, { scope, radius: 1 }).sourceName, 'modded:thorn_beast');
+    assert.equal(memory.findRiskNear({ x: 2, y: 70, z: 4 }, { scope, radius: 1 }), null);
+    assert.equal(memory.activeHazards({ scope }).length, 0);
+    assert.equal(memory.isKnownEntityHostile('modded:thorn_beast', scope), true);
     const unknown = memory.recordDamage({ damage: 1, health: 16, position: { x: 20, y: 70, z: 20 } }, { scope });
     assert.equal(unknown.confidence, 0.2);
     assert.equal(memory.findRiskNear({ x: 20, y: 70, z: 20 }, { scope, radius: 1 }), null);
@@ -46,7 +48,7 @@ test('incident memory records attacker evidence and keeps unknown damage low con
   }
 });
 
-test('incident memory expires stale entity hazards while retaining environmental hazards', () => {
+test('incident memory only records site hazards for environmental damage', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-incidents-'));
   try {
     const memory = new IncidentMemory(path.join(dir, 'incidents.json'));
@@ -57,8 +59,8 @@ test('incident memory expires stale entity hazards while retaining environmental
       position: { x: 2, y: 64, z: 2 },
       attacker: { id: 4, name: 'zombie', position: { x: 2, y: 64, z: 2 } },
     }, { scope });
-    const entityKey = Object.keys(memory.data.hazards).find((key) => key.endsWith('|zombie'));
-    memory.data.hazards[entityKey].lastAt = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    assert.equal(memory.isKnownEntityHostile('zombie', scope), true);
+    assert.equal(Object.keys(memory.data.hazards).length, 0);
     assert.equal(memory.findRiskNear({ x: 2, y: 64, z: 2 }, { scope, radius: 1 }), null);
     assert.equal(memory.activeHazards({ scope }).length, 0);
 
@@ -75,6 +77,35 @@ test('incident memory expires stale entity hazards while retaining environmental
       { username: 'Offline', scope, position: { x: 4, y: 64, z: 4 } },
     );
     assert.equal(memory.findRiskNear({ x: 4, y: 64, z: 4 }, { scope, radius: 1 }).sourceName, 'cactus');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('incident memory ignores legacy mobile-entity hazards on reload while retaining their incidents', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-incidents-'));
+  try {
+    const file = path.join(dir, 'incidents.json');
+    const memory = new IncidentMemory(file);
+    const scope = { serverKey: 'local:25565', dimension: 'overworld' };
+    const position = { x: -284, y: 63, z: -24 };
+    memory.recordDamage({
+      damage: 2,
+      health: 18,
+      position,
+      attacker: { id: 7, name: 'trader_llama', position: { x: -279, y: 63, z: -18 } },
+    }, { scope });
+    assert.equal(Object.keys(memory.data.hazards).length, 0);
+
+    // Simulate an old snapshot that persisted the bot's hit position as a hazard.
+    memory.data.hazards.legacy = { key: 'legacy', scope, position, sourceName: 'trader_llama', sourceKind: 'entity', type: 'combat_damage', confidence: 0.9, count: 7, lastAt: new Date().toISOString(), radius: 1.25 };
+    memory._write();
+
+    const reloaded = new IncidentMemory(file);
+    assert.equal(reloaded.findRiskNear(position, { scope, radius: 1.5 }), null);
+    assert.equal(reloaded.activeHazards({ scope }).length, 0);
+    assert.equal(reloaded.recent({ scope }).incidents[0].sourceName, 'trader_llama');
+    assert.equal(reloaded.isKnownEntityHostile('trader_llama', scope), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -175,7 +206,8 @@ test('incident memory accepts common custom-source death message shapes', () => 
     );
     assert.equal(incident.sourceName, 'a modded thorn beast');
     assert.equal(incident.sourceKind, 'entity');
-    assert.equal(memory.findRiskNear({ x: 1, y: 64, z: 1 }, { scope, radius: 1 }).sourceName, 'a modded thorn beast');
+    assert.equal(memory.findRiskNear({ x: 1, y: 64, z: 1 }, { scope, radius: 1 }), null);
+    assert.equal(memory.isKnownEntityHostile('a modded thorn beast', scope), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -229,4 +261,3 @@ test('incident memory correlates a later hit with a previously learned custom at
     rmSync(dir, { recursive: true, force: true });
   }
 });
-

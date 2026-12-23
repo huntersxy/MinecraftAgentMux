@@ -178,11 +178,11 @@ test('scene observer returns exact properties and hazards from one local pulse',
     incidents: {
       activeScope: { serverKey: 'local', dimension: 'overworld' },
       activeHazards: () => [
-        { sourceName: 'remembered_zombie', position: { x: 1, y: 64, z: 0 }, count: 2, confidence: 0.9 },
+        { sourceName: 'remembered_cactus', position: { x: 1, y: 64, z: 0 }, count: 2, confidence: 0.9 },
         { sourceName: 'stale_cactus', position: { x: 8, y: 64, z: 8 }, count: 1, confidence: 1 },
       ],
       recent: () => ({ hazards: [
-        { sourceName: 'remembered_zombie', position: { x: 1, y: 64, z: 0 }, count: 2, confidence: 0.9 },
+        { sourceName: 'remembered_cactus', position: { x: 1, y: 64, z: 0 }, count: 2, confidence: 0.9 },
         { sourceName: 'remembered_skeleton', position: { x: 3, y: 64, z: 3 }, count: 1, confidence: 0.9 },
       ] }),
     },
@@ -192,8 +192,7 @@ test('scene observer returns exact properties and hazards from one local pulse',
   assert.equal(gate.properties.facing, 'west');
   assert.ok(scene.hazards.some((b) => b.name === 'lava'));
   assert.equal(scene.rememberedHazards.length, 1);
-  assert.equal(scene.rememberedHazards[0].sourceName, 'remembered_zombie');
+  assert.equal(scene.rememberedHazards[0].sourceName, 'remembered_cactus');
   assert.ok(scene.warnings.some((w) => w.code === 'REMEMBERED_HAZARDS_NEARBY'));
   assert.equal(scene.hostileEntities[0].name, 'zombie');
 });
-
