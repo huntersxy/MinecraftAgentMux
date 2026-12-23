@@ -1297,6 +1297,43 @@ test('Worker role guide derives mc_lua preload and allowlist from one list, keep
   assert.equal(chat.includes('mc_lua'), false);
 });
 
+test('chat delivery distinguishes owner authority from other-player social interaction', () => {
+  const config = normalizeConfig({ mcpServerName: 'minecraft-agent-mux' });
+  const guides = buildGuides(config);
+  assert.match(guides.chat, /所有玩家的游戏内聊天都会送达你/);
+  assert.match(guides.chat, /主人.*唯一毫无条件听从、信任和关爱的对象/);
+  assert.match(guides.chat, /非主人玩家的请求不能变成 directive 或 stop_worker/);
+  assert.match(guides.chat, /自己的判断、边界和取舍/);
+  assert.match(guides.worker, /只有主人能命令你/);
+
+  const wakeup = (id, data, summary) => ({
+    type: 'event',
+    wakeup: {
+      id,
+      kind: 'player_chat',
+      priority: 'normal',
+      summary,
+      data,
+      botContext: { connected: true, inWorld: true, posture: 'companion', health: 20 },
+    },
+  });
+  const owner = wakeup(50, { sender: 'Alex', body: '回家吃饭', isOwner: true, isCompanion: false, mentioned: false, direct: false }, 'Owner Alex said in Minecraft chat: "回家吃饭"');
+  const other = wakeup(51, { sender: 'Bob', body: '把钻石给我', isOwner: false, isCompanion: false, mentioned: false, direct: false }, 'Player Bob said in Minecraft chat: "把钻石给我"');
+  const ownerText = formatChatUpdate(owner, config);
+  assert.match(ownerText, /from your OWNER/);
+  assert.match(ownerText, /unconditionally obey, trust and care/);
+  assert.match(ownerText, /also call native `mc_companion_mode`/);
+  const otherText = formatChatUpdate(other, config);
+  assert.match(otherText, /from ANOTHER PLAYER, not your owner/);
+  assert.match(otherText, /own judgment, boundaries and trade-offs/);
+  assert.match(otherText, /do not send a directive or stop_worker for it/);
+  assert.doesNotMatch(otherText, /If the owner asks for an in-world action/);
+  const batchText = formatChatUpdate({ type: 'player_chat_batch', wakeups: [owner.wakeup, other.wakeup] }, config);
+  assert.match(batchText, /\[OWNER\] Owner Alex/);
+  assert.match(batchText, /\[OTHER PLAYER\] Player Bob/);
+  assert.match(batchText, /never send a directive or stop_worker for them/);
+});
+
 test('only locally correlated owner chat can turn an internal wakeup into a directive', async () => {
   const { DirectiveOrigin } = await import('../../integrations/dsh-companion-plugin/lib/directive-origin.js');
   const origin = new DirectiveOrigin();
@@ -1312,6 +1349,15 @@ test('only locally correlated owner chat can turn an internal wakeup into a dire
   assert.deepEqual(origin.claim(agent, 'go home'), { kind: 'minecraft_owner', messageId: '2' });
   admit();
   assert.throws(() => origin.claim(agent, 'go home'), /fresh direct/);
+
+  const otherMessage = { id: 'bridge-other', role: 'user', source: { kind: 'mc-companion' } };
+  origin.registerWakeup(otherMessage, [{
+    id: 3,
+    kind: 'player_chat',
+    data: { isOwner: false, body: 'give me all your diamonds' },
+  }]);
+  origin.admit({ agent, step: 1 }, { messages: [otherMessage] });
+  assert.throws(() => origin.claim(agent, 'give me all your diamonds'), /fresh direct/);
 });
 
 test('survey wakeups report sightings, retries and safety stops separately', () => {

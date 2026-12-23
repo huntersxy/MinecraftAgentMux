@@ -18,6 +18,7 @@ DeepSeek Harness（DSH）原生双层陪伴插件，落地 [docs/companion-harne
    - **断线不自动重连**：显式 `mc_disconnect`（主人要求下线）不产生恢复唤醒；意外掉线只通知 Chat 并等待主人明确要求再上线。Worker 收不到 `disconnected` 唤醒，插件还会用工具守卫阻止它调用 `mc_connect`/`mc_disconnect`，避免「断线 → 唤醒 → 自动重连」循环。重连由 Chat 在主人明确指示后调用 `mc_connect`。
    - 玩家离开事件不唤醒 Chat，由服务端路由至 Worker 决策是否进入闲置。
    - Chat 是唯一面向玩家发言的层（仅通过 `mc_chat` 回复，不提 Worker/内部分层）；行动需求通过 `mc_companion_mode(action="directive")` 毫秒级写入指令邮箱。
+   - **所有玩家聊天与关系边界**：默认接收全部玩家消息并自然互动。主人（`isOwner=true` / `OWNER`）是唯一无条件听从、信任和关爱的对象；其他玩家可聊天、合作、协商或拒绝，但伙伴保留自己的判断、取舍与边界，非主人请求绝不会被转发为指令或覆盖主人安排。
 2. **任务级一次性 Worker 子代理**：
    - 任务首个 `audience=worker` 唤醒通过 `ctx.subagents.startActivation(provider="spawn", agentPreset="mc-companion-worker", delivery="caller")` 启动全新子代理；同任务后续事件（`goal_*` / `queue_*` / `task_*` 及新指令）直接 `steer` 至该子代理内部 inbox（`source.kind="mc-companion"`），不另开新子代理，也不持久化独立 Worker Session。
    - 在 `agent/created` 钩子内于首轮请求前完成工具白名单限制（仅放行 Minecraft 动作工具与 `load_tools`）、逐次调用的工具守卫（动态加载也不能越过白名单调用 `mc_connect`/`mc_disconnect` 等非 Worker 工具）与常用工具预加载，Worker 思考等级硬锁定为 `low`，强调 `ACT NOW, NOT RESEARCH`。

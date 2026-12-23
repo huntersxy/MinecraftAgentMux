@@ -76,7 +76,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
 
 1. **角色隔离注意力路由（`audience: chat | worker | both`）**：
    - 自动过滤机器人自聊回显、高频闲置噪声与短窗重复告警。
-   - `player_chat`、上线 `player_presence` 与 `worker_report` 直达 Chat 层（`audience="chat"`），保证游戏内外人设统一。
+   - 所有玩家的 `player_chat`、上线 `player_presence` 与 `worker_report` 直达 Chat 层（`audience="chat"`），保证游戏内外人设统一。默认 `chatPolicy="players"`；主人是唯一无条件听从、信任和关爱的对象，其他玩家可互动但伙伴保留自主判断与边界，且非主人聊天不能授权指令。
    - 被跟踪玩家离开（`player_presence(left)`）、`idle_opportunity`、`owner_directive`、`goal_*`、`queue_*`、`task_completed`/`task_failed`、`danger_critical` 路由至 Worker 层（`audience="worker"`）；`IdleController` 自有任务按 `taskId` 过滤，不打扰 Worker。
    - `death` 同步通知双层（`audience="both"`）；意外掉线 `disconnected` 只通知 Chat（`audience="chat"`），不唤醒 Worker、不自动重连；显式 `mc_disconnect` 标记为有意断开，不产生恢复唤醒。
 2. **非破坏性 Directive Mailbox**：

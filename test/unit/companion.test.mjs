@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 import { CompanionController, parseChatMessage } from '../../src/core/companion.js';
 import { ExperienceMemory } from '../../src/core/experience-memory.js';
@@ -217,6 +217,54 @@ test('intentional disconnect creates no wakeup; unexpected drops notify Chat onl
     assert.equal(all[0].data.reason, 'socketClosed');
     assert.match(all[0].recommendedAction, /Do not send a reconnect directive/i);
     assert.equal(companion.listWakeups({ audience: 'worker' }).count, 0, 'Worker must not be woken by a disconnect');
+    companion.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('all player chat is delivered by default; owner keeps authority while other players stay social contacts', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-comp-players-'));
+  try {
+    const { agent, events } = makeMockAgent({ username: 'AgentBot' });
+    const file = path.join(dir, 'companion.json');
+    // Legacy v2 auto-switched owner config to owner_or_mention; v3 migrates
+    // that implicit restriction to the intended all-player chat policy.
+    writeFileSync(file, JSON.stringify({
+      version: 2,
+      config: { enabled: true, owner: 'Alex', posture: 'companion', chatPolicy: 'owner_or_mention' },
+      webhooks: [],
+      directives: [],
+    }));
+    const companion = new CompanionController(agent, file);
+    agent.companion = companion;
+    assert.equal(companion.config.chatPolicy, 'players');
+    const migrated = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(migrated.version, 3);
+    assert.equal(migrated.config.chatPolicy, 'players');
+
+    events.emitEvent('chat', { text: '<Stranger> anyone selling coal?' });
+    events.emitEvent('chat', { text: '<Alex> come help me' });
+    const chat = companion.listWakeups({ audience: 'chat' }).wakeups;
+    assert.equal(chat.length, 2, 'all player messages including unmentioned others must wake Chat');
+    const other = chat.find((w) => w.data?.sender === 'Stranger');
+    const owner = chat.find((w) => w.data?.sender === 'Alex');
+    assert.equal(other.data.isOwner, false);
+    assert.equal(other.audience, 'chat');
+    assert.match(other.recommendedAction, /ANOTHER PLAYER, not your owner/i);
+    assert.match(other.recommendedAction, /your own judgment, boundaries and trade-offs/i);
+    assert.match(other.recommendedAction, /do not send directives or stop_worker/i);
+    assert.equal(owner.data.isOwner, true);
+    assert.match(owner.recommendedAction, /unconditionally obey, trust and care/i);
+    assert.match(owner.recommendedAction, /pass a non-destructive directive/i);
+    assert.equal(companion.listWakeups({ audience: 'worker' }).count, 0);
+
+    // Configuring an owner must not silently narrow the all-player policy.
+    await companion.configure({ owner: 'Alex2' });
+    assert.equal(companion.config.chatPolicy, 'players');
+    // Explicitly opting into a narrower policy remains supported.
+    await companion.configure({ chatPolicy: 'owner_or_mention' });
+    assert.equal(companion.config.chatPolicy, 'owner_or_mention');
     companion.shutdown();
   } finally {
     rmSync(dir, { recursive: true, force: true });

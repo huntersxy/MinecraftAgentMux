@@ -158,7 +158,7 @@ Windows 也可使用后台启停脚本：
 
 ### 7. 非阻塞陪伴模式与闲置控制
 ```json
-{ "tool": "mc_companion", "args": { "action": "enable", "owner": "Alex", "posture": "companion", "chatPolicy": "owner_or_mention" } }
+{ "tool": "mc_companion", "args": { "action": "enable", "owner": "Alex", "posture": "companion", "chatPolicy": "players" } }
 { "tool": "mc_companion", "args": { "action": "send_directive", "text": "挖 12 块铁矿，顺路砍点橡木", "mode": "steer" } }
 { "tool": "mc_idle", "args": { "action": "set_home" } }
 { "tool": "mc_idle", "args": { "preset": "survival_chill" } }
