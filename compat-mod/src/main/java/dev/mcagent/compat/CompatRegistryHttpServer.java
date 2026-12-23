@@ -26,6 +26,9 @@ import org.slf4j.LoggerFactory;
  *   <li>{@code GET /registry/summary} — hash, mod namespaces, counts</li>
  *   <li>{@code GET /registry/snapshot} — full modded registry JSON (auto gzip when client accepts gzip)</li>
  *   <li>{@code GET /registry/lookup?stateId=<n>} or {@code ?itemId=<n>} — instant single-id lookup</li>
+ *   <li>{@code GET /context/v1/capabilities} — player/world context capability declaration</li>
+ *   <li>{@code GET /context/v1/players/{uuidOrName}/snapshot} — server-side player snapshot</li>
+ *   <li>{@code GET /context/v1/events?since=<seq>&limit=<n>} — incremental context events</li>
  * </ul>
  */
 public final class CompatRegistryHttpServer {
@@ -115,6 +118,10 @@ public final class CompatRegistryHttpServer {
                     LOG.warn("Lua bridge unavailable", e);
                 }
             }
+            http.createContext("/context/v1/capabilities", CompatContextService::handleCapabilities);
+            http.createContext("/context/v1/players", CompatContextService::handleSnapshot);
+            http.createContext("/context/v1/events", CompatContextService::handleEvents);
+            CompatContextService.start(mcServer);
             executor = Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "mcagent-registry-http");
                 t.setDaemon(true);
@@ -140,6 +147,7 @@ public final class CompatRegistryHttpServer {
         HttpServer http = serverInstance;
         serverInstance = null;
         boundPort = -1;
+        CompatContextService.stop();
         if (scripts != null) {
             try { scripts.close(); } catch (IOException e) { LOG.warn("Lua cleanup failed", e); }
             scripts = null;
@@ -166,6 +174,7 @@ public final class CompatRegistryHttpServer {
         body.put("version", McAgentCompatMod.VERSION);
         body.put("adapter", CompatConfig.adapterId());
         body.put("registry", statusInfo());
+        body.put("context", CompatContextService.statusInfo());
         sendJson(ex, 200, body);
     }
 

@@ -27,6 +27,10 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue REGISTRY_WRITE_FILE;
     private static final ModConfigSpec.ConfigValue<String> LUA_PLAYER;
     private static final ModConfigSpec.BooleanValue LUA_ALLOW_REMOTE;
+    private static final ModConfigSpec.BooleanValue CONTEXT_ENABLED;
+    private static final ModConfigSpec.BooleanValue CONTEXT_EXPOSE_INVENTORY;
+    private static final ModConfigSpec.ConfigValue<String> CONTEXT_ALLOW_PLAYERS;
+    private static final ModConfigSpec.IntValue CONTEXT_EVENT_BUFFER_SIZE;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -85,6 +89,18 @@ public final class CompatConfig {
         LUA_ALLOW_REMOTE = b
                 .comment("Allow /lua requests from non-loopback addresses. The endpoint is protected only by network isolation and the player/serverPort match, so keep the HTTP bridge behind a firewall or trusted network. Set false to restrict /lua to loopback callers.")
                 .define("luaAllowRemote", true);
+        CONTEXT_ENABLED = b
+                .comment("Expose the read-only player/world context API (/context/v1/capabilities, /context/v1/players/{uuidOrName}/snapshot, /context/v1/events) on the existing registry HTTP bridge. No separate port is opened; disabled returns HTTP 503 context_disabled and stops event collection.")
+                .define("contextEnabled", true);
+        CONTEXT_EXPOSE_INVENTORY = b
+                .comment("Expose full non-empty inventory/armor/offhand stacks in player snapshots (inventory.slots when summaryOnly=false). When false, snapshots expose only inventory summary counts plus heldItem/armor/offhand brief items.")
+                .define("contextExposeInventory", false);
+        CONTEXT_ALLOW_PLAYERS = b
+                .comment("Comma/semicolon/whitespace separated player names or UUIDs allowed through the context API (snapshots and events). Empty allows all online players; * explicitly allows all. Events and snapshots for other players are filtered/denied.")
+                .define("contextAllowPlayers", "");
+        CONTEXT_EVENT_BUFFER_SIZE = b
+                .comment("In-memory ring buffer capacity (number of most recent events kept) for /context/v1/events. Changes require a server restart.")
+                .defineInRange("contextEventBufferSize", 2048, 64, 65536);
         b.pop();
         SPEC = b.build();
     }
@@ -184,6 +200,34 @@ public final class CompatConfig {
 
     public static boolean luaAllowRemote() {
         return get(LUA_ALLOW_REMOTE, true);
+    }
+
+    public static boolean contextEnabled() {
+        return get(CONTEXT_ENABLED, true);
+    }
+
+    public static boolean contextExposeInventory() {
+        return get(CONTEXT_EXPOSE_INVENTORY, false);
+    }
+
+    public static String contextAllowPlayers() {
+        try {
+            String s = CONTEXT_ALLOW_PLAYERS.get();
+            if (s != null) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback to empty (all online players) */
+        }
+        return "";
+    }
+
+    public static int contextEventBufferSize() {
+        try {
+            Integer v = CONTEXT_EVENT_BUFFER_SIZE.get();
+            if (v != null && v >= 64 && v <= 65536) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 2048;
     }
 
     public static String adapterId() {

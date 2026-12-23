@@ -1,14 +1,23 @@
 package dev.mcagent.compat;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.regex.Pattern;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.entity.living.LivingEntityUseItemEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerContainerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.slf4j.Logger;
@@ -100,6 +109,7 @@ public final class CompatEvents {
             } catch (Throwable t) {
                 LOG.warn("[minecraftagentmux-compat] onLogin tracking failed: {}", t.toString());
             }
+            CompatContextEvents.record("player_joined", player, null, null, null);
         }
     }
 
@@ -111,6 +121,121 @@ public final class CompatEvents {
             } catch (Throwable t) {
                 LOG.warn("[minecraftagentmux-compat] onLogout tracking failed: {}", t.toString());
             }
+            CompatContextEvents.record("player_left", player, null, null, null);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Player/world context event collection (/context/v1/events)
+    // Every hook is defensive: collection failures must never affect gameplay.
+    // ---------------------------------------------------------------------
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void onBlockPlaced(BlockEvent.EntityPlaceEvent event) {
+        try {
+            if (event.isCanceled()) return;
+            if (event.getEntity() instanceof ServerPlayer player) {
+                CompatContextEvents.record("block_placed", player,
+                        CompatContextService.blockMap(event.getPos(), event.getPlacedBlock()), null, null);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void onBlockBroken(BlockEvent.BreakEvent event) {
+        try {
+            if (event.isCanceled()) return;
+            if (event.getPlayer() instanceof ServerPlayer player) {
+                CompatContextEvents.record("block_broken", player,
+                        CompatContextService.blockMap(event.getPos(), event.getState()), null, null);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
+        }
+    }
+
+    @SubscribeEvent
+    public static void onItemUsed(LivingEntityUseItemEvent.Finish event) {
+        try {
+            if (event.getEntity() instanceof ServerPlayer player) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("useDuration", event.getDuration());
+                CompatContextEvents.record("item_used", player, null,
+                        CompatContextService.itemMap(event.getItem()), payload);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
+        }
+    }
+
+    @SubscribeEvent
+    public static void onContainerOpened(PlayerContainerEvent.Open event) {
+        try {
+            if (event.getEntity() instanceof ServerPlayer player) {
+                String container = "unknown";
+                try {
+                    ResourceLocation key = BuiltInRegistries.MENU.getKey(event.getContainer().getType());
+                    if (key != null) container = key.toString();
+                } catch (Throwable ignored) {
+                    // keep unknown
+                }
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("container", container);
+                CompatContextEvents.record("container_opened", player, null, null, payload);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
+        }
+    }
+
+    @SubscribeEvent
+    public static void onItemCrafted(PlayerEvent.ItemCraftedEvent event) {
+        try {
+            if (event.getEntity() instanceof ServerPlayer player && !event.getCrafting().isEmpty()) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                try {
+                    payload.put("slotCount", event.getInventory().getContainerSize());
+                } catch (Throwable ignored) {
+                    // optional
+                }
+                CompatContextEvents.record("crafted", player, null,
+                        CompatContextService.itemMap(event.getCrafting()), payload);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
+        }
+    }
+
+    @SubscribeEvent
+    public static void onPlayerDeath(LivingDeathEvent event) {
+        try {
+            if (event.getEntity() instanceof ServerPlayer player) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                try {
+                    payload.put("damageType", event.getSource().getMsgId());
+                } catch (Throwable ignored) {
+                    // optional
+                }
+                CompatContextEvents.record("death", player, null, null, payload.isEmpty() ? null : payload);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
+        }
+    }
+
+    @SubscribeEvent
+    public static void onDimensionChanged(PlayerEvent.PlayerChangedDimensionEvent event) {
+        try {
+            if (event.getEntity() instanceof ServerPlayer player) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("from", event.getFrom().location().toString());
+                payload.put("to", event.getTo().location().toString());
+                CompatContextEvents.record("dimension_changed", player, null, null, payload);
+            }
+        } catch (Throwable ignored) {
+            // context collection must never affect gameplay
         }
     }
 
