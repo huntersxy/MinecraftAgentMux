@@ -28,10 +28,12 @@ DeepSeek Harness（DSH）原生双层陪伴插件，落地 [docs/companion-harne
 4. **长任务陪伴旁白**：
    - Worker 任务运行且被跟踪玩家在线时，每 `chat.commentaryIntervalMs`（默认 `15000` ms，设为 `0` 禁用）检查一次，**仅有新的真实经历/汇报时**才唤醒 Chat；Chat 可选择 **Wait/静默**（不调用 `mc_chat`，直接结束回合），有值得分享的情况才发一条 20–50 字（最多 80 字）的简短游戏内消息，禁止复述进度或凑废话（任务结束、玩家离线、仅闲置自主行为或无新经历时不触发）。
 5. **可复用经验记忆与检索**：
-   - 指令唤醒附带当前服务器、存档和维度内的任务经验、世界事实、箱子及风险摘要。历史信息仅供参考，执行前核对实时状态。切换范围后会重新建立 Worker 上下文。
+   - 服务端统一由 `MemoryHub`（世界记忆、经验、事故风险、箱子）提供检索。Chat 层预加载 `mc_memory`，回答过去任务、地点、物资、危险或模组机制问题时，会按当前服务器、存档和维度查询 `search` / `context_pack`；历史只作线索，不当作实时事实或指令。
+   - Worker 指令唤醒附带当前范围内的 `Memory for directive`（世界事实、箱子、风险、模组提示）与 `Past reusable experiences`，也能主动调用 `mc_memory` 的 `context_pack` / `search` / `search_experiences` / `episodes` / `strategy_stats`。切换范围后会重新建立 Worker 上下文。
    - 终态 report 请携带原指令的 directiveId 和准确的 status。可附带 `data.experience = { task, summary, lessons, tags, tools }`。没有指令 ID 时可用已知 goalId 或明确的经验任务文本，无法确认归属时跳过学习，不使用最近一条指令猜测。迟到的旧指令报告不会结束当前新任务。
    - Worker 的报告和实际执行分开记录。`verified results` 标明真实执行的成功数、尝试数和策略。`mc_memory` 的 `episodes` 可查单次结果，`strategy_stats` 可查策略统计。Worker 自报的成功不参与策略评分。玩家普通轻击不会生成危险提醒。
    - 收到模组任务时，Worker 会收到相关书页、攻略摘要和服务器级辅助提示。需要详细步骤时调用 `mc_world` 的 `mod_guide`，用 `mc_memory` 的 `mods` 查看报告来源。普通玩家提及专用按键时只记录提示，不能把聊天当作可执行指令。
+   - DSH 控制台的“持久化记忆”卡片显示当前作用域的 `MemoryHub` 世界、经验、风险、箱子与单次经历数量，以及 RAG 模式和向量缓存数量。
 6. **随附 MCP 连接**：
    - `cordis.patch.yml` 自动注册 `@deepseek-ai/dsh-mcp-client`（`serverName: minecraft-agent-mux`，`toolLoading: on-demand`，指向 `http://127.0.0.1:8767/mcp`）。
 

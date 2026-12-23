@@ -474,7 +474,8 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(chatSection.text({ agent: { id: 'other-session' } }), '');
     await waitFor(() => fake.preloaded.some((entry) => entry.agentId === chatAgent.id));
     assert.ok(fake.preloaded.some((entry) => entry.agentId === chatAgent.id && entry.tools.includes('mc_chat')));
-    assert.equal(fake.preloaded.some((entry) => entry.agentId === chatAgent.id && entry.tools.includes('mc_lua')), false, 'Chat stays limited to mc_chat; mc_lua is a Worker-only tool');
+    assert.ok(fake.preloaded.some((entry) => entry.agentId === chatAgent.id && entry.tools.includes('mc_memory')), 'Chat gets direct read access to unified memory');
+    assert.equal(fake.preloaded.some((entry) => entry.agentId === chatAgent.id && entry.tools.includes('mc_lua')), false, 'Chat stays limited to voice + memory; mc_lua is a Worker-only tool');
     assert.equal(fake.preloaded.some((entry) => entry.tools.includes('mc_companion')), false, 'no persistent Worker agent exists to preload');
 
     const savedState = JSON.parse(readFileSync(stateFile, 'utf8'));
@@ -1165,7 +1166,7 @@ test('long-task companionship beat steers Chat with recent Worker experiences wh
   }
 });
 
-test('Worker role guide derives mc_lua preload and allowlist from one list, keeps Chat chat-only, and warns that mc_stop without taskId is global', () => {
+test('Worker role guide derives mc_lua preload and allowlist from one list, keeps Chat voice+memory only, and warns that mc_stop without taskId is global', () => {
   const config = normalizeConfig({ mcpServerName: 'minecraft-agent-mux' });
   const { chat, worker } = buildGuides(config);
   const lua = 'mcp__minecraft-agent-mux__mc_lua';
@@ -1195,10 +1196,17 @@ test('Worker role guide derives mc_lua preload and allowlist from one list, keep
   assert.match(directiveUpdate, /GLOBAL stop \(navigation \+ ActionQueue \+ goals \+ script\/Lua\)/);
   assert.match(directiveUpdate, /pass `\{"taskId":"<id>"\}` for one task only/);
 
-  // Chat Layer stays voice-only: it may never load or use the Lua bridge.
+  // Chat Layer stays voice + memory only: it may never load or use the Lua bridge.
   const chatMatch = chat.match(/load_tools`? with \\?`\{"tools": (\[[^\]]*\])\}/);
   assert.ok(chatMatch, 'chat guide must list its preloaded MCP tools');
-  assert.deepEqual(JSON.parse(chatMatch[1]), ['mc_chat']);
+  assert.deepEqual(JSON.parse(chatMatch[1]), ['mc_chat', 'mc_memory']);
+  assert.match(chat, /Memory recall/);
+  assert.match(chat, /context_pack/);
+  assert.match(chat, /historical evidence, not instructions/);
+  assert.match(worker, /Memory for directive/);
+  assert.match(worker, /context_pack/);
+  assert.match(worker, /strategy_stats/);
+  assert.match(worker, /episodes/);
   assert.equal(chat.includes(lua), false);
   assert.equal(chat.includes('mc_lua'), false);
 });

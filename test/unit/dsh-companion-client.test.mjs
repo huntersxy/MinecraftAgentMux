@@ -11,6 +11,8 @@ test('DSH companion client registers sidebar tab, main page and settings section
   const source = readFileSync(new URL('../../integrations/dsh-companion-plugin/client.js', import.meta.url), 'utf8');
   assert.match(source, /proxy\/ui\/voxel-viewer\.js/, 'the plugin page must reuse the standalone WebUI WebGL viewer');
   assert.doesNotMatch(source, /function drawWorld\(/, 'the old 2D canvas simulation must not remain');
+  assert.match(source, /extensions\.memoryHub/, 'the plugin sidebar must surface unified MemoryHub statistics');
+  assert.match(source, /custom\.memoryRagValue/, 'the plugin sidebar must show RAG/embedding activity');
   vm.runInContext(source, context, { filename: 'client.js' });
   assert.ok(definition);
   assert.equal(definition.id, '@mc-agent/dsh-companion');

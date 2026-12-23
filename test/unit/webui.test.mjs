@@ -275,6 +275,10 @@ test('tool-monitor & webui HTTP routes: built-in status, custom tool CRUD/run, d
     assert.equal(dashRes.result.status.connected, true);
     assert.equal(dashRes.result.idle.active, true);
     assert.equal(dashRes.result.nav.active, true);
+    assert.ok(dashRes.result.extensions.memoryHub, 'dashboard extensions expose unified MemoryHub stats');
+    assert.equal(typeof dashRes.result.extensions.memoryHub.experiences, 'number');
+    assert.equal(dashRes.result.extensions.memoryHub.rag.mode, 'local_bm25');
+    assert.equal(dashRes.result.extensions.memoryHub.rag.remoteConfigured, false);
     const customEntry = dashRes.result.tools.custom.find((c) => c.name === 'check_vitals');
     assert.ok(customEntry);
     assert.equal(customEntry.calls, 1);

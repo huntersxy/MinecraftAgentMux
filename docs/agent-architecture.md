@@ -87,6 +87,9 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
    - **Layer B（Worker 动态设计的 `IdlePlan` 与持久化自编行为）**：被跟踪玩家上线时自动切 `bodyguard`；下发指令时关闭 Layer B 主动闲置并禁用自动恢复；被跟踪玩家离开或未闲置且连续 **3 分钟**（`inactivityWakeupMs` 默认 `180000` ms，0 禁用）无活动时，唤醒 Worker 一次（`idle_opportunity`），由 Worker 按当前进度（`plan_context`）通过 `mc_idle({ action: "set_plan", plan, persist: true })` 自由组合 `gather_nearby`、`tend_farm`、`collect_furnace`、`inspect_chest`、`explore`、`auto_sleep` 等积木，也可临时编写内联 `script` 沙盒行为并一键持久化落盘至 `custom-tools.json` 与 `idle-plans.json` 跨重启复用；背包快满、无活可干或到达复盘时长时自动发 `idle_replan_needed` 回调 Worker 重设计。
 4. **多通道推送与模型引导**：
    - 提供按 `audience` 过滤的 SSE（`/api/companion/stream?audience=chat|worker`，支持 `Last-Event-ID`）、HMAC 签名 Webhook、极简简报（`/api/companion/brief`），以及 MCP Prompts（`companion_chat_layer` / `companion_worker_layer` / `companion_orchestrator` / `companion_wakeup_handler`）和 Resources（`mc://companion/brief`、`mc://companion/directives`、`mc://companion/guide`）。
+5. **与 DSH 插件的记忆联动**：
+   - `send_directive` 通过 `MemoryHub.directiveHints` 按当前作用域附带跨库上下文与可复用经验；DSH 插件把 `Memory for directive` 与 `Past reusable experiences` 注入 Worker 唤醒。
+   - DSH Chat 与 Worker 都预加载 `mc_memory`，可调用 `search` / `context_pack`（Worker 另可查 `search_experiences`、`episodes`、`strategy_stats`）。Worker 终态 `report` 自动提炼并合并经验；DSH 控制台展示各记忆域条目数与 RAG / 向量缓存状态。
 
 ---
 

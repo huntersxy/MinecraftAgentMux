@@ -100,7 +100,7 @@
 - **Chat 层 + 按任务复用的一次性 Worker 子代理**：任务首个唤醒通过 `ctx.subagents.startActivation(provider="spawn", agentPreset="mc-companion-worker")` 创建子代理；同任务后续事件直接向该子代理内部 inbox `steer`（`source.kind="mc-companion"`），完成后 `dispose()`，不持久化独立 Worker Session。
 - **低延迟与工具隔离**：在 `agent/created` 钩子内于首轮模型请求前限制工具范围并预加载常用 Minecraft 动作工具，Worker 思考等级硬锁定为 `low`，提示词强调 `ACT NOW, NOT RESEARCH`。
 - **长任务陪伴旁白**：Worker 任务运行且被跟踪玩家在线时，每 `chat.commentaryIntervalMs`（默认 15s，0 禁用）检查一次，**仅有新的真实经历/汇报时**才唤醒 Chat；Chat 可选择 **Wait/静默**（不调用 `mc_chat`），有值得分享的情况才发一条 20–50 字（最多 80 字）的简短游戏内消息，禁止凑废话或复述进度。
-- **可复用经验记忆**：Worker 终态 `report`（completed/failed/blocked）自动提炼为 `ExperienceMemory` 条目并按任务合并去重；`send_directive` 附带相似历史经验，Worker 也可用预加载的 `mc_memory action="search_experiences"` 检索。默认本地词法 RAG，可配置 OpenAI 兼容远程 embedding 端点做混合检索，远程失败自动降级本地。
+- **统一 RAG 记忆联动**：`MemoryHub`（世界记忆、经验、事故风险、箱子与单次经历）统一接入 DSH 双层陪伴。`send_directive` 附带当前作用域的跨库 `Memory for directive` 与可复用经验；Chat 与 Worker 都预加载 `mc_memory`，可按需 `search` / `context_pack`，Worker 还可查 `search_experiences` / `episodes` / `strategy_stats`。Worker 终态 `report` 自动提炼并合并 `ExperienceMemory`。默认本地 BM25/词法 RAG，可配置 OpenAI 兼容远程 embedding 做混合检索，远程失败自动降级本地；DSH 控制台卡片展示统一记忆与向量缓存状态。
 - **原生 DSH 控制台与自托管运行时**：在侧边栏注册 `Minecraft` 控制台（动态复用 `/ui/voxel-viewer.js` 的 3D 视口）与设置页，并通过 `RuntimeManager` 自动托管 MinecraftAgentMux 的下载安装、启停与自更新。
 
 ### 规划中的其他 Harness 插件

@@ -419,11 +419,36 @@ export async function buildDashboardSnapshot(agent) {
   const tools = agent.tools.snapshot({ capabilities: status.capabilities || null });
 
   const serverKey = agent.session ? `${agent.session.host || 'local'}:${agent.session.port || 25565}` : null;
+  const memoryScope = scopeFromAgent(agent, status);
+  let memoryHub = null;
+  try {
+    const stats = agent.memoryHub?.stats?.({ scope: memoryScope });
+    if (stats) {
+      memoryHub = {
+        scope: memoryScope,
+        world: stats.domains?.world?.entries ?? 0,
+        experiences: stats.domains?.experience?.entries ?? 0,
+        embedded: stats.domains?.experience?.embedded ?? 0,
+        hazards: stats.domains?.incidents?.hazards ?? 0,
+        incidents: stats.domains?.incidents?.incidents ?? 0,
+        chests: stats.domains?.chests?.containers ?? 0,
+        episodes: stats.episodes?.entries ?? 0,
+        rag: {
+          mode: stats.rag?.mode || 'local_bm25',
+          remoteConfigured: Boolean(stats.rag?.remoteConfigured),
+          embeddingModel: stats.rag?.embeddingModel || null,
+          cachedVectors: stats.rag?.cachedVectors ?? 0,
+        },
+      };
+    }
+  } catch {
+    memoryHub = null;
+  }
   const waypoints = serverKey && agent.skills?.waypoints
-    ? agent.skills.waypoints.list(scopeFromAgent(agent, status))
+    ? agent.skills.waypoints.list(memoryScope)
     : [];
   const chestMemoryCount = serverKey && agent.skills?.chestMemory
-    ? agent.skills.chestMemory.listNearby({ ...scopeFromAgent(agent, status), origin: status.blockPosition || { x: 0, y: 64, z: 0 }, radius: 10000 }).length
+    ? agent.skills.chestMemory.listNearby({ ...memoryScope, origin: status.blockPosition || { x: 0, y: 64, z: 0 }, radius: 10000 }).length
     : 0;
   const moddedReg = backend?.moddedRegistry || backend?.bot?._moddedRegistry || null;
   const moddedSummary = moddedReg
@@ -461,6 +486,7 @@ export async function buildDashboardSnapshot(agent) {
       companionWebhooks: agent.companion?.listWebhooks?.()?.webhooks || [],
       waypoints,
       chestMemoryCount,
+      memoryHub,
       cacheEntries: status.cache?.entries ?? 0,
       moddedRegistry: moddedSummary,
       sseClients: agent.events?._sseListeners?.size ?? 0,
