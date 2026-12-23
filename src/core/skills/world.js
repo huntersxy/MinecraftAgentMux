@@ -9,6 +9,7 @@ import { isOpenableBlock } from '../block-taxonomy.js';
 import { BED_BLOCKS, isHostileEntityName, normalizeItemName } from '../smelting-data.js';
 import { combatEngage } from './combat.js';
 import { placeBlock } from './placement.js';
+import { boatDeploy, boatRecover } from './vehicle.js';
 
 export const WORLD_ACTIONS = Object.freeze({
   describe_scene: describeWorld,
@@ -26,6 +27,8 @@ export const WORLD_ACTIONS = Object.freeze({
   use_block: useBlock,
   place_block: placeBlock,
   combat_engage: combatEngage,
+  boat_deploy: boatDeploy,
+  boat_recover: boatRecover,
 });
 
 export async function world(skills, args = {}) {

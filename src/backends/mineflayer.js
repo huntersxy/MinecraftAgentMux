@@ -669,6 +669,12 @@ export class MineflayerBackend extends NavigationBackend {
       foodSaturation: bot.foodSaturation ?? null,
       oxygen,
       inWater,
+      vehicle: bot.vehicle ? {
+        id: bot.vehicle.id ?? null,
+        name: bot.vehicle.name ?? bot.vehicle.displayName ?? null,
+        type: bot.vehicle.type ?? bot.vehicle.kind ?? null,
+        position: posObj(bot.vehicle.position),
+      } : null,
       experience: bot.experience
         ? { level: bot.experience.level ?? null, points: bot.experience.points ?? null, progress: bot.experience.progress ?? null }
         : null,
@@ -1484,11 +1490,13 @@ export class MineflayerBackend extends NavigationBackend {
           safetyAbort = { reason: 'DANGER_LAVA', message: 'Movement stopped after entering lava', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null } };
           break;
         }
-        if (water && allowWater && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
+        const ridingVehicle = Boolean(bot.vehicle);
+        const allowWaterHere = allowWater || ridingVehicle;
+        if (water && allowWaterHere && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
           safetyAbort = { reason: 'DANGER_DROWNING', message: 'Low oxygen; stop horizontal movement and surface', details: { oxygen: bot.oxygenLevel } };
           break;
         }
-        if (water && !allowWater) {
+        if (water && !allowWaterHere) {
           safetyAbort = { reason: 'DANGER_DROWNING', message: 'Movement stopped after entering water', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null, allowWater } };
           break;
         }
@@ -1835,6 +1843,56 @@ export class MineflayerBackend extends NavigationBackend {
         bot.attack(ent);
         await this._waitTicks(3);
         return { backend: 'mineflayer', action, attacked: true, entity: { id: ent.id, type: ent.type ?? ent.kind ?? null, name: ent.name ?? null, username: ent.username ?? null, position: posObj(ent.position), health: ent.health ?? null }, entityStillPresent: !!bot.entities?.[ent.id], state: this.state() };
+      }
+      case 'mount': {
+        const radius = clampInt(args.radius, 1, 16, 6);
+        let ent;
+        if (args.entityId !== undefined || args.type || args.name) {
+          ent = this._findEntity(bot, { entityId: args.entityId, type: args.type, name: args.name, radius });
+        } else {
+          // Default to nearest rideable vehicle entity (boat, raft, minecart, horse, etc.)
+          const origin = bot.entity.position;
+          const candidates = Object.values(bot.entities || {})
+            .filter((e) => e && e !== bot.entity && e.position)
+            .filter((e) => {
+              const n = normalizeItemName(e.name || e.displayName || '');
+              return /(?:^|_)(?:boat|raft|minecart)$/.test(n) || ['horse', 'donkey', 'mule', 'camel', 'strider', 'pig'].includes(n);
+            })
+            .map((e) => ({ e, d: e.position.distanceTo(origin) }))
+            .filter(({ d }) => d <= radius)
+            .sort((a, b) => a.d - b.d);
+          ent = candidates[0]?.e;
+          if (!ent) {
+            throw new AgentError(CODES.ACTION_FAILED, `No rideable vehicle entity found within ${radius} blocks`, { reason: 'VEHICLE_NOT_FOUND', radius });
+          }
+        }
+        const dist = bot.entity.position.distanceTo(ent.position);
+        if (dist > 5.5) {
+          throw new AgentError(CODES.ACTION_FAILED, `Vehicle ${ent.name || ent.type} is ${r3(dist)} blocks away; move closer before mounting`, { reason: 'OUT_OF_REACH', distance: r3(dist) });
+        }
+        await bot.lookAt(ent.position.offset(0, (ent.height || 0.6) * 0.5, 0), true).catch(() => {});
+        await bot.mount(ent);
+        await this._waitTicks(2);
+        const mounted = Boolean(bot.vehicle);
+        return {
+          ok: mounted,
+          backend: 'mineflayer',
+          action,
+          mounted,
+          entity: { id: ent.id, type: ent.type ?? ent.kind ?? null, name: ent.name ?? null, position: posObj(ent.position) },
+          vehicle: this.state().vehicle,
+          state: this.state(),
+        };
+      }
+      case 'dismount': {
+        if (!bot.vehicle) {
+          return { ok: true, backend: 'mineflayer', action, dismounted: false, alreadyDismounted: true, state: this.state() };
+        }
+        const previous = this.state().vehicle;
+        await bot.dismount();
+        await this._waitTicks(2);
+        const dismounted = !bot.vehicle;
+        return { ok: dismounted, backend: 'mineflayer', action, dismounted, previousVehicle: previous, state: this.state() };
       }
       case 'switch_hotbar': {
         const slot = clampInt(args.slot, 0, 8, 0);

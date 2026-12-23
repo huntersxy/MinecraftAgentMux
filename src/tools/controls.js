@@ -57,9 +57,9 @@ export const controlTools = [
     backendMethod: 'interact',
     title: 'Interact with the world (unified)',
     description:
-      'Unified low-level world interaction across both protocol and real-client modes. action=use_item (holdTicks, offhand) | use_block (x,y,z,face) | dig_block/break_block (x,y,z,timeoutMs) | place_block (x,y,z,face) | attack_entity (entityId or type/name, radius) | switch_hotbar (slot 0-8) | equip (item/slot, destination) | respawn | drop_item (all or count for an exact item count).',
+      'Unified low-level world interaction across both protocol and real-client modes. action=use_item (holdTicks, offhand) | use_block (x,y,z,face) | dig_block/break_block (x,y,z,timeoutMs) | place_block (x,y,z,face) | attack_entity (entityId or type/name, radius) | mount (entityId or type/name, radius; rides a boat, raft, minecart or mount) | dismount (leave current vehicle) | switch_hotbar (slot 0-8) | equip (item/slot, destination) | respawn | drop_item (all or count for an exact item count).',
     inputSchema: {
-      action: z.enum(['use_item', 'use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity', 'switch_hotbar', 'equip', 'respawn', 'drop_item']),
+      action: z.enum(['use_item', 'use_block', 'dig_block', 'break_block', 'place_block', 'attack_entity', 'mount', 'dismount', 'switch_hotbar', 'equip', 'respawn', 'drop_item']),
       x: z.number().optional(),
       y: z.number().optional(),
       z: z.number().optional(),

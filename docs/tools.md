@@ -202,3 +202,8 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 - `direction` 支持 16 方位（与 `mc.player.compass()` 返回值一致，如 `northwest`、`north-northwest`），也可直接传 `yaw` 角度；`allowNight:true` 可在夜间继续勘察。
 - 遇到夜间、低食物、危险或无法安全前进时停下。根据 `reason` 决定扎营或换方向；返回 `NOT_FOUND` 只表示本段未发现。
 - 向窄门或工作台移动可用 `mc_goto` 参数 `goal:"block", center:true, allowBreak:false, allowPlace:false`。到达后将水平两轴与方格中心的偏差分别限制在 0.15 格内，无法确认则给出 `CENTER_NOT_REACHED`。
+
+### 载具与乘船渡海
+
+- `mc_interact` 新增通用载具动作：`action:"mount"`（骑乘指定 `entityId`/`type` 或附近最近的船/竹筏/矿车/坐骑）与 `action:"dismount"`（离开当前载具）；`mc_state` 返回 `vehicle` 字段。乘船时水上移动不因水体接触误报 `DANGER_DROWNING`（仍保留低氧、岩浆与低血量保护）。
+- `mc_world` 新增 `action:"boat_deploy"`（背包无船且 `autoCraft !== false` 时按现有木料自动合成对应木船/竹筏，寻找附近开阔水面或冰面放船并自动上船）与 `action:"boat_recover"`（靠岸下船、收回船实体并核对背包船数量增加）。

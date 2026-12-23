@@ -50,25 +50,32 @@ import { isLavaBlockName, isWaterBlockName } from './block-taxonomy.js';
 
 export { isLavaBlockName, isWaterBlockName };
 
+export function isWaterVehicleName(name) {
+  const s = String(name || '').toLowerCase().replace(/^[^:]+:/, '');
+  return s === 'boat' || s.endsWith('_boat') || s.endsWith('_chest_boat') || s === 'raft' || s.endsWith('_raft') || s.endsWith('_chest_raft');
+}
+
 /**
  * Evaluate immediate dangers from a snapshot of the bot's surroundings.
  * Returns null when safe, otherwise { kind, reason, message, details }.
  */
 export function evaluateDanger(snapshot = {}, guard = DEFAULT_GUARD) {
   const g = { ...DEFAULT_GUARD, ...guard };
-  const { dead, health, oxygen, inLava, inWater, feetBlock, headBlock, damageWindow } = snapshot;
+  const { dead, health, oxygen, inLava, inWater, feetBlock, headBlock, damageWindow, vehicle } = snapshot;
   if (dead || (typeof health === 'number' && health <= 0)) {
     return { kind: 'death', reason: NAV_REASONS.DEATH, message: 'Bot died during execution' };
   }
   if (inLava || isLavaBlockName(feetBlock) || isLavaBlockName(headBlock)) {
     return { kind: 'lava', reason: NAV_REASONS.DANGER_LAVA, message: 'Bot is in lava', details: { health, feetBlock, headBlock } };
   }
+  const inBoat = Boolean(vehicle && isWaterVehicleName(vehicle.name || vehicle.type));
   const waterContact = inWater || isWaterBlockName(feetBlock) || isWaterBlockName(headBlock);
-  if (waterContact && (g.avoidWater || (typeof oxygen === 'number' && oxygen <= g.drowningOxygen))) {
-    const message = g.avoidWater
+  const lowOxygen = typeof oxygen === 'number' && oxygen <= g.drowningOxygen;
+  if (waterContact && ((!inBoat && g.avoidWater) || lowOxygen)) {
+    const message = (!inBoat && g.avoidWater)
       ? 'Bot entered water while water avoidance is active'
       : `Bot is drowning (oxygen=${oxygen})`;
-    return { kind: 'drowning', reason: NAV_REASONS.DANGER_DROWNING, message, details: { oxygen, health, avoidWater: !!g.avoidWater } };
+    return { kind: 'drowning', reason: NAV_REASONS.DANGER_DROWNING, message, details: { oxygen, health, avoidWater: !!g.avoidWater, inBoat } };
   }
   if (typeof health === 'number' && health <= g.dangerHealth) {
     return { kind: 'low_health', reason: NAV_REASONS.DANGER_LOW_HEALTH, message: `Bot health is critically low (${health} <= ${g.dangerHealth})`, details: { health } };

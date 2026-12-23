@@ -105,14 +105,14 @@ export const skillTools = [
   },
   {
     name: 'world', category: 'skills', label: '世界搜索/战斗/睡觉',
-    busy: (_, action) => ['sleep', 'use_block', 'place_block', 'combat_engage'].includes(action),
+    busy: (_, action) => ['sleep', 'use_block', 'place_block', 'combat_engage', 'boat_deploy', 'boat_recover'].includes(action),
     skillMethod: 'world', capability: 'state',
     title: 'World search, sleep, combat & auto-approach block actions (unified)',
     description:
       'Use modded_registry with kind=mods to inspect installed mods and player reports. mod_guide searches bundled in-game books and curated versioned tutorials. Prefer it for unfamiliar mechanics, then verify recipes and actual state. ' +
-      'Unified world utility shortcuts across all modes. Actions: describe_scene (one planning pulse with exact nearby block states/properties, entities, hazards, interactables and line of sight), find_blocks (sorted coordinates), blocks_at (including block properties and stateId), raycast (crosshair line-of-sight hit), region_scan (bounded cuboid with block states), inspect_entrance (door clearance, standing columns and level gap), render_structure (line3d black-background white-outline isometric render by default, or plan for a top/side audit, with pink structures, block orientation, fence connections, gate state and entities), enter_pen (open a gate, manually cross into an inside coordinate, close it, and verify the final gate state), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + optional yaw/pitch orientation + place), combat_engage (tactical combat: auto-equips best weapon & offhand shield, supports hostile=true auto-targeting, weapon-accurate attack cooldowns, creeper hit-and-backstep kiting, shield blocking vs ranged mobs, and low-health auto-flee).',
+      'Unified world utility shortcuts across all modes. Actions: describe_scene (one planning pulse with exact nearby block states/properties, entities, hazards, interactables and line of sight), find_blocks (sorted coordinates), blocks_at (including block properties and stateId), raycast (crosshair line-of-sight hit), region_scan (bounded cuboid with block states), inspect_entrance (door clearance, standing columns and level gap), render_structure (line3d black-background white-outline isometric render by default, or plan for a top/side audit, with pink structures, block orientation, fence connections, gate state and entities), enter_pen (open a gate, manually cross into an inside coordinate, close it, and verify the final gate state), find_entities (filter by hostile/player/item/type), sleep (find & sleep in nearest bed), use_block (auto-approach + interact), place_block (equip + auto-approach + optional yaw/pitch orientation + place), combat_engage (tactical combat: auto-equips best weapon & offhand shield, supports hostile=true auto-targeting, weapon-accurate attack cooldowns, creeper hit-and-backstep kiting, shield blocking vs ranged mobs, and low-health auto-flee), boat_deploy (craft a boat/raft from available wood if needed, place it on nearby open water or ice, and mount it), boat_recover (dismount, break the boat, and pick it back up into inventory).',
     inputSchema: {
-      action: z.enum(['describe_scene', 'find_blocks', 'blocks_at', 'raycast', 'region_scan', 'inspect_entrance', 'render_structure', 'enter_pen', 'modded_registry', 'mod_guide', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage']),
+      action: z.enum(['describe_scene', 'find_blocks', 'blocks_at', 'raycast', 'region_scan', 'inspect_entrance', 'render_structure', 'enter_pen', 'modded_registry', 'mod_guide', 'find_entities', 'sleep', 'use_block', 'place_block', 'combat_engage', 'boat_deploy', 'boat_recover']),
       block: z.union([z.string(), z.array(z.string())]).optional(),
       blocks: z.union([z.string(), z.array(z.string())]).optional(),
       positions: z.array(z.object({ x: z.number(), y: z.number(), z: z.number() })).optional().describe('For blocks_at: list of block coordinates to inspect'),
@@ -159,6 +159,8 @@ export const skillTools = [
       useShield: z.boolean().optional().describe('For combat_engage: raise offhand shield against ranged enemies when equipped (default true)'),
       autoFlee: z.boolean().optional().describe('For combat_engage: automatically flee away from nearby threats when health <= dangerHealth (default true)'),
       maxHits: z.number().int().min(1).max(40).optional(),
+      autoCraft: z.boolean().optional().describe('For boat_deploy: automatically craft a boat/raft from available wood when none is in inventory (default true)'),
+      mount: z.boolean().optional().describe('For boat_deploy: automatically mount the deployed boat (default true)'),
       dangerHealth: z.number().min(1).max(18).optional(),
       radius: z.number().int().min(1).max(160).optional().describe('find_blocks surveys loaded chunks only. Mineflayer up to 160 with coverage, HeadlessMC up to 64.'),
       yDown: z.number().int().min(1).max(6).optional().describe('For describe_scene: exact scan depth below the player'),
