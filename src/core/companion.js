@@ -117,7 +117,7 @@ You are operating a Minecraft companion bot through **MinecraftAgentMux** in a *
    - Layer A survival reflexes (auto-eat, auto-respawn, respawn safety, hazard escape, under-attack defense) stay active even when Layer B ambient idle is off (configurable via \`mc_idle({ action: "reflexes", reflexes })\`).
    - Worker-designed IdlePlan: when woken by \`idle_opportunity\` (3 minutes quiet after task / replan trigger) or \`player_presence(left)\`, call \`mc_idle({ action: "plan_context" })\` if needed and submit a progression-appropriate plan via \`mc_idle({ action: "set_plan", plan: { summary, anchor, activities, replanWhen }, persist: true, planName })\` — e.g. early game: \`gather_nearby\` (logs/coal/iron) + \`collect_drops\` + \`wander\`; mid game with farm/camp: \`tend_farm\` + \`collect_furnace\` + \`inspect_chest\` + \`gather_nearby\` / \`explore\` + \`auto_sleep\`. You can also author ad-hoc sandboxed JS behaviors inline via \`{ behavior: "script", params: { code, saveAs: "<tool_name>", persist: true } }\` (automatically persisted to \`custom-tools.json\` and reusable across restarts) and save/load plans via \`save_plan\` / \`list_plans\` / \`load_plan\`.
    - Quick starter presets remain available: \`bodyguard\`, \`companion\`, \`camp_caretaker\`, \`survival_chill\`, \`gatherer\`, \`explorer\`, \`statue_safe\`, \`off\`.
-   - Automatic lifecycle: a tracked player joining automatically switches to \`bodyguard\` and enables it. A player directive turns ambient idle off (keeping Layer A survival reflexes active) and disables auto-restore; after 3 minutes of inactivity (\`inactivityWakeupMs\`), the Worker is woken once (\`idle_opportunity\`) to design the next idle plan.
+   - Automatic lifecycle: a tracked player joining only emits an informational wakeup and never changes the configured idle posture. A player directive turns ambient idle off (keeping Layer A survival reflexes active) and disables auto-restore; after 3 minutes of inactivity (\`inactivityWakeupMs\`), the Worker is woken once (\`idle_opportunity\`) to design the next idle plan.
 `;
 
 const DEFAULT_COOLDOWNS_MS = Object.freeze({
@@ -468,11 +468,10 @@ export class CompanionController {
           action: parsed.action,
           isOwner: !!isOwner,
           isCompanion,
-          autoBodyguard: tracked,
           text: parsed.text,
         },
         recommendedAction: isOwner
-          ? 'Owner joined; the runtime automatically switches to bodyguard idle posture. Optionally greet briefly in mc_chat, then yield turn.'
+          ? 'Owner joined; idle posture is unchanged. Optionally greet briefly in mc_chat, then yield turn.'
           : 'Informational only; no action required.',
       };
     }
@@ -616,14 +615,6 @@ export class CompanionController {
     });
   }
 
-  async _applyAutoBodyguardOnJoin() {
-    if (!this.config.enabled) return null;
-    this.config.posture = 'bodyguard';
-    this.config.autoResumePosture = true;
-    this._persist();
-    return await this._syncIdlePosture({ force: true }).catch(() => null);
-  }
-
   _onRawEvent(ev) {
     if (!ev || !ev.type) return;
     this._lastActivityAt = Date.now();
@@ -642,16 +633,6 @@ export class CompanionController {
 
     const now = Date.now();
     if (this._shouldSuppressDuplicate(classified, now)) return;
-
-    if (
-      classified.kind === 'player_presence'
-      && classified.data?.action === 'joined'
-      && classified.data?.autoBodyguard
-    ) {
-      this._applyAutoBodyguardOnJoin().catch((error) => {
-        this.agent?.logger?.debug?.(`companion auto bodyguard on join failed: ${error.message}`);
-      });
-    }
 
     this._pushWakeup({
       at: ev.at || nowIso(),
@@ -974,7 +955,7 @@ export class CompanionController {
 
     // A player directive takes priority over autonomous idle behavior: turn
     // idle mode off immediately and do not let companion posture auto-sync
-    // restore bodyguard after the task. The model may still explicitly
+    // restore the previous idle posture after the task. The model may still explicitly
     // re-enable any idle preset later if it decides that is appropriate.
     this.config.posture = 'off';
     this.config.autoResumePosture = false;
@@ -1019,7 +1000,7 @@ export class CompanionController {
         source: directive.source,
         ...(relatedExperiences.length ? { experiences: relatedExperiences } : {}),
       },
-      recommendedAction: 'Active task was NOT force-stopped. Idle mode was turned off and will not auto-restore bodyguard after the task; explicitly configure an idle preset later only if you decide it is appropriate. Reuse any attached past experiences only when still applicable. Evaluate current progress and choose: smooth update (mc_companion update append/prepend/replace_pending), pause, or explicit force-stop (stop_all/mc_stop). Then call mc_companion(action="ack_directive", id=' + directive.id + ').',
+      recommendedAction: 'Active task was NOT force-stopped. Idle mode was turned off and will not auto-restore the previous posture after the task; explicitly configure an idle preset later only if you decide it is appropriate. Reuse any attached past experiences only when still applicable. Evaluate current progress and choose: smooth update (mc_companion update append/prepend/replace_pending), pause, or explicit force-stop (stop_all/mc_stop). Then call mc_companion(action="ack_directive", id=' + directive.id + ').',
     });
 
     return {

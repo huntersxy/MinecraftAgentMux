@@ -996,7 +996,7 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
   }
 });
 
-test('presence joins note auto bodyguard, leaves route idle decisions to Worker, and idle prompts explain the feature', () => {
+test('presence joins leave posture unchanged, leaves route idle decisions to Worker, and idle prompts explain the feature', () => {
   const config = { mcpServerName: 'minecraft-agent-mux' };
   const botContext = { connected: true, inWorld: true, posture: 'companion', health: 20, position: { x: 1, y: 64, z: 2 } };
   const presence = (action) => ({
@@ -1014,7 +1014,8 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   assert.equal(formatChatUpdate(presence('left'), config), '');
   const joined = formatChatUpdate(presence('joined'), config);
   assert.match(joined, /DevPlayer 进入了游戏/);
-  assert.match(joined, /bodyguard/);
+  assert.match(joined, /现有闲置策略保持不变/);
+  assert.doesNotMatch(joined, /自动切换为.*bodyguard/);
   assert.match(joined, /mc_chat/);
   assert.ok(joined.length < 200, 'join notice should stay compact');
   assert.doesNotMatch(joined, /Details:/);
@@ -1067,12 +1068,15 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   assert.match(guides.chat, /Idle autonomy/);
   assert.match(guides.chat, /bodyguard/);
   assert.match(guides.chat, /3 minutes/);
+  assert.match(guides.chat, /leaves the configured idle posture unchanged/);
+  assert.match(guides.chat, /never auto-switches/);
   assert.match(guides.worker, /Idle autonomy/);
   assert.match(guides.worker, /set_plan/);
   assert.match(guides.worker, /mc_idle/);
   assert.match(guides.worker, /3 minutes/);
   assert.match(guides.worker, /search_experiences/);
   assert.match(guides.worker, /data\.experience/);
+  assert.match(guides.worker, /does not change the idle posture automatically/);
   assert.match(guides.chat, /never reconnect automatically/i);
   assert.match(guides.worker, /Never call mc_connect or retry\/reconnect automatically/i);
 
@@ -1125,7 +1129,7 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   assert.match(directive, /WHOLE task/);
   assert.match(directive, /Plain final assistant text is NOT sent/);
   assert.match(directive, /Idle mode was turned off/);
-  assert.match(directive, /NOT auto-restore bodyguard/);
+  assert.match(directive, /NOT auto-restore the previous posture/);
   assert.match(directive, /Past reusable experiences/);
   assert.match(directive, /先检查水渠是否被堵/);
   assert.match(directive, /农田/);

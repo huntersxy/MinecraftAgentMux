@@ -26,7 +26,7 @@ DeepSeek Harness（DSH）原生双层陪伴插件，落地 [docs/companion-harne
    - Worker 报告 `status="completed"`、显式 `stop_worker`、空闲 TTL 到期或插件卸载时 `dispose()` 该子代理。
 3. **非破坏性指令与模型可控闲置生命周期**：
    - 插件绝不隐式调用 `mc_stop`；Worker 模型自主决定平滑衔接（`append` / `prepend` / `replace_pending` / `pause`）或显式强停（`stop_all` / `mc_stop`），处理后 `ack_directive` 并通过 `report` 向 Chat 汇报。
-   - Layer A 保命反射默认常驻；被跟踪玩家上线时服务端自动切 `bodyguard`；下发指令时关闭 Layer B 主动闲置并禁用自动恢复；玩家离开、静默 3 分钟无活动或当前 `IdlePlan` 触发重规划时唤醒 Worker，由 Worker 按当前进度调用 `mc_idle({ action: "set_plan", plan })` 设计闲置活动或选用快捷预设。
+   - Layer A 保命反射默认常驻；玩家上线不会自动切换闲置策略（`bodyguard` 等预设需显式选择）；下发指令时关闭 Layer B 主动闲置并禁用自动恢复；玩家离开、静默 3 分钟无活动或当前 `IdlePlan` 触发重规划时唤醒 Worker，由 Worker 按当前进度调用 `mc_idle({ action: "set_plan", plan })` 设计闲置活动或选用快捷预设。
 4. **长任务陪伴旁白**：
    - Worker 任务运行且被跟踪玩家在线时，每 `chat.commentaryIntervalMs`（默认 `15000` ms，设为 `0` 禁用）检查一次，**仅有新的真实经历/汇报时**才唤醒 Chat；Chat 可选择 **Wait/静默**（不调用 `mc_chat`，直接结束回合），有值得分享的情况才发一条 20–50 字（最多 80 字）的简短游戏内消息，禁止复述进度或凑废话（任务结束、玩家离线、仅闲置自主行为或无新经历时不触发）。
 5. **可复用经验记忆与检索**：

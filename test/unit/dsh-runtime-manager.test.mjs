@@ -217,7 +217,8 @@ test('RuntimeManager owner API serves status and proxies requests with owner aut
     const statusJson = await statusRes.json();
     assert.equal(statusJson.ok, true);
     assert.equal(statusJson.result.baseUrl, `http://127.0.0.1:${targetPort}`);
-    assert.equal(statusJson.result.mode, null);
+    assert.equal(statusJson.result.mode, 'external');
+    assert.equal(statusJson.result.healthy, true);
 
     const proxyRes = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/api/dashboard?x=1`);
     assert.equal(proxyRes.status, 200);
@@ -239,6 +240,66 @@ test('RuntimeManager owner API serves status and proxies requests with owner aut
   } finally {
     await new Promise((resolve) => apiServer.close(resolve));
     await new Promise((resolve) => target.close(resolve));
+  }
+});
+
+test('RuntimeManager reconciles a reachable service after child exit (code 0) and refreshes stale errors', async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'mc-runtime-reconcile-'));
+  const oldHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = temp;
+  const port = await freePort();
+  let up = true;
+  const healthServer = http.createServer((req, res) => {
+    if (req.url === '/healthz' && up) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, name: 'minecraft-agent-mux', version: '0.1.0-external', pid: process.pid }));
+      return;
+    }
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false }));
+  });
+  await new Promise((resolve) => healthServer.listen(port, '127.0.0.1', resolve));
+  const ctx = { logger: { info() {}, warn() {}, debug() {}, error() {} }, get() { return undefined; } };
+  const manager = new RuntimeManager(ctx, {
+    baseUrl: `http://127.0.0.1:${port}`,
+    runtime: { autoStart: false, useLocalCheckout: false },
+  });
+  try {
+    manager.phase = 'error';
+    manager.mode = 'local-checkout';
+    manager.lastError = 'MinecraftAgentMux exited (code 0)';
+    manager.health = null;
+    manager._childEpoch = 7;
+
+    await manager._settleChildExit(7, 0, null);
+    const adopted = manager.getStatus();
+    assert.equal(adopted.phase, 'running');
+    assert.equal(adopted.healthy, true);
+    assert.equal(adopted.mode, 'external');
+    assert.equal(adopted.lastError, null);
+    assert.equal(adopted.version, '0.1.0-external');
+    assert.equal(adopted.health.pid, process.pid);
+
+    await assert.rejects(() => manager.stop(), /不会停止/);
+    assert.equal(manager.getStatus().phase, 'running', 'refusing to stop an external instance must keep it healthy');
+
+    up = false;
+    const down = await manager.refreshStatus({ timeoutMs: 500 });
+    assert.equal(down.phase, 'error');
+    assert.equal(down.healthy, false);
+    assert.match(down.lastError, /不可达/);
+
+    up = true;
+    const recovered = await manager.refreshStatus();
+    assert.equal(recovered.phase, 'running');
+    assert.equal(recovered.healthy, true);
+    assert.equal(recovered.lastError, null);
+  } finally {
+    await manager.dispose();
+    await new Promise((resolve) => healthServer.close(resolve));
+    if (oldHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = oldHome;
+    rmSync(temp, { recursive: true, force: true });
   }
 });
 

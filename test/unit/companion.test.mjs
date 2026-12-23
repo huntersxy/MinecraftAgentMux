@@ -401,13 +401,15 @@ test('background completion wakeups reach Worker, stay normal priority, and igno
   companion.shutdown();
 });
 
-test('tracked player join auto-switches to bodyguard; leave wakes Worker for an idle decision', async () => {
+test('tracked player join only notifies Chat and leaves posture unchanged; leave wakes Worker for an idle decision', async () => {
   const { agent, events, idleCalls } = makeMockAgent();
   const companion = new CompanionController(agent, null);
   agent.companion = companion;
   companion.config.enabled = true;
   companion.config.owner = 'Alex';
   companion.config.chatPolicy = 'owner_or_mention';
+  companion.config.posture = 'survival_chill';
+  companion.config.autoResumePosture = false;
 
   events.emitEvent('chat', { text: 'Alex joined the game' });
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -415,12 +417,12 @@ test('tracked player join auto-switches to bodyguard; leave wakes Worker for an 
   assert.equal(chat.count, 1);
   assert.equal(chat.wakeups[0].kind, 'player_presence');
   assert.equal(chat.wakeups[0].data.action, 'joined');
-  assert.equal(chat.wakeups[0].data.autoBodyguard, true);
-  assert.match(chat.wakeups[0].recommendedAction, /bodyguard/i);
-  assert.equal(companion.config.posture, 'bodyguard');
-  assert.equal(companion.config.autoResumePosture, true);
-  assert.equal(idleCalls.at(-1).preset, 'bodyguard');
-  assert.equal(idleCalls.at(-1).target, 'Alex');
+  assert.equal(Object.hasOwn(chat.wakeups[0].data, 'autoBodyguard'), false);
+  assert.match(chat.wakeups[0].recommendedAction, /unchanged/i);
+  assert.doesNotMatch(chat.wakeups[0].recommendedAction, /bodyguard/i);
+  assert.equal(companion.config.posture, 'survival_chill');
+  assert.equal(companion.config.autoResumePosture, false);
+  assert.equal(idleCalls.length, 0, 'join must not change idle posture or call idle');
 
   events.emitEvent('chat', { text: 'Alex left the game' });
   const worker = companion.listWakeups({ audience: 'worker' });

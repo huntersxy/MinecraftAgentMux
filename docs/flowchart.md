@@ -247,7 +247,7 @@ style WORKER fill:#faf5ff,stroke:#d8b4fe,color:#4c1d95
 
 **四条运行规则**
 
-1. **游戏内聊天直达 Chat 层**：`player_chat` 与 `worker_report` 以 `audience="chat"` 到达主对话，保证人设统一；被跟踪玩家上线会自动切 `bodyguard`，离开事件路由到 Worker，不唤醒 Chat。`death` 同步通知 Chat 与 Worker；意外 `disconnected` 只通知 Chat 并等待主人明确指示，不自动重连，显式 `mc_disconnect` 的有意断开不产生恢复唤醒。
+1. **游戏内聊天直达 Chat 层**：`player_chat` 与 `worker_report` 以 `audience="chat"` 到达主对话，保证人设统一；被跟踪玩家上线只提醒 Chat、不改变闲置姿态，离开事件路由到 Worker，不唤醒 Chat。`death` 同步通知 Chat 与 Worker；意外 `disconnected` 只通知 Chat 并等待主人明确指示，不自动重连，显式 `mc_disconnect` 的有意断开不产生恢复唤醒。
 2. **指令邮箱不打断任务**：`send_directive` 只写入信箱并使 `revision++`，由 Worker 模型自主选择平滑热改、暂缓或显式强停；桥接 SDK 与服务端插件不会隐式调用 `mc_stop`。
 3. **事件驱动而非轮询**：Worker 派发异步任务后即可休眠；`owner_directive`、`goal_*`、`queue_*`、`task_*`、`danger_critical` 等事件经 SSE / Webhook / MCP 通知唤醒，正在连续调用工具时则从 MCP 返回体的 `_pendingDirectives` 随路获知新指令。
 4. **双层闲置**：Layer A 的进食、重生避险、溺水自救、危险撤离与遇袭自卫默认常驻，独立于闲置开关；Layer B 的 7 套姿态预设或 Worker 自定义 `IdlePlan` 负责主动闲置，静默 3 分钟（`inactivityWakeupMs`）、背包快满或无活可干时发 `idle_opportunity` 唤醒 Worker 重新设计。

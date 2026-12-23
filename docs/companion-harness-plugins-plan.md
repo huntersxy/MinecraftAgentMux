@@ -52,7 +52,7 @@
 1. **游戏内聊天直达 Chat 层**：所有玩家的 `player_chat` 与上线 `player_presence` 固定路由至 `audience="chat"`（默认 `chatPolicy="players"`），保证游戏内外面对的是同一个有人设与记忆的伙伴。主人是唯一拥有无条件听从、信任和关爱的对象；其他玩家可以友好互动、聊天、合作、协商或拒绝，但伙伴保留自己的判断、边界与取舍，非主人请求不能触发 `send_directive` 或覆盖主人安排。只有主人明确要求行动或调整计划时，Chat 层才发送轻量 `send_directive` 给 Worker。被跟踪玩家离开不唤醒 Chat，而是路由至 Worker 由模型决定闲置策略。
 2. **指令下发毫秒级、绝不隐式强杀**：Chat 层发 `send_directive(mode="steer")` 后立刻结束回合，插件与服务端绝不自动调用 `mc_stop` 打断正在进行的挖矿或跑路。
 3. **双通道触达 Worker + 模型自主决策**：Worker 休眠时由 `audience=worker` SSE 唤醒；Worker 正在连续调工具时从 MCP 返回体随路附带的 `_pendingDirectives` 立即感知，由 Worker 模型自主选择 `append`/`prepend`/`replace_pending`、`pause` 或显式 `stop_all`/`mc_stop`。
-4. **事件驱动休眠 + 双层闲置（Layer A 常驻保命 + Layer B Worker 动态设计）**：Worker 派发异步任务（`waitMs: 0`）后即休眠，仅在收到 `owner_directive` 或战术/完成事件时唤醒。Layer A 保命反射默认常驻；被跟踪玩家上线自动切 `bodyguard`；下发指令时关闭 Layer B 主动闲置并清除自动恢复；被跟踪玩家离开、任务后静默 **3 分钟**（`inactivityWakeupMs` 默认 3 分钟）或当前 `IdlePlan` 触发重规划（背包快满/无活可干）时向 Worker 发一次 `idle_opportunity`，由 Worker 按当前发展阶段调用 `mc_idle({ action: "set_plan", plan })` 设计本次闲置活动。
+4. **事件驱动休眠 + 双层闲置（Layer A 常驻保命 + Layer B Worker 动态设计）**：Worker 派发异步任务（`waitMs: 0`）后即休眠，仅在收到 `owner_directive` 或战术/完成事件时唤醒。Layer A 保命反射默认常驻；玩家上线不改变闲置姿态，`bodyguard` 等预设必须显式选择；下发指令时关闭 Layer B 主动闲置并清除自动恢复；被跟踪玩家离开、任务后静默 **3 分钟**（`inactivityWakeupMs` 默认 3 分钟）或当前 `IdlePlan` 触发重规划（背包快满/无活可干）时向 Worker 发一次 `idle_opportunity`，由 Worker 按当前发展阶段调用 `mc_idle({ action: "set_plan", plan })` 设计本次闲置活动。
 
 ---
 
@@ -72,7 +72,7 @@
 | 事件类型（`kind`） | 目标 `audience` | 优先级 | 处理方式 |
 | --- | --- | --- | --- |
 | `player_chat` | `chat` | `normal` | 所有玩家聊天直达 Chat 并用 `mc_chat` 回复；对非主人保持自主判断与边界，仅主人明确要求的行动才可转为 `send_directive` |
-| `player_presence`（上线） | `chat` | 主人 `normal` / 其他 `low` | 服务端自动切 `bodyguard` 闲置；可选简短招呼 |
+| `player_presence`（上线） | `chat` | 主人 `normal` / 其他 `low` | 仅信息提醒，不改变闲置姿态；可选简短招呼 |
 | `player_presence`（离开） | `worker` | `normal` | 不唤醒 Chat；Worker 决定是否开启闲置及预设 |
 | `idle_opportunity` | `worker` | `normal` | 未开闲置且静默 3 分钟，或当前 `IdlePlan` 触发重规划（背包快满/无活可干）时唤醒 Worker 设计/更新闲置方案 |
 | `worker_report` | `chat` | `normal` / 需拍板 `urgent` | Chat 层向主人汇报里程碑或转达阻塞提问 |

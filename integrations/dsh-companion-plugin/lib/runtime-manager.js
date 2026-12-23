@@ -436,6 +436,8 @@ export class RuntimeManager {
     this._availableUpdate = null;
     this.lastUpdateCheck = null;
     this._requestInstalledApi = false;
+    this._childEpoch = 0;
+    this._statusProbe = null;
   }
 
   _log(message) {
@@ -499,6 +501,72 @@ export class RuntimeManager {
       /* unreachable */
     }
     return null;
+  }
+
+  _adoptExternalHealth(health) {
+    this.health = health;
+    this.phase = 'running';
+    this.mode = 'external';
+    this.installDir = null;
+    this.version = health?.version || this.version;
+    this.lastError = null;
+  }
+
+  /**
+   * Reconcile the cached runtime state with the live service. A DSH restart (or
+   * a second launcher) can leave a healthy MinecraftAgentMux on the port while
+   * this manager has no child handle; status polls must surface that instance
+   * instead of staying on a stale "exited" error.
+   */
+  async refreshStatus({ timeoutMs = 1000 } = {}) {
+    if (this.disposed) return this.getStatus();
+    if (['stopping', 'installing', 'updating'].includes(this.phase)) return this.getStatus();
+    if (!this._statusProbe) {
+      this._statusProbe = this.probeHealth(timeoutMs).then((health) => {
+        if (this.disposed || ['stopping', 'installing', 'updating'].includes(this.phase)) return;
+        if (health) {
+          if (!this.child) this._adoptExternalHealth(health);
+          else {
+            this.health = health;
+            this.phase = 'running';
+            this.lastError = null;
+          }
+          return;
+        }
+        if (!this.child) {
+          this.health = null;
+          if (this.phase === 'running') {
+            this.phase = 'error';
+            this.lastError = 'MinecraftAgentMux 服务不可达';
+          }
+        }
+      }).finally(() => {
+        this._statusProbe = null;
+      });
+    }
+    await this._statusProbe;
+    return this.getStatus();
+  }
+
+  async _settleChildExit(epoch, code, signal) {
+    await wait(100, this._abort.signal);
+    if (this.disposed || this._stopping || this.child || epoch !== this._childEpoch) return;
+    const health = await this.probeHealth(900);
+    if (this.disposed || this._stopping || this.child || epoch !== this._childEpoch) return;
+    if (health) {
+      this._adoptExternalHealth(health);
+      this._log(`MinecraftAgentMux 子进程已退出 (code ${code ?? 'signal ' + signal})，但 ${this.baseUrl} 仍有健康实例 (pid ${health.pid ?? '?'})；已按外部运行接入`);
+      return;
+    }
+    this.health = null;
+    if (code === 0 && !signal) {
+      this.phase = 'idle';
+      this.lastError = null;
+      this._log('MinecraftAgentMux 已正常退出');
+    } else {
+      this.phase = 'error';
+      this.lastError = `MinecraftAgentMux exited (code ${code ?? 'signal ' + signal})`;
+    }
   }
 
   async _downloadSource(signal = this._abort.signal) {
@@ -686,6 +754,7 @@ export class RuntimeManager {
     });
     this.child = child;
     this.childPid = child.pid ?? null;
+    const epoch = ++this._childEpoch;
     const onData = (chunk) => {
       for (const line of chunk.toString('utf8').split(/\r?\n/)) {
         if (line.trim()) this._log(line.slice(0, 1000));
@@ -707,16 +776,17 @@ export class RuntimeManager {
       if (this.child === child) {
         this.child = null;
         this.childPid = null;
-        this.health = null;
-        if (!this._stopping && !this.disposed) {
-          this.phase = 'error';
-          this.lastError = `MinecraftAgentMux exited (code ${code ?? 'signal ' + signal})`;
-        }
+        if (!this._stopping && !this.disposed) void this._settleChildExit(epoch, code, signal);
       }
     });
     const deadline = Date.now() + this.settings.startTimeoutMs;
     while (Date.now() < deadline) {
       if (this.child !== child && child.exitCode !== null) {
+        const health = await this.probeHealth(800);
+        if (health) {
+          this._adoptExternalHealth(health);
+          return;
+        }
         throw new Error(`MinecraftAgentMux 启动失败 (exit ${child.exitCode})`);
       }
       const health = await this.probeHealth(800);
@@ -770,12 +840,11 @@ export class RuntimeManager {
         this.lastError = null;
         const external = await this.probeHealth();
         if (external) {
-          if (this.mode !== 'managed' && this.mode !== 'local-checkout') this.mode = 'external';
-          this.health = external;
-          this.phase = 'running';
-          if (this.mode === 'external') {
-            this.installDir = null;
-            this.version = external.version || null;
+          if (!this.child) this._adoptExternalHealth(external);
+          else {
+            this.health = external;
+            this.phase = 'running';
+            this.lastError = null;
           }
           this._scheduleAutoUpdate();
           return this.getStatus();
@@ -813,8 +882,12 @@ export class RuntimeManager {
   async stop() {
     if (this.disposed) return this.getStatus();
     return await this._exclusive(async () => {
-      if (this.mode === 'external' && await this.probeHealth(500)) {
-        throw new Error('MinecraftAgentMux 由外部进程运行，插件不会停止它');
+      if (!this.child) {
+        const health = await this.probeHealth(500);
+        if (health) {
+          this._adoptExternalHealth(health);
+          throw new Error('MinecraftAgentMux 由外部进程运行，插件不会停止它');
+        }
       }
       if (this.child) await this._stopChildProcess();
       else {
@@ -827,7 +900,7 @@ export class RuntimeManager {
   }
 
   async restart() {
-    if (this.mode === 'external' && !this.child && await this.probeHealth(500)) {
+    if (!this.child && await this.probeHealth(500)) {
       throw new Error('MinecraftAgentMux 由外部进程运行，插件不会重启它');
     }
     await this.stop();
@@ -1089,7 +1162,7 @@ export class RuntimeManager {
     const sub = url.pathname.slice(API_PREFIX.length) || '/';
     const method = String(req.method || 'GET').toUpperCase();
     if (method === 'GET' && sub === '/status') {
-      sendJson(res, 200, { ok: true, result: this.getStatus() });
+      sendJson(res, 200, { ok: true, result: await this.refreshStatus() });
       return;
     }
     if (method === 'GET' && sub === '/logs') {
