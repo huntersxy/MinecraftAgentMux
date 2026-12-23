@@ -12,3 +12,27 @@ export type {
   PlatformPorts,
 } from './platform.ts';
 export type { ActionContext, Disposable, SessionIdentity } from './session.ts';
+export type {
+  AdapterArmorPiece,
+  AdapterArmorSlot,
+  AdapterBlockRef,
+  AdapterCapabilities,
+  AdapterContextPort,
+  AdapterContextStatus,
+  AdapterContextSupports,
+  AdapterContextUnavailableReason,
+  AdapterEventBatch,
+  AdapterEventCursorOptions,
+  AdapterGameMode,
+  AdapterInventorySummary,
+  AdapterItemStack,
+  AdapterPlayerEventsQuery,
+  AdapterPlayerRef,
+  AdapterPosition,
+  AdapterSource,
+  AdapterTimestamp,
+  AdapterVehicleRef,
+  KnownPlayerActionEventType,
+  PlayerActionEvent,
+  PlayerSnapshot,
+} from './context.ts';
