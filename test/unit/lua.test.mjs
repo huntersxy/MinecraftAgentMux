@@ -11,21 +11,56 @@ const session = { host: '127.0.0.1', port: 25565, username: 'Bot', backend: 'min
 const token = 'x'.repeat(40);
 const config = { MC_AGENT_LUA_TOKEN: token };
 
-test('Lua bridge rejects remote destinations, missing credentials and ambiguous runs before connecting', async () => {
+test('Lua bridge resolves remote endpoints only from explicit configuration and rejects missing credentials or ambiguous runs', async () => {
   const run = { action: 'run', code: 'return 123' };
   await assert.rejects(runLua({}, run, config), { code: 'NOT_CONNECTED' });
   await assert.rejects(runLua({ session }, run, {}), (error) =>
     error.code === 'UNSUPPORTED_BY_MODE' && /MC_AGENT_LUA_TOKEN/.test(error.message) && /mc_script/.test(error.message));
-  await assert.rejects(runLua({ session: { ...session, host: 'remote.test' } }, run, config), (error) =>
-    error.code === 'UNSUPPORTED_BY_MODE' && /local-only/.test(error.message) && /remote\.test/.test(error.message) && /mc_script/.test(error.message));
-  assert.equal(luaBridgeAvailability({ session: { ...session, host: 'remote.test' } }, config).code, 'REMOTE_SESSION');
+  const remoteSession = { ...session, host: 'remote.test' };
+  await assert.rejects(runLua({ session: remoteSession }, run, config), (error) =>
+    error.code === 'UNSUPPORTED_BY_MODE' && /explicit endpoint/i.test(error.message) && /remote\.test/.test(error.message) && /lua\.url/.test(error.message));
+  assert.equal(luaBridgeAvailability({ session: remoteSession }, config).code, 'REMOTE_ENDPOINT_REQUIRED');
   assert.equal(luaBridgeAvailability({ session }, {}).code, 'TOKEN_NOT_CONFIGURED');
   assert.equal(luaBridgeAvailability({ session }, { MC_AGENT_LUA_TOKEN: token, MC_AGENT_LUA_PORT: '99999' }).code, 'INVALID_PORT');
-  assert.equal(luaBridgeAvailability({ session }, config).available, true);
+  const local = luaBridgeAvailability({ session }, config);
+  assert.equal(local.available, true);
+  assert.equal(local.endpoint, 'http://127.0.0.1:25595/lua');
+  const viaRegistry = luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170/' } }) }, config);
+  assert.equal(viaRegistry.available, true);
+  assert.equal(viaRegistry.endpoint, 'http://remote.test:21170/lua');
+  const viaServerPort = luaBridgeAvailability({ session: remoteSession, config: { servers: { 'remote.test:25565': { lua: { port: 21200 } } } } }, config);
+  assert.equal(viaServerPort.endpoint, 'http://remote.test:21200/lua');
+  const viaEnv = luaBridgeAvailability({ session: remoteSession }, { ...config, MC_AGENT_LUA_URL: 'https://remote.test:24443/lua' });
+  assert.equal(viaEnv.endpoint, 'https://remote.test:24443/lua');
+  assert.equal(luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'ftp://bad' } }) }, config).code, 'INVALID_ENDPOINT');
   for (const args of [{ ...run, name: 'foo' }, { action: 'run' }, { action: 'load', name: 'test' },
     { action: 'get', name: '../a' }, { action: 'other' }, { ...run, params: { value: 'x'.repeat(131072) } }]) {
     await assert.rejects(runLua({ session }, args, config), { code: 'INVALID_ARGS' });
   }
+});
+
+test('Lua uses an explicitly configured remote bridge endpoint and never sends tokens to an inferred host', async (t) => {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let data = '';
+    for await (const buf of req) data += buf;
+    requests.push([req.url, req.headers.authorization, JSON.parse(data)]);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, result: 7 }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const remoteSession = { ...session, host: 'remote.test' };
+  const configured = { session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: base } }) };
+  const args = { action: 'run', code: 'return 7' };
+  const result = await runLua(configured, args, config);
+  assert.equal(result.result, 7);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0], ['/lua', 'Bearer ' + token, { ...args, player: 'Bot', serverPort: '25565' }]);
+  await assert.rejects(runLua({ session: remoteSession }, args, config), { code: 'UNSUPPORTED_BY_MODE' });
+  assert.equal(requests.length, 1, 'unconfigured remote hosts must not receive the bearer token');
 });
 
 test('Lua sends only declared fields and session identity, refuses redirects and discards stale responses', async (t) => {
