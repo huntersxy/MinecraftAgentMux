@@ -124,7 +124,10 @@ for (const mode of ['mineflayer', 'adapted:minecraftagentmux-compat', 'headlessm
     assert.equal((await agent.dispatch('mc_status')).connected, false);
     assert.equal((await agent.status()).inWorld, false);
     await agent.dispatch('mc_disconnect');
-    assert.equal(agent.events.poll({ types: ['disconnected'] }).events.length, 2);
+    const disconnectEvents = agent.events.poll({ types: ['disconnected'] }).events;
+    assert.equal(disconnectEvents.length, 2);
+    const intentionalFlags = disconnectEvents.map((event) => event.data.intentional === true);
+    assert.deepEqual(intentionalFlags.sort(), [false, true], `backend drops are unexpected; caller-requested disconnects are intentional: ${JSON.stringify(disconnectEvents)}`);
   });
 }
 

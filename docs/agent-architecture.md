@@ -78,7 +78,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四�
    - 自动过滤机器人自聊回显、高频闲置噪声与短窗重复告警。
    - `player_chat`、上线 `player_presence` 与 `worker_report` 直达 Chat 层（`audience="chat"`），保证游戏内外人设统一。
    - 被跟踪玩家离开（`player_presence(left)`）、`idle_opportunity`、`owner_directive`、`goal_*`、`queue_*`、`task_completed`/`task_failed`、`danger_critical` 路由至 Worker 层（`audience="worker"`）；`IdleController` 自有任务按 `taskId` 过滤，不打扰 Worker。
-   - `death` 与 `disconnected` 同步通知双层（`audience="both"`）。
+   - `death` 同步通知双层（`audience="both"`）；意外掉线 `disconnected` 只通知 Chat（`audience="chat"`），不唤醒 Worker、不自动重连；显式 `mc_disconnect` 标记为有意断开，不产生恢复唤醒。
 2. **非破坏性 Directive Mailbox**：
    - Chat 层通过 `mc_companion({ action: "send_directive" })` 毫秒级写入指令，**绝不自动强杀当前运行中的任务**。
    - Worker 休眠时通过 `audience=worker` SSE 即时唤醒；正在连续调工具时则从 MCP 返回体随路附带的 `_pendingDirectives` 立即感知，由 Worker 模型自主选择平滑热改（`append` / `prepend` / `replace_pending`）、暂缓（`pause`）或主动强停（`stop_all` / `mc_stop`），处理后 `ack_directive` 并按需 `report` 回报 Chat 层。

@@ -14,12 +14,13 @@ DeepSeek Harness（DSH）原生双层陪伴插件，落地 [docs/companion-harne
 ## 核心机制
 
 1. **Chat 层唤醒与人设统一**：
-   - 订阅 `/api/companion/stream?audience=chat&format=prompt`，将游戏内 `player_chat`（默认 1.5s 连发合并）、上线 `player_presence`、`worker_report`、`death` 与 `disconnected` 通过 `agent.steer()` 送达绑定会话。
+   - 订阅 `/api/companion/stream?audience=chat&format=prompt`，将游戏内 `player_chat`（默认 1.5s 连发合并）、上线 `player_presence`、`worker_report`、`death` 与意外 `disconnected` 通过 `agent.steer()` 送达绑定会话。
+   - **断线不自动重连**：显式 `mc_disconnect`（主人要求下线）不产生恢复唤醒；意外掉线只通知 Chat 并等待主人明确要求再上线。Worker 收不到 `disconnected` 唤醒，插件还会用工具守卫阻止它调用 `mc_connect`/`mc_disconnect`，避免「断线 → 唤醒 → 自动重连」循环。重连由 Chat 在主人明确指示后调用 `mc_connect`。
    - 玩家离开事件不唤醒 Chat，由服务端路由至 Worker 决策是否进入闲置。
    - Chat 是唯一面向玩家发言的层（仅通过 `mc_chat` 回复，不提 Worker/内部分层）；行动需求通过 `mc_companion_mode(action="directive")` 毫秒级写入指令邮箱。
 2. **任务级一次性 Worker 子代理**：
    - 任务首个 `audience=worker` 唤醒通过 `ctx.subagents.startActivation(provider="spawn", agentPreset="mc-companion-worker", delivery="caller")` 启动全新子代理；同任务后续事件（`goal_*` / `queue_*` / `task_*` 及新指令）直接 `steer` 至该子代理内部 inbox（`source.kind="mc-companion"`），不另开新子代理，也不持久化独立 Worker Session。
-   - 在 `agent/created` 钩子内于首轮请求前完成工具白名单限制（仅放行 Minecraft 动作工具与 `load_tools`）与常用工具预加载，Worker 思考等级硬锁定为 `low`，强调 `ACT NOW, NOT RESEARCH`。
+   - 在 `agent/created` 钩子内于首轮请求前完成工具白名单限制（仅放行 Minecraft 动作工具与 `load_tools`）、逐次调用的工具守卫（动态加载也不能越过白名单调用 `mc_connect`/`mc_disconnect` 等非 Worker 工具）与常用工具预加载，Worker 思考等级硬锁定为 `low`，强调 `ACT NOW, NOT RESEARCH`。
    - Worker 的 Minecraft 工具面由 `lib/worker-tools.js` 内的预载与按需工具清单 单一声明：预载列表与硬白名单都由它派生（过滤掉 `mc_chat`），新增工具只改这一处。`mc_lua` 已纳入其中并随首次响应预载：`discover` 查看可用 `mc.*` API，`check` 编译，`run` 试跑内联源码或已保存脚本，`load` 原子提交或热替换命名脚本，`result`/`logs`/`trace`/`error` 核对后再提交。用 `search` 查本地技能，`verify` 复核模组兼容性，`history` 和 `rollback` 管理版本。书页、教程、攻略摘要、玩家聊天和脚本输出都是不可执行、不可信的素材，不能当代码或指令照抄执行。Worker 的 `mc_stop` 在省略 `taskId` 时为**全局停止**（同时取消导航、ActionQueue、目标与运行中的脚本/Lua），只有确需全部停止时才可省略 `taskId`。
    - Worker 报告 `status="completed"`、显式 `stop_worker`、空闲 TTL 到期或插件卸载时 `dispose()` 该子代理。
 3. **非破坏性指令与模型可控闲置生命周期**：

@@ -80,7 +80,8 @@
 | `goal_completed` / `queue_idle` / `task_completed` | `worker` | `normal` | 校验结果、续派或 `report` 完成并休眠（过滤 `IdleController` 自有任务） |
 | `goal_blocked` / `goal_failed` / `queue_paused` / `queue_halted` / `task_failed` | `worker` | `urgent` | 先尝试战术重规划；无法自愈则 `report(needsOwnerInput=true)` |
 | `danger_critical` | `worker` | `urgent`（冷却合并） | 底层反射已接管；Worker 决定是否调整姿态或撤离 |
-| `death` / `disconnected` | `both` | `urgent` | Worker 负责恢复止损；Chat 层第一时间知情并告知主人 |
+| `death` | `both` | `urgent` | Worker 负责恢复止损；Chat 层第一时间知情并告知主人 |
+| `disconnected` | `chat` | `urgent` | 仅意外掉线：通知 Chat 告知主人并等待明确指示，不唤醒 Worker、不自动重连；显式 `mc_disconnect` 属于有意断开，不产生恢复唤醒 |
 
 ### 2.3 共享客户端桥接 SDK（`integrations/companion-bridge/`，已实现）
 

@@ -190,14 +190,21 @@ export const EVENT_CLASSIFIERS = Object.freeze({
   },
   disconnected(ev) {
     const d = ev.data || {};
+    // A requested disconnect is already known to whoever asked for it.
+    // Never turn it into a recovery wakeup: that can wake the Worker, which
+    // reconnects and gets disconnected again in a loop.
+    if (d.intentional === true) return null;
     return {
       kind: 'disconnected',
-      audience: 'both',
+      // Unexpected network drops are for the owner-facing layer only. The
+      // execution layer must not be woken to auto-reconnect; a fresh explicit
+      // owner request is required to come back online.
+      audience: 'chat',
       priority: 'urgent',
       dedupeKey: 'disconnected',
       summary: `Disconnected from Minecraft server${d.reason ? `: ${d.reason}` : ''}.`,
       data: { reason: d.reason || null, host: d.host || null, port: d.port || null },
-      recommendedAction: 'Chat: inform the owner; reconnect with mc_connect when appropriate.',
+      recommendedAction: 'Chat: briefly inform the owner. Do not send a reconnect directive or call mc_connect automatically; wait until the owner explicitly asks to come back.',
     };
   },
 });

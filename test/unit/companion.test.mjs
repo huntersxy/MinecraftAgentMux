@@ -198,6 +198,31 @@ test('CompanionController filters noise, suppresses self-chat, enforces chatPoli
   }
 });
 
+test('intentional disconnect creates no wakeup; unexpected drops notify Chat only and never authorize auto-reconnect', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-comp-disconnect-'));
+  try {
+    const { agent, events } = makeMockAgent();
+    const companion = new CompanionController(agent, path.join(dir, 'companion.json'));
+    agent.companion = companion;
+    await companion.enable({ owner: 'Alex', posture: 'camp_caretaker' });
+
+    events.emitEvent('disconnected', { mode: 'mineflayer', host: '127.0.0.1', port: 25565, intentional: true });
+    assert.equal(companion.listWakeups().count, 0, 'an explicit disconnect must not wake Chat or Worker');
+
+    events.emitEvent('disconnected', { reason: 'socketClosed' });
+    const all = companion.listWakeups().wakeups;
+    assert.equal(all.length, 1);
+    assert.equal(all[0].kind, 'disconnected');
+    assert.equal(all[0].audience, 'chat');
+    assert.equal(all[0].data.reason, 'socketClosed');
+    assert.match(all[0].recommendedAction, /Do not send a reconnect directive/i);
+    assert.equal(companion.listWakeups({ audience: 'worker' }).count, 0, 'Worker must not be woken by a disconnect');
+    companion.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('CompanionController dispatch enforces non-blocking waitMs=0 and update hot-edits plans', async () => {
   const { agent, calls, goalCalls, queueCalls, idleCalls } = makeMockAgent();
   const companion = new CompanionController(agent, null);

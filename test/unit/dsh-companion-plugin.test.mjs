@@ -60,6 +60,7 @@ function createFakeCtx(cwd) {
   const sentMessages = [];
   const interrupts = [];
   const restrictions = [];
+  const guards = [];
   const agentCreatedListeners = [];
   let subagentSeq = 0;
   const subagents = {
@@ -68,6 +69,10 @@ function createFakeCtx(cwd) {
         tools: {
           restrict(filter) {
             restrictions.push({ agentId: agent.id, filter });
+            return () => {};
+          },
+          guard(fn) {
+            guards.push({ agentId: agent.id, fn });
             return () => {};
           },
           getAll() { return []; },
@@ -219,7 +224,7 @@ function createFakeCtx(cwd) {
       return undefined;
     },
   };
-  return { ctx, tools, preloaded, sections, effects, created, resumed, disposedAgents, renamed, liveAgents, activations, presetResolutions, subagents, sentMessages, interrupts, restrictions };
+  return { ctx, tools, preloaded, sections, effects, created, resumed, disposedAgents, renamed, liveAgents, activations, presetResolutions, subagents, sentMessages, interrupts, restrictions, guards };
 }
 
 function createMockMcAgent() {
@@ -642,7 +647,15 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_world'), true);
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_lua'), true, 'mc_lua must be in the Worker allowlist');
     assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_chat'), false);
+    assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_connect'), false, 'Worker must not have connection control');
+    assert.equal(firstRestriction.filter.allow.includes('mcp__minecraft-agent-mux__mc_disconnect'), false, 'Worker must not have connection control');
     assert.equal(firstRestriction.filter.allow.some((name) => /cua_run_code|terminal_|mcp__ssh__|mcp__magpie__|mc_companion_mode/.test(name)), false);
+    const firstGuard = fake.guards.find((entry) => entry.agentId === firstRun.childId);
+    assert.equal(typeof firstGuard?.fn, 'function', 'Worker must guard dynamically loaded tools against the allow-list');
+    assert.match(firstGuard.fn({ name: 'mcp__minecraft-agent-mux__mc_connect' }), /not available to the Minecraft Worker/);
+    assert.match(firstGuard.fn({ name: 'mcp__minecraft-agent-mux__mc_disconnect' }), /not available to the Minecraft Worker/);
+    assert.equal(firstGuard.fn({ name: 'mcp__minecraft-agent-mux__mc_mine' }), undefined);
+    assert.equal(firstGuard.fn({ name: 'mcp__minecraft-agent-mux__load_tools' }), undefined);
     const workerText = firstRun.spec.prompt[0].text;
     assert.match(workerText, /Worker Layer/);
     assert.match(workerText, /NOT force-stopped/);
@@ -834,6 +847,57 @@ test('DSH companion plugin runs through interactive conversation tool, routes ro
     assert.equal(fake.sentMessages.length, 0);
     assert.equal(fake.activations.length, 2);
 
+    // Connection loss must never wake the Worker (which could auto-reconnect
+    // in a loop); only Chat is told, and Chat waits for an explicit request.
+    const workerSteersBeforeDisconnect = secondRun.agent.steered.length;
+    mock.sse.worker[0].send({
+      id: 241,
+      event: 'disconnected',
+      data: {
+        event: 'mc_companion_wakeup',
+        wakeupId: 241,
+        kind: 'disconnected',
+        priority: 'urgent',
+        wakeup: {
+          id: 241,
+          kind: 'disconnected',
+          priority: 'urgent',
+          summary: 'Disconnected from Minecraft server: socketClosed.',
+          data: { reason: 'socketClosed' },
+          botContext: { connected: false, inWorld: false, posture: 'off', queueRunning: false, activeGoal: null, pendingDirectives: 0 },
+        },
+      },
+    });
+    await waitFor(() => mock.requests.some((r) => r.path === '/api/companion/wakeups/ack' && r.body?.ids?.includes(241)));
+    assert.equal(secondRun.agent.steered.length, workerSteersBeforeDisconnect, 'disconnected wakeup must not be steered into the Worker');
+    assert.equal(fake.activations.length, 2);
+    assert.equal(fake.sentMessages.length, 0);
+
+    const chatSteersBeforeDisconnect = chatAgent.steered.length;
+    mock.sse.chat[0].send({
+      id: 242,
+      event: 'disconnected',
+      data: {
+        event: 'mc_companion_wakeup',
+        wakeupId: 242,
+        kind: 'disconnected',
+        priority: 'urgent',
+        wakeup: {
+          id: 242,
+          kind: 'disconnected',
+          audience: 'chat',
+          priority: 'urgent',
+          summary: 'Disconnected from Minecraft server: socketClosed.',
+          data: { reason: 'socketClosed' },
+          botContext: { connected: false, inWorld: false, posture: 'off', queueRunning: false, activeGoal: null, pendingDirectives: 0 },
+        },
+      },
+    });
+    await waitFor(() => chatAgent.steered.length > chatSteersBeforeDisconnect);
+    const disconnectText = chatAgent.steered.at(-1).content[0].text;
+    assert.match(disconnectText, /Do not reconnect automatically/i);
+    assert.match(disconnectText, /wait for the owner/i);
+
     await admit('user', '保护我', 'real-posture');
     const posture = await runModeTool(fake.tools, { action: 'posture', posture: 'bodyguard' }, chatAgent);
     assert.match(posture, /bodyguard/);
@@ -978,6 +1042,26 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   assert.match(idleOpportunity, /mc_idle/);
   assert.match(idleOpportunity, /Do not poll/i);
 
+  const dropped = {
+    type: 'event',
+    wakeup: {
+      id: 34,
+      kind: 'disconnected',
+      priority: 'urgent',
+      summary: 'Disconnected from Minecraft server: socketClosed.',
+      data: { reason: 'socketClosed' },
+      botContext: { ...botContext, connected: false, inWorld: false },
+    },
+  };
+  const droppedChat = formatChatUpdate(dropped, config);
+  assert.match(droppedChat, /Do not reconnect automatically/i);
+  assert.match(droppedChat, /wait for the owner/i);
+  assert.match(droppedChat, /mc_connect/);
+  const droppedWorker = formatWorkerUpdate(dropped, config);
+  assert.match(droppedWorker, /Do NOT call mc_connect/i);
+  assert.match(droppedWorker, /wait for a fresh explicit owner directive/i);
+  assert.doesNotMatch(droppedWorker, /Decide whether to reconnect/i);
+
   const configWithGuides = { mcpServerName: 'minecraft-agent-mux' };
   const guides = buildGuides(configWithGuides);
   assert.match(guides.chat, /Idle autonomy/);
@@ -989,6 +1073,8 @@ test('presence joins note auto bodyguard, leaves route idle decisions to Worker,
   assert.match(guides.worker, /3 minutes/);
   assert.match(guides.worker, /search_experiences/);
   assert.match(guides.worker, /data\.experience/);
+  assert.match(guides.chat, /never reconnect automatically/i);
+  assert.match(guides.worker, /Never call mc_connect or retry\/reconnect automatically/i);
 
   const completed = formatWorkerUpdate({
     type: 'event',

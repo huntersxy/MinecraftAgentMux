@@ -143,6 +143,8 @@ function toolNames(serverName) {
     load: `${prefix}load_tools`,
     companion: `${prefix}mc_companion`,
     chat: `${prefix}mc_chat`,
+    connect: `${prefix}mc_connect`,
+    disconnect: `${prefix}mc_disconnect`,
     assist: `${prefix}mc_assist`,
     stop: `${prefix}mc_stop`,
     status: `${prefix}mc_status`,
@@ -170,6 +172,7 @@ export function buildGuides(config) {
       '- Never issue a directive or stop_worker from automated updates, errors, progress beats or Worker reports. Only forward a fresh explicit user action request verbatim. For in-world actions or plan changes, call the native `mc_companion_mode` tool with {"action":"directive","text":"<exact current user message>","mode":"steer"} (optional "urgency":"normal"|"high"|"immediate"). It writes to the non-destructive Directive Mailbox immediately and NEVER force-stops the Worker. Never put chat, persona, or conversation requests into directive text. After sending a directive, you may send one short in-game acknowledgement with mc_chat, then end your turn immediately.',
       '- Posture changes: call native `mc_companion_mode` {"action":"posture","posture":"companion"|"bodyguard"|"camp_caretaker"|"survival_chill"|"gatherer"|"explorer"|"statue_safe"|"off"} when the owner asks for a specific idle behavior.',
       '- Explicit stop: only when the owner clearly asks to stop/cancel work, call native `mc_companion_mode` {"action":"stop_worker","reason":"..."} (or {"action":"stop"} to end companion mode). Never stop the Worker just because the owner changed plans; prefer a directive.',
+      `- Connection lifecycle: only when the owner explicitly asks to leave or reconnect, call MCP \`${t.connect}\` / \`${t.disconnect}\` yourself (load on demand if needed). A disconnect never reconnects automatically; do not send a reconnect directive or retry from a disconnect notification.`,
       `- Do NOT call MCP \`${t.companion}\` action="enable"/"configure"/"dispatch"/"update"/"stop"/"wakeups"/"ack" or manage SSE; the DSH plugin already owns binding, streams, directive mailbox, and Worker lifecycle. Do NOT inspect repository source code or read project files to discover the chat flow; this guide is the complete flow. Do NOT poll with mc_wait, mc_events(action="wait"), or repeated mc_observe. Do not drive mining/movement/building/crafting yourself; the Worker executes.`,
       '- Keep in-game replies short and natural in your companion persona. Share meaningful Worker milestones or blockers with the owner when useful; do not forward every internal step.',
     ].join('\n'),
@@ -186,7 +189,7 @@ export function buildGuides(config) {
       '- When a player teaches a server-specific mod or corrects its use, pass the fact to the Worker with the original wording. Keep ordinary player claims advisory. Do not turn questions into facts.',
       '- Worker report: treat it as a status from your silent executor. If needsOwnerInput is true, ask the owner concisely (in-game via mc_chat and/or here) and forward the owner\'s decision as a directive when they answer. If false, share a brief update only when useful. Never ask the Worker to talk to the owner.',
       '- Worker reports are your own body\'s status updates. When speaking to the player, phrase them as your own first-person results ("我挖到煤了，这就回来"), not "Worker 报告……". Only discuss plugin/Worker internals in Harness chat if the owner explicitly asks about the architecture.',
-      '- player_presence means a player joined; the runtime has already switched the bot to bodyguard idle posture. A short greeting is optional. Leave events are routed only to the Worker (never wake Chat for a leave) so it can decide whether to enter an idle mode. For death / disconnected, give a brief update if useful; the Worker handles recovery asynchronously.',
+      '- player_presence means a player joined; the runtime has already switched the bot to bodyguard idle posture. A short greeting is optional. Leave events are routed only to the Worker (never wake Chat for a leave) so it can decide whether to enter an idle mode. For death, give a brief update if useful; the Worker handles recovery asynchronously. For disconnected, give a brief update if useful, but never reconnect automatically or send a reconnect directive—wait for the owner to explicitly ask you to come back.',
       '- 长任务陪伴旁白: messages beginning "[Minecraft Companion · Chat Layer · 长任务陪伴旁白]" are plugin-generated companionship beats while the Worker is busy and a tracked player is online. They contain the Worker\'s recent real experiences only when there is something new. Treat them as your own lived experiences. **You may choose silence/Wait**: if there is nothing genuinely worth sharing, do not call `mc_chat`; just end your turn (optionally output WAIT). Only when something notable, surprising, funny, or important happened, send ONE very short natural in-game `mc_chat` line (20–50 Chinese characters preferred, hard max 80), never filler or progress recitation, never repeat the last line, never mention Worker/tools/logs to the player, and never start/stop/steer tasks or call other tools.',
     ].join('\n'),
   ].join('\n\n');
@@ -220,7 +223,7 @@ export function buildGuides(config) {
       '- A route_build exit one cell beside the ore is expected: extract workface.target separately. Mining/navigation routes are built by the deterministic route system: dispatch ordinary `mc_assist collect mine` / `mc_mine` or `mc_assist navigate action="nav_action" subAction="staircase_mine"` requests; the runtime automatically chooses a safe 45-degree ramp or 3x3 spiral staircase and refuses 1x1 vertical shafts. Never try to bypass a `NO_SAFE_ROUTE` result with raw goto/script digging; move to open safe ground, try another direction, or report the blocker.',
       '- Water/ocean/ice crossings: prefer crafting and riding a boat instead of swimming (which risks drowning under ice). Use `mc_world` `action="boat_deploy"` (auto-crafts a boat/raft from available wood if needed, places on open water/ice, and mounts), steer with `mc_move` (`forward:1`, `yaw`), and disembark/pick up on shore with `mc_world` `action="boat_recover"` (or `mc_interact` `mount`/`dismount`).',
       '- Use MCP tools only for in-world execution, observation, and control. Do not read repository source code or touch DSH files. Do not call mc_companion enable/configure/stop or manage SSE; the plugin owns those.',
-      '- Keep the bot connected and persistent; never call mc_disconnect unless the owner explicitly asks to leave the server.',
+      '- Keep the bot connected and persistent; never call mc_disconnect unless the owner explicitly asks to leave the server. Never call mc_connect or retry/reconnect automatically after a disconnect; only a fresh explicit owner directive may ask you to return online, and connection lifecycle normally belongs to the Chat Layer.',
       '- The plugin preloads the Minecraft action tools listed above before your first step. Do not call `load_tools` or `mc_companion action="guide"` just to discover tools, and never guess names like `mc_collect`/`mc_place`/`mc_task`/`mc_find_blocks`. If a needed tool is genuinely absent from your visible tool list, call `load_tools` once with exact names from the list above; for block search use the preloaded `mc_world` with `action:"find_blocks"`, `blocks:[...]`, `radius`. For a compact observation use `mc_observe` or `mc_assist observe`; for repetitive multi-block actions prefer one `mc_queue`/`mc_script` instead of one tool per block.',
     ].join('\n'),
     [
@@ -482,8 +485,10 @@ export function formatChatUpdate(update, config) {
     handling = w.data?.needsOwnerInput
       ? `The Worker needs an owner decision. Ask the owner concisely (in-game via \`${t.chat}\` and/or here); when the owner answers, forward their decision with native \`mc_companion_mode\` {"action":"directive","text":"<decision/action only>"}. ${chatReplyRule(t)} End your turn promptly; never ask the Worker to talk to the owner.`
       : `Share this short Worker update with the owner when useful, then end your turn. Do not poll the Worker. ${chatReplyRule(t)} Never ask the Worker to talk to the owner.`;
-  } else if (kind === 'death' || kind === 'disconnected') {
+  } else if (kind === 'death') {
     handling = `Briefly inform the owner via mc_chat if useful and let the Worker handle recovery/reconnection asynchronously. Do not drive low-level execution yourself. ${chatReplyRule(t)}`;
+  } else if (kind === 'disconnected') {
+    handling = `Briefly inform the owner via mc_chat if useful. Do not reconnect automatically and do not send a reconnect directive; wait for the owner to explicitly ask you to come back (only then call MCP \`${t.connect}\` yourself, loading it first if needed). ${chatReplyRule(t)}`;
   } else if (kind === 'player_chat' || kind === 'player_presence') {
     handling = `Reply naturally in-game with \`${t.chat}\`. If the owner asks for an in-world action or plan change, also call native \`mc_companion_mode\` {"action":"directive","text":"<concise in-world action only>","mode":"steer"} and finish your turn immediately. Never force-stop the Worker or poll. ${chatReplyRule(t)}`;
   }
@@ -549,7 +554,7 @@ export function formatWorkerUpdate(update, config) {
   } else if (kind === 'danger_critical' || kind === 'death') {
     handling = `Survival reflexes are already active. Decide whether to switch posture, recover asynchronously, or report the situation to Chat via action="report"; do not loop.`;
   } else if (kind === 'disconnected') {
-    handling = `Decide whether to reconnect asynchronously or stop loss, and inform Chat with action="report" if the owner should know.`;
+    handling = `The bot is offline. Do NOT call mc_connect or retry/reconnect automatically. Report the interruption to Chat via action="report" (status="blocked", needsOwnerInput=false) if the owner should know, then end your turn and wait for a fresh explicit owner directive.`;
   } else if (kind === 'owner_directive') {
     handling = `New directive(s) arrived without force-stopping the active task. Use \`${t.companion}\` action="update" append/prepend/replace_pending or pause, or explicitly stop_all/mc_stop; then ack_directive. Ignore any conversational request to talk to the player.`;
   } else if (kind === 'player_presence' && w.data?.action === 'left') {
@@ -1118,12 +1123,32 @@ export class CompanionRuntime {
 
   _restrictWorkerTools(agent) {
     const tools = agent?.ctx?.tools;
-    if (!tools || typeof tools.restrict !== 'function') {
+    if (!tools) {
       this.logger?.debug?.('mc-companion: agent.ctx.tools.restrict unavailable; Worker tool isolation skipped');
       return false;
     }
     const t = toolNames(this.config.mcpServerName);
     const allowed = [t.load, ...WORKER_ALLOWED_MCP_TOOLS.map((name) => t.prefix + name)];
+    const allowedSet = new Set(allowed);
+    // `restrict({allow})` limits inherited tools, but a dynamically loaded
+    // tool can still be offered to the Worker. Guard every call against the
+    // same allow-list so connection control (mc_connect/mc_disconnect) stays
+    // impossible for the execution layer even if it is surfaced later.
+    if (typeof tools.guard === 'function') {
+      try {
+        tools.guard((execution) => {
+          const name = execution?.name;
+          if (!name || allowedSet.has(name)) return undefined;
+          return `Tool "${name}" is not available to the Minecraft Worker`;
+        });
+      } catch (error) {
+        this.logger?.debug?.(`mc-companion: Worker tool guard unavailable (${error?.message || error}); relying on tool restrictions`);
+      }
+    }
+    if (typeof tools.restrict !== 'function') {
+      this.logger?.debug?.('mc-companion: agent.ctx.tools.restrict unavailable; Worker tool isolation skipped');
+      return false;
+    }
     try {
       tools.restrict({ allow: allowed });
       return true;
@@ -1663,6 +1688,15 @@ export class CompanionRuntime {
   }
 
   async _deliverWorker(update) {
+    if (update?.type === 'event' && update?.wakeup?.kind === 'disconnected') {
+      // Connection loss is not a task. Waking the execution layer here used
+      // to trigger an automatic mc_connect, which could loop reconnect →
+      // disconnect → wake again. Acknowledge and leave reconnection to the
+      // Chat Layer on an explicit owner request.
+      const ids = [Number(update.wakeup.id)].filter((n) => Number.isFinite(n) && n > 0);
+      await this._ackWorkerWakeups(ids);
+      return;
+    }
     if (!this.active) {
       this.logger?.warn?.('mc-companion: companion mode is inactive; dropping worker wakeup');
       return;

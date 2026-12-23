@@ -412,7 +412,9 @@ export class McAgent extends EventEmitter {
     const out = { ok: true, ...res, backend: backend.name, mode: session?.mode || null, previousSession: session ? { mode: session.mode, backend: session.backend, host: session.host, port: session.port, username: session.username, connectedAt: session.connectedAt, adapter: session.adapter } : null };
     if (!silent) this.history.push({ at: nowIso(), event: 'disconnect', mode: session?.mode, host: session?.host, port: session?.port });
     if (this.history.length > 100) this.history.shift();
-    if (!this._disconnectNotified) this.events.emitEvent('disconnected', { mode: session?.mode, host: session?.host, port: session?.port });
+    // This path is a caller-requested disconnect (owner/CLI/API). Mark it so
+    // automation does not treat it as an unexpected drop and reconnect itself.
+    if (!this._disconnectNotified) this.events.emitEvent('disconnected', { mode: session?.mode, host: session?.host, port: session?.port, intentional: true });
     this.emit('disconnected', out);
     return out;
   }
