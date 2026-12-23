@@ -1,4 +1,5 @@
 import { LuaLibrary } from './lua-library.js';
+import { luaBridgeAvailability } from './lua-availability.js';
 import { EVENT_CLASSIFIERS } from './companion-events.js';
 import { DANGER_HEALTH } from './damage-assessment.js';
 /**
@@ -1034,7 +1035,7 @@ export class CompanionController {
         const position = this.agent.backend?.bot?.entity?.position || this.agent.backend?.lastState?.position;
         const hints = await this.agent.memoryHub.directiveHints({ scope, query: text, position });
         try {
-          if (this.agent.config?.stateDir && this.agent.session && sameScope(scope, this._experienceScope())) {
+          if (this.agent.config?.stateDir && this.agent.session && luaBridgeAvailability(this.agent).available && sameScope(scope, this._experienceScope())) {
             const library = this.agent.luaLibrary ??= new LuaLibrary(this.agent.config.stateDir);
             const names = library.suggest(this.agent, text);
             if (names.length) hints.context = [hints.context, 'Verified local mc_lua skills (inspect before reuse): ' + names.join(', ')].filter(Boolean).join('\n');

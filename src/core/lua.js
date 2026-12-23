@@ -1,6 +1,7 @@
 import { LuaLibrary } from './lua-library.js';
 import { AgentError, CODES } from './errors.js';
 import { findTool } from '../tools/registry.js';
+import { luaBridgeAvailability } from './lua-availability.js';
 
 // Do not derive the destination of a bearer credential from a connect request,
 // a registry snapshot, a script, or a remote server's advertised endpoint.
@@ -27,13 +28,9 @@ export async function runLua(agent, args, env = process.env) {
 }
 
 async function request(agent, session, data, env) {
-  const token = env.MC_AGENT_LUA_TOKEN;
-  const port = Number(env.MC_AGENT_LUA_PORT ?? 25595);
-  if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(session.host)
-      || !/^[a-zA-Z0-9_-]{32,128}$/.test(token ?? '')
-      || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Lua requires a loopback session, MC_AGENT_LUA_TOKEN and a valid local MC_AGENT_LUA_PORT');
-  }
+  const availability = luaBridgeAvailability({ session }, env);
+  if (!availability.available) throw new AgentError(CODES.UNSUPPORTED_BY_MODE, availability.message);
+  const { token, port } = availability;
   const body = JSON.stringify({ ...data, player: session.username, serverPort: String(session.port) });
   if (Buffer.byteLength(body) > 131072) throw new AgentError(CODES.INVALID_ARGS, 'Lua request exceeds 128 KiB');
   const execution = ['run', 'check', 'load'].includes(data.action);

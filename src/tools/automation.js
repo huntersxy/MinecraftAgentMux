@@ -5,7 +5,7 @@ export const automationTools = [
   {
     name: 'lua', category: 'orchestration', label: '兼容模组 Lua 脚本',
     title: 'Discover, debug and hot-load server Lua scripts',
-    description: 'Local NeoForge compat bridge. discover lists mc.* read APIs, optionally filter with query. check compiles code. run accepts inline code OR a loaded name, params become args. Use print() and inspect logs, trace and error. load compiles and atomically replaces name in server memory. list/get/unload manage scripts. stop interrupts the current worker. load saves a local revision. search by query, history by name, rollback by revision, verify with params after mod changes. forget removes local revisions. No game writes.',
+    description: 'Local-only NeoForge compat bridge: requires a loopback Minecraft session (localhost/127.0.0.1/::1) on this machine plus matching MC_AGENT_LUA_TOKEN and MC_AGENT_LUA_PORT. Remote servers return UNSUPPORTED_BY_MODE; do not retry there, use mc_script or mc_world instead. discover lists mc.* read APIs, optionally filter with query. check compiles code. run accepts inline code OR a loaded name, params become args. Use print() and inspect logs, trace and error. load compiles and atomically replaces name in server memory. list/get/unload manage scripts. stop interrupts the current worker. load saves a local revision. search by query, history by name, rollback by revision, verify with params after mod changes. forget removes local revisions. No game writes.',
     inputSchema: {
       action: z.enum(['discover', 'check', 'run', 'load', 'list', 'get', 'unload', 'stop', 'search', 'history', 'rollback', 'verify', 'forget']),
       name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,47}$/).optional(),

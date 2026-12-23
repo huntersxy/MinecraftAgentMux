@@ -2,6 +2,8 @@
 
 `mc_lua` 让 Agent 在本机 NeoForge 服务器上组合查询、调试和热替换脚本。脚本可以找到没电的机器、筛选背包材料、核对配方和读取模组教程。实际操作继续使用 `mc_inventory`、`mc_container`、`mc_mine` 等已有工具。
 
+`mc_lua` 仅支持本机回环游戏会话（`localhost` / `127.0.0.1` / `::1` / `[::1]`），并要求 Agent 与服务器进程配置同一组本地令牌/端口。连接远程服务器时会返回 `UNSUPPORTED_BY_MODE` 且不会发送令牌；请改用 `mc_script`（客户端沙箱 JS）或 `mc_world` / `mc_assist observe` 查询。
+
 ## 首次启用
 
 1. 在 `compat-mod` 下用 JDK 21 运行 `.\build.cmd testLua jar`。将生成的兼容模组替换到服务器，首次升级需重启。LuaJ 运行包已内嵌。

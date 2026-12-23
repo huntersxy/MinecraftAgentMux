@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { runLua } from '../../src/core/lua.js';
+import { luaBridgeAvailability } from '../../src/core/lua-availability.js';
 import { registerTools } from '../../src/mcp/tools.js';
 import { McAgent } from '../../src/core/agent.js';
 
@@ -13,8 +14,14 @@ const config = { MC_AGENT_LUA_TOKEN: token };
 test('Lua bridge rejects remote destinations, missing credentials and ambiguous runs before connecting', async () => {
   const run = { action: 'run', code: 'return 123' };
   await assert.rejects(runLua({}, run, config), { code: 'NOT_CONNECTED' });
-  await assert.rejects(runLua({ session }, run, {}), { code: 'UNSUPPORTED_BY_MODE' });
-  await assert.rejects(runLua({ session: { ...session, host: 'remote.test' } }, run, config), { code: 'UNSUPPORTED_BY_MODE' });
+  await assert.rejects(runLua({ session }, run, {}), (error) =>
+    error.code === 'UNSUPPORTED_BY_MODE' && /MC_AGENT_LUA_TOKEN/.test(error.message) && /mc_script/.test(error.message));
+  await assert.rejects(runLua({ session: { ...session, host: 'remote.test' } }, run, config), (error) =>
+    error.code === 'UNSUPPORTED_BY_MODE' && /local-only/.test(error.message) && /remote\.test/.test(error.message) && /mc_script/.test(error.message));
+  assert.equal(luaBridgeAvailability({ session: { ...session, host: 'remote.test' } }, config).code, 'REMOTE_SESSION');
+  assert.equal(luaBridgeAvailability({ session }, {}).code, 'TOKEN_NOT_CONFIGURED');
+  assert.equal(luaBridgeAvailability({ session }, { MC_AGENT_LUA_TOKEN: token, MC_AGENT_LUA_PORT: '99999' }).code, 'INVALID_PORT');
+  assert.equal(luaBridgeAvailability({ session }, config).available, true);
   for (const args of [{ ...run, name: 'foo' }, { action: 'run' }, { action: 'load', name: 'test' },
     { action: 'get', name: '../a' }, { action: 'other' }, { ...run, params: { value: 'x'.repeat(131072) } }]) {
     await assert.rejects(runLua({ session }, args, config), { code: 'INVALID_ARGS' });
