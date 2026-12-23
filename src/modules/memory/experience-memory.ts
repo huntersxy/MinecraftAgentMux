@@ -1,0 +1,777 @@
+/**
+ * Persistent reusable experience memory persisted through the async
+ * `MemoryRepository`.
+ *
+ * Local lexical RAG (word + CJK bigram IDF scoring) always works offline.
+ * When an OpenAI-compatible embeddings endpoint is configured, each entry and
+ * search query is also embedded and retrieval blends lexical + cosine scores.
+ * Remote failures never block recording or retrieval: they fall back to local.
+ */
+import type { ClockPort, EnvPort, HttpClientPort, IdPort, LoggerPort } from '../../ports/platform.ts';
+import { AgentError, CODES } from '../../shared/errors.ts';
+import {
+  cosineSimilarity,
+  normalizeVector,
+} from './rag-engine.ts';
+import { embeddingConfig, type EmbeddingOptions } from './embedding-config.ts';
+import type { EpisodeMemory } from './episodes.ts';
+import type { MemoryRepository } from './repository.ts';
+import { normalizeScope, sameScope, scopeKey } from './scope.ts';
+import type {
+  EpisodeRecord,
+  ExperienceRecord,
+  JsonRecord,
+  MemoryScope,
+  PerformanceRecord,
+} from './types.ts';
+import {
+  asArray,
+  errorMessage,
+  isRecord,
+  pickText,
+  pickValue,
+  toText,
+  truthyText,
+} from './deps.ts';
+
+const CJK_RE = /[\u3400-\u9fff]+/g;
+const ASCII_WORD_RE = /[a-z0-9_]{2,}/g;
+
+export interface PublicExperienceRecord extends JsonRecord {
+  id: string;
+  scope: MemoryScope;
+  task?: string;
+  dedupeKey?: string;
+  summary?: string;
+  outcome?: string;
+  status?: string;
+  source?: string;
+  directiveId?: string;
+  lessons?: string[];
+  tags?: string[];
+  tools?: string[];
+  performance?: PerformanceRecord;
+  embeddingModel?: string;
+  attempts?: number;
+  reuseCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+  hasEmbedding: boolean;
+}
+
+export interface ExperienceMemoryOptions {
+  episodes: EpisodeMemory;
+  embedding?: EmbeddingOptions;
+  env: EnvPort;
+  http: HttpClientPort;
+  clock: ClockPort;
+  ids: IdPort;
+  logger?: LoggerPort;
+  maxEntries?: number;
+}
+
+export interface ExperienceRecordInput {
+  scope?: Partial<MemoryScope> | null;
+  task?: unknown;
+  summary?: unknown;
+  lessons?: unknown;
+  tags?: unknown;
+  tools?: unknown;
+  outcome?: unknown;
+  status?: unknown;
+  directiveId?: unknown;
+  source?: unknown;
+}
+
+export interface ExperienceRecordResult extends JsonRecord {
+  ok: true;
+  action: 'remember_experience';
+  entry: PublicExperienceRecord;
+  embedding?: 'pending' | 'local';
+  duplicate?: boolean;
+}
+
+export interface LearnFacts {
+  task?: string;
+  performance: PerformanceRecord;
+  summary?: string;
+  lessons?: readonly string[];
+}
+
+export interface ExperienceSearchOptions {
+  scope?: Partial<MemoryScope> | null;
+  query?: unknown;
+  limit?: unknown;
+  allScopes?: boolean;
+}
+
+export interface ExperienceSearchItem extends PublicExperienceRecord {
+  score: number;
+  lexicalScore: number;
+  semanticScore: number;
+}
+
+export interface ExperienceSearchResult extends JsonRecord {
+  ok: true;
+  action: 'search_experiences';
+  scope: MemoryScope;
+  query: string;
+  count: number;
+  retrieval: string;
+  experiences: ExperienceSearchItem[];
+}
+
+export interface ExperienceListOptions {
+  scope?: Partial<MemoryScope> | null;
+  limit?: unknown;
+  allScopes?: boolean;
+}
+
+export interface ExperienceListResult extends JsonRecord {
+  ok: true;
+  action: 'experiences';
+  count: number;
+  total: number;
+  experiences: JsonRecord[];
+}
+
+export interface ExperienceForgetOptions {
+  id?: unknown;
+  scope?: Partial<MemoryScope> | null;
+}
+
+export interface ExperienceForgetResult extends JsonRecord {
+  ok: boolean;
+  action: string;
+  removed: number;
+}
+
+export interface ExperienceSearchHitInput {
+  id?: unknown;
+  score?: unknown;
+  lexicalScore?: unknown;
+  vectorScore?: unknown;
+}
+
+export interface ExperienceSearchResultInput {
+  hits: readonly ExperienceSearchHitInput[];
+  query?: unknown;
+  mode?: unknown;
+}
+
+export interface ExperienceSearchResultOutput extends JsonRecord {
+  ok: true;
+  action: 'search_experiences';
+  scope: Partial<MemoryScope> | null;
+  query: unknown;
+  retrieval: unknown;
+  experiences: JsonRecord[];
+  count: number;
+}
+
+export interface ExperienceSummary extends JsonRecord {
+  source: 'postgres';
+  version: number;
+  entries: number;
+  embedded: number;
+  embedding: {
+    mode: string;
+    remote: boolean;
+    model: string | null;
+    urlConfigured: boolean;
+    pending: number;
+  };
+}
+
+function normalizeList(value: unknown): string[] {
+  const source = Array.isArray(value) ? asArray(value)
+    : typeof value === 'string' && value.trim() ? [value] : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of source) {
+    if (item === null || item === undefined) continue;
+    const clean = (typeof item === 'string' ? item : toText(item)).trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function mergeUnique(base: unknown, add: unknown): string[] {
+  return normalizeList([...asArray(base), ...asArray(add)]);
+}
+
+function tokenize(text: string): Set<string> {
+  const out = new Set<string>();
+  const s = text.toLowerCase();
+  for (const match of s.matchAll(ASCII_WORD_RE)) out.add(match[0]);
+  for (const run of s.match(CJK_RE) ?? []) {
+    if (run.length === 1) out.add(run);
+    if (run.length <= 6) out.add(run);
+    for (let i = 0; i < run.length - 1; i++) out.add(run.slice(i, i + 2));
+  }
+  return out;
+}
+
+function textOf(entry: ExperienceRecord): string {
+  return [
+    entry.task,
+    entry.summary,
+    ...(entry.lessons ?? []),
+    ...(entry.tags ?? []),
+    ...(entry.tools ?? []),
+  ].filter(Boolean).join(' ');
+}
+
+function publicEntry(entry: ExperienceRecord): PublicExperienceRecord {
+  const { embedding, ...rest } = entry;
+  return { ...rest, hasEmbedding: Array.isArray(embedding) && embedding.length > 0 };
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const aIsArray = Array.isArray(a);
+  const bIsArray = Array.isArray(b);
+  if (aIsArray || bIsArray) {
+    if (!aIsArray || !bIsArray) return false;
+    const left = asArray(a);
+    const right = asArray(b);
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if (!deepEqual(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((key) => Object.hasOwn(b, key) && deepEqual(a[key], b[key]));
+  }
+  return false;
+}
+
+function round3(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+export class ExperienceMemory {
+  readonly episodes: EpisodeMemory;
+  readonly maxEntries: number;
+  readonly embeddingMode: string;
+  readonly embeddingUrl: string;
+  readonly embeddingModel: string;
+  readonly embeddingApiKey: string;
+  readonly embeddingTimeoutMs: number;
+
+  private readonly repository: MemoryRepository;
+  private readonly http: HttpClientPort;
+  private readonly clock: ClockPort;
+  private readonly ids: IdPort;
+  private readonly logger: LoggerPort | null;
+  private readonly _pendingEmbeddings = new Set<Promise<void>>();
+  private readonly _queryEmbeddingCache = new Map<string, number[]>();
+
+  constructor(repository: MemoryRepository, options: ExperienceMemoryOptions) {
+    this.repository = repository;
+    this.episodes = options.episodes;
+    this.http = options.http;
+    this.clock = options.clock;
+    this.ids = options.ids;
+    this.logger = options.logger ?? null;
+    this.maxEntries = Math.max(32, Number(options.maxEntries) || 500);
+    const settings = embeddingConfig(options.embedding ?? {}, options.env);
+    this.embeddingMode = settings.mode;
+    this.embeddingUrl = settings.url;
+    this.embeddingModel = settings.model;
+    this.embeddingApiKey = settings.apiKey;
+    this.embeddingTimeoutMs = settings.timeoutMs;
+  }
+
+  async listEntries(scope: Partial<MemoryScope> | null = null): Promise<ExperienceRecord[]> {
+    if (!scope) return this.repository.listExperiences(null);
+    const normalized = normalizeScope(scope);
+    const rows = await this.repository.listExperiences(scopeKey(normalized));
+    return rows.filter((entry) => sameScope(entry.scope, normalized));
+  }
+
+  private remoteEnabled(): boolean {
+    return !['local', 'off', 'none', 'disabled'].includes(this.embeddingMode)
+      && Boolean(this.embeddingUrl);
+  }
+
+  /**
+   * Record or refine a reusable experience. Identical tasks within the same
+   * scope and outcome update the existing entry and merge lessons/tags instead
+   * of creating duplicate memories. Remote embedding runs asynchronously; local
+   * RAG is available immediately.
+   */
+  async record(input: ExperienceRecordInput = {}): Promise<ExperienceRecordResult | null> {
+    const cleanTask = (input.task ? toText(input.task) : '').trim().slice(0, 500);
+    const cleanSummary = (input.summary ? toText(input.summary) : '').trim().slice(0, 2000);
+    if (!cleanTask && !cleanSummary) return null;
+    const normalizedScope = normalizeScope(input.scope);
+    const taskText = cleanTask || cleanSummary.slice(0, 160);
+    const dedupeKey = taskText.toLowerCase().replace(/\s+/g, ' ').trim();
+    const at = this.clock.nowIso();
+    const cleanOutcome = (truthyText(input.outcome) || truthyText(input.status) || 'completed').trim().toLowerCase();
+    const lessonList = normalizeList(input.lessons);
+    const tagList = normalizeList(input.tags);
+    const toolList = normalizeList(input.tools);
+    const sourceStr = input.source === undefined ? 'worker_report' : toText(input.source);
+    const directive = input.directiveId === null || input.directiveId === undefined
+      ? null : toText(input.directiveId);
+
+    const entries = await this.listEntries(normalizedScope);
+    let entry: ExperienceRecord | undefined = entries.find((item) => (
+      !item.performance && item.dedupeKey === dedupeKey
+      && sameScope(item.scope, normalizedScope)
+      && item.outcome === cleanOutcome
+    ));
+
+    if (entry) {
+      if (directive !== null) {
+        const history = await this.episodes.history(entry.id);
+        const duplicate = history.some((row) => (
+          row.directiveId === directive
+          && row['summary'] === cleanSummary
+          && row.source === sourceStr
+          && deepEqual(row['tags'], tagList)
+          && deepEqual(row['lessons'], lessonList)
+          && deepEqual(row['tools'], toolList)
+        ));
+        if (duplicate) {
+          return { ok: true, action: 'remember_experience', entry: publicEntry(entry), duplicate: true };
+        }
+      }
+      const nextTask = cleanTask || entry.task;
+      if (nextTask !== undefined) entry.task = nextTask;
+      const nextSummary = cleanSummary || entry.summary;
+      if (nextSummary !== undefined) entry.summary = nextSummary;
+      entry.lessons = mergeUnique(entry.lessons, lessonList);
+      entry.tags = mergeUnique(entry.tags, tagList);
+      entry.tools = mergeUnique(entry.tools, toolList);
+      entry.outcome = cleanOutcome;
+      entry.status = truthyText(input.status) || cleanOutcome;
+      entry.updatedAt = at;
+      entry.attempts = (Number(entry.attempts) || 1) + 1;
+      if (directive !== null) entry.directiveId = directive;
+      else delete entry.directiveId;
+      entry.source = sourceStr;
+    } else {
+      entry = {
+        id: `exp-${this.ids.uuid().slice(0, 10)}`,
+        dedupeKey,
+        scope: normalizedScope,
+        task: taskText,
+        summary: cleanSummary,
+        lessons: lessonList,
+        tags: tagList,
+        tools: toolList,
+        outcome: cleanOutcome,
+        status: truthyText(input.status) || cleanOutcome,
+        ...(directive !== null ? { directiveId: directive } : {}),
+        source: sourceStr,
+        createdAt: at,
+        updatedAt: at,
+        attempts: 1,
+        reuseCount: 0,
+      };
+    }
+
+    const attempt: JsonRecord = {
+      at,
+      summary: cleanSummary,
+      outcome: cleanOutcome,
+      lessons: lessonList,
+      tags: tagList,
+      tools: toolList,
+      ...(directive !== null ? { directiveId: directive } : {}),
+      source: sourceStr,
+    };
+    await this.episodes.append({
+      kind: 'report',
+      scope: normalizedScope,
+      task: taskText,
+      experienceId: entry.id,
+      ...attempt,
+    });
+
+    // The searchable text changed; never keep a stale vector.
+    delete entry.embedding;
+    delete entry.embeddingModel;
+    await this.repository.upsertExperience(entry);
+    await this.repository.trimExperiences(this.maxEntries);
+    const remote = this.remoteEnabled();
+    if (remote) this._scheduleEmbedding(entry.id, entry.updatedAt ?? at);
+    return {
+      ok: true,
+      action: 'remember_experience',
+      entry: publicEntry(entry),
+      embedding: remote ? 'pending' : 'local',
+    };
+  }
+
+  // Only server-side execution hooks call this method. Neither manual memory
+  // writes nor model-authored reports may set performance counters.
+  async learn(episode: EpisodeRecord, facts: LearnFacts): Promise<void> {
+    const id = episode.experienceId;
+    if (!id) throw new AgentError(CODES.INVALID_ARGS, 'learn requires an episode with experienceId');
+    const previous = await this.repository.getExperience(id);
+    const performance = facts.performance;
+    const toolList = typeof episode.tool === 'string' ? [episode.tool] : [];
+    const tagList = [episode.target, episode.strategy].filter((value): value is string => (
+      typeof value === 'string'
+    ));
+    const entry: ExperienceRecord = {
+      id,
+      scope: normalizeScope(episode.scope),
+      ...(facts.task !== undefined ? { task: facts.task } : {}),
+      ...(facts.summary !== undefined ? { summary: facts.summary } : {}),
+      ...(facts.lessons !== undefined ? { lessons: normalizeList(facts.lessons) } : {}),
+      performance,
+      source: 'execution',
+      ...(episode.outcome !== undefined ? { outcome: episode.outcome } : {}),
+      ...(typeof performance.attempts === 'number' ? { attempts: performance.attempts } : {}),
+      tools: toolList,
+      tags: tagList,
+      createdAt: previous?.createdAt ?? episode.at,
+      updatedAt: episode.at,
+      reuseCount: previous?.reuseCount ?? 0,
+    };
+    await this.repository.upsertExperience(entry);
+    await this.repository.trimExperiences(this.maxEntries);
+  }
+
+  private _scheduleEmbedding(id: string, updatedAt: string): void {
+    const job: Promise<void> = this._embedEntry(id, updatedAt)
+      .catch((error: unknown) => {
+        this.logger?.debug(`experience embedding failed (${id}): ${errorMessage(error)}`);
+      })
+      .finally(() => {
+        this._pendingEmbeddings.delete(job);
+      });
+    this._pendingEmbeddings.add(job);
+  }
+
+  private async _embedEntry(id: string, expectedUpdatedAt: string): Promise<void> {
+    const entry = await this.repository.getExperience(id);
+    if (!entry) return;
+    const input = textOf(entry);
+    const vectors = await this._embedTexts([input]);
+    const vector = vectors?.[0] ?? null;
+    if (!vector) return;
+    const current = await this.repository.getExperience(id);
+    if (!current) return;
+    if (current.updatedAt !== expectedUpdatedAt || textOf(current) !== input) return;
+    current.embedding = vector;
+    current.embeddingModel = this.embeddingModel;
+    await this.repository.upsertExperience(current);
+  }
+
+  private endpointUrl(): string {
+    const url = new URL(this.embeddingUrl);
+    if (!/\/embeddings\/?$/i.test(url.pathname)) {
+      if (/\/v1\/?$/i.test(url.pathname)) {
+        url.pathname = `${url.pathname.replace(/\/?$/, '')}/embeddings`;
+      }
+    }
+    return url.toString();
+  }
+
+  private async _embedTexts(texts: readonly string[]): Promise<(number[] | null)[] | null> {
+    if (!this.remoteEnabled() || !texts.length) return null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.embeddingApiKey) headers['Authorization'] = `Bearer ${this.embeddingApiKey}`;
+    const response = await this.http.fetch(this.endpointUrl(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: this.embeddingModel, input: texts }),
+      timeoutMs: this.embeddingTimeoutMs,
+    });
+    if (!response.ok) throw new Error(`embedding HTTP ${String(response.status)}`);
+    const json = await response.json();
+    let raw: readonly unknown[] = [];
+    if (isRecord(json) && Array.isArray(json['data'])) {
+      raw = asArray(json['data'])
+        .map((item, position) => ({
+          item,
+          position,
+          index: isRecord(item) ? Number(item['index'] ?? position) : position,
+        }))
+        .sort((a, b) => (Number.isFinite(a.index) ? a.index : a.position)
+          - (Number.isFinite(b.index) ? b.index : b.position))
+        .map(({ item }) => (isRecord(item) ? item['embedding'] : undefined));
+    } else if (isRecord(json) && Array.isArray(json['embeddings'])) {
+      raw = asArray(json['embeddings']);
+    } else if (isRecord(json) && Array.isArray(json['embedding'])) {
+      raw = [json['embedding']];
+    }
+    if (raw.length !== texts.length) {
+      throw new Error(`embedding response count mismatch (${String(raw.length)} != ${String(texts.length)})`);
+    }
+    const vectors: number[][] = [];
+    for (const item of raw) {
+      const vector = normalizeVector(item);
+      if (!vector) throw new Error('embedding response contained invalid vector');
+      vectors.push(vector);
+    }
+    return vectors;
+  }
+
+  private async _queryEmbedding(query: string): Promise<number[] | null> {
+    if (!this.remoteEnabled() || !query) return null;
+    const cached = this._queryEmbeddingCache.get(query);
+    if (cached) return cached;
+    try {
+      const vectors = await this._embedTexts([query]);
+      const vector = vectors?.[0] ?? null;
+      if (vector) {
+        this._queryEmbeddingCache.set(query, vector);
+        if (this._queryEmbeddingCache.size > 200) {
+          const oldest = this._queryEmbeddingCache.keys().next().value;
+          if (oldest !== undefined) this._queryEmbeddingCache.delete(oldest);
+        }
+      }
+      return vector;
+    } catch (error) {
+      this.logger?.debug(`experience query embedding failed, using local RAG: ${errorMessage(error)}`);
+      return null;
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (!this._pendingEmbeddings.size) return;
+    await Promise.allSettled([...this._pendingEmbeddings]);
+  }
+
+  async search(options: ExperienceSearchOptions = {}): Promise<ExperienceSearchResult> {
+    const normalizedScope = normalizeScope(options.scope);
+    const q = options.query === null || options.query === undefined || options.query === ''
+      ? '' : toText(options.query).trim();
+    const allScopes = options.allScopes === true;
+    const queryTokens = [...tokenize(q)];
+    let entries = await this.listEntries(allScopes ? null : normalizedScope);
+    if (!allScopes) entries = entries.filter((entry) => sameScope(entry.scope, normalizedScope));
+    if (!entries.length) {
+      return {
+        ok: true,
+        action: 'search_experiences',
+        scope: normalizedScope,
+        query: q,
+        count: 0,
+        experiences: [],
+        retrieval: 'local_lexical',
+      };
+    }
+
+    const docs = entries.map((entry) => ({ entry, tokens: tokenize(textOf(entry)) }));
+    const df = new Map<string, number>();
+    for (const token of queryTokens) {
+      let count = 0;
+      for (const doc of docs) if (doc.tokens.has(token)) count++;
+      df.set(token, count);
+    }
+    const weights = new Map(queryTokens.map((token) => [
+      token,
+      Math.log(1 + (docs.length + 1) / ((df.get(token) ?? 0) + 1)),
+    ]));
+    const totalWeight = queryTokens.reduce((sum, token) => sum + (weights.get(token) ?? 0), 0);
+    const qLower = q.toLowerCase();
+    const queryVector = await this._queryEmbedding(q);
+    const semanticUsed = queryVector !== null && docs.some(({ entry }) => (
+      entry.embeddingModel === this.embeddingModel
+      && Array.isArray(entry.embedding)
+      && entry.embedding.length === queryVector.length
+    ));
+
+    const ranked = docs.map(({ entry, tokens }) => {
+      let matched = 0;
+      for (const token of queryTokens) {
+        if (tokens.has(token)) matched += weights.get(token) ?? 0;
+      }
+      let lexical = totalWeight > 0 ? matched / totalWeight : 0;
+      const haystack = textOf(entry).toLowerCase();
+      if (qLower.length >= 2 && haystack.includes(qLower)) lexical = Math.min(1, lexical + 0.15);
+      if (qLower && (entry.tags ?? []).some((tag) => qLower.includes(tag.toLowerCase()))) {
+        lexical = Math.min(1, lexical + 0.1);
+      }
+      let semantic = 0;
+      if (queryVector && entry.embeddingModel === this.embeddingModel
+        && Array.isArray(entry.embedding) && entry.embedding.length === queryVector.length) {
+        semantic = Math.max(0, cosineSimilarity(queryVector, entry.embedding));
+      }
+      let score = semanticUsed && semantic > 0 ? lexical * 0.65 + semantic * 0.35 : lexical;
+      if (allScopes && !sameScope(entry.scope, normalizedScope)) score *= 0.9;
+      return { entry, score, lexical, semantic };
+    }).filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score
+        || (b.entry.updatedAt ?? '').localeCompare(a.entry.updatedAt ?? ''));
+
+    const max = Math.max(1, Math.min(50, Number(options.limit) || 5));
+    const top = ranked.slice(0, max);
+    if (top.length) {
+      for (const item of top) {
+        item.entry.reuseCount = (Number(item.entry.reuseCount) || 0) + 1;
+        await this.repository.upsertExperience(item.entry);
+      }
+    }
+    return {
+      ok: true,
+      action: 'search_experiences',
+      scope: normalizedScope,
+      query: q,
+      count: top.length,
+      retrieval: semanticUsed ? 'hybrid_local_lexical+remote_embedding' : 'local_lexical',
+      experiences: top.map((item) => ({
+        ...publicEntry(item.entry),
+        score: round3(item.score),
+        lexicalScore: round3(item.lexical),
+        semanticScore: round3(item.semantic),
+      })),
+    };
+  }
+
+  async list(options: ExperienceListOptions = {}): Promise<ExperienceListResult> {
+    const normalizedScope = options.scope ? normalizeScope(options.scope) : null;
+    const allScopes = options.allScopes === true;
+    let entries = await this.listEntries(allScopes || !normalizedScope ? null : normalizedScope);
+    if (!allScopes && normalizedScope) {
+      entries = entries.filter((entry) => sameScope(entry.scope, normalizedScope));
+    }
+    entries = [...entries].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    const max = Math.max(1, Math.min(200, Number(options.limit) || 20));
+    const experiences: JsonRecord[] = [];
+    for (const entry of entries.slice(0, max)) {
+      experiences.push({ ...publicEntry(entry), history: await this.episodes.history(entry.id) });
+    }
+    return {
+      ok: true,
+      action: 'experiences',
+      count: Math.min(entries.length, max),
+      total: entries.length,
+      experiences,
+    };
+  }
+
+  async forget(options: ExperienceForgetOptions = {}): Promise<ExperienceForgetResult> {
+    const rawId = options.id;
+    if (typeof rawId !== 'string' || !rawId.trim()) {
+      throw new AgentError(CODES.INVALID_ARGS, 'forget_experience requires a non-empty id');
+    }
+    const id = rawId.trim();
+    const scope = options.scope ?? null;
+    const entry = await this.repository.getExperience(id);
+    if (!entry || (scope && !sameScope(entry.scope, scope))) {
+      return { ok: false, action: 'forget_experience', removed: 0 };
+    }
+    const removed = await this.repository.deleteExperiences([id]);
+    return { ok: removed > 0, action: 'forget_experience', removed };
+  }
+
+  async searchResult(
+    result: ExperienceSearchResultInput,
+    scope: Partial<MemoryScope> | null = null,
+  ): Promise<ExperienceSearchResultOutput> {
+    const experiences: JsonRecord[] = [];
+    for (const hit of result.hits) {
+      if (typeof hit.id !== 'string' || !hit.id) continue;
+      const entry = await this.repository.getExperience(hit.id);
+      if (!entry) continue;
+      entry.reuseCount = (Number(entry.reuseCount) || 0) + 1;
+      await this.repository.upsertExperience(entry);
+      const compact = publicEntry(entry);
+      experiences.push({
+        ...compact,
+        score: hit.score,
+        lexicalScore: hit.lexicalScore,
+        semanticScore: hit.vectorScore,
+      });
+    }
+    return {
+      ok: true,
+      action: 'search_experiences',
+      scope,
+      query: typeof result.query === 'string' ? result.query : toText(result.query),
+      retrieval: typeof result.mode === 'string' ? result.mode : 'local_bm25',
+      experiences,
+      count: experiences.length,
+    };
+  }
+
+  async summary(scope: Partial<MemoryScope> | null = null): Promise<ExperienceSummary> {
+    const entries = await this.listEntries(scope);
+    const embedded = entries.filter((entry) => (
+      Array.isArray(entry.embedding) && entry.embedding.length > 0
+    )).length;
+    return {
+      source: 'postgres',
+      version: 2,
+      entries: entries.length,
+      embedded,
+      embedding: {
+        mode: this.embeddingMode,
+        remote: this.remoteEnabled(),
+        model: this.remoteEnabled() ? this.embeddingModel : null,
+        urlConfigured: Boolean(this.embeddingUrl),
+        pending: this._pendingEmbeddings.size,
+      },
+    };
+  }
+
+  async handle(args: JsonRecord = {}, scope: Partial<MemoryScope> | null = {}): Promise<JsonRecord> {
+    const action = truthyText(args['action'], 'search_experiences').trim().toLowerCase();
+    if (['remember_experience', 'experience_remember', 'experience', 'record'].includes(action)) {
+      const data = isRecord(args['data']) ? args['data'] : null;
+      const recorded = await this.record({
+        scope,
+        task: pickValue(args['task'], args['goal'], args['query']),
+        summary: pickValue(args['summary'], args['note'], args['text']),
+        lessons: pickValue(args['lessons'], args['lesson'], data?.['lessons']),
+        tags: pickValue(args['tags'], data?.['tags']),
+        tools: pickValue(args['tools'], data?.['tools']),
+        outcome: pickValue(args['outcome'], args['status'], 'completed'),
+        status: pickValue(args['status'], args['outcome'], 'completed'),
+        directiveId: args['directiveId'] ?? null,
+        source: 'manual',
+      });
+      if (!recorded) throw new Error('remember_experience requires task or summary');
+      return recorded;
+    }
+    if (['search_experiences', 'experience_search', 'search_experience', 'rag_search'].includes(action)) {
+      return this.search({
+        scope,
+        query: pickText(args['query'], args['text'], args['task']),
+        limit: args['limit'] ?? 5,
+        allScopes: args['allScopes'] === true,
+      });
+    }
+    if (['experiences', 'experience_list', 'list_experiences', 'recent_experiences'].includes(action)) {
+      return this.list({ scope, limit: args['limit'] ?? 20, allScopes: args['allScopes'] === true });
+    }
+    if (['forget_experience', 'experience_forget', 'delete_experience'].includes(action)) {
+      return this.forget({ id: args['id'], scope });
+    }
+    if (action === 'clear_experiences') {
+      if (!scope?.serverKey || !scope.dimension || args['confirm'] !== true || args['allScopes']) {
+        throw new AgentError(CODES.INVALID_ARGS, 'clear_experiences requires confirm=true and a single current scope');
+      }
+      const normalized = normalizeScope(scope);
+      const entries = (await this.listEntries(normalized)).filter((entry) => sameScope(entry.scope, normalized));
+      const ids = entries.map((entry) => entry.id);
+      const removed = ids.length ? await this.repository.deleteExperiences(ids) : 0;
+      return { ok: removed > 0, action, removed, scope: normalized };
+    }
+    if (['experience_stats', 'experience_summary', 'rag_status'].includes(action)) {
+      return {
+        ok: true,
+        action: 'experience_stats',
+        ...(await this.summary(args['allScopes'] === true ? null : scope)),
+      };
+    }
+    throw new Error(`Unknown experience action "${String(args['action'])}"`);
+  }
+}

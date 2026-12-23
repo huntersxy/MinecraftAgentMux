@@ -1,0 +1,581 @@
+/**
+ * Hybrid RAG Engine (`RagEngine`) for the unified MemoryHub.
+ *
+ * Combines:
+ *   1. Local BM25 lexical retrieval (ASCII identifier/word tokens + CJK unigrams
+ *      & bigrams + short-run phrases) — always works offline with zero latency.
+ *   2. Optional OpenAI-compatible dense vector embeddings (cosine similarity)
+ *      with a persistent vector cache (PostgreSQL `memory_rag_vectors`) and
+ *      graceful fallback to local BM25 whenever remote is unconfigured or fails.
+ *   3. Reciprocal Rank Fusion (RRF) + scope, spatial proximity, and recency
+ *      boosts so multi-domain Minecraft memories rank naturally together.
+ */
+import type {
+  ClockPort,
+  EnvPort,
+  HashPort,
+  HttpClientPort,
+  IdPort,
+  LoggerPort,
+} from '../../ports/platform.ts';
+import { embeddingConfig, type EmbeddingOptions } from './embedding-config.ts';
+import type { MemoryRepository } from './repository.ts';
+import { sameScope } from './scope.ts';
+import type { JsonRecord, MemoryScope, RagVectorRecord, Vec3 } from './types.ts';
+import { asArray, cloneValue, errorMessage, isRecord, pickText, toText } from './deps.ts';
+
+const CJK_RE = /[\u3400-\u9fff]+/g;
+const ASCII_TOKEN_RE = /[a-z0-9]+(?:[_:-][a-z0-9]+)*/g;
+const ASCII_SUBTOKEN_RE = /[a-z0-9]{2,}/g;
+
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+const RRF_K = 60;
+
+export interface MemoryDocument extends JsonRecord {
+  docId: string;
+  domain: string;
+  id: string;
+  text: string;
+  scope: MemoryScope;
+  summary: string;
+  data: unknown;
+  textHash?: string;
+  embedding?: readonly number[] | null;
+  pos?: Vec3 | null;
+  updatedAt?: string | null;
+}
+
+export interface RagHit extends JsonRecord {
+  docId: string;
+  domain: string;
+  id: string;
+  scope: MemoryScope;
+  pos: Vec3 | null;
+  distance: number | null;
+  summary: string;
+  score: number;
+  lexicalScore: number;
+  vectorScore: number;
+  updatedAt: string | null;
+  data: unknown;
+}
+
+export interface RagSearchOptions {
+  query?: unknown;
+  scope?: Partial<MemoryScope> | null;
+  allScopes?: boolean;
+  position?: Partial<Vec3> | null;
+  limit?: number | undefined;
+  minScore?: number | undefined;
+  useRemote?: boolean | undefined;
+}
+
+export interface RagSearchResponse extends JsonRecord {
+  mode: 'hybrid' | 'local_bm25' | 'recent' | 'local';
+  totalCandidates: number;
+  hits: RagHit[];
+}
+
+export interface IndexDocumentsResult extends JsonRecord {
+  indexed: number;
+  pending?: number;
+  total: number;
+  mode: 'local' | 'hybrid';
+}
+
+export interface RagEngineOptions {
+  hashes: HashPort;
+  env: EnvPort;
+  http: HttpClientPort;
+  ids: IdPort;
+  clock: ClockPort;
+  logger?: LoggerPort;
+  embedding?: EmbeddingOptions;
+  maxVectors?: number;
+}
+
+export interface RagStatsResult extends JsonRecord {
+  mode: 'hybrid' | 'local_bm25';
+  remoteConfigured: boolean;
+  embeddingModel: string | null;
+  cachedVectors: number;
+  source: 'postgres';
+  pendingJobs: number;
+}
+
+export type HashTextFn = (text: unknown) => string;
+
+export function hashText(text: unknown, hashes: HashPort): string {
+  const raw = text === null || text === undefined || text === false || text === 0 || text === '' ? '' : toText(text);
+  return hashes.sha1Hex(raw).slice(0, 16);
+}
+
+export function createHashText(hashes: HashPort): HashTextFn {
+  return (text: unknown): string => hashText(text, hashes);
+}
+
+export function tokenizeForRag(text: unknown): string[] {
+  const tokens: string[] = [];
+  const raw = (text === null || text === undefined || text === false || text === 0 || text === '' ? '' : toText(text))
+    .toLowerCase();
+  if (!raw.trim()) return tokens;
+
+  for (const match of raw.matchAll(ASCII_TOKEN_RE)) {
+    const full = match[0];
+    if (full.length >= 2) tokens.push(full);
+    if (full.includes('_') || full.includes(':') || full.includes('-')) {
+      for (const sub of full.matchAll(ASCII_SUBTOKEN_RE)) {
+        if (sub[0] !== full) tokens.push(sub[0]);
+      }
+    }
+  }
+
+  for (const run of raw.match(CJK_RE) ?? []) {
+    if (run.length === 1) {
+      tokens.push(run);
+    } else {
+      if (run.length <= 6) tokens.push(run);
+      for (let i = 0; i < run.length; i++) {
+        const ch = run[i];
+        if (ch !== undefined) tokens.push(ch);
+        if (i + 1 < run.length) tokens.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+export function normalizeVector(vector: unknown): number[] | null {
+  const list = asArray(vector);
+  if (!list.length) return null;
+  const nums: number[] = [];
+  for (const item of list) {
+    const n = Number(item);
+    if (!Number.isFinite(n)) return null;
+    nums.push(n);
+  }
+  let norm = 0;
+  for (const n of nums) norm += n * n;
+  norm = Math.sqrt(norm);
+  if (!norm) return null;
+  return nums.map((n) => Math.round((n / norm) * 1e6) / 1e6);
+}
+
+export function cosineSimilarity(a: unknown, b: unknown): number {
+  const left = asArray(a);
+  const right = asArray(b);
+  if (!left.length || left.length !== right.length) return 0;
+  let dot = 0;
+  for (let i = 0; i < left.length; i++) dot += Number(left[i]) * Number(right[i]);
+  return dot;
+}
+
+interface CachedVector {
+  hash: string;
+  vector: number[];
+  updatedAt: string | null;
+}
+
+interface PendingDocument {
+  docId: string;
+  hash: string;
+  text: string;
+}
+
+export class RagEngine {
+  readonly embeddingMode: string;
+  readonly embeddingUrl: string;
+  readonly embeddingModel: string;
+  readonly embeddingApiKey: string;
+  readonly embeddingTimeoutMs: number;
+  readonly maxVectors: number;
+
+  private readonly repository: MemoryRepository;
+  private readonly hashes: HashPort;
+  private readonly http: HttpClientPort;
+  private readonly clock: ClockPort;
+  private readonly logger: LoggerPort | null;
+  private readonly _queryCache = new Map<string, number[]>();
+  private readonly _pendingJobs = new Set<Promise<void>>();
+  private readonly _vectors = new Map<string, CachedVector>();
+
+  constructor(repository: MemoryRepository, options: RagEngineOptions) {
+    this.repository = repository;
+    this.hashes = options.hashes;
+    this.http = options.http;
+    this.clock = options.clock;
+    this.logger = options.logger ?? null;
+    this.maxVectors = Math.max(100, Number(options.maxVectors) || 2000);
+    const settings = embeddingConfig(options.embedding ?? {}, options.env);
+    this.embeddingMode = settings.mode;
+    this.embeddingUrl = settings.url;
+    this.embeddingModel = settings.model;
+    this.embeddingApiKey = settings.apiKey;
+    this.embeddingTimeoutMs = settings.timeoutMs;
+  }
+
+  async init(): Promise<void> {
+    this._vectors.clear();
+    const rows = await this.repository.loadVectors(this.embeddingModel);
+    for (const row of rows) {
+      if (!row.hash || !Array.isArray(row.vector) || !row.vector.length) continue;
+      this._vectors.set(row.docId, {
+        hash: row.hash,
+        vector: [...row.vector],
+        updatedAt: row.updatedAt ?? null,
+      });
+    }
+  }
+
+  remoteEnabled(): boolean {
+    return !['local', 'off', 'none', 'disabled'].includes(this.embeddingMode)
+      && Boolean(this.embeddingUrl);
+  }
+
+  private _endpointUrl(): string {
+    const raw = this.embeddingUrl.replace(/\/+$/, '');
+    if (/\/embeddings$/i.test(raw)) return raw;
+    if (/\/v1$/i.test(raw)) return `${raw}/embeddings`;
+    return `${raw}/v1/embeddings`;
+  }
+
+  private trimLocalVectors(): void {
+    if (this._vectors.size <= this.maxVectors) return;
+    const sorted = [...this._vectors.entries()]
+      .sort((a, b) => (a[1].updatedAt ?? '').localeCompare(b[1].updatedAt ?? ''));
+    for (const [key] of sorted.slice(0, this._vectors.size - this.maxVectors)) {
+      this._vectors.delete(key);
+    }
+  }
+
+  async embedTexts(texts: readonly string[]): Promise<(number[] | null)[] | null> {
+    if (!this.remoteEnabled() || !texts.length) return null;
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.embeddingApiKey) headers['Authorization'] = `Bearer ${this.embeddingApiKey}`;
+      const response = await this.http.fetch(this._endpointUrl(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model: this.embeddingModel, input: texts }),
+        timeoutMs: this.embeddingTimeoutMs,
+      });
+      if (!response.ok) return null;
+      const body = await response.json();
+      const rows = asArray(isRecord(body) ? body['data'] : undefined);
+      if (rows.length !== texts.length) return null;
+      const indexed = rows.map((row, position) => ({
+        position,
+        row,
+        index: isRecord(row) ? Number(row['index'] ?? position) : position,
+      }));
+      indexed.sort((a, b) => (Number.isFinite(a.index) ? a.index : a.position)
+        - (Number.isFinite(b.index) ? b.index : b.position));
+      return indexed.map((item) => normalizeVector(isRecord(item.row) ? item.row['embedding'] : null));
+    } catch (error) {
+      this.logger?.debug(`rag embedding failed: ${errorMessage(error)}`);
+      return null;
+    }
+  }
+
+  async embedQuery(query: unknown): Promise<number[] | null> {
+    if (!this.remoteEnabled()) return null;
+    const text = (query === null || query === undefined ? '' : toText(query)).trim();
+    const key = `${this.embeddingModel}:${text.toLowerCase()}`;
+    const cached = this._queryCache.get(key);
+    if (cached) return cached;
+    const vectors = await this.embedTexts([text]);
+    const vector = vectors?.[0] ?? null;
+    if (vector) {
+      this._queryCache.set(key, vector);
+      if (this._queryCache.size > 128) {
+        const first = this._queryCache.keys().next().value;
+        if (first !== undefined) this._queryCache.delete(first);
+      }
+    }
+    return vector;
+  }
+
+  getCachedVector(docId: string, textHash: string): number[] | null {
+    const hit = this._vectors.get(docId);
+    if (!hit) return null;
+    if (hit.hash !== textHash) return null;
+    return hit.vector;
+  }
+
+  /**
+   * Ensure remote embeddings exist for the given documents (batching missing
+   * or changed hashes). Safe no-op when remote embeddings are disabled.
+   */
+  async indexDocuments(
+    docs: readonly MemoryDocument[],
+    options: { background?: boolean } = {},
+  ): Promise<IndexDocumentsResult> {
+    if (!this.remoteEnabled() || !docs.length) {
+      return { indexed: 0, total: docs.length, mode: 'local' };
+    }
+    const missing: PendingDocument[] = [];
+    for (const doc of docs) {
+      if (!doc.docId || !doc.text || (doc.embedding && doc.embedding.length > 0)) continue;
+      const h = pickText(doc.textHash, hashText(doc.text, this.hashes));
+      const cached = this._vectors.get(doc.docId);
+      if (cached?.hash === h) continue;
+      missing.push({ docId: doc.docId, hash: h, text: doc.text.slice(0, 2000) });
+    }
+    if (!missing.length) return { indexed: 0, total: docs.length, mode: 'hybrid' };
+
+    const run = async (): Promise<IndexDocumentsResult> => {
+      let indexed = 0;
+      const batchSize = 32;
+      for (let i = 0; i < missing.length; i += batchSize) {
+        const batch = missing.slice(i, i + batchSize);
+        const vectors = await this.embedTexts(batch.map((item) => item.text));
+        if (!vectors) break;
+        const at = this.clock.nowIso();
+        const records: RagVectorRecord[] = [];
+        for (let j = 0; j < batch.length; j++) {
+          const item = batch[j];
+          const vector = vectors[j];
+          if (!item || !vector) continue;
+          this._vectors.set(item.docId, { hash: item.hash, vector, updatedAt: at });
+          records.push({
+            docId: item.docId,
+            hash: item.hash,
+            vector,
+            model: this.embeddingModel,
+            updatedAt: at,
+          });
+          indexed++;
+        }
+        if (records.length) await this.repository.saveVectors(this.embeddingModel, records);
+      }
+      if (indexed > 0) {
+        this.trimLocalVectors();
+        await this.repository.trimVectors(this.embeddingModel, this.maxVectors);
+      }
+      return { indexed, total: docs.length, mode: 'hybrid' };
+    };
+
+    if (options.background === true) {
+      const job: Promise<void> = run()
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          this.logger?.debug(`rag background index failed: ${errorMessage(error)}`);
+        })
+        .finally(() => {
+          this._pendingJobs.delete(job);
+        });
+      this._pendingJobs.add(job);
+      return { indexed: 0, pending: missing.length, total: docs.length, mode: 'hybrid' };
+    }
+    return await run();
+  }
+
+  async flushPending(): Promise<void> {
+    if (!this._pendingJobs.size) return;
+    await Promise.allSettled([...this._pendingJobs]);
+  }
+
+  /**
+   * Hybrid BM25 + Cosine Vector + RRF + Scope/Spatial/Recency retrieval over
+   * arbitrary normalized memory documents:
+   *   { docId, domain, id, text, scope, pos?, updatedAt?, priority?, summary, data }
+   */
+  async search(docs: readonly MemoryDocument[], options: RagSearchOptions = {}): Promise<RagSearchResponse> {
+    const cleanQuery = (options.query === null || options.query === undefined || options.query === ''
+      ? '' : toText(options.query)).trim();
+    const maxResults = Math.max(1, Math.min(100, Number(options.limit) || 10));
+    const scope = options.scope ?? null;
+    const allScopes = options.allScopes === true;
+    const position = options.position ?? null;
+    const minScore = options.minScore ?? 0.05;
+    const filtered = allScopes || !scope ? docs : docs.filter((doc) => sameScope(doc.scope, scope));
+
+    if (!filtered.length) {
+      return { mode: this.remoteEnabled() ? 'hybrid' : 'local', totalCandidates: 0, hits: [] };
+    }
+
+    const posX = position ? Number(position.x) : NaN;
+    const posY = position ? Number(position.y) : NaN;
+    const posZ = position ? Number(position.z) : NaN;
+
+    // No query -> return most recent entries, with optional spatial distance.
+    if (!cleanQuery) {
+      const ranked: RagHit[] = filtered.map((doc) => {
+        const dist = position && doc.pos && (!scope || sameScope(doc.scope, scope))
+          ? Math.round(Math.hypot(
+            doc.pos.x - posX,
+            doc.pos.y - posY,
+            doc.pos.z - posZ,
+          ) * 10) / 10
+          : null;
+        return {
+          docId: doc.docId,
+          id: doc.id,
+          domain: doc.domain,
+          scope: doc.scope,
+          pos: doc.pos ?? null,
+          summary: doc.summary,
+          updatedAt: doc.updatedAt ?? null,
+          data: doc.data,
+          distance: dist,
+          score: 1,
+          lexicalScore: 0,
+          vectorScore: 0,
+        };
+      });
+      ranked.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+      return { mode: 'recent', totalCandidates: filtered.length, hits: ranked.slice(0, maxResults) };
+    }
+
+    // 1) BM25 lexical scoring
+    const queryTokens = [...new Set(tokenizeForRag(cleanQuery))];
+    const docTokensList = filtered.map((doc) => tokenizeForRag(doc.text));
+    const N = filtered.length;
+    const df = new Map<string, number>();
+    let totalLen = 0;
+    interface TermFreq {
+      tf: Map<string, number>;
+      len: number;
+    }
+    const tfList: TermFreq[] = docTokensList.map((tokens) => {
+      totalLen += tokens.length;
+      const tf = new Map<string, number>();
+      for (const token of tokens) tf.set(token, (tf.get(token) ?? 0) + 1);
+      for (const token of tf.keys()) df.set(token, (df.get(token) ?? 0) + 1);
+      return { tf, len: tokens.length };
+    });
+    const avgLen = Math.max(1, totalLen / Math.max(1, N));
+    const qLower = cleanQuery.toLowerCase();
+
+    const lexicalScores = filtered.map((doc, idx) => {
+      const entry = tfList[idx] ?? { tf: new Map<string, number>(), len: 0 };
+      let score = 0;
+      for (const qt of queryTokens) {
+        const freq = entry.tf.get(qt) ?? 0;
+        if (!freq) continue;
+        const docFreq = df.get(qt) ?? 0;
+        const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
+        const num = freq * (BM25_K1 + 1);
+        const denom = freq + BM25_K1 * (1 - BM25_B + BM25_B * (entry.len / avgLen));
+        score += idf * (num / denom);
+      }
+      if (qLower.length >= 2 && doc.text.toLowerCase().includes(qLower)) {
+        score += 1.5;
+      }
+      return score;
+    });
+
+    const maxLex = Math.max(0.0001, ...lexicalScores);
+    const normLex = lexicalScores.map((score) => (score > 0 ? Math.min(1, score / maxLex) : 0));
+
+    // 2) Optional dense vector cosine scoring
+    let queryVec: number[] | null = null;
+    let usedRemote = false;
+    if (options.useRemote !== false && this.remoteEnabled()) {
+      if (filtered.length <= 64) {
+        await this.indexDocuments(filtered, { background: false });
+      } else {
+        void this.indexDocuments(filtered, { background: true });
+      }
+      queryVec = await this.embedQuery(cleanQuery);
+      if (queryVec) usedRemote = true;
+    }
+
+    const vectorScores = filtered.map((doc) => {
+      if (!queryVec) return 0;
+      const h = pickText(doc.textHash, hashText(doc.text, this.hashes));
+      const vec = doc.embedding ?? this.getCachedVector(doc.docId, h);
+      if (!vec) return 0;
+      return Math.max(0, cosineSimilarity(queryVec, vec));
+    });
+
+    // 3) Rank-based Reciprocal Rank Fusion (RRF) + blended score
+    const lexOrder = filtered
+      .map((_, i) => i)
+      .filter((i) => (lexicalScores[i] ?? 0) > 0)
+      .sort((a, b) => (lexicalScores[b] ?? 0) - (lexicalScores[a] ?? 0));
+    const vecOrder = usedRemote
+      ? filtered
+        .map((_, i) => i)
+        .filter((i) => (vectorScores[i] ?? 0) > 0.15)
+        .sort((a, b) => (vectorScores[b] ?? 0) - (vectorScores[a] ?? 0))
+      : [];
+
+    const lexRank = new Map(lexOrder.map((idx, rank) => [idx, rank + 1]));
+    const vecRank = new Map(vecOrder.map((idx, rank) => [idx, rank + 1]));
+
+    const nowMs = this.clock.nowMs();
+    const hits: RagHit[] = [];
+    for (let i = 0; i < filtered.length; i++) {
+      const doc = filtered[i];
+      if (!doc) continue;
+      const lex = normLex[i] ?? 0;
+      const vec = vectorScores[i] ?? 0;
+      if (lex <= 0 && vec < 0.2) continue;
+
+      let rrf = 0;
+      const lexPosition = lexRank.get(i);
+      if (lexPosition !== undefined) rrf += 1 / (RRF_K + lexPosition);
+      const vecPosition = vecRank.get(i);
+      if (vecPosition !== undefined) rrf += 1 / (RRF_K + vecPosition);
+      const rawBlend = usedRemote && vec > 0 ? (0.45 * lex + 0.55 * vec) : lex;
+      let score = rawBlend * 0.8 + Math.min(1, rrf * RRF_K) * 0.2;
+
+      if (allScopes && scope && sameScope(doc.scope, scope)) score *= 1.15;
+
+      let dist: number | null = null;
+      if (position && doc.pos && (!scope || sameScope(doc.scope, scope))
+        && Number.isFinite(doc.pos.x) && Number.isFinite(doc.pos.z)) {
+        dist = Math.round(Math.hypot(
+          doc.pos.x - posX,
+          doc.pos.y - posY,
+          doc.pos.z - posZ,
+        ) * 10) / 10;
+        if (dist <= 32) score *= 1.12;
+        else if (dist <= 96) score *= 1.05;
+      }
+
+      const updatedMs = Date.parse(doc.updatedAt ?? '');
+      if (Number.isFinite(updatedMs) && nowMs - updatedMs < 24 * 60 * 60 * 1000) {
+        score *= 1.04;
+      }
+
+      if (score < minScore) continue;
+      hits.push({
+        docId: doc.docId,
+        domain: doc.domain,
+        id: doc.id,
+        scope: doc.scope,
+        pos: doc.pos ?? null,
+        distance: dist,
+        summary: doc.summary,
+        score: Math.round(score * 1000) / 1000,
+        lexicalScore: Math.round(lex * 1000) / 1000,
+        vectorScore: Math.round(vec * 1000) / 1000,
+        updatedAt: doc.updatedAt ?? null,
+        data: doc.data,
+      });
+    }
+
+    hits.sort((a, b) => b.score - a.score
+      || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    return {
+      mode: usedRemote ? 'hybrid' : 'local_bm25',
+      totalCandidates: filtered.length,
+      hits: cloneValue(hits.slice(0, maxResults)),
+    };
+  }
+
+  stats(): RagStatsResult {
+    const remote = this.remoteEnabled();
+    return {
+      mode: remote ? 'hybrid' : 'local_bm25',
+      remoteConfigured: remote,
+      embeddingModel: remote ? this.embeddingModel : null,
+      cachedVectors: this._vectors.size,
+      source: 'postgres',
+      pendingJobs: this._pendingJobs.size,
+    };
+  }
+}
