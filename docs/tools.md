@@ -45,7 +45,7 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 | --- | --- | --- |
 | `mc_status` | 无 | 查询当前会话、能力矩阵（`capabilities`）、适配器、缓存、模组注册表摘要及 HeadlessMC/客户端桥状态 |
 | `mc_probe` | `hostPort` 或 `host`+`port?`, `mode?`, `username?`, `version?`, `auth?`, `loginProbe?`, `useCache?`, `forceProbe?`, `pingTimeoutMs?`, `probeTimeoutMs?` | 探测目标服务器与推荐路由模式；默认短暂登录探测，传 `loginProbe: false` 仅做 Server List Ping |
-| `mc_connect` | 同 `mc_probe`，另有 `reconnect?`, `timeoutMs?`, `spawnWaitMs?`, `clientMods?` | 按自动路由或指定模式连接服务器；同服同账号同模式在线时幂等复用 |
+| `mc_connect` | 同 `mc_probe`，另有 `reconnect?`, `timeoutMs?`, `spawnWaitMs?`, `keepAliveTimeoutMs?`, `clientMods?` | 按自动路由或指定模式连接服务器；同服同账号同模式在线时幂等复用；`keepAliveTimeoutMs` 默认自动适配服务端心跳间隔（`0` 禁用客户端超时但仍回应心跳） |
 | `mc_disconnect` | `keepClient?` | 断开当前连接；`headlessmc` 模式下传 `keepClient: true` 退出世界但保留客户端进程 |
 | `mc_adapters` | 无 | 列出支持的连接模式与已注册协议适配器 |
 | `mc_cache` | `action: "list" \| "clear"` 或 `clear?` | 查看或清空按服务器持久化保存的路由缓存 |

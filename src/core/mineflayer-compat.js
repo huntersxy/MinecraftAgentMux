@@ -421,3 +421,156 @@ export function installProtocolDiagnostics(client, { onTransportWrapperDetected 
     dispose,
   };
 }
+
+export const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 30000;
+export const MIN_KEEP_ALIVE_TIMEOUT_MS = 1000;
+export const MAX_KEEP_ALIVE_TIMEOUT_MS = 600000;
+export const MAX_AUTO_KEEP_ALIVE_TIMEOUT_MS = 300000;
+
+export function normalizeKeepAliveTimeoutMs(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'boolean') {
+    throw new RangeError(`keepAliveTimeoutMs must be 0 (disable) or an integer in ${MIN_KEEP_ALIVE_TIMEOUT_MS}..${MAX_KEEP_ALIVE_TIMEOUT_MS} ms`);
+  }
+  const n = Number(value);
+  if (!Number.isInteger(n) || (n !== 0 && (n < MIN_KEEP_ALIVE_TIMEOUT_MS || n > MAX_KEEP_ALIVE_TIMEOUT_MS))) {
+    throw new RangeError(`keepAliveTimeoutMs must be 0 (disable) or an integer in ${MIN_KEEP_ALIVE_TIMEOUT_MS}..${MAX_KEEP_ALIVE_TIMEOUT_MS} ms`);
+  }
+  return n;
+}
+
+/**
+ * Replaces minecraft-protocol's fixed keep_alive watchdog (`keepAlive: false`)
+ * so that:
+ *  - keep_alive packets are always echoed back to the server (including when
+ *    the client-side silence timer is disabled with `timeoutMs === 0`);
+ *  - explicit `timeoutMs` values (from mc_connect, servers.json, or env) are
+ *    honored directly without drift;
+ *  - when `timeoutMs` is null (auto mode), the silence timer starts at 30s and
+ *    widens upward (capped at `maxAutoTimeoutMs`) when the server's observed
+ *    PLAY keep_alive interval exceeds 75% of the base timeout (e.g. servers
+ *    running PacketFixer, which raises keepConnectionAlive's 15s constant to
+ *    120s and would otherwise trip Mineflayer's 30s timer at 150s).
+ */
+export function installKeepAliveWatchdog(client, {
+  timeoutMs = null,
+  baseTimeoutMs = DEFAULT_KEEP_ALIVE_TIMEOUT_MS,
+  maxAutoTimeoutMs = MAX_AUTO_KEEP_ALIVE_TIMEOUT_MS,
+  now = () => Date.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  onAdapted = null,
+} = {}) {
+  if (!client || typeof client.on !== 'function') return null;
+  const configured = normalizeKeepAliveTimeoutMs(timeoutMs);
+  const autoAdapt = configured === null;
+  const initialTimeoutMs = autoAdapt ? Math.max(MIN_KEEP_ALIVE_TIMEOUT_MS, baseTimeoutMs) : configured;
+  const cap = Math.max(initialTimeoutMs, maxAutoTimeoutMs);
+  let effectiveTimeoutMs = initialTimeoutMs;
+  let timer = null;
+  let disposed = false;
+  let adapted = false;
+  let playEnteredAt = client.state === 'play' ? now() : null;
+  let lastPlayKeepAliveAt = null;
+  let observedIntervalMs = null;
+
+  const stopTimer = () => {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+  };
+
+  const armTimer = () => {
+    stopTimer();
+    if (disposed || effectiveTimeoutMs === 0) return;
+    const waitMs = effectiveTimeoutMs;
+    timer = setTimer(() => {
+      timer = null;
+      if (disposed || client.ended) return;
+      client.emit('error', new Error(`client timed out after ${waitMs} milliseconds`));
+      client.end('keepAliveError');
+    }, waitMs);
+  };
+
+  const maybeAdapt = (intervalMs, reason) => {
+    if (!autoAdapt || !Number.isFinite(intervalMs) || intervalMs <= 0) return;
+    if (observedIntervalMs === null || intervalMs > observedIntervalMs) {
+      observedIntervalMs = intervalMs;
+    }
+    if (intervalMs <= baseTimeoutMs * 0.75) return;
+    const candidate = Math.min(cap, Math.max(effectiveTimeoutMs, Math.ceil(intervalMs * 1.5 + 15000)));
+    if (candidate <= effectiveTimeoutMs) return;
+    const previousMs = effectiveTimeoutMs;
+    effectiveTimeoutMs = candidate;
+    adapted = true;
+    try {
+      onAdapted?.({ previousMs, nextMs: candidate, intervalMs, reason });
+    } catch {
+      /* callbacks must never disrupt keep_alive handling */
+    }
+  };
+
+  const onState = (newState) => {
+    const st = newState || client.state;
+    if (st === 'play' && playEnteredAt === null) {
+      playEnteredAt = now();
+    }
+  };
+
+  const onLogin = () => {
+    if (client.state === 'play' && playEnteredAt === null) {
+      playEnteredAt = now();
+    }
+  };
+
+  const onKeepAlive = (packet) => {
+    if (disposed) return;
+    const ts = now();
+    if (client.state === 'play') {
+      if (lastPlayKeepAliveAt === null) {
+        if (playEnteredAt !== null) maybeAdapt(ts - playEnteredAt, 'initial_play_interval');
+      } else {
+        maybeAdapt(ts - lastPlayKeepAliveAt, 'play_interval');
+      }
+      lastPlayKeepAliveAt = ts;
+    }
+    armTimer();
+    if (!client.ended && typeof client.write === 'function') {
+      client.write('keep_alive', { keepAliveId: packet.keepAliveId });
+    }
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    stopTimer();
+    client.off?.('state', onState);
+    client.off?.('login', onLogin);
+    client.off?.('keep_alive', onKeepAlive);
+    client.off?.('end', dispose);
+  };
+
+  client.on('state', onState);
+  client.on('login', onLogin);
+  client.on('keep_alive', onKeepAlive);
+  client.once?.('end', dispose);
+
+  return {
+    get configuredTimeoutMs() { return configured; },
+    get effectiveTimeoutMs() { return effectiveTimeoutMs; },
+    get observedIntervalMs() { return observedIntervalMs; },
+    get autoAdapt() { return autoAdapt; },
+    get adapted() { return adapted; },
+    summary() {
+      return {
+        configuredTimeoutMs: configured,
+        effectiveTimeoutMs,
+        observedIntervalMs,
+        autoAdapt,
+        adapted,
+      };
+    },
+    dispose,
+  };
+}

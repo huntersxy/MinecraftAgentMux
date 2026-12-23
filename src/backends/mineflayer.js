@@ -15,7 +15,7 @@ import { minecraftAngles, movement, slotClick, waitDuration } from '../core/cont
 import { flattenChat, truncate, sleep, clampInt, finishWithin } from '../core/util.js';
 import { NAV_ENGINE } from '../core/nav-config.js';
 import { surveyLoadedBlocks } from './block-search.js';
-import { installModdedBlockCompat, installProtocolDiagnostics, installRecipeDecoder } from '../core/mineflayer-compat.js';
+import { installKeepAliveWatchdog, installModdedBlockCompat, installProtocolDiagnostics, installRecipeDecoder } from '../core/mineflayer-compat.js';
 import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
 import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata, smeltingRecipesFor } from '../core/smelting-data.js';
 import { classifyHostile, isSolidBarrierBlock, sampleBarrierPositions } from '../core/combat-tactics.js';
@@ -132,6 +132,7 @@ export class MineflayerBackend extends NavigationBackend {
     this.spawnCount = 0;
     this.recipeBypass = null;
     this.protocolDiagnostics = null;
+    this.keepAliveWatchdog = null;
     this.moddedRegistry = null;
     this.nav = null;
     this.worldIdentity = null;
@@ -162,13 +163,14 @@ export class MineflayerBackend extends NavigationBackend {
         ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
         : null,
       protocolDiagnostics: this.protocolDiagnostics?.summary() || null,
+      keepAlive: this.keepAliveWatchdog?.summary?.() || null,
       worldIdentity: this.worldIdentity,
       moddedRegistry: this.moddedRegistry?.summary || null,
       navigation: this._navigationSummary(),
     };
   }
 
-  async connect({ host, port = 25565, username = 'AgentBot', version = null, auth = 'offline', timeoutMs = 45000, spawnWaitMs = 30000 } = {}) {
+  async connect({ host, port = 25565, username = 'AgentBot', version = null, auth = 'offline', timeoutMs = 45000, spawnWaitMs = 30000, keepAliveTimeoutMs = null } = {}) {
     if (this.connecting) throw new AgentError(CODES.ALREADY_CONNECTED, 'A connection attempt is already in progress');
     await this.disconnect().catch(() => {});
     this.connecting = true;
@@ -182,6 +184,7 @@ export class MineflayerBackend extends NavigationBackend {
     this.lastKick = null;
     this.spawnCount = 0;
     this.protocolDiagnostics = null;
+    this.keepAliveWatchdog = null;
     this.moddedRegistry = null;
     this.worldIdentity = null;
 
@@ -244,7 +247,7 @@ export class MineflayerBackend extends NavigationBackend {
             auth,
             hideErrors: true,
             logErrors: false,
-            checkTimeoutInterval: 30000,
+            keepAlive: false,
             ...(version ? { version } : {}),
           });
         } catch (e) {
@@ -319,6 +322,15 @@ export class MineflayerBackend extends NavigationBackend {
         }
 
         if (!bot._mcAgentRecipeBypass) installRecipeDecoder(bot._client);
+        this.keepAliveWatchdog = installKeepAliveWatchdog(bot._client, {
+          timeoutMs: keepAliveTimeoutMs,
+          onAdapted: ({ previousMs, nextMs, intervalMs, reason }) => {
+            events.push(`keepalive-timeout-adapted:${previousMs}->${nextMs}`);
+            this.logger?.info?.(
+              `adjusted keep-alive silence timeout from ${previousMs}ms to ${nextMs}ms (observed server interval=${Math.round(intervalMs)}ms, reason=${reason})`,
+            );
+          },
+        });
         this.protocolDiagnostics = installProtocolDiagnostics(bot._client, {
           onTransportWrapperDetected: (info) => {
             events.push(`transport-wrapper-suspected:${info.channel}`);
@@ -458,6 +470,8 @@ export class MineflayerBackend extends NavigationBackend {
       } catch {}
       this.protocolDiagnostics?.dispose?.();
       this.protocolDiagnostics = null;
+      this.keepAliveWatchdog?.dispose?.();
+      this.keepAliveWatchdog = null;
       if (this.moddedRegistry) {
         clearDynamicModdedMetadata();
         clearDynamicLocalization();
@@ -2106,6 +2120,8 @@ export class MineflayerBackend extends NavigationBackend {
     this.recipeBypass = null;
     this.protocolDiagnostics?.dispose?.();
     this.protocolDiagnostics = null;
+    this.keepAliveWatchdog?.dispose?.();
+    this.keepAliveWatchdog = null;
     this.moddedRegistry = null;
     clearDynamicModdedMetadata();
     clearDynamicLocalization();

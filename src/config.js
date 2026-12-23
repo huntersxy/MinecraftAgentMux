@@ -112,6 +112,7 @@ export function loadConfig(overrides = {}) {
     username: process.env.MC_AGENT_USERNAME || 'AgentBot',
     version: process.env.MC_AGENT_VERSION || null, // null = derive from Server List Ping
     auth: process.env.MC_AGENT_AUTH || 'offline',
+    keepAliveTimeoutMs: envInt('MC_AGENT_KEEP_ALIVE_TIMEOUT_MS', null), // null = auto (30s base, widens from observed server keep_alive interval)
     ...(serversCfg.defaults || {}),
     ...defaultOverrides,
   };

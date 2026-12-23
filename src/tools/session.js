@@ -159,6 +159,9 @@ export const sessionTools = [
       loginProbe: z.boolean().optional(),
       pingTimeoutMs: z.number().int().min(100).max(120000).optional(),
       spawnWaitMs: z.number().int().min(1000).max(120000).optional(),
+      keepAliveTimeoutMs: z.number().int().refine((n) => n === 0 || (n >= 1000 && n <= 600000), {
+        message: 'must be 0 (disable) or an integer in 1000..600000 ms',
+      }).optional().describe('Protocol-bot keep_alive silence timeout in ms (default: auto 30s base widened from observed server keep_alive interval; 0 disables the client timeout while still replying to keep_alive)'),
       ignoreExpiry: z.boolean().optional(),
       probeTimeoutMs: z.number().int().min(1000).max(120000).optional(),
       timeoutMs: z.number().int().min(5000).max(660000).optional(),

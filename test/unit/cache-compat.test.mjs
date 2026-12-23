@@ -5,7 +5,13 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ServerCache } from '../../src/core/cache.js';
-import { installProtocolDiagnostics, installRecipeDecoder, installRecipePacketBypass } from '../../src/core/mineflayer-compat.js';
+import {
+  installKeepAliveWatchdog,
+  installProtocolDiagnostics,
+  installRecipeDecoder,
+  installRecipePacketBypass,
+  normalizeKeepAliveTimeoutMs,
+} from '../../src/core/mineflayer-compat.js';
 import mcProtocol from 'minecraft-protocol';
 import minecraftData from 'minecraft-data';
 
@@ -197,4 +203,127 @@ test('installProtocolDiagnostics detects unnegotiated transport wrappers and rec
 
   diag.dispose();
   assert.equal(client.listenerCount('packet'), 0);
+});
+
+function fakeKeepAliveHarness() {
+  let clock = 1000;
+  let nextId = 1;
+  const timers = new Map();
+  const written = [];
+  const errors = [];
+  const ended = [];
+  const client = Object.assign(new EventEmitter(), {
+    state: 'configuration',
+    ended: false,
+    write(name, payload) { written.push({ name, payload }); },
+    end(reason) { this.ended = true; ended.push(reason); this.emit('end', reason); },
+  });
+  client.on('error', (err) => errors.push(err));
+  const setTimer = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, { fn, ms, at: clock + ms });
+    return id;
+  };
+  const clearTimer = (id) => { timers.delete(id); };
+  const advanceTo = (target) => {
+    clock = target;
+    for (const [id, t] of [...timers.entries()]) {
+      if (t.at <= clock) {
+        timers.delete(id);
+        t.fn();
+      }
+    }
+  };
+  const advanceBy = (ms) => advanceTo(clock + ms);
+  return { client, written, errors, ended, timers, setTimer, clearTimer, now: () => clock, advanceBy };
+}
+
+test('normalizeKeepAliveTimeoutMs accepts null, 0, and 1000..600000 integer ms and rejects invalid values', () => {
+  assert.equal(normalizeKeepAliveTimeoutMs(undefined), null);
+  assert.equal(normalizeKeepAliveTimeoutMs(null), null);
+  assert.equal(normalizeKeepAliveTimeoutMs(''), null);
+  assert.equal(normalizeKeepAliveTimeoutMs(0), 0);
+  assert.equal(normalizeKeepAliveTimeoutMs(1000), 1000);
+  assert.equal(normalizeKeepAliveTimeoutMs(180000), 180000);
+  assert.equal(normalizeKeepAliveTimeoutMs(600000), 600000);
+  for (const bad of [-1, 500, 999, 600001, 1500.5, NaN, Infinity, true, false, 'abc']) {
+    assert.throws(() => normalizeKeepAliveTimeoutMs(bad), RangeError);
+  }
+});
+
+test('installKeepAliveWatchdog keeps vanilla 30s timeout and adapts upward for long server keep_alive intervals', () => {
+  // Vanilla 15s interval stays at 30000ms and still times out after 30s silence.
+  const vanilla = fakeKeepAliveHarness();
+  const vGuard = installKeepAliveWatchdog(vanilla.client, {
+    now: vanilla.now, setTimer: vanilla.setTimer, clearTimer: vanilla.clearTimer,
+  });
+  vanilla.client.state = 'play';
+  vanilla.client.emit('state', 'play');
+  vanilla.advanceBy(15000);
+  vanilla.client.emit('keep_alive', { keepAliveId: 1n });
+  assert.equal(vGuard.effectiveTimeoutMs, 30000);
+  assert.equal(vGuard.adapted, false);
+  assert.deepEqual(vanilla.written, [{ name: 'keep_alive', payload: { keepAliveId: 1n } }]);
+  vanilla.advanceBy(29999);
+  assert.equal(vanilla.ended.length, 0);
+  vanilla.advanceBy(1);
+  assert.equal(vanilla.ended[0], 'keepAliveError');
+  assert.match(vanilla.errors[0].message, /30000 milliseconds/);
+
+  // PacketFixer 120s interval adapts above 120s before arming the first silence timer.
+  const adaptedEvents = [];
+  const pf = fakeKeepAliveHarness();
+  const pfGuard = installKeepAliveWatchdog(pf.client, {
+    now: pf.now, setTimer: pf.setTimer, clearTimer: pf.clearTimer,
+    onAdapted: (info) => adaptedEvents.push(info),
+  });
+  pf.client.state = 'play';
+  pf.client.emit('state', 'play');
+  pf.advanceBy(120000);
+  pf.client.emit('keep_alive', { keepAliveId: 10n });
+  assert.equal(pfGuard.adapted, true);
+  assert.equal(pfGuard.effectiveTimeoutMs, 195000);
+  assert.equal(adaptedEvents.length, 1);
+  assert.equal(adaptedEvents[0].previousMs, 30000);
+  assert.equal(adaptedEvents[0].nextMs, 195000);
+  // Past the old 150s failure mark: still alive and replies to the 2nd keep_alive at +120s.
+  pf.advanceBy(120000);
+  assert.equal(pf.ended.length, 0);
+  pf.client.emit('keep_alive', { keepAliveId: 20n });
+  assert.equal(pf.written.length, 2);
+  pf.client.end('manual');
+  assert.equal(pf.timers.size, 0);
+  assert.equal(pf.client.listenerCount('keep_alive'), 0);
+});
+
+test('installKeepAliveWatchdog honors explicit timeoutMs and 0 disables timer while still echoing keep_alive', () => {
+  const fixed = fakeKeepAliveHarness();
+  const fGuard = installKeepAliveWatchdog(fixed.client, {
+    timeoutMs: 45000, now: fixed.now, setTimer: fixed.setTimer, clearTimer: fixed.clearTimer,
+  });
+  fixed.client.state = 'play';
+  fixed.client.emit('state', 'play');
+  fixed.advanceBy(120000);
+  fixed.client.emit('keep_alive', { keepAliveId: 7n });
+  assert.equal(fGuard.autoAdapt, false);
+  assert.equal(fGuard.effectiveTimeoutMs, 45000);
+  fixed.advanceBy(44999);
+  assert.equal(fixed.ended.length, 0);
+  fixed.advanceBy(1);
+  assert.equal(fixed.ended[0], 'keepAliveError');
+
+  const disabled = fakeKeepAliveHarness();
+  const dGuard = installKeepAliveWatchdog(disabled.client, {
+    timeoutMs: 0, now: disabled.now, setTimer: disabled.setTimer, clearTimer: disabled.clearTimer,
+  });
+  disabled.client.state = 'play';
+  disabled.client.emit('state', 'play');
+  disabled.client.emit('keep_alive', { keepAliveId: 99n });
+  assert.equal(dGuard.effectiveTimeoutMs, 0);
+  assert.equal(disabled.timers.size, 0);
+  assert.deepEqual(disabled.written, [{ name: 'keep_alive', payload: { keepAliveId: 99n } }]);
+  disabled.advanceBy(600000);
+  assert.equal(disabled.ended.length, 0);
+  dGuard.dispose();
+  assert.equal(disabled.client.listenerCount('keep_alive'), 0);
 });

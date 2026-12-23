@@ -80,6 +80,20 @@ test('configuration preserves nested defaults, paths and bracketed IPv6 server o
   assert.equal(config.stateDir, path.join(config.runDir, 'state'));
 });
 
+test('keepAliveTimeoutMs follows call > server > defaults precedence and rejects invalid values', (t) => {
+  const agent = fixture(t, {
+    defaults: { keepAliveTimeoutMs: 120000 },
+    servers: {
+      'long.example:25565': { keepAliveTimeoutMs: 180000 },
+      'bad.example:25565': { keepAliveTimeoutMs: 500 },
+    },
+  });
+  assert.equal(agent._requested({ host: 'other.example', port: 25565 }).keepAliveTimeoutMs, 120000);
+  assert.equal(agent._requested({ host: 'long.example', port: 25565 }).keepAliveTimeoutMs, 180000);
+  assert.equal(agent._requested({ host: 'long.example', port: 25565, args: { keepAliveTimeoutMs: 0 } }).keepAliveTimeoutMs, 0);
+  assert.throws(() => agent._requested({ host: 'bad.example', port: 25565 }), { code: 'INVALID_ARGS' });
+});
+
 test('invalid or contradictory addresses do not fall back to another port or evict a session', async (t) => {
   const agent = fixture(t);
   const stats = simulatedSession(agent);

@@ -74,6 +74,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 - **优先级**（高 → 低）：单次调用参数 > `servers` 对应条目 > JSON `defaults` > 环境变量 > 内置默认值。
 - **合并规则**：`headlessmc.env`、`headlessmc.baritone` 及 `navigation.guard` / `scaffolding` / `pathfinder` 支持按字段覆盖，未声明字段保留默认。
 - **结构化矿井参数**：`navigation.settings` 可预设 `routeShape`（`auto`/`ramp`/`spiral`）、`routeWidth`（1–3）、`routeHeadroom`（2–3）、`routeSearchRadius`（4–64）与 `protectRoutes`（默认 `true`），详见 [docs/navigation.md](navigation.md)。
+- **协议端心跳超时（`keepAliveTimeoutMs`）**：默认 `null`（自动模式：以 `30000`ms 起步，若服务端在 `play` 阶段的 `keep_alive` 发包间隔超过基础值的 75%——例如安装了 `PacketFixer` 且 `timeout=120` 的模组服——会自动按观测间隔放宽，上限 `300000`ms）。也可在 `defaults` 或单服条目中显式指定 `1000`–`600000`（毫秒），或设为 `0` 禁用客户端超时断开（仍正常回复服务端 `keep_alive`）。
 - **生效时机**：配置文件在进程启动时读取，修改后需重启服务。
 - **多整合包隔离**：为不同 HeadlessMC 整合包指定独立 `headlessmcProfile` 与 `clientMods`（相对路径以仓库根目录为基准），详见 [docs/headlessmc.md](headlessmc.md)。
 ### 服务器模组与教程来源
@@ -160,6 +161,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 | `MC_AGENT_VERSION` / `MC_AGENT_AUTH` | 自动推断 / `offline` | 协议版本与认证方式（`microsoft` 仅 Mineflayer 尝试） |
 | `MC_AGENT_LOGIN_PROBE` | `true` | 设为 `false` 跳过登录探测，仅做 Server List Ping |
 | `MC_AGENT_PING_TIMEOUT_MS` / `MC_AGENT_PROBE_TIMEOUT_MS` | `5000` / `15000` | Ping 与登录探测超时（毫秒） |
+| `MC_AGENT_KEEP_ALIVE_TIMEOUT_MS` | 空（自动） | 协议端 `keep_alive` 静默超时（毫秒）：留空自动以 30s 起步并随服务端发包间隔放宽；`1000`–`600000` 固定值；`0` 禁用客户端超时（仍回应心跳） |
 | `MC_AGENT_RUN_DIR` | `run/` | 日志、状态、截图根目录 |
 | `MC_AGENT_CACHE_FILE` / `MC_AGENT_CACHE_TTL_MS` | `run/state/server-cache.json` / `21600000` | 路由缓存文件与有效期（默认 6 小时） |
 | `MC_AGENT_LOG_LEVEL` | `info` | 主程序日志级别 |

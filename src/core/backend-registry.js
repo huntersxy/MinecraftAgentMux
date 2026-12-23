@@ -209,6 +209,7 @@ export function createDefaultBackendRegistry() {
         auth: req.auth,
         timeoutMs: args.timeoutMs ?? 45000,
         spawnWaitMs: args.spawnWaitMs ?? 30000,
+        keepAliveTimeoutMs: req.keepAliveTimeoutMs ?? null,
       });
       return { ...info, version: backend.version || version, state: await backend.state() };
     },

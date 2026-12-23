@@ -22,6 +22,7 @@ import { AdapterRegistry } from './adapters.js';
 import { ServerCache } from './cache.js';
 import { probeServer } from './probe.js';
 import { decideMode, describeDecision, parseRequestedMode } from './router.js';
+import { normalizeKeepAliveTimeoutMs } from './mineflayer-compat.js';
 import { createDefaultBackendRegistry } from './backend-registry.js';
 import { AgentError, CODES, toAgentError } from './errors.js';
 import { parseHostPort, nowIso, readBackendState } from './util.js';
@@ -121,6 +122,13 @@ export class McAgent extends EventEmitter {
     if (args.clientMods !== undefined && (!Array.isArray(args.clientMods) || args.clientMods.some((p) => typeof p !== 'string' || !p.trim()))) {
       throw new AgentError(CODES.INVALID_ARGS, 'clientMods must be an array of jar paths');
     }
+    const rawKeepAlive = args.keepAliveTimeoutMs ?? serverCfg.keepAliveTimeoutMs ?? this.config.defaults.keepAliveTimeoutMs ?? null;
+    let keepAliveTimeoutMs = null;
+    try {
+      keepAliveTimeoutMs = normalizeKeepAliveTimeoutMs(rawKeepAlive);
+    } catch (e) {
+      throw new AgentError(CODES.INVALID_ARGS, e.message);
+    }
     return {
       serverCfg,
       requestedMode: parsed.kind === 'auto' ? 'auto' : parsed.raw,
@@ -128,6 +136,7 @@ export class McAgent extends EventEmitter {
       username: user.trim(),
       version: version ?? serverCfg.version ?? this.config.defaults.version ?? null,
       auth,
+      keepAliveTimeoutMs,
     };
   }
 
