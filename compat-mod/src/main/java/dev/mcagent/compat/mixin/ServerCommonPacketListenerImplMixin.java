@@ -1,10 +1,10 @@
 package dev.mcagent.compat.mixin;
 
 import java.util.Locale;
-import java.util.Set;
 
 import dev.mcagent.compat.CompatConfig;
 import dev.mcagent.compat.CompatState;
+import dev.mcagent.compat.VanillaCompatSanitizer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.PacketSendListener;
@@ -14,7 +14,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.network.ServerCommonPacketListenerImpl;
 import net.minecraft.server.network.ServerConfigurationPacketListenerImpl;
 import net.neoforged.neoforge.network.connection.ConnectionType;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -38,17 +37,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ServerCommonPacketListenerImpl.class)
 public abstract class ServerCommonPacketListenerImplMixin {
-    private static final Set<String> NEOFORGE_HANDSHAKE_BUILTINS = Set.of(
-            "neoforge:register",
-            "neoforge:unregister",
-            "neoforge:network",
-            "neoforge:modded_network_query",
-            "neoforge:modded_network_setup_failed",
-            "c:version",
-            "c:register",
-            "neoforge:common_version",
-            "neoforge:common_register");
-
     @Shadow
     protected ConnectionType connectionType;
 
@@ -70,8 +58,6 @@ public abstract class ServerCommonPacketListenerImplMixin {
         } catch (Throwable t) {
             return;
         }
-        if (id == null || "minecraft".equals(id.getNamespace())) return;
-        if (NEOFORGE_HANDSHAKE_BUILTINS.contains(id.toString())) return;
         ConnectionProtocol protocol = null;
         try {
             protocol = ((Object) this) instanceof ServerConfigurationPacketListenerImpl
@@ -80,7 +66,7 @@ public abstract class ServerCommonPacketListenerImplMixin {
         } catch (Throwable ignored) {
             // best effort
         }
-        if (protocol != null && NetworkRegistry.hasChannel(this.getConnection(), protocol, id)) return;
+        if (!VanillaCompatSanitizer.shouldDropUnnegotiatedCustomPayload(this.getConnection(), protocol, id)) return;
         String phase = protocol != null ? protocol.name().toLowerCase(Locale.ROOT) : "unknown";
         CompatState.recordOutboundSkipped(id, phase, "vanilla-protocol connection has no negotiated channel for this mod payload");
         ci.cancel();

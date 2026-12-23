@@ -255,3 +255,169 @@ export function installModdedBlockCompat(bot) {
   bot._mcAgentModdedBlockCompat = handle;
   return handle;
 }
+
+const IGNORED_BUILTIN_CHANNELS = new Set([
+  'minecraft:register',
+  'minecraft:unregister',
+  'minecraft:brand',
+]);
+const MAX_RECORDED_PARSE_ERRORS = 20;
+
+/**
+ * Lightweight, version-agnostic protocol diagnostics attached to a Mineflayer client.
+ *
+ * Tracks play-state packet flow and parse errors so that:
+ *  - servers wrapping unnegotiated play packets (e.g. map_chunk / keep_alive / recipes)
+ *    inside a custom_payload transport channel are detected generically instead of
+ *    manifesting as an unexplained empty world and 30s read timeout;
+ *  - non-fatal packet decode errors remain inspectable even when hideErrors is enabled.
+ */
+export function installProtocolDiagnostics(client, { onTransportWrapperDetected = null } = {}) {
+  if (!client || typeof client.on !== 'function') return null;
+  let disposed = false;
+  let notifiedWrapper = false;
+  let mapChunkCount = 0;
+  let chunkBatchFinishedCount = 0;
+  let keepAliveCount = 0;
+  let loginSeen = false;
+  const customPayloads = new Map();
+  const parseErrors = [];
+  let totalParseErrors = 0;
+  const wrappedParsers = new Map();
+
+  const suspectedWrapper = () => {
+    if (mapChunkCount > 0 || !loginSeen) return null;
+    let top = null;
+    for (const [channel, stats] of customPayloads) {
+      if (IGNORED_BUILTIN_CHANNELS.has(channel)) continue;
+      if (!top || stats.bytes > top.bytes || (stats.bytes === top.bytes && stats.count > top.count)) {
+        top = { channel, packets: stats.count, bytes: stats.bytes };
+      }
+    }
+    if (!top) return null;
+    const chunkMismatch = chunkBatchFinishedCount > 0 && top.packets >= 3;
+    const heavyPayloadNoChunks = top.bytes >= 8192 && top.packets >= 3;
+    if (!chunkMismatch && !heavyPayloadNoChunks) return null;
+    return {
+      ...top,
+      chunkBatchFinished: chunkBatchFinishedCount,
+      mapChunks: mapChunkCount,
+    };
+  };
+
+  const checkWrapper = () => {
+    if (notifiedWrapper || disposed) return;
+    const suspect = suspectedWrapper();
+    if (!suspect) return;
+    notifiedWrapper = true;
+    try {
+      onTransportWrapperDetected?.(suspect);
+    } catch {
+      /* diagnostics must never disrupt a connection */
+    }
+  };
+
+  const onPacket = (data, meta) => {
+    if (disposed || meta?.state !== 'play') return;
+    const name = meta.name;
+    if (name === 'login') {
+      loginSeen = true;
+    } else if (name === 'map_chunk') {
+      mapChunkCount++;
+    } else if (name === 'chunk_batch_finished') {
+      chunkBatchFinishedCount++;
+      checkWrapper();
+    } else if (name === 'keep_alive') {
+      keepAliveCount++;
+    } else if (name === 'custom_payload') {
+      const ch = String(data?.channel || 'unknown');
+      const len = Buffer.isBuffer(data?.data) ? data.data.length : (data?.data?.byteLength || 0);
+      const cur = customPayloads.get(ch) || { count: 0, bytes: 0 };
+      cur.count++;
+      cur.bytes += len;
+      customPayloads.set(ch, cur);
+      checkWrapper();
+    }
+  };
+
+  const attachParser = () => {
+    if (disposed || client.state !== 'play') return;
+    const parser = client.deserializer;
+    if (!parser || typeof parser.parsePacketBuffer !== 'function' || wrappedParsers.has(parser)) return;
+    const original = parser.parsePacketBuffer;
+    const wrapped = function (buf) {
+      try {
+        return original.call(this, buf);
+      } catch (err) {
+        totalParseErrors++;
+        if (parseErrors.length >= MAX_RECORDED_PARSE_ERRORS) parseErrors.shift();
+        const packetId = Buffer.isBuffer(buf) && buf.length > 0 ? `0x${buf[0].toString(16)}` : null;
+        parseErrors.push({
+          at: new Date().toISOString(),
+          packetId,
+          length: Buffer.isBuffer(buf) ? buf.length : null,
+          error: String(err?.message || err).slice(0, 240),
+          head: Buffer.isBuffer(buf) ? buf.subarray(0, 24).toString('hex') : null,
+        });
+        throw err;
+      }
+    };
+    wrappedParsers.set(parser, { original, wrapped });
+    parser.parsePacketBuffer = wrapped;
+  };
+
+  const onState = () => attachParser();
+
+  const summary = () => {
+    const topChannels = [...customPayloads.entries()]
+      .filter(([ch]) => !IGNORED_BUILTIN_CHANNELS.has(ch))
+      .map(([channel, s]) => ({ channel, packets: s.count, bytes: s.bytes }))
+      .sort((a, b) => b.bytes - a.bytes || b.packets - a.packets)
+      .slice(0, 5);
+    return {
+      mapChunks: mapChunkCount,
+      chunkBatchFinished: chunkBatchFinishedCount,
+      keepAlives: keepAliveCount,
+      totalParseErrors,
+      recentParseErrors: parseErrors.slice(-5),
+      topCustomPayloads: topChannels,
+      transportWrapperSuspected: suspectedWrapper(),
+    };
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    client.off?.('packet', onPacket);
+    client.off?.('state', onState);
+    client.off?.('end', dispose);
+    for (const [parser, { original, wrapped }] of wrappedParsers) {
+      if (parser.parsePacketBuffer === wrapped) parser.parsePacketBuffer = original;
+    }
+    wrappedParsers.clear();
+  };
+
+  client.on('packet', onPacket);
+  client.on('state', onState);
+  client.once?.('end', dispose);
+  attachParser();
+
+  return {
+    recordParseError(err) {
+      totalParseErrors++;
+      if (parseErrors.length >= MAX_RECORDED_PARSE_ERRORS) parseErrors.shift();
+      parseErrors.push({
+        at: new Date().toISOString(),
+        packetId: null,
+        length: null,
+        error: String(err?.message || err).slice(0, 240),
+        head: null,
+      });
+    },
+    get transportWrapperSuspected() {
+      return suspectedWrapper();
+    },
+    summary,
+    dispose,
+  };
+}

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ServerCache } from '../../src/core/cache.js';
-import { installRecipeDecoder, installRecipePacketBypass } from '../../src/core/mineflayer-compat.js';
+import { installProtocolDiagnostics, installRecipeDecoder, installRecipePacketBypass } from '../../src/core/mineflayer-compat.js';
 import mcProtocol from 'minecraft-protocol';
 import minecraftData from 'minecraft-data';
 
@@ -155,4 +155,46 @@ test('installRecipePacketBypass is inert for versions without declare_recipes da
   assert.equal(client.deserializer._transform, original);
   assert.equal(control.skippedPackets, 0);
   control.dispose();
+});
+
+test('installProtocolDiagnostics detects unnegotiated transport wrappers and records parse errors generically', () => {
+  const client = Object.assign(new EventEmitter(), {
+    state: 'play',
+    deserializer: {
+      parsePacketBuffer(buf) {
+        if (buf[0] === 0x5c) throw new Error('Read error for entity_metadata');
+        return { data: { name: 'ok' } };
+      },
+    },
+  });
+  const detected = [];
+  const diag = installProtocolDiagnostics(client, {
+    onTransportWrapperDetected: (info) => detected.push(info),
+  });
+  client.emit('packet', {}, { state: 'play', name: 'login' });
+  client.emit('packet', { channel: 'minecraft:register', data: Buffer.alloc(64) }, { state: 'play', name: 'custom_payload' });
+  assert.equal(diag.transportWrapperSuspected, null);
+
+  for (let i = 0; i < 3; i++) {
+    client.emit('packet', { channel: 'examplemod:transport_v1', data: Buffer.alloc(4096) }, { state: 'play', name: 'custom_payload' });
+  }
+  client.emit('packet', { batchSize: 1 }, { state: 'play', name: 'chunk_batch_finished' });
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].channel, 'examplemod:transport_v1');
+  assert.equal(detected[0].packets, 3);
+  assert.equal(detected[0].mapChunks, 0);
+
+  // Once real map_chunk arrives, wrapper is no longer suspected.
+  client.emit('packet', {}, { state: 'play', name: 'map_chunk' });
+  assert.equal(diag.transportWrapperSuspected, null);
+
+  // Parse errors are captured with packet id & length while preserving the throw.
+  assert.throws(() => client.deserializer.parsePacketBuffer(Buffer.from([0x5c, 0x01, 0x02])));
+  const summary = diag.summary();
+  assert.equal(summary.totalParseErrors, 1);
+  assert.equal(summary.recentParseErrors[0].packetId, '0x5c');
+  assert.equal(summary.recentParseErrors[0].length, 3);
+
+  diag.dispose();
+  assert.equal(client.listenerCount('packet'), 0);
 });

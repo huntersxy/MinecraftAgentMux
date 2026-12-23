@@ -68,7 +68,7 @@ MCP 客户端  ── HTTP /mcp 或 stdio ────────┴─ McAgent
 ### 协议兼容层与动态模组注册表
 
 - [mineflayer-compat.js](../src/core/mineflayer-compat.js) 针对 1.21.1 修正配方序列化器编号（仅采用完整解析的数据包），并允许特定适配器按需跳过不兼容的 `declare_recipes` 帧，回退至本地或模组注册表配方。可通过 `mc_state.syncedRecipeCount` 确认同步配方数。
-- 配合 `compat-mod` v0.3.0 时，协议端连入后自动拉取服务端导出的模组方块（含 stateId/碰撞箱/硬度/挖掘等级）、物品（含食物/护甲/工具属性）、实体与配方，按 SHA-256 缓存于 `cache/registries/` 并热注入运行时。
+- 配合 `compat-mod` v0.4.0 时，协议端连入后自动拉取服务端导出的模组方块（含 stateId/碰撞箱/硬度/挖掘等级）、物品（含食物/护甲/工具属性）、实体与配方，按 SHA-256 缓存于 `cache/registries/` 并热注入运行时；同时服务端对 `ConnectionType.OTHER` 的 PLAY 连接启用独立 `VanillaCompatPacketEncoder`（隔离 `BandwidthOptimizer` 等第三方 `PacketEncoder` 改写器）并在编码期净化非原版数据组件、扩展稀有度、实体数据序列化器、粒子与配方。
 - 边界说明：`compat-mod` 对所有 `ConnectionType.OTHER` 连接放宽部分 NeoForge 检查，被跳过的客户端专有网络通道、自定义渲染与原生模组 GUI 不会同步给协议端；若场景强依赖客户端专有交互或原生模组界面，请切换 `headlessmc`。
 
 ---

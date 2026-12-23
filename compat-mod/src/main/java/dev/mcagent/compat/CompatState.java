@@ -197,6 +197,7 @@ public final class CompatState {
     private static final Map<String, FeatureStat> DATA_MAPS = new ConcurrentHashMap<>();
     private static final Map<String, FeatureStat> EXTENSIBLE_ENUMS = new ConcurrentHashMap<>();
     private static final Map<String, FeatureStat> FEATURE_FLAGS = new ConcurrentHashMap<>();
+    private static final Map<String, FeatureStat> SANITIZED_WIRE = new ConcurrentHashMap<>();
     private static final Map<UUID, SessionInfo> SESSIONS = new ConcurrentHashMap<>();
     private static final Map<Connection, Boolean> COMPAT_CONNECTIONS = Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -211,6 +212,12 @@ public final class CompatState {
     private static final AtomicLong EXTENSIBLE_ENUMS_SKIPPED = new AtomicLong();
     private static final AtomicLong FEATURE_FLAG_CHECKS_BYPASSED = new AtomicLong();
     private static final AtomicLong FEATURE_FLAGS_SKIPPED = new AtomicLong();
+    private static final AtomicLong ISOLATED_VANILLA_CONNECTIONS = new AtomicLong();
+    private static final AtomicLong SANITIZED_DATA_COMPONENTS = new AtomicLong();
+    private static final AtomicLong SANITIZED_RARITIES = new AtomicLong();
+    private static final AtomicLong SANITIZED_ENTITY_DATA = new AtomicLong();
+    private static final AtomicLong DROPPED_CUSTOM_PARTICLES = new AtomicLong();
+    private static final AtomicLong FILTERED_MODDED_RECIPES = new AtomicLong();
     private static final AtomicLong COMMANDS_EXECUTED = new AtomicLong();
     private static final AtomicLong MENUS_OPENED = new AtomicLong();
     private static final AtomicLong MENU_CLICKS = new AtomicLong();
@@ -329,6 +336,40 @@ public final class CompatState {
         }
     }
 
+    public static void recordIsolatedVanillaConnection() {
+        ISOLATED_VANILLA_CONNECTIONS.incrementAndGet();
+    }
+
+    private static void recordSanitizedWire(String kind, String id, AtomicLong total, String logLabel) {
+        String key = kind + ":" + id;
+        FeatureStat stat = SANITIZED_WIRE.computeIfAbsent(key, k -> new FeatureStat(kind, id, null, null));
+        stat.hit();
+        total.incrementAndGet();
+        if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
+            LOG.info("[minecraftagentmux-compat] vanilla-protocol connection: sanitized {} {}", logLabel, id);
+        }
+    }
+
+    public static void recordSanitizedDataComponent(String id) {
+        recordSanitizedWire("data_component", id, SANITIZED_DATA_COMPONENTS, "non-vanilla data component");
+    }
+
+    public static void recordSanitizedRarity(String name) {
+        recordSanitizedWire("rarity", name, SANITIZED_RARITIES, "extended rarity");
+    }
+
+    public static void recordSanitizedEntityData(String id) {
+        recordSanitizedWire("entity_data", id, SANITIZED_ENTITY_DATA, "unsupported entity data");
+    }
+
+    public static void recordDroppedCustomParticle(String id) {
+        recordSanitizedWire("particle", id, DROPPED_CUSTOM_PARTICLES, "non-vanilla particle");
+    }
+
+    public static void recordFilteredModdedRecipe(String reason) {
+        recordSanitizedWire("recipe", reason, FILTERED_MODDED_RECIPES, "modded/custom recipe");
+    }
+
     public static void onLogin(ServerPlayer player) {
         ConnectionType type = null;
         try {
@@ -407,6 +448,7 @@ public final class CompatState {
         DATA_MAPS.clear();
         EXTENSIBLE_ENUMS.clear();
         FEATURE_FLAGS.clear();
+        SANITIZED_WIRE.clear();
         COMPAT_JOINS.set(0);
         CONFIG_BYPASSES.set(0);
         OUTBOUND_DROPPED.set(0);
@@ -418,6 +460,12 @@ public final class CompatState {
         EXTENSIBLE_ENUMS_SKIPPED.set(0);
         FEATURE_FLAG_CHECKS_BYPASSED.set(0);
         FEATURE_FLAGS_SKIPPED.set(0);
+        ISOLATED_VANILLA_CONNECTIONS.set(0);
+        SANITIZED_DATA_COMPONENTS.set(0);
+        SANITIZED_RARITIES.set(0);
+        SANITIZED_ENTITY_DATA.set(0);
+        DROPPED_CUSTOM_PARTICLES.set(0);
+        FILTERED_MODDED_RECIPES.set(0);
         COMMANDS_EXECUTED.set(0);
         MENUS_OPENED.set(0);
         MENU_CLICKS.set(0);
@@ -435,6 +483,12 @@ public final class CompatState {
         m.put("extensibleEnumsSkipped", EXTENSIBLE_ENUMS_SKIPPED.get());
         m.put("customFeatureFlagChecksBypassed", FEATURE_FLAG_CHECKS_BYPASSED.get());
         m.put("customFeatureFlagsSkipped", FEATURE_FLAGS_SKIPPED.get());
+        m.put("isolatedVanillaConnections", ISOLATED_VANILLA_CONNECTIONS.get());
+        m.put("sanitizedDataComponents", SANITIZED_DATA_COMPONENTS.get());
+        m.put("sanitizedRarities", SANITIZED_RARITIES.get());
+        m.put("sanitizedEntityData", SANITIZED_ENTITY_DATA.get());
+        m.put("droppedCustomParticles", DROPPED_CUSTOM_PARTICLES.get());
+        m.put("filteredModdedRecipes", FILTERED_MODDED_RECIPES.get());
         m.put("clientboundPayloadsDropped", OUTBOUND_DROPPED.get());
         m.put("serverboundPayloadsIgnored", INBOUND_IGNORED.get());
         m.put("commandsExecuted", COMMANDS_EXECUTED.get());
@@ -490,7 +544,8 @@ public final class CompatState {
         m.put("dataMaps", listFeatureOf(DATA_MAPS, featureLimit));
         m.put("extensibleEnums", listFeatureOf(EXTENSIBLE_ENUMS, featureLimit));
         m.put("customFeatureFlags", listFeatureOf(FEATURE_FLAGS, featureLimit));
-        m.put("note", "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored; dataMaps are mandatory registry data maps skipped for vanilla-protocol connections; extensibleEnums/customFeatureFlags are configuration checks bypassed for vanilla-protocol connections.");
+        m.put("sanitizedWire", listFeatureOf(SANITIZED_WIRE, featureLimit));
+        m.put("note", "requiredComponents are server mod network channels skipped for vanilla-protocol connections; outbound are clientbound mod payloads dropped before send; inbound are serverbound mod payloads ignored; dataMaps are mandatory registry data maps skipped for vanilla-protocol connections; extensibleEnums/customFeatureFlags are configuration checks bypassed for vanilla-protocol connections; sanitizedWire lists non-vanilla data components, extended rarities, entity data serializers, particles, and recipe serializers sanitized on isolated vanilla PLAY encoders.");
         return m;
     }
 
@@ -565,6 +620,7 @@ public final class CompatState {
         m.put("topDataMaps", listFeatureOf(DATA_MAPS, 6));
         m.put("topExtensibleEnums", listFeatureOf(EXTENSIBLE_ENUMS, 6));
         m.put("topCustomFeatureFlags", listFeatureOf(FEATURE_FLAGS, 3));
+        m.put("topSanitizedWire", listFeatureOf(SANITIZED_WIRE, 8));
         return m;
     }
 
@@ -577,6 +633,8 @@ public final class CompatState {
         m.put("ignoreMandatoryRegistryDataMaps", CompatConfig.ignoreMandatoryRegistryDataMaps());
         m.put("ignoreExtendedClientboundEnums", CompatConfig.ignoreExtendedClientboundEnums());
         m.put("ignoreCustomFeatureFlags", CompatConfig.ignoreCustomFeatureFlags());
+        m.put("isolateVanillaPipeline", CompatConfig.isolateVanillaPipeline());
+        m.put("sanitizeVanillaPackets", CompatConfig.sanitizeVanillaPackets());
         m.put("announceAdapterMarker", CompatConfig.announceAdapterMarker());
         m.put("adapterId", CompatConfig.adapterId());
         m.put("logSkippedPayloads", CompatConfig.logSkippedPayloads());

@@ -1,5 +1,6 @@
 package dev.mcagent.compat;
 
+import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.configuration.ServerConfigurationPacketListener;
 import net.neoforged.neoforge.network.connection.ConnectionType;
 import net.neoforged.neoforge.network.registration.ChannelAttributes;
@@ -21,5 +22,33 @@ public final class CompatMixinUtil {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * Returns {@code true} only for real network connections whose negotiated type is
+     * {@link ConnectionType#OTHER}. Never matches {@code NEOFORGE} or in-memory connections.
+     */
+    public static boolean isOtherProtocolConnection(Connection connection) {
+        if (connection == null) return false;
+        try {
+            if (connection.isMemoryConnection()) return false;
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            ConnectionType type = ChannelAttributes.getConnectionType(connection);
+            if (type != null) return type.isOther();
+        } catch (Throwable ignored) {
+            // fall through to packet listener
+        }
+        try {
+            if (connection.getPacketListener() instanceof ServerConfigurationPacketListener listener) {
+                ConnectionType type = listener.getConnectionType();
+                if (type != null) return type.isOther();
+            }
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return false;
     }
 }

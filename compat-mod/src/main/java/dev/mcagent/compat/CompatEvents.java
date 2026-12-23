@@ -51,9 +51,10 @@ public final class CompatEvents {
         LOG.info("[minecraftagentmux-compat] vanilla-protocol admission={} dropClientbound={} ignoreServerbound={} announceMarker={}",
                 CompatConfig.admitVanillaClients(), CompatConfig.dropUnsupportedClientboundPayloads(),
                 ConfigSafe.ignoreServerbound(), CompatConfig.announceAdapterMarker());
-        LOG.info("[minecraftagentmux-compat] dataMapAdmission={} enumAdmission={} featureFlagAdmission={}",
+        LOG.info("[minecraftagentmux-compat] dataMapAdmission={} enumAdmission={} featureFlagAdmission={} isolateVanillaPipeline={} sanitizeVanillaPackets={}",
                 CompatConfig.ignoreMandatoryRegistryDataMaps(), CompatConfig.ignoreExtendedClientboundEnums(),
-                CompatConfig.ignoreCustomFeatureFlags());
+                CompatConfig.ignoreCustomFeatureFlags(), CompatConfig.isolateVanillaPipeline(),
+                CompatConfig.sanitizeVanillaPackets());
         try {
             int allMaps = CompatInspect.dataMaps().size();
             int mandatoryMaps = CompatInspect.mandatoryDataMaps().size();

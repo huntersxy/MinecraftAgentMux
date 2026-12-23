@@ -15,7 +15,7 @@ import { minecraftAngles, movement, slotClick, waitDuration } from '../core/cont
 import { flattenChat, truncate, sleep, clampInt, finishWithin } from '../core/util.js';
 import { NAV_ENGINE } from '../core/nav-config.js';
 import { surveyLoadedBlocks } from './block-search.js';
-import { installModdedBlockCompat, installRecipeDecoder } from '../core/mineflayer-compat.js';
+import { installModdedBlockCompat, installProtocolDiagnostics, installRecipeDecoder } from '../core/mineflayer-compat.js';
 import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
 import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata, smeltingRecipesFor } from '../core/smelting-data.js';
 import { classifyHostile, isSolidBarrierBlock, sampleBarrierPositions } from '../core/combat-tactics.js';
@@ -131,6 +131,7 @@ export class MineflayerBackend extends NavigationBackend {
     this.lastKick = null;
     this.spawnCount = 0;
     this.recipeBypass = null;
+    this.protocolDiagnostics = null;
     this.moddedRegistry = null;
     this.nav = null;
     this.worldIdentity = null;
@@ -160,6 +161,7 @@ export class MineflayerBackend extends NavigationBackend {
       recipeBypass: this.recipeBypass
         ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
         : null,
+      protocolDiagnostics: this.protocolDiagnostics?.summary() || null,
       worldIdentity: this.worldIdentity,
       moddedRegistry: this.moddedRegistry?.summary || null,
       navigation: this._navigationSummary(),
@@ -179,6 +181,7 @@ export class MineflayerBackend extends NavigationBackend {
     this.lastError = null;
     this.lastKick = null;
     this.spawnCount = 0;
+    this.protocolDiagnostics = null;
     this.moddedRegistry = null;
     this.worldIdentity = null;
 
@@ -224,7 +227,12 @@ export class MineflayerBackend extends NavigationBackend {
           else resolve(value);
         };
         const timer = setTimeout(() => {
-          finish(new AgentError(CODES.CONNECT_FAILED, `Timed out after ${timeoutMs}ms waiting for spawn (stage=${stage})`, { stage, host, port, events }));
+          const diag = this.protocolDiagnostics?.summary() || null;
+          const wrap = diag?.transportWrapperSuspected;
+          const hint = wrap
+            ? ` (suspected unnegotiated transport wrapper on channel ${wrap.channel}: ${wrap.packets} packets / ${wrap.bytes}B, mapChunks=0; upgrade server compat-mod to >= 0.4.0 or disable wrapper for vanilla clients)`
+            : '';
+          finish(new AgentError(CODES.CONNECT_FAILED, `Timed out after ${timeoutMs}ms waiting for spawn (stage=${stage})${hint}`, { stage, host, port, events, ...(diag ? { protocolDiagnostics: diag } : {}) }));
         }, timeoutMs);
 
         let bot;
@@ -311,6 +319,14 @@ export class MineflayerBackend extends NavigationBackend {
         }
 
         if (!bot._mcAgentRecipeBypass) installRecipeDecoder(bot._client);
+        this.protocolDiagnostics = installProtocolDiagnostics(bot._client, {
+          onTransportWrapperDetected: (info) => {
+            events.push(`transport-wrapper-suspected:${info.channel}`);
+            this.logger?.warn?.(
+              `unnegotiated play packet transport wrapper suspected on channel ${info.channel} (${info.packets} packets / ${info.bytes}B, chunkBatchFinished=${info.chunkBatchFinished}, mapChunks=${info.mapChunks}); ensure server isolates ConnectionType.OTHER PLAY encoder (compat-mod >= 0.4.0)`,
+            );
+          },
+        });
         bot._client.on('declare_recipes', (packet) => {
           this.syncedRecipeCount = packet.recipes?.length ?? null;
         });
@@ -416,6 +432,7 @@ export class MineflayerBackend extends NavigationBackend {
         this.nav = null;
       }
       this.logger.info(`mineflayer bot connected to ${host}:${port} as ${username} (${this.bot.version})`, { events: result.events, ms: Date.now() - t0 });
+      const protocolDiagnostics = this.protocolDiagnostics?.summary() || null;
       return {
         backend: 'mineflayer',
         mode: this.mode,
@@ -426,6 +443,7 @@ export class MineflayerBackend extends NavigationBackend {
         version: this.bot.version,
         protocolVersion: this.bot.protocolVersion,
         moddedRegistry: this.moddedRegistry?.summary || null,
+        ...(protocolDiagnostics ? { protocolDiagnostics } : {}),
         worldIdentity: this.worldIdentity,
         spawnEvents: result.events,
         connectDurationMs: Date.now() - t0,
@@ -438,6 +456,8 @@ export class MineflayerBackend extends NavigationBackend {
         if (this.bot && !this.bot._client?.ended) this.bot.quit('connect failed');
         this.bot?._client?.socket?.destroy?.();
       } catch {}
+      this.protocolDiagnostics?.dispose?.();
+      this.protocolDiagnostics = null;
       if (this.moddedRegistry) {
         clearDynamicModdedMetadata();
         clearDynamicLocalization();
@@ -520,6 +540,7 @@ export class MineflayerBackend extends NavigationBackend {
       this.lastError = msg;
       // Suppress noisy non-fatal ProtoDef PartialReadError spam on modded servers (e.g. unlock_recipes / custom NBT)
       if (/PartialReadError|unlock_recipes|declare_recipes/i.test(msg)) {
+        this.protocolDiagnostics?.recordParseError?.(err);
         this.logger.debug('mineflayer non-fatal packet parse warning', truncate(msg, 200));
         return;
       }
@@ -2083,6 +2104,8 @@ export class MineflayerBackend extends NavigationBackend {
     }
     this.bot = null;
     this.recipeBypass = null;
+    this.protocolDiagnostics?.dispose?.();
+    this.protocolDiagnostics = null;
     this.moddedRegistry = null;
     clearDynamicModdedMetadata();
     clearDynamicLocalization();

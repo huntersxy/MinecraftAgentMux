@@ -1,11 +1,12 @@
-# MinecraftAgentMux-Compat（v0.3.0）
+# MinecraftAgentMux-Compat（v0.4.0）
 
 [返回首页](../README.md) · [系统架构与路由](../docs/architecture.md) · [本地测试服](../servers/README.md)
 
 面向 **Minecraft 1.21.1 NeoForge 服务端**的可选兼容模组（玩家客户端无需安装）。它提供两项核心能力：
 
 1. **协议端准入适配**：对原版协议连接（`ConnectionType.OTHER`）放宽部分 NeoForge 握手检查，让 Mineflayer 协议端能以 `adapted:minecraftagentmux-compat` 直接进服，无需启动完整游戏客户端。
-2. **动态模组注册表桥（v0.3.0）**：服务端启动时导出全部模组方块（含网络 `stateId`、碰撞箱、硬度、挖掘等级）、物品（含食物/护甲/工具属性）、实体、工作台与熔炉配方，通过只读 Gzip HTTP 接口与本地快照文件提供给协议端自动热注入。
+2. **动态模组注册表桥（v0.3.0+）**：服务端启动时导出全部模组方块（含网络 `stateId`、碰撞箱、硬度、挖掘等级）、物品（含食物/护甲/工具属性）、实体、工作台与熔炉配方，通过只读 Gzip HTTP 接口与本地快照文件提供给协议端自动热注入。
+3. **隔离式原版 PLAY 编码器与线协议净化（v0.4.0）**：仅对 `ConnectionType.OTHER` 原版协议 PLAY 连接替换独立 `VanillaCompatPacketEncoder`（绕过第三方 `PacketEncoder` 改写/封装器，如 `BandwidthOptimizer` 透明压缩通道），并在编码期按线程作用域剔除非原版 `DataComponentType`（含新增与移除）、裁剪扩展 `Rarity` 枚举、跳过非原版 `EntityDataSerializer` 与 `ParticleType`、过滤非原版 `RecipeSerializer` 及自定义 `Ingredient`。真实 NeoForge 客户端与存档完全不受影响。
 
 > **部署提示**：请先在隔离测试服验证。准入放宽作用于所有 `ConnectionType.OTHER` 连接，不区分机器人与普通原版协议客户端；`/mcagent menu` 演示槽位与诊断命令默认对普通玩家开放，公网或多人服部署前请评估权限与配置项。
 
@@ -26,7 +27,7 @@ build.cmd jar
 
 构建环境：Gradle 8.10.2、ModDevGradle 2.0.150、NeoForge 21.1.248（NeoFormRuntime 启用 ECJ 避免部分 JDK 21 环境编译异常）。
 
-1. 停止服务端，将产物 `compat-mod/build/libs/minecraftagentmux-compat-0.3.0.jar` 复制到 NeoForge 服务端 `mods/`（先清理旧版 `minecraftagentmux-compat-*.jar` / `mcagent-compat-*.jar`）。**切勿复制到客户端。**
+1. 停止服务端，将产物 `compat-mod/build/libs/minecraftagentmux-compat-0.4.0.jar` 复制到 NeoForge 服务端 `mods/`（先清理旧版 `minecraftagentmux-compat-*.jar` / `mcagent-compat-*.jar`）。**切勿复制到客户端。**
 2. 启动服务端，确认生成 `config/minecraftagentmux_compat-common.toml`，且 MOTD 附加了 `[minecraftagentmux:adapter=minecraftagentmux-compat]`。
 3. 使用 `mc_probe` 或 `mc_connect({ forceProbe: true })` 验证自动路由为 `adapted:minecraftagentmux-compat`，进服后可发 `/mcagent status` 与 `/mcagent registry` 检查状态。
 
@@ -47,6 +48,8 @@ build.cmd jar
 | `ignoreMandatoryRegistryDataMaps` | `true` | 跳过原版协议连接的强制注册表数据映射校验并记录 |
 | `ignoreExtendedClientboundEnums` | `true` | 跳过客户端扩展枚举校验并记录 |
 | `ignoreCustomFeatureFlags` | `true` | 跳过自定义功能标志校验并记录 |
+| `isolateVanillaPipeline` | `true` | 对原版协议 PLAY 连接使用独立编码器，隔离第三方 `PacketEncoder` 封装/压缩改写 |
+| `sanitizeVanillaPackets` | `true` | 对原版协议 PLAY 连接净化非原版数据组件、扩展稀有度、实体数据序列化器、粒子与配方 |
 | `announceAdapterMarker` | `true` | 在 SLP MOTD 中附加路由标记 |
 | `adapterId` | `minecraftagentmux-compat` | 路由标记与状态接口使用的适配器 ID |
 | `logSkippedPayloads` | `true` | 首次跳过时打日志，后续静默计数 |

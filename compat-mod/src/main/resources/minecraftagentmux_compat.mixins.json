@@ -9,7 +9,10 @@
     "ServerCommonPacketListenerImplMixin",
     "RegistryDataMapNegotiationMixin",
     "CheckExtensibleEnumsMixin",
-    "CheckFeatureFlagsMixin"
+    "CheckFeatureFlagsMixin",
+    "ConnectionMixin",
+    "DataComponentPatchMixin",
+    "SynchedEntityDataValueMixin"
   ],
   "injectors": {
     "defaultRequire": 1

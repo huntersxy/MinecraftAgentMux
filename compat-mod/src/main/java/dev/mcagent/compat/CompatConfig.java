@@ -16,6 +16,8 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue IGNORE_MANDATORY_DATA_MAPS;
     private static final ModConfigSpec.BooleanValue IGNORE_EXTENDED_ENUMS;
     private static final ModConfigSpec.BooleanValue IGNORE_CUSTOM_FEATURE_FLAGS;
+    private static final ModConfigSpec.BooleanValue ISOLATE_VANILLA_PIPELINE;
+    private static final ModConfigSpec.BooleanValue SANITIZE_VANILLA_PACKETS;
     private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
     private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
     private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
@@ -48,6 +50,12 @@ public final class CompatConfig {
         IGNORE_CUSTOM_FEATURE_FLAGS = b
                 .comment("For vanilla-protocol connections, skip NeoForge's rejection when custom (modded) feature flags exist and record the flag ids. Real NeoForge clients still run the stock flag check. Disable to restore the stock rejection.")
                 .define("ignoreCustomFeatureFlags", true);
+        ISOLATE_VANILLA_PIPELINE = b
+                .comment("For vanilla-protocol PLAY connections, install an isolated vanilla packet encoder in place of stock PacketEncoder so third-party PacketEncoder mixin rewriters (e.g. BandwidthOptimizer transparent transport) cannot wrap or corrupt unnegotiated vanilla connections. Real NeoForge clients keep the stock encoder pipeline untouched.")
+                .define("isolateVanillaPipeline", true);
+        SANITIZE_VANILLA_PACKETS = b
+                .comment("For vanilla-protocol PLAY connections, strip non-vanilla DataComponentTypes (added and removed), clamp extended Rarity enum ordinals, omit non-vanilla EntityDataSerializers and ParticleTypes, and filter non-vanilla RecipeSerializers/custom Ingredients on the wire. World saves and real NeoForge clients are unaffected.")
+                .define("sanitizeVanillaPackets", true);
         ANNOUNCE_MARKER = b
                 .comment("Append the [minecraftagentmux:adapter=<adapterId>] marker to the SLP MOTD at server start so MinecraftAgentMux auto-routing detects this mod. MinecraftAgentMux also recognizes the legacy [mc-agent:adapter=<id>] marker.")
                 .define("announceAdapterMarker", true);
@@ -109,6 +117,14 @@ public final class CompatConfig {
 
     public static boolean ignoreCustomFeatureFlags() {
         return get(IGNORE_CUSTOM_FEATURE_FLAGS, true);
+    }
+
+    public static boolean isolateVanillaPipeline() {
+        return get(ISOLATE_VANILLA_PIPELINE, true);
+    }
+
+    public static boolean sanitizeVanillaPackets() {
+        return get(SANITIZE_VANILLA_PACKETS, true);
     }
 
     public static boolean announceAdapterMarker() {

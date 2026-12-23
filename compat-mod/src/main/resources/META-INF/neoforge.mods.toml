@@ -5,11 +5,13 @@ issueTrackerURL = "https://example.invalid/minecraftagentmux-compat"
 
 [[mods]]
 modId = "minecraftagentmux_compat"
-version = "0.3.0"
+version = "0.4.0"
 displayName = "MinecraftAgentMux-Compat"
 description = '''
 Self-developed NeoForge 1.21.1 server-side compatibility mod for MinecraftAgentMux.
 Lets plain vanilla-protocol clients (Mineflayer/Azalea/protocol bots) join NeoForge modded servers,
+isolates OTHER PLAY connections from third-party PacketEncoder rewriters (e.g. BandwidthOptimizer),
+sanitizes non-vanilla DataComponentTypes / extended Rarity / EntityDataSerializers / Particles / Recipes on the wire,
 skips mandatory registry data maps / extended clientbound enums / custom feature flags only for
 OTHER connections, safely drops/records unsupported mod payloads, announces [minecraftagentmux:adapter=minecraftagentmux-compat] in SLP,
 and exposes structured /mcagent JSON commands plus a standard 9x6 chest menu for AI agents.

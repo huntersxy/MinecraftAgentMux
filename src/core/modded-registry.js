@@ -107,7 +107,7 @@ export async function fetchModdedRegistry({
   }
 
   for (const base of baseUrls) {
-    const summary = await fetchJsonWithTimeout(`${base}/registry/summary`, Math.min(timeoutMs, 1500));
+    const summary = await fetchJsonWithTimeout(`${base}/registry/summary`, Math.min(timeoutMs, 1800));
     if (!summary || !summary.ok || !summary.hash) continue;
 
     const hash = String(summary.hash).replace(/[^a-zA-Z0-9_-]/g, '');
@@ -120,7 +120,7 @@ export async function fetchModdedRegistry({
       }
     }
 
-    const snap = await fetchJsonWithTimeout(`${base}/registry/snapshot`, Math.max(timeoutMs, 4000));
+    const snap = await fetchJsonWithTimeout(`${base}/registry/snapshot`, Math.max(timeoutMs, 12000));
     if (snap && snap.ok && Array.isArray(snap.blocks) && Array.isArray(snap.items)) {
       if (cacheFile) safeJsonWrite(cacheFile, snap);
       logger?.info?.(`fetched modded registry from ${base} (${hash}, ${snap.counts?.blocks ?? snap.blocks.length} blocks, ${snap.counts?.items ?? snap.items.length} items)`);
