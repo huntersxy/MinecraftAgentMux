@@ -1,7 +1,9 @@
 # 模块化重构与 TypeScript 严格迁移设计
 
-> 状态：P0 进行中。本文档是重构期间的决策记录与验收依据；完成后会合并回
+> 状态：P0 完成、P1 基础域完成，P2 进行中。本文档是重构期间的决策记录与验收依据；完成后会合并回
 > [architecture.md](architecture.md) 与 [agent-architecture.md](agent-architecture.md)。
+> 感知世界模型、适配器 mod 上下文、DSH 上下文注入与持久 2D 地图的详细设计见
+> [perception-context-atlas-design.md](perception-context-atlas-design.md)。
 
 ## 1. 为什么要重设计
 
@@ -24,6 +26,8 @@
 | 调用上下文 | 取消信号、超时、trace、记忆作用域（`SessionIdentity`）按次作为 `ActionContext` 显式传入，不存隐式「当前会话」全局 |
 | 语言与约束 | 全部改为 TypeScript，开启最严格编译选项与 typescript-eslint 严格类型检查；模块内禁止 `any`、Node 内置模块、动态 import 与循环依赖 |
 | 持久化 | `memory` 模块最终采用 PostgreSQL（本地开发库由 `npm run db:start` 启动）；领域模块只依赖异步仓库端口，SQL 与 `pg` 驱动位于 `src/runtime/storage/` |
+| 扩展能力来源 | 服务端才知道的数据（主人饱食度/完整背包/视野外行为/方块归属事件等）统一由配套 `compat-mod` 通过可选 `AdapterContextPort` 提供；**无 mod 则不获取、不猜测、不轮询** |
+| 被动感知与地图 | `perception` 升级为常驻被动感知 + WorldModel（地点/归属/威胁/LOD 聚类）+ ContextBroker + 持久 2D 地图 `MapService`；按服务器/存档/维度作用域持久化，WebUI 与 DSH 插件页共用，AI 通过 `mc_map` 读图与按热点下钻 |
 
 ## 3. 目标目录
 
@@ -56,7 +60,7 @@ src/
     knowledge/                   # 静态游戏知识与注册表
     memory/                      # 持久记忆、检索、学习
     inventory/                   # 背包、装备、容器、转移
-    perception/                  # 只读环境感知
+    perception/                  # 被动感知、世界模型、上下文投影、2D 地图
     navigation/                  # 寻路、矿道、路点、站位
     building/                    # 蓝图、预设、放置、校验、保护区
     acquisition/                 # 采矿、采集、合成、烧炼、递归获取
@@ -86,7 +90,7 @@ modules/navigation/
 | `knowledge` | 静态游戏知识、配方/物品/食物/装备、方块分类、模组注册表与指南、工具选择 | `core/block-taxonomy.js`、`core/world-perception.js`、`core/smelting-data.js`、`core/item-localization.js`、`core/tool-selection.js`、`core/modded-registry.js`、`core/mods/` |
 | `memory` | 记录、检索、作用域、学习；不替业务做决策 | `core/memory/`、`core/world-memory.js`、`core/experience-memory.js`、`core/incident-memory.js`、`core/skills/chest-memory.js` |
 | `inventory` | 背包/装备/进食/丢弃/容器存取/转移等原子物品操作 | `core/skills/inventory.js`、`core/skills/container.js`、`core/skills/transfer.js`、`core/skills/skill-data.js` |
-| `perception` | 只读世界观测、场景、射线、区域扫描、3D 视图数据 | `core/scene-observer.js`、`core/world-view.js`、`core/survey.js`，以及 `skills/world.js` 的只读动作 |
+| `perception` | 被动感知与世界模型：观测/场景/射线/区域扫描、分层语义聚类（区域→特征→方块）、地点/归属/威胁板、ContextBroker、持久 2D 地图（World Atlas）；详见 [perception-context-atlas-design.md](perception-context-atlas-design.md) | `core/scene-observer.js`、`core/world-view.js`、`core/survey.js`，以及 `skills/world.js` 的只读动作 |
 | `navigation` | 寻路与矿道规划、执行/续跑/取消、导航守卫、路点、交互站位 | `core/route-planner.js`、`core/route-executor.js`、`core/unified-pathfinder.js`、`core/unified-navigator.js`、`core/navigation-tasks.js`、`core/navigation-actions.js`、`core/nav-guard.js`、`core/nav-config.js`、`core/nav-store.js`、`core/waypoints.js`、`core/skills/block-approach.js`、`backends/block-search.js` |
 | `building` | 建造规划、材料预检、逐块放置与回读、保护区、工作站放置 | `core/skills/builder.js`、`core/skills/build-presets.js`、`core/skills/placement.js`、`core/placement-geometry.js`、`core/skills/workstation.js`、`core/structure-renderer.js` |
 | `acquisition` | 资源获取策略：采矿、采集、合成、烧炼、递归获取 | `core/mining.js`、`core/unified-mining.js`、`core/bridge-mining.js`、`core/mods/harvest.js`、`core/skills/craft*.js`、`core/skills/smelt.js`、`core/skills/obtain*.js` |
@@ -172,14 +176,33 @@ export function createNavigationModule(deps: {
   单测用注入的假查询器验证，设置 `MC_AGENT_TEST_DATABASE_URL` 时跑真实 PostgreSQL 往返测试。
 - 领域模块：`src/modules/memory/**` 只接收异步仓库接口（`repository.ts`），不接触 `pg`、SQL、
   `node:*` 或文件系统；PostgreSQL 实现位于 `src/runtime/storage/`，组合根注入。
+- 向量能力：当前向量存 `double precision[]`，余弦/BM25/RRF 在应用层 `RagEngine` 完成；
+  pgvector 暂缓，待 embedding 常态启用或单作用域记忆规模达到数千条以上时再接入，届时只下推稠密向量候选召回。
+- 地图持久层：World Atlas 的热点/地形栅格/覆盖范围按作用域持久化到 PostgreSQL，拟新增
+  `atlas_hotspots`、`atlas_cells`、`atlas_coverage` 等迁移（见详细设计文档第 6 节）。
+
+## 6.2 感知、上下文与地图
+
+详细契约与清单见 [perception-context-atlas-design.md](perception-context-atlas-design.md)，要点：
+
+- `perception` 成为会话级常驻被动感知：协议观测 + 适配器 mod 富上下文 + 记忆先验 → `WorldModel`；
+  方块感知先集合（区域/地标）再特征（树/农田/工作台群/建筑）后个体方块；地点带归属
+  （`self`/`owner`/`shared`/`discovered`）与证据；显著变化写入记忆形成「家与经历」，记忆反哺先验。
+- 威胁信号进入 `ThreatBoard`，`reflex` 订阅后立即战斗/撤退/回家并可按优先级抢占任务；感知与反射职责分离、事件联动。
+- `ContextBroker` 按 Chat/Worker/reflex 受众裁剪 `ContextPacket` 注入 DSH 插件；DSH 插件页与 WebUI 共用
+  持久 2D 地图 API 与前端组件。
+- 配套 `compat-mod` 提供版本化的玩家快照/增量事件/归属能力（候选 `player.snapshot`、`player.events`、`world.attribution`）；
+  无 mod 时协议可见信息照常，富上下文标注不可用。
+- AI 工具 `mc_map`（image/hotspots/inspect/refresh/legend）：返回 PNG 读图 + 图例/编号/坐标变换，
+  或直接查询热点详情；`/api/map/*` 服务 WebUI 与 DSH 插件页。
 
 ## 7. 迁移与验收
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
-| **P0** | 基线全量单测；架构决策文档；TS 最严格配置 + ESLint + 架构守卫；共享叶子模块试点（`shared/errors`、`shared/text-encoding`） | `npm run verify` 通过；基线 429 测试全绿；架构守卫回归测试通过 |
-| **P1** | 建立 `ports/`、`runtime/session/SessionScope`、`app/compose`；迁移 `knowledge`、`memory`（完全注入、零 agent） | 新模块架构守卫通过；对应单测迁移通过；全量单测绿 |
-| **P2** | 会话级模块 `perception` → `inventory` → `navigation` → `combat` → `building` → `acquisition`，补齐后端窄端口 | 每个模块落地即完全注入；35+ 工具行为回归；契约测试覆盖双后端 |
+| **P0**（✅ 完成） | 基线全量单测；架构决策文档；TS 最严格配置 + ESLint + 架构守卫；共享叶子模块试点（`shared/errors`、`shared/text-encoding`） | `npm run verify` 通过；基线 429 测试全绿；架构守卫回归测试通过 |
+| **P1**（✅ 基础域完成） | 已完成：本地 PostgreSQL 17 + 最终 schema/迁移、`knowledge` 基础与模组内容层、`memory` 全套领域服务/仓库端口/PG 适配器/`app/database`；`SessionScope`/`ports` 已建。待随 P2 服务落地补齐完整 `app/compose` 与旧应用切换 | 新模块严格 TS 零 agent、架构守卫 2/12 模块通过；`npm run verify` 通过；开启 PG 集成测试全量 455 项通过 |
+| **P2**（进行中） | 会话级模块 `perception`（含被动感知/WorldModel/上下文/地图）、`inventory` → `navigation` → `combat` → `building` → `acquisition`，补齐后端窄端口与 `AdapterContextPort` | 每个模块落地即完全注入；35+ 工具行为回归；契约测试覆盖双后端 |
 | **P3** | `reflex`/`idle` 拆分，`companion`、`automation` 迁移；拆 `McAgent` 为 `SessionManager` + `ToolRuntime` + 中间件；删除 `AgentSkills`、`skills/world.js`、`shortcuts.js` | 工具契约与行为无回归；旧 `core/` 业务文件清零；全量测试绿 |
 | **P4** | `interfaces/`（MCP/REST/WebUI）、`backends/`、`web/`、`runtime/` 收尾；删除兼容 shim 与旧路径；文档更新、全量严格检查 | 仓库无 `.js` 源码；`npm run verify`、`npm test` 全绿；提交 |
 

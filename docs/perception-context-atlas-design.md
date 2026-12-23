@@ -1,0 +1,217 @@
+# 被动感知、上下文注入与持久 2D 地图设计
+
+> 状态：设计已定稿，待随 `perception` 模块落地（2026-12-24）。本文档记录讨论中确定的设计，
+> 防止实现迁移时遗漏；总体架构与迁移状态见 [architecture-redesign.md](architecture-redesign.md)。
+
+## 1. 目标
+
+把 `perception` 从「按需调用的观测工具」升级为**常驻的被动感知 + 世界模型**，成为：
+
+- DSH 插件 Chat/Worker 层、后续行为与反射共享的**事实源**；
+- 记忆（`memory`）的上游：从观察中沉淀「家与经历」，记忆又为感知提供先验；
+- WebUI 与 DSH 插件页的**持久 2D 地图**（同一服务器/存档/维度下跨重启保留）的数据来源；
+- AI 可直接读图、按热点下钻查询的工具面。
+
+核心原则不变：模型负责高层决策，确定性代码负责感知、归属、索引与策略；不针对单个方块/物品/模组写特判。
+
+## 2. 总体数据流
+
+```text
+协议观测（后端事件/状态/方块/实体） ──┐
+配套适配器 mod（主人/玩家富上下文） ───┼─→ perception 感知输入 → WorldModel 世界模型
+记忆先验（已知家/农田/危险点） ────────┘                              │
+                                       ┌─────────────────────────────┼──────────────────┐
+                                       ▼                             ▼                  ▼
+                              ContextBroker / ContextPacket   reflex / combat      MemoryWriter
+                              （DSH 插件 Chat/Worker 注入）    （即时威胁响应）     （家与经历）
+                                       │
+                                       ▼
+                              World Atlas（持久 2D 地图）
+                              ├─ WebUI / DSH 插件页交互地图
+                              └─ mc_map：PNG 读图 + 热点下钻工具
+```
+
+**模块职责边界**：`perception` 负责事实、信号、世界模型、地图数据与上下文投影；`reflex` 负责「感知到威胁后做什么」的策略与抢占；`combat` 提供战斗能力；`memory` 负责长期保存与检索；DSH 插件页面是消费者（也可作为主人侧上下文的补充来源）。
+
+## 3. 被动感知与 WorldModel
+
+### 3.1 输入信号
+
+统一为带元数据的 `WorldSignal`（名称可在实现时微调）：
+
+- `seq`/时间戳、`scope`（`SessionIdentity`：服务器/存档/维度）、`source`、`confidence`、`freshness`/TTL；
+- `source` 至少区分：`protocol-self`（自身状态）、`protocol-observed`（视野内实体/方块/聊天/事件）、`adapter-mod`（服务端适配器 mod 上报）、`memory-prior`（记忆先验）、`runtime`（自身任务/动作结果）。
+
+感知循环是**会话级常驻服务**：连接建立时随 `SessionScope` 启动，断开/切后端时销毁。优先消费后端事件（实体出现/移动、方块变化、物品变化、玩家动作、聊天、时间天气、伤害等），后端不支持事件的部分用低频差分/轮询兜底。不得假定能感知未加载区块或视野/模拟距离外的实体。
+
+### 3.2 分层语义感知：先集合，再个体
+
+方块感知按 LOD（细节层级）组织，直接复用 `knowledge` 的方块标签与注册表（含模组方块）：
+
+| 层级 | 含义 | 示例 |
+| --- | --- | --- |
+| L0 区域/地标 | 区域轮廓与类别 | 前方有片树林、一座房子、一块农田、一个村庄、家 |
+| L1 特征/物体 | 从区域聚出的对象 | 一棵橡树（树干/冠层范围、树种）、一片成熟小麦、一组工作台、一栋小屋 |
+| L2 方块/个体 | 具体方块与状态 | `oak_log@(x,y,z)`、`minecraft:wheat[age=7]`、熔炉是否点燃 |
+
+实现要求：
+
+- 用方块分类/标签驱动连通分量或空间聚类，**不得**为「树」「房子」逐个写死方块名列表；
+- 先做便宜的低分辨率/局部扫描得到 L0/L1，L2 细节在查询、聚焦或交互时懒加载；缓存按区块/世界版本/方块事件失效；
+- 明确 `blockSample` 扫描预算，返回 `truncated` 与采样范围，避免大半径全量扫描。
+
+### 3.3 地点、归属与「家与经历」
+
+- `Place`（地点）：`id`、类型（home/farm/building/storage/mine/village/workstation_cluster/owner_dwell 等）、标签、边界或锚点、`affiliation: self | owner | shared | discovered`、证据来源列表、置信度、首次/最后发现时间、关联的记忆条目。
+- `OwnedThing`（归属对象）：工作台/熔炉/箱子/门/作物地块等，关联所属 `Place`，记录放置者与证据。
+- 归属规则来自事件证据，不写死：
+  - 自己放方块/种作物/完成建筑 → `self`；
+  - 观察到主人放置/破坏/合成/使用 → `owner`（协议可见时）或 `adapter-mod` 上报的玩家方块事件（更可靠，含玩家 UUID）；
+  - 蓝图完成与建筑保护区 → 建筑并关联保护区；
+  - 探索发现的村庄/遗迹 → `discovered`，不冒充「亲手建造」。
+- 农田：记录种植者、作物种类、地块边界、成熟阶段与收获/破坏变化；房子：蓝图/边界/破坏变化；工作台群：按方块标签聚类；主人常待地点：由位置采样聚合的停留时长得到（协议位置或适配器快照）。
+- 见证显著变化（第一次有家、种下农田、建成房子、发现村庄、家被袭击）→ 交给记忆写入 episode/世界记忆摘要，形成「经历」。记忆先验反哺感知（家的范围、已知危险点/农田），指导注意力与扫描预算。
+
+### 3.4 威胁感知与 reflex 的边界
+
+- `ThreatBoard` 订阅感知事件，维护相对自己/主人/家的敌对实体与危险信号；`ThreatSignal` 带优先级、目标、距离、位置、置信度、新鲜度。
+- 感知只回答「有什么/在哪里/变了什么」，不决定打不打；`reflex` 订阅高优先级信号（如附近刷怪、主人受击、家附近敌对实体）并根据生命/装备/距离采取战斗、撤退、回家等策略，必要时通过任务运行时抢占/中断导航或闲置。
+- **被动感知与反射联系紧密但职责分开**：战斗、闲置、Worker 也能消费同一份感知；代码上保持 `perception`（事实与信号）与 `reflex`（策略与执行）独立模块，运行时由会话级感知循环持续驱动。
+- 规避告警风暴：去抖、按威胁等级合并、旧信号过期；只有已加载/已跟踪实体能成为信号，视野外限制必须体现在置信度/新鲜度上。
+
+## 4. 上下文注入与 DSH 插件
+
+定义 `ContextBroker`：注册多个 `ContextProvider`，按受众组装 `ContextPacket`：
+
+| Provider | 内容 |
+| --- | --- |
+| `SelfState` | 自己的位置、生命、饱食、氧气、装备、当前任务/闲置状态 |
+| `OwnerContext` | 主人实时位置、近期行为、饱食度（仅外部来源可用时）、常待地点、放置的工作方块、建筑 |
+| `ThreatBoard` | 相对自己/主人/家的敌对实体、危险信号与紧急度 |
+| `PlaceBoard` | 家、农田、建筑、工作台、箱子、矿道、已发现村庄等热点 |
+| `RecentEvents` | 最近显著变化（主人放了熔炉、农田成熟、家附近刷怪等） |
+| `MemoryHints` | 记忆先验与可复用经验（来自 `MemoryHub`） |
+
+`ContextPacket` 带 `audience`、`scope`、生成时间、各项的新鲜度/来源/置信度、token/尺寸预算与裁剪信息。按受众裁剪：
+
+- **Chat 层**：短摘要，供游戏内自然对话；只有值得分享的真实经历才唤醒/旁白；
+- **Worker 层**：可行动事件 + 位置 + 热点 + 记忆提示，随 `audience=worker` 事件或指令唤醒注入；
+- **reflex 内部**：只取危机信号，不经过对话层；
+- **DSH 插件**：消费现有 `/api/companion/stream?audience=chat|worker` 或新增上下文端点的类型化上下文；插件不反向依赖服务端内部实现。Chat/Worker 仍保持 Directive Mailbox 等既有语义不变。
+
+可考虑的新端点（具体命名实现时统一）：`/api/context/pack?audience=...`、`/api/context/stream`，或在现有 companion SSE 事件中附带 `context_pack`。坚持事件驱动，不要求模型反复轮询 `mc_observe`。
+
+## 5. 配套适配器 mod：统一能力扩展通道
+
+**决定**：扩展能力统一由配套服务端适配器 mod（现有 `compat-mod` / MinecraftAgentMux-Compat）提供；机器人端通过可选端口（暂名 `AdapterContextPort` / `OwnerContextPort`）消费。**没有该 mod 就不获取这部分数据**。
+
+### 5.1 原因与原版协议限制
+
+Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完整物品栏；对其他玩家只能看到视野/加载范围内的位置、生命、动作、装备与公开聊天。**原版不向其他客户端广播玩家的饱食度、完整背包，也无法知道视野外行为**。服务端适配器 mod 能读取服务端已有的玩家数据与方块事件，填补这一缺口。
+
+### 5.2 适配器提供的数据（第一版建议）
+
+- **能力声明**：mod 版本、协议版本、支持的数据项（如 `player.snapshot`、`player.events`、`world.attribution`、未来扩展项）与能力端点/游标起点；
+- **玩家快照**：UUID/用户名、位置、维度、生命、饱食度、饱和度、经验等级、游戏模式、睡眠/骑乘、快捷栏选中槽、主手装备/护甲、背包摘要（完整物品栏是否暴露可配置）；
+- **增量事件**（单调 `seq` + 时间戳）：加入/离开、切换维度、放方块、破坏方块、使用/食用物品、打开容器、合成、睡觉、受伤/死亡、丢弃物品等；方块事件带玩家身份与坐标，作为主人/自己放置建筑、工作台、农田的可靠归属证据；
+- **世界上下文扩展点**：村庄/结构识别、聚类等后续能力作为新能力项加入，不在 mod 内写死业务决策。
+
+### 5.3 机器人端接入约定
+
+- 端口放在 `ports/` 或 `perception` 输入边界：`availability()`、`playerSnapshot(player)`、`playerEvents({ since })`（游标增量，必要时可升级推送）；只返回规范化记录，不做决策；
+- 沿用现有适配器桥发现方式（服务器 SLP 标记 + 显式配置），不另造服务发现；能力未声明则消费方必须降级；
+- 无 mod 时：`availability()` 不可用 → `perception` 不轮询、不报错刷屏、不猜测；协议可见的自身状态、视野内主人位置/动作、聊天仍照常工作，世界模型里对应字段标注不可用/缺席；
+- 安全与隐私：桥只对受信任的本地/服务器侧开放，沿用现有绑定/配置；可配置只暴露主人和必要玩家、是否暴露完整背包；所有 `adapter-mod` 数据保留来源与时间戳，归属只作证据，由 `perception` 世界模型与 `knowledge` 规则判断是否认定为家/农田/工作台。
+
+## 6. 持久化与 PostgreSQL
+
+### 6.1 作用域与生命周期
+
+- 地图、热点、归属、经历全部按 `SessionIdentity` 派生作用域（`serverKey | dimension [| worldId]`）保存；**不换服务器且存档/维度未变即跨重启保留**，换服或新存档自动隔离。
+- 世界模型在内存里维护实时视图 + 缓存；显著变化异步写入 PostgreSQL，重启时从库恢复地图与热点，再叠加实时层。
+- 动态实体（自己/主人/其他玩家/敌对实体实时位置）属于实时层，不固化成永久热点；由热点派生的近期刷怪区域属于可衰减热点。
+
+### 6.2 已有表与待新增表
+
+已落地的记忆表见 [`001_memory_schema.sql`](../migrations/postgres/001_memory_schema.sql)（世界记忆、经历、经验、事故、危险点、候选方块、箱子、RAG 向量等）。
+
+地图/上下文建议新增迁移（`002_*`，名称实现时可调整）：
+
+- `atlas_hotspots`：`id`、`scope_key`、`type`、`subtype`、`label`、`affiliation`、`owner_ref`、`bounds jsonb`/中心点、`confidence`、`source`、`evidence jsonb`、`first_seen`、`last_seen`、`expires_at`（可衰减热点）、`memory_ref`、`metadata jsonb`；按 `(scope_key, type)`、更新时间与包围盒索引；
+- `atlas_terrain` / `atlas_cells`：按作用域、缩放级别、瓦片/区域保存低分辨率地形或语义栅格（`payload` 可压缩存储），用于持久概览；高分辨率方块细节按需从世界模型懒加载/重算；
+- `atlas_coverage`：已探索范围/扫描时间，支撑迷雾与「哪些区域还没感知」；
+- 归属事实（谁放置/种植/建造）可作为热点 `evidence`/独立归因表保存；owner 原始快照含隐私，短 TTL 缓存或只持久化派生事实，不默认长期存完整背包。
+
+### 6.3 pgvector 决策（暂缓，预留接入点）
+
+- 当前向量检索由 Node 进程内完成：BM25 + 中英分词 + RRF + 空间/时效加权；向量存 `memory_rag_vectors.vector double precision[]`。当前量级（向量上限约 2000、文档数百到数千）与远程 embedding 默认可关闭的情况下，pgvector 收益有限，本机便携 PostgreSQL 也未装该扩展。
+- **何时再上**：远程/本地 embedding 常态开启，或单作用域记忆达数千条以上/多 Worker 并发检索需要下推候选召回时。
+- **届时方案**：只把稠密向量候选召回交给 pgvector（`vector` 列 + HNSW/IVFFlat + 模型/作用域过滤列），BM25、RRF、空间/时效加权仍保留在 `RagEngine`；仓库端口预留 `searchVectors` 扩展位。模型维度不同需按模型分区/表达式索引或分表。
+
+## 7. 持久 2D 地图（World Atlas）与 WebUI / DSH 插件页
+
+### 7.1 服务分层
+
+- `MapService`（`perception` 模块内）从 `WorldModel` + 持久热点/栅格产出**结构化 `MapScene`**：图层、地形栅格、区域/热点（ID、类型、多边形/点、标签、优先级）、坐标变换（世界坐标 ↔ 像素）、图例、比例尺、时间戳/新鲜度。
+- 渲染器是适配器/接口层（不在领域模块内引入 Canvas/native 依赖）：把 `MapScene` 渲染成 PNG（以及页面用的 JSON/SVG 数据）；领域模块保持可单测。
+
+### 7.2 图层与热点
+
+- 持久层：地形/已探索区域、地点（家、农田、建筑、工作台群、箱子群、矿道、村庄、主人/自己常待地点）、危险点、刷怪/威胁热点、路线/勘测扇区；
+- 实时层：自己、主人、其他玩家、敌对/被动实体位置与朝向、当前任务路径；
+- 热点分类与衰减策略：村庄/建筑等结构化地点长期保留；临时刷怪/威胁热点按时间衰减；死亡/危险点按 IncidentMemory 既有语义。
+- 支持「先集合再个体」：远缩放显示 L0/L1 区域和特征，放大懒加载 L2 方块与实体点。
+
+### 7.3 WebUI 与 DSH 插件页
+
+- WebUI 增加「地图」主视图（与现有 3D 体素视图并列），交互式 2D 地图：平移/缩放、图层开关、热点点击详情（归属、来源、证据、最近变化、关联记忆）、搜索/定位、实时 SSE 更新、作用域/维度切换；
+- 服务端新增 `/api/map/*`（建议）：`/api/map/scopes`、`/api/map/snapshot`、`/api/map/image`、`/api/map/hotspots`、`/api/map/hotspots/:id`、`/api/map/stream`；仅本地回环/现有信任边界暴露；
+- DSH 插件页面复用同一套 `/api/map/*` 与前端地图模块（类似现在复用 `/ui/voxel-viewer.js` 的做法），不维护第二份地图逻辑；插件控制台展示当前作用域地图与热点，支持跳转/查看详情；
+- DSH 插件通过现有的 owner 鉴权同源代理访问这些端点。
+
+### 7.4 AI 读图与热点查询工具（`mc_map`，建议独立工具）
+
+| action | 说明 |
+| --- | --- |
+| `image` | 按中心+半径或 bbox、图层与缩放级别渲染 PNG（MCP ImageContent），并返回图例、热点编号索引、世界↔像素坐标变换；可限制最大像素/标签密度，避免一次图过大 |
+| `hotspots` | 按作用域、类型、bbox、时间筛选热点，返回结构化列表 |
+| `inspect` | 传热点 ID 返回详情：边界、归属、来源/置信度、最近变化时间线、关联记忆、附近设施/威胁 |
+| `refresh` | 要求重扫某区域并更新地图（正常由被动感知增量维护） |
+| `legend` | 返回图层、颜色、符号说明 |
+
+- 读图链路：模型先看概览图发现「家东北边有新农田」→ `inspect` 该热点 → 再决定 `goto` / `observe`；编号、图例和坐标变换必须随图返回，模型无需靠猜像素。
+- 无视觉能力的模型仍可只取 `hotspots` / `inspect` 结构化结果；`mc_assist` 可增加 `map` 领域指令；`mc_map` 纳入 companion/chat/worker 相关工具集（Worker 可按需预载）。
+- 可选：相关上下文包附带小尺寸概览图或热点摘要，但不得让每轮对话都无故携带大图。
+
+## 8. 模块归属与接口草案
+
+- `perception`：感知输入端口/传感器、`WorldModel`、语义 LOD 聚类、地点/归属/威胁板、`ContextBroker`、`MapService`（`perception/{sensors,model,semantics,context,atlas}/` 可按此拆分）；
+- `reflex`：订阅 `perception` 公共事件/ThreatBoard，策略与抢占，不反向被 perception 依赖；
+- `memory`：通过 `MemoryRepository` 持久化经历/世界事实/地图表；接收 `WorldModel` 的显著变化事件；向感知提供先验；
+- `companion` / DSH 适配层：消费 `ContextPacket`，暴露 SSE/端点；DSH 插件侧做展示与主人侧上下文上报；
+- `knowledge`：方块标签/分类/模组注册表提供聚类与地点识别规则；
+- `runtime` / `backends` / `ports`：适配器上下文端口实现（compat-mod 桥）、事件标准化、图像渲染适配器、PostgreSQL 仓库实现；
+- `interfaces` + `web`：`/api/map/*`、MCP `mc_map` 注册与 PNG 返回、WebUI 地图页/复用组件；
+- `tools`：`mc_map`（及可能的 `mc_perceive`）入参/返回契约与 annotations；同步 `mc_assist`。
+
+核心类型草案（名称实现时统一）：`WorldSignal`、`WorldSnapshot`、`PerceivedPlace`、`PerceivedFeature`、`PerceivedBlock`、`OwnershipEvidence`、`ThreatSignal`、`OwnerContext`、`AdapterCapabilities`、`ContextPacket`、`MapScene`、`MapHotspot`、`MapLayer`。
+
+## 9. 实施清单（避免遗忘）
+
+- [ ] `ports/`：`AdapterContextPort`、上下文/地图相关端口与能力声明；适配器发现（SLP/配置）与无 mod 降级。
+- [ ] `compat-mod`：版本化能力声明、玩家快照、增量事件（含方块放置/破坏归属）、可配置隐私范围；机器人端适配器消费者与契约测试；桥不可达/无能力时不轮询。
+- [ ] `perception`：常驻被动感知循环（会话级生命周期）、事件标准化、`WorldModel`、分层聚类/懒细化、地点/归属/威胁板、与记忆双向联动；零 `agent`/Node 内置模块/显式 any，全注入严格 TS。
+- [ ] `reflex` 联动：订阅威胁与主人/家相关事件，抢占/中断与告警去抖（与 combat 边界清晰）。
+- [ ] `ContextBroker` + DSH 插件集成：ContextPacket 按 audience 裁剪、SSE/上下文端点、Worker 唤醒附带、Chat 摘要；保持 Directive Mailbox/Chat 唯一发言人设不变。
+- [ ] PostgreSQL 新迁移（atlas_hotspots/atlas_cells/atlas_coverage 等）与仓库实现、作用域持久化与重启恢复。
+- [ ] `MapService` + 渲染适配器（PNG）+ `/api/map/*` + WebUI 2D 地图页 + DSH 插件页复用。
+- [ ] `mc_map`（image/hotspots/inspect/refresh/legend）工具契约、MCP 图片返回、工具集与 `mc_assist`、单元测试/契约测试。
+- [ ] 更新 README/architecture 文档，记录已知限制（未加载区域不可见、无 mod 无主人富上下文、实时层不入持久热点等）。
+
+## 10. 已知限制与非目标
+
+- 未加载/未跟踪的区域与实体无法感知；地图只承诺「已知/已感知」范围，不用猜测填充。
+- 无适配器 mod 时不获取主人的饱食度、完整背包、视野外行为等富上下文；不伪造、不轮询不存在的接口。
+- 地图持久化不等于实时全知：重启后先恢复持久事实，再用实时感知增量更新。
+- 不把 DSH 插件逻辑复制进领域模块，也不让领域模块依赖插件；页面与 AI 工具共享同一套 `MapService`/API。
+- pgvector 暂缓，不在本次感知/地图落地中引入；保留未来接入点。
