@@ -19,6 +19,7 @@ import {
 } from '../block-taxonomy.js';
 import { DEFAULT_GATHER_BLOCKS } from './presets.js';
 import { runScript, runSequence } from '../skills/pipeline.js';
+import { assessStructuralMaterial } from '../skills/build-presets.js';
 
 function isOverworldDimension(dim) {
   if (!dim) return true;
@@ -137,7 +138,9 @@ export const BEHAVIOR_REGISTRY = Object.freeze({
         const feet = blocks[i + 1];
         const head = blocks[i + 2];
         const roof = blocks[i + 3];
-        if (!candidate || !isSolidSafe(floor) || !isPassable(feet) || !isPassable(head) || !isSolidSafe(roof)) continue;
+        if (!candidate || !isSolidSafe(floor) || !isPassable(feet) || !isPassable(head)) continue;
+        // Loose soil/sand/foliage/snow/ice above the head is not a reliable roof.
+        if (!isSolidSafe(roof) || !assessStructuralMaterial(roof?.name).suitable) continue;
         const localHazard = ctrl.agent.backend.nav?.findHazardNear?.({ x: candidate.x, y: candidate.y, z: candidate.z });
         if (localHazard) continue;
         chosen = candidate;

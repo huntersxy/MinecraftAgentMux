@@ -64,6 +64,18 @@ export class TaskRuntime {
     this.agent.goals?.cancelActive?.(reason);
   }
 
+  // Abort in-flight tool/script executions without cancelling long-lived
+  // goals, queue ownership, or server-side Lua state. Used by survival
+  // reflexes that need to take over physical control immediately.
+  interrupt(reason = 'Interrupted') {
+    const old = this.session;
+    this.session = new AbortController();
+    old.abort(reason);
+    for (const cancel of [...this.scripts]) {
+      try { cancel(reason); } catch { /* script already finished */ }
+    }
+  }
+
   // Keep navigation's resources reserved even when the caller only requested
   // an asynchronous receipt. A nested skill may reuse its own reservation.
   async action(tool, args, busy, execute) {

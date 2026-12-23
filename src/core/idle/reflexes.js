@@ -11,19 +11,25 @@ import { isPlayerSource } from '../damage-assessment.js';
 import { readBackendState } from '../util.js';
 import { foodScore } from '../smelting-data.js';
 import {
+  AERIAL_MELEE_RANGE,
+  AERIAL_MELEE_VERTICAL,
+  classifyHostile,
+  computeFleeOrigin,
   decideEncounterAction,
   evaluateCombatReadiness,
   filterReachableHostiles,
 } from '../combat-tactics.js';
 import {
-  isAirBlockName,
   isHazardBlockName,
   isReplaceableBlock,
-  isSafeBuildingBlockItem,
   isSolidSupportBlock,
 } from '../block-taxonomy.js';
-import { playerOverlapsFootprint } from '../placement-geometry.js';
+import { assessStructuralMaterial } from '../skills/build-presets.js';
 import { DEFAULT_REFLEX_CONFIG } from './presets.js';
+
+const DEFENSE_MAX_DURATION_MS = 45000;
+const DEFENSE_SAFE_CONFIRM_MS = 1400;
+const UNREACHABLE_TARGET_TTL_MS = 12000;
 
 function isNonSurvivalMode(st) {
   const gm = String(st?.game?.gameMode || st?.gameMode || '').toLowerCase();
@@ -40,6 +46,19 @@ export class SurvivalReflexEngine {
     this._hazardFieldCooldowns = new Map();
     this._hazardFieldDirections = new Map();
     this._lastEatFailed = false;
+    this._eatRetryMs = 4000;
+    this._unreachableTargets = new Map();
+    this._defense = {
+      active: false,
+      startedAt: 0,
+      lastHitAt: 0,
+      safeSince: 0,
+      lastThreatAt: 0,
+      lastAction: null,
+      lastReason: null,
+      evadeFrom: null,
+      unattributed: false,
+    };
   }
 
   get agent() {
@@ -83,8 +102,17 @@ export class SurvivalReflexEngine {
     const deaths = incidents.recentDeaths({ scope: incidents.activeScope, withinMs: 120000, limit: 20 });
     if (!deaths.length) return deaths;
     const now = Date.now();
-    if (this._safetyLockUntil <= now) {
-      this._safetyLockUntil = now + 120000;
+    // Derive the lock deadline from the latest death timestamp instead of
+    // rolling it forward on every tick: a death remains visible for the full
+    // 120s evidence window and used to extend the lock indefinitely while it
+    // was still in that window, freezing eating and self-defense.
+    const latestDeathAt = deaths.reduce((latest, death) => {
+      const at = Date.parse(death?.at);
+      return Number.isFinite(at) ? Math.max(latest, at) : latest;
+    }, 0);
+    const deadline = latestDeathAt > 0 ? latestDeathAt + 120000 : now + 120000;
+    if (this._safetyLockUntil < deadline) {
+      this._safetyLockUntil = deadline;
       if (this._lastSafetyLockRecordAt < now - 5000) {
         this._lastSafetyLockRecordAt = now;
         this.ctrl._record('idle_safety_lock', {
@@ -97,11 +125,78 @@ export class SurvivalReflexEngine {
     return deaths;
   }
 
+  noteUnderAttack(data = {}, { attacker = null, evadeFrom = null, unattributed = false } = {}) {
+    const now = Date.now();
+    const defense = this._defense;
+    if (!defense.active || now - defense.startedAt > DEFENSE_MAX_DURATION_MS) {
+      defense.startedAt = now;
+    }
+    defense.active = true;
+    defense.lastHitAt = now;
+    defense.safeSince = 0;
+    defense.lastThreatAt = now;
+    defense.unattributed = Boolean(unattributed);
+    if (unattributed && evadeFrom && Number.isFinite(Number(evadeFrom.x)) && Number.isFinite(Number(evadeFrom.z))) {
+      defense.evadeFrom = { x: Number(evadeFrom.x), y: Number(evadeFrom.y) || 0, z: Number(evadeFrom.z) };
+    } else if (attacker) {
+      defense.evadeFrom = null;
+    }
+    return defense;
+  }
+
+  isDefenseActive() {
+    const defense = this._defense;
+    if (!defense.active) return false;
+    const now = Date.now();
+    if (now - defense.startedAt > DEFENSE_MAX_DURATION_MS) {
+      this.clearDefense('max_duration');
+      return false;
+    }
+    return true;
+  }
+
+  clearDefense(reason = '', { silent = false } = {}) {
+    const defense = this._defense;
+    if (!defense.active) return;
+    const durationMs = defense.startedAt ? Date.now() - defense.startedAt : 0;
+    defense.active = false;
+    defense.safeSince = 0;
+    defense.lastAction = null;
+    defense.lastReason = null;
+    if (!silent && reason) {
+      this.ctrl._record('idle_defense_end', { reason, durationMs });
+    }
+  }
+
+  resetDefenseState() {
+    this.clearDefense('', { silent: true });
+    this._unreachableTargets.clear();
+  }
+
+  _isTargetUnreachable(id) {
+    if (id === undefined || id === null) return false;
+    const until = this._unreachableTargets.get(id) || 0;
+    if (until <= Date.now()) {
+      if (until) this._unreachableTargets.delete(id);
+      return false;
+    }
+    return true;
+  }
+
+  _markTargetUnreachable(id, durationMs = UNREACHABLE_TARGET_TTL_MS) {
+    if (id === undefined || id === null) return;
+    this._unreachableTargets.set(id, Date.now() + Math.max(1000, durationMs));
+  }
+
   pruneTransientMaps() {
     if (this._hazardFieldDirections.size > 64) {
       for (const key of this._hazardFieldDirections.keys()) {
         if (!this._hazardFieldCooldowns.has(key)) this._hazardFieldDirections.delete(key);
       }
+    }
+    const now = Date.now();
+    for (const [id, until] of this._unreachableTargets) {
+      if (until <= now) this._unreachableTargets.delete(id);
     }
   }
 
@@ -142,62 +237,6 @@ export class SurvivalReflexEngine {
     timer.unref?.();
   }
 
-  async buildEmergencyRespawnCover(st, base, nearbyHostiles = []) {
-    const backend = this.agent.backend;
-    if (!backend || typeof backend.interact !== 'function' || typeof backend.blocksAt !== 'function') return false;
-    const inv = await backend.inventory?.().catch(() => null);
-    const counts = inv?.counts || {};
-    const registry = backend.bot?.registry || null;
-    const material = Object.entries(counts)
-      .filter(([name, count]) => Number(count) > 0 && isSafeBuildingBlockItem(name, registry))
-      .sort((a, b) => Number(b[1]) - Number(a[1]))[0]?.[0];
-    if (!material) return false;
-
-    const nearest = nearbyHostiles
-      .map((threat) => threat?.entity?.position || threat?.position)
-      .filter((p) => Number.isFinite(Number(p?.x)) && Number.isFinite(Number(p?.z)))
-      .sort((a, b) => Math.hypot(a.x - st.position.x, a.z - st.position.z) - Math.hypot(b.x - st.position.x, b.z - st.position.z))[0];
-    const tx = nearest ? Number(nearest.x) - (base.x + 0.5) : 1;
-    const tz = nearest ? Number(nearest.z) - (base.z + 0.5) : 0;
-    const primary = Math.abs(tx) >= Math.abs(tz)
-      ? [tx >= 0 ? 1 : -1, 0]
-      : [0, tz >= 0 ? 1 : -1];
-    const side = primary[0] ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
-    const directions = [primary, ...side];
-    const positions = [];
-    for (const [dx, dz] of directions) {
-      positions.push(
-        { x: base.x + dx, y: base.y - 1, z: base.z + dz },
-        { x: base.x + dx, y: base.y, z: base.z + dz },
-        { x: base.x + dx, y: base.y + 1, z: base.z + dz },
-      );
-    }
-    const read = await backend.blocksAt({ positions }).catch(() => null);
-    const blockMap = new Map((read?.blocks || []).map((block) => [`${block.x},${block.y},${block.z}`, block]));
-    const isHazard = (block) => isHazardBlockName(block, { includeWater: true });
-    let built = 0;
-    await backend.equip({ item: material, destination: 'hand' }).catch(() => {});
-    for (const [dx, dz] of directions) {
-      const floor = blockMap.get(`${base.x + dx},${base.y - 1},${base.z + dz}`);
-      if (!isSolidSupportBlock(floor)) continue;
-      for (const y of [base.y, base.y + 1]) {
-        const cell = { x: base.x + dx, y, z: base.z + dz };
-        const target = blockMap.get(`${cell.x},${cell.y},${cell.z}`);
-        if (target && !isAirBlockName(target) && !isReplaceableBlock(target)) {
-          if (isSolidSupportBlock(target) && !isHazard(target)) built++;
-          continue;
-        }
-        if (st?.position && playerOverlapsFootprint(st.position, [cell])) continue;
-        const placed = await backend.interact({ action: 'place_block', x: cell.x, y: cell.y, z: cell.z, face: 'up' }).catch(() => null);
-        if (placed?.placed || placed?.blockAfter === material) built++;
-      }
-    }
-    if (built < 2) return false;
-    this.ctrl._record('idle_respawn_cover', { material, blocks: built, base: { x: base.x, y: base.y, z: base.z }, hostile: nearest ? { x: nearest.x, z: nearest.z } : null });
-    this.agent.events?.emitEvent?.('idle_action', { action: 'idle_respawn_cover', material, blocks: built, position: base });
-    return true;
-  }
-
   async tryRespawnSafety() {
     if (!this.config.enabled || !this.config.respawnSafety) return false;
     if (this._respawnSafetyPromise) return this._respawnSafetyPromise;
@@ -213,11 +252,6 @@ export class SurvivalReflexEngine {
       const nearbyHostiles = typeof backend.nav?._findReachableHostiles === 'function'
         ? backend.nav._findReachableHostiles(16)
         : [];
-      const recentDeaths = typeof this.agent.incidents?.recentDeaths === 'function'
-        ? this.agent.incidents.recentDeaths({ scope: this.agent.incidents.activeScope, withinMs: 120000, limit: 20 })
-        : [];
-      const recentCombatDeath = recentDeaths.some((death) => death?.sourceKind === 'entity' || death?.details?.lastDamage?.sourceKind === 'entity');
-      if (recentCombatDeath && await this.buildEmergencyRespawnCover(st, base, nearbyHostiles)) return true;
 
       const candidates = [{ x: base.x, y: base.y, z: base.z, distance: 0 }];
       for (let radius = 1; radius <= 6; radius++) {
@@ -269,7 +303,11 @@ export class SurvivalReflexEngine {
         });
         if (hostileNearby) continue;
         const night = st.time?.isDay === false || (st.weather?.thunderState ?? 0) > 0;
-        const covered = safeFloor(roof);
+        // A roof only counts when it is a durable structural block: loose soil,
+        // sand/gravel, foliage or snow/ice are not valid shelter cover. Never
+        // fabricate a partial wall around the bot; prefer a genuinely covered
+        // existing column, otherwise let the under-attack reflex flee/fight.
+        const covered = safeFloor(roof) && assessStructuralMaterial(roof?.name).suitable;
         if (night && covered) {
           chosen = c;
           break;
@@ -278,7 +316,7 @@ export class SurvivalReflexEngine {
       }
       if (!chosen) chosen = openFallback;
       if (!chosen) {
-        return await this.buildEmergencyRespawnCover(st, base, nearbyHostiles);
+        return false;
       }
       if (chosen.distance === 0 && st.position
         && Math.hypot(st.position.x - (chosen.x + 0.5), st.position.z - (chosen.z + 0.5)) <= 1.5
@@ -314,9 +352,10 @@ export class SurvivalReflexEngine {
   }
 
   /**
-   * Pre-ambient vitals reflexes: respawn, death safety lock, drowning, auto-eat.
-   * Returns `'handled'` if an action was taken or execution should stop this tick,
-   * or `'continue'` to proceed.
+   * Pre-ambient vitals reflexes: respawn, death safety lock, drowning.
+   * Returns `'handled'` if an action was taken or execution should stop this
+   * tick, `'safety_lock'` when ambient movement is blocked after a recent death
+   * (callers may still run under-attack defense and eating), or `'continue'`.
    */
   async runVitalsReflexes(st, epoch, tickCtx, { reflexOnly = false } = {}) {
     const allowRespawn = reflexOnly
@@ -334,8 +373,10 @@ export class SurvivalReflexEngine {
 
     this.refreshDeathSafetyLock();
     if (this._safetyLockUntil > Date.now()) {
-      await this.tryRespawnSafety().catch(() => {});
-      return 'handled';
+      // While actively defending, do not block the combat/flee reflex behind a
+      // potentially long respawn-safety walk.
+      if (!this._defense.active) await this.tryRespawnSafety().catch(() => {});
+      return 'safety_lock';
     }
 
     const nonSurvival = isNonSurvivalMode(st);
@@ -369,34 +410,102 @@ export class SurvivalReflexEngine {
       }
     }
 
-    // Auto-eat reflex
+    return 'continue';
+  }
+
+  /**
+   * Auto-eat reflex. Kept separate from death safety lock so a respawn lock
+   * never freezes recovery; callers run combat/flee before eating so a meal is
+   * not started in the middle of a melee where incoming damage interrupts it.
+   */
+  async runAutoEatReflex(st, epoch, tickCtx, { reflexOnly = false } = {}) {
     const allowEat = reflexOnly
       ? (this.config.enabled && this.config.autoEat)
       : Boolean(this.ctrl.config.autoEat);
+    if (!allowEat || isNonSurvivalMode(st)) return false;
+    const food = typeof st.food === 'number' ? st.food : 20;
+    const health = typeof st.health === 'number' ? st.health : 20;
+    const hungry = food <= 14;
+    const injuredWithRoom = health <= 12 && food < 20;
     if (
-      allowEat
-      && ((typeof st.food === 'number' && st.food <= 14) || (typeof st.health === 'number' && st.health <= 12 && (st.food ?? 20) < 20))
-      && !this.ctrl._onCooldown('auto_eat', this._lastEatFailed ? 15000 : 4000)
+      !hungry && !injuredWithRoom
     ) {
-      const inv = await tickCtx.getInventory();
-      if (this.ctrl._isStale(epoch, { allowWhenDisabled: reflexOnly })) return 'handled';
-      const hasFood = !inv || (inv.items || []).some((it) => foodScore(it.name) > 0);
-      if (!hasFood) {
-        this._lastEatFailed = true;
-        this.ctrl._markActivity('auto_eat');
-      } else {
-        const res = await this.agent.skills.inventory({ action: 'eat' }).catch(() => null);
-        this.ctrl._markActivity('auto_eat');
-        if (res?.ok) {
-          this._lastEatFailed = false;
-          this.ctrl._record('auto_eat', { item: res.item, foodAfter: res.foodAfter });
-          return 'handled';
-        }
-        this._lastEatFailed = true;
-      }
+      return false;
+    }
+    const cooldownMs = this._lastEatFailed ? 15000 : (this._eatRetryMs || 4000);
+    if (this.ctrl._onCooldown('auto_eat', cooldownMs)) return false;
+    // Disengage first: while a defense episode is active (or in a Layer A
+    // reflex tick where self-defense just ran), do not start a meal in contact
+    // range where the next hit would interrupt it.
+    if ((reflexOnly || this._defense.active) && await this._hasImmediateThreat(st, tickCtx)) return false;
+
+    const inv = await tickCtx.getInventory();
+    if (this.ctrl._isStale(epoch, { allowWhenDisabled: reflexOnly })) return false;
+    if (!inv) {
+      // An unavailable inventory snapshot is not evidence of having no food.
+      this._lastEatFailed = false;
+      this._eatRetryMs = 1500;
+      this.ctrl._markActivity('auto_eat');
+      return false;
+    }
+    const hasFood = (inv.items || []).some((it) => Number(it?.count ?? 1) > 0 && foodScore(it?.name) > 0);
+    if (!hasFood) {
+      this._lastEatFailed = true;
+      this.ctrl._markActivity('auto_eat');
+      return false;
     }
 
-    return 'continue';
+    this._lastEatFailed = false;
+    this._eatRetryMs = 1200;
+    this.ctrl._markActivity('auto_eat');
+    const res = await this.agent.skills.inventory({ action: 'eat' }).catch(() => null);
+    this.ctrl._markActivity('auto_eat');
+    if (res?.ok) {
+      this._eatRetryMs = 4000;
+      this._lastEatFailed = false;
+      this.ctrl._record('auto_eat', { item: res.item, foodAfter: res.foodAfter });
+      return true;
+    }
+    // Food exists, so the stack is not the problem: most often a hit reset the
+    // use action. Retry shortly after the next safe gap instead of serving a
+    // 15-second "no food" penalty while the bot still carries the stack.
+    this._lastEatFailed = false;
+    this._eatRetryMs = 1200;
+    this.ctrl._record('auto_eat_retry', {
+      item: res?.item || null,
+      reason: res?.error?.reason || 'EAT_NOT_CONFIRMED',
+    });
+    return false;
+  }
+
+  async _hasImmediateThreat(st, tickCtx, radius = 6) {
+    if (!this.config.underAttackDefense) return false;
+    const botPos = st?.position;
+    let entities = [];
+    if (tickCtx?.getEntities) {
+      entities = await tickCtx.getEntities(radius);
+    } else {
+      entities = await this.agent.backend
+        ?.observe?.({ includeBlocks: false, includeInventory: false, includeEntities: true, entityRadius: radius, chatLimit: 0 })
+        .then((obs) => obs?.nearbyEntities?.entities || [])
+        .catch(() => []) || [];
+    }
+    const provoked = this.ctrl._activeProvokedSet?.() || new Set();
+    return entities.some((entity) => {
+      if (!entity?.position || isPlayerSource(entity)) return false;
+      const dist = typeof entity.distance === 'number'
+        ? entity.distance
+        : botPos
+          ? Math.hypot(entity.position.x - botPos.x, entity.position.y - botPos.y, entity.position.z - botPos.z)
+          : Infinity;
+      if (dist > radius) return false;
+      const profile = classifyHostile(entity.name);
+      const known = this.ctrl._isKnownThreatName?.(entity.name)
+        || this.agent.backend?.hazardMemory?.isKnownEntityHostile?.(entity.name);
+      return (profile.hostile && !profile.passiveUntilProvoked)
+        || Boolean(known)
+        || provoked.has(entity.id);
+    });
   }
 
   /**
@@ -511,13 +620,17 @@ export class SurvivalReflexEngine {
    */
   async trySelfDefense(st, epoch = this.ctrl._epoch, tickCtx = null, { reflexOnly = false } = {}) {
     if (isNonSurvivalMode(st)) return false;
+    const activeEscape = this.ctrl._getActiveBackendNav?.();
+    if (activeEscape?.state === 'running' && this.ctrl._isEscapeTask?.(activeEscape)) return false;
     const isBodyguard = !reflexOnly && (this.ctrl.config.mode === 'guard' || this.ctrl.config.preset === 'bodyguard');
     const night = st?.time?.isDay === false || (typeof st?.weather?.thunderState === 'number' && st.weather.thunderState > 0);
-    const baseRadius = reflexOnly ? 8 : this.ctrl.config.radius;
+    const baseRadius = reflexOnly ? 12 : this.ctrl.config.radius;
     const guardRange = isBodyguard
       ? Math.min(night ? 24 : 12, Math.max(12, baseRadius))
-      : Math.min(8, baseRadius);
-    const scanRange = isBodyguard && night ? Math.max(32, guardRange) : Math.max(14, Math.min(20, baseRadius));
+      : reflexOnly ? 12 : Math.min(8, baseRadius);
+    const scanRange = isBodyguard && night
+      ? Math.max(32, guardRange)
+      : Math.max(reflexOnly ? 16 : 14, Math.min(20, baseRadius));
     const entities = tickCtx
       ? await tickCtx.getEntities(scanRange)
       : await this.agent.backend
@@ -530,13 +643,73 @@ export class SurvivalReflexEngine {
     const provokedIds = this.ctrl._activeProvokedSet();
     const threats = await filterReachableHostiles(nonBlacklisted, botPos, {
       blocksAt: typeof this.agent.backend?.blocksAt === 'function' ? (a) => this.agent.backend.blocksAt(a) : null,
-      maxDistance: guardRange,
+      maxDistance: scanRange,
       provokedIds,
-      knownHostile: (name) => this.agent.backend?.hazardMemory?.isKnownEntityHostile?.(name),
+      knownHostile: (name) => Boolean(
+        this.ctrl._isKnownThreatName?.(name)
+        || this.agent.backend?.hazardMemory?.isKnownEntityHostile?.(name),
+      ),
       includeBlocked: true,
     });
-    if (!threats.length) return false;
     if (epoch !== this.ctrl._epoch) return false;
+    const now = Date.now();
+    // Threats inside guardRange drive the decision. Ranged/flying threats can
+    // still hit from farther away, so keep evading until they are actually at
+    // a safe distance instead of turning back into work at the old 8m cutoff.
+    const decisionThreats = threats.filter((threat) => {
+      if (isBodyguard) return threat.distance <= guardRange;
+      if (threat.distance <= guardRange) return true;
+      const fleeDistance = Number(threat.profile.fleeDistance) || (threat.profile.aerial ? 32 : 16);
+      return (threat.profile.archetype === 'extreme'
+        || threat.profile.archetype === 'ranged'
+        || threat.profile.aerial)
+        && threat.distance <= Math.min(scanRange, Math.max(guardRange, fleeDistance));
+    });
+
+    if (!decisionThreats.length) {
+      const defense = this._defense;
+      let evadeOrigin = defense.evadeFrom;
+      if (defense.active && defense.unattributed && !evadeOrigin) {
+        // The event may not carry a nearby entity list (e.g. adapted/real-client
+        // bridges). Use the nearest observed non-player as a retreat reference
+        // when the damage could not be attributed to a known hostile name.
+        const nearest = entities
+          .filter((entity) => entity?.position && !isPlayerSource(entity))
+          .map((entity) => {
+            const dist = typeof entity.distance === 'number'
+              ? entity.distance
+              : botPos
+                ? Math.hypot(entity.position.x - botPos.x, entity.position.y - botPos.y, entity.position.z - botPos.z)
+                : Infinity;
+            return { entity, dist };
+          })
+          .filter(({ dist }) => dist <= 8)
+          .sort((a, b) => a.dist - b.dist)[0];
+        evadeOrigin = nearest?.entity?.position || null;
+      }
+      if (defense.active && evadeOrigin && (defense.unattributed || now - defense.lastHitAt < 5000)) {
+        defense.safeSince = 0;
+        const fled = await this._startFlee(st, epoch, {
+          origin: evadeOrigin,
+          distance: 16,
+          reason: 'unattributed_attack',
+          threatName: 'unknown attacker',
+          threatCount: threats.length,
+          reflexOnly,
+        });
+        if (fled) return true;
+      } else if (defense.active) {
+        if (!defense.safeSince) defense.safeSince = now;
+        if (now - defense.safeSince >= DEFENSE_SAFE_CONFIRM_MS) {
+          this.clearDefense('threats_cleared');
+        }
+      }
+      return false;
+    }
+    if (this._defense.active) {
+      this._defense.safeSince = 0;
+      this._defense.lastThreatAt = now;
+    }
 
     let ownerPos = null;
     if (!reflexOnly && this.ctrl._effectiveActivities().includes('follow_player')) {
@@ -553,7 +726,7 @@ export class SurvivalReflexEngine {
 
     const decision = decideEncounterAction({
       state: st,
-      threats,
+      threats: decisionThreats,
       readiness,
       mode: reflexOnly ? 'free' : this.ctrl.config.mode,
       preset: reflexOnly ? null : this.ctrl.config.preset,
@@ -564,50 +737,42 @@ export class SurvivalReflexEngine {
 
     if (decision.action === 'none') return false;
 
-    if (decision.action === 'flee') {
-      if (this.ctrl._onCooldown('idle_flee', 5000)) return false;
-      if (typeof this.agent.backend?.navAction !== 'function') return false;
-      this.ctrl._markActivity('idle_flee');
-      const origin = decision.fleeOrigin || decision.primaryThreat?.entity?.position;
-      const res = await this.agent.backend.navAction({
+    const target = decision.target;
+    let effectiveDecision = decision;
+    if (decision.action === 'engage' && target && this._isTargetUnreachable(target.id)) {
+      effectiveDecision = {
         action: 'flee',
-        x: origin?.x,
-        y: origin?.y,
-        z: origin?.z,
-        distance: 14,
-        waitMs: 0,
-        allowBreak: false,
-        allowPlace: false,
-        scaffoldMin: 0,
-        scaffoldBudgetMs: 0,
-      }).catch(() => null);
-      const taskId = await this.ctrl._adoptIdleTask(res, epoch, { allowWhenDisabled: reflexOnly });
-      if (taskId || (res && res.ok !== false && epoch === this.ctrl._epoch)) {
-        const threatName = decision.primaryThreat?.entity?.name || 'hostile';
-        this.agent.events?.emitEvent?.('hostile_encounter', {
-          action: 'flee',
-          reason: decision.reason,
-          threat: threatName,
-          threatCount: threats.length,
-          health: st.health,
-        });
-        this.ctrl._record('idle_flee', {
-          threat: threatName,
-          reason: decision.reason,
-          threatCount: threats.length,
-          health: st.health,
-        });
-        return true;
-      }
-      return false;
+        reason: 'target_unreachable',
+        primaryThreat: decision.primaryThreat,
+        fleeOrigin: computeFleeOrigin(botPos, decisionThreats),
+        threats: decision.threats,
+      };
     }
 
-    const target = decision.target;
+    if (effectiveDecision.action === 'flee') {
+      const primary = effectiveDecision.primaryThreat || decisionThreats[0];
+      const origin = effectiveDecision.fleeOrigin || primary?.entity?.position || botPos;
+      return await this._startFlee(st, epoch, {
+        origin,
+        distance: Number(primary?.profile?.fleeDistance) || 16,
+        reason: effectiveDecision.reason,
+        threatName: primary?.entity?.name || 'hostile',
+        threatCount: decisionThreats.length,
+        reflexOnly,
+      });
+    }
+
+    if (this._defense.active) {
+      this._defense.lastAction = 'engage';
+      this._defense.lastReason = decision.reason;
+    }
     const res = await this.agent.skills.world({
       action: 'combat_engage',
       entityId: target.id,
       kill: false,
-      maxHits: isBodyguard ? 4 : 2,
+      maxHits: isBodyguard ? 6 : 5,
+      timeoutMs: 5000,
+      autoEquip: true,
       useShield: decision.useShield,
       autoFlee: true,
       dangerHealth: DANGER_HEALTH,
@@ -630,9 +795,144 @@ export class SurvivalReflexEngine {
         hits: res.hits ?? 1,
         killed: !!res.killed,
       });
+      if (this._defense.active) {
+        this._defense.lastAction = res.fled ? 'flee' : 'engage';
+        this._defense.lastReason = res.fled ? 'combat_auto_flee' : decision.reason;
+      }
       return true;
     }
-    this.ctrl._blacklistEntity(target.id, 20000);
+    const abortReason = res?.abortReason || res?.error?.reason || 'COMBAT_FAILED';
+    if (['TARGET_UNREACHABLE', 'TARGET_OUT_OF_REACH', 'TARGET_NOT_FOUND', 'NO_PATH', 'NAVIGATION_TIMEOUT', 'NAVIGATION_FAILED'].includes(abortReason)) {
+      this._markTargetUnreachable(target.id);
+    }
+    this.ctrl._record('idle_guard_attack_failed', {
+      target: target.name || null,
+      entityId: target.id ?? null,
+      reason: abortReason,
+    });
+    // An attacking enemy must not become "ignored" after one failed approach.
+    // Fall back to an explicit retreat right away; the next defense tick will
+    // retry fighting only if the target is still reachable.
+    const fallbackOrigin = computeFleeOrigin(botPos, decisionThreats)
+      || decision.primaryThreat?.entity?.position
+      || target.position
+      || botPos;
+    return await this._startFlee(st, epoch, {
+      origin: fallbackOrigin,
+      distance: Number(decision.primaryThreat?.profile?.fleeDistance) || 16,
+      reason: `combat_failed:${abortReason}`,
+      threatName: target.name || 'hostile',
+      threatCount: decisionThreats.length,
+      reflexOnly,
+    });
+  }
+
+  async _startFlee(st, epoch, {
+    origin = null,
+    distance = 16,
+    reason = 'flee',
+    threatName = 'hostile',
+    threatCount = 0,
+    reflexOnly = false,
+  } = {}) {
+    if (this.ctrl._onCooldown('idle_flee', 900)) return false;
+    const pos = st?.position || null;
+    const from = origin && Number.isFinite(Number(origin.x)) && Number.isFinite(Number(origin.z))
+      ? origin
+      : pos;
+    if (!from) return false;
+    const desiredDistance = Math.max(14, Math.min(32, Number(distance) || 16));
+    this.ctrl._markActivity('idle_flee');
+    let taskId = null;
+    let navAttempted = false;
+    if (typeof this.agent.backend?.navAction === 'function') {
+      navAttempted = true;
+      const res = await this.agent.backend.navAction({
+        action: 'flee',
+        x: Number(from.x),
+        y: Number.isFinite(Number(from.y)) ? Number(from.y) : Number(st?.position?.y) || 64,
+        z: Number(from.z),
+        distance: desiredDistance,
+        timeoutMs: desiredDistance >= 24 ? 15000 : 12000,
+        waitMs: 0,
+        emergencyEscape: true,
+        allowBreak: false,
+        allowPlace: false,
+        scaffoldMin: 0,
+        scaffoldBudgetMs: 0,
+      }).catch(() => null);
+      taskId = await this.ctrl._adoptIdleTask(res, epoch, { allowWhenDisabled: reflexOnly });
+      if (taskId || (res && res.ok !== false && epoch === this.ctrl._epoch)) {
+        this._defense.lastAction = 'flee';
+        this._defense.lastReason = reason;
+        this.agent.events?.emitEvent?.('hostile_encounter', {
+          action: 'flee',
+          reason,
+          threat: threatName,
+          threatCount,
+          health: st?.health,
+        });
+        this.ctrl._record('idle_flee', {
+          threat: threatName,
+          reason,
+          threatCount,
+          health: st?.health,
+          distance: desiredDistance,
+          origin: { x: Number(from.x), y: Number(from.y) || null, z: Number(from.z) },
+          taskId: taskId || null,
+          emergencyEscape: true,
+        });
+        return true;
+      }
+    }
+    // Navigation can be unavailable or fail on a blocked route. A bounded
+    // direct sprint away keeps the bot moving (still death/lava/drowning
+    // guarded) while the next defense tick retries the proper flee task.
+    const moved = await this._emergencyStep(st, from);
+    if (moved) {
+      this._defense.lastAction = 'flee';
+      this._defense.lastReason = reason;
+      this.agent.events?.emitEvent?.('hostile_encounter', {
+        action: 'flee',
+        reason: `${reason}:direct_step`,
+        threat: threatName,
+        threatCount,
+        health: st?.health,
+      });
+      this.ctrl._record('idle_flee', {
+        threat: threatName,
+        reason,
+        threatCount,
+        health: st?.health,
+        distance: desiredDistance,
+        fallback: navAttempted ? 'nav_failed_direct_step' : 'direct_step',
+      });
+      return true;
+    }
     return false;
+  }
+
+  async _emergencyStep(st, origin) {
+    const backend = this.agent.backend;
+    if (typeof backend?.move !== 'function' || !st?.position) return false;
+    let dx = Number(st.position.x) - Number(origin?.x ?? st.position.x - 1);
+    let dz = Number(st.position.z) - Number(origin?.z ?? st.position.z);
+    let length = Math.hypot(dx, dz);
+    if (!Number.isFinite(length) || length < 0.05) {
+      dx = 1;
+      dz = 0;
+      length = 1;
+    }
+    const yaw = Math.atan2(-(dx / length), dz / length) * 180 / Math.PI;
+    const res = await backend.move({
+      forward: 1,
+      sprint: true,
+      jump: true,
+      durationMs: 900,
+      yaw,
+      pitch: 0,
+      emergencyEscape: true,
+    }).catch(() => null);
+    return Boolean(res && res.ok !== false);
   }
 }

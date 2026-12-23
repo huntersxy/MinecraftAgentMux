@@ -61,6 +61,12 @@ export const AERIAL_THREATS = new Set([
   'wither',
 ]);
 
+// A flying mob is only a melee target while it is low enough and close enough
+// to actually hit. Otherwise chasing its hover position sends the bot into an
+// unreachable A* goal while the mob keeps attacking from above.
+export const AERIAL_MELEE_RANGE = 5;
+export const AERIAL_MELEE_VERTICAL = 3;
+
 export const HEAVY_MELEE_THREATS = new Set([
   'vindicator',
   'hoglin',
@@ -92,9 +98,18 @@ export function classifyHostile(entityName) {
   if (EXPLOSIVE_THREATS.has(name)) {
     return { name, hostile: true, passiveUntilProvoked: false, archetype: 'explosive', baseThreat: 2.5 };
   }
-  if (RANGED_THREATS.has(name)) {
+  if (RANGED_THREATS.has(name) || AERIAL_THREATS.has(name)) {
     const aerial = AERIAL_THREATS.has(name);
-    return { name, hostile: true, passiveUntilProvoked: false, archetype: 'ranged', aerial, fleeDistance: aerial ? 32 : 16, baseThreat: 1.45 };
+    const ranged = RANGED_THREATS.has(name);
+    return {
+      name,
+      hostile: true,
+      passiveUntilProvoked: false,
+      archetype: ranged ? 'ranged' : 'melee',
+      aerial,
+      fleeDistance: aerial ? 32 : 16,
+      baseThreat: ranged ? 1.45 : 1.5,
+    };
   }
   if (HEAVY_MELEE_THREATS.has(name)) {
     return { name, hostile: true, passiveUntilProvoked: false, archetype: 'heavy_melee', baseThreat: 1.6 };
@@ -406,6 +421,19 @@ export function decideEncounterAction({
   // 2) Statue-safe discipline: only engage targets within immediate melee reach
   if (isStatue && primary.distance > 4.0) {
     return { action: 'none' };
+  }
+
+  // 2b) Flying targets are only worth attacking during a low swoop. Do not
+  // pathfind to a hover position in the air; evade until it enters reach.
+  const targetPos = primary.entity?.position;
+  const botPos = state?.position;
+  const verticalGap = targetPos && botPos
+    ? Math.abs(Number(targetPos.y) - Number(botPos.y))
+    : 0;
+  const aerialReachable = primary.distance <= AERIAL_MELEE_RANGE
+    && (!Number.isFinite(verticalGap) || verticalGap <= AERIAL_MELEE_VERTICAL);
+  if (primary.profile.aerial && !aerialReachable) {
+    return { action: 'flee', reason: 'aerial_out_of_reach', primaryThreat: primary, fleeOrigin, threats: ranked };
   }
 
   // 3) Engage with tailored combat strategy

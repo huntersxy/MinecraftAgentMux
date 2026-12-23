@@ -3,6 +3,8 @@ import { AgentError, CODES } from '../errors.js';
 import { clampInt, sleep } from '../util.js';
 import { normalizeItemName } from '../smelting-data.js';
 import {
+  AERIAL_MELEE_RANGE,
+  AERIAL_MELEE_VERTICAL,
   classifyHostile,
   computeFleeOrigin,
   evaluateCombatReadiness,
@@ -157,7 +159,18 @@ export async function combatEngage({ skills, backend }, args) {
     }
 
     const desiredReach = strategy === 'kite_creeper' ? 3.4 : 3.1;
-    if (match.distance > desiredReach && match.position) {
+    if (profile.aerial) {
+      const verticalGap = match.position && st.position
+        ? Math.abs(Number(match.position.y) - Number(st.position.y))
+        : 0;
+      // A flying target can only be struck during a low pass. Never walk the
+      // A* toward its airborne hover point; wait for/evade a real swoop.
+      if (match.distance > AERIAL_MELEE_RANGE
+        || (Number.isFinite(verticalGap) && verticalGap > AERIAL_MELEE_VERTICAL)) {
+        abortReason = 'TARGET_OUT_OF_REACH';
+        break;
+      }
+    } else if (match.distance > desiredReach && match.position) {
       const go = await backend.goto({
         x: match.position.x,
         y: match.position.y,

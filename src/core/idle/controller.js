@@ -14,8 +14,10 @@
  *     CompanionController wakes Worker once with a fresh progression digest.
  */
 import { assessDamage, isPlayerSource } from '../damage-assessment.js';
+import { classifyHostile } from '../combat-tactics.js';
 import path from 'node:path';
 import { AgentError, CODES } from '../errors.js';
+import { runtimeFor } from '../task-runtime.js';
 import { clampInt, readBackendState } from '../util.js';
 import { normalizeItemName, scoreEquipmentItem } from '../smelting-data.js';
 import {
@@ -100,9 +102,11 @@ export class IdleController {
     this._reanchorOnSurface = false;
     this._timer = null; // Layer B ambient autonomy timer (always null when enabled === false)
     this._reflexTimer = null; // Layer A lightweight reflex watcher when connected
+    this._defenseTimer = null; // Layer A sustained under-attack defense loop
     this._ticking = false;
     this._reflexTicking = false;
     this._pendingUnderAttack = null;
+    this._defenseStops = new Map();
     this._busyCount = 0;
     this._epoch = 0;
     this._lastBusyAt = 0;
@@ -112,6 +116,7 @@ export class IdleController {
     this._activityCooldowns = new Map();
     this._entityBlacklist = new Map();
     this._provokedIds = new Map();
+    this._provokedNames = new Map();
     this._dropAttempts = new Map();
     this._posCooldowns = new Map();
     this._idleTaskId = null;
@@ -360,6 +365,10 @@ export class IdleController {
     this._busyCount = Math.max(0, this._busyCount - 1);
     this._lastBusyAt = Date.now();
     this._consecutiveNoopTicks = 0;
+    if (this._busyCount === 0 && this.reflexes.isDefenseActive()) {
+      this._clearDefenseTimer();
+      this._scheduleDefenseTick(80);
+    }
   }
 
   notifyBusy({ preempt = false } = {}) {
@@ -376,39 +385,165 @@ export class IdleController {
 
   resetSessionEvidence() {
     this._provokedIds.clear();
+    this._provokedNames.clear();
     this._pendingUnderAttack = null;
     this._anchorDimension = null;
     this.config.anchorPos = null;
+    this._clearDefenseTimer();
+    this.reflexes.resetDefenseState();
+  }
+
+  _isKnownThreatName(name) {
+    const key = normalizeItemName(name);
+    if (!key) return false;
+    const until = this._provokedNames.get(key) || 0;
+    if (until <= Date.now()) {
+      if (until) this._provokedNames.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  _noteAttackers(data = {}) {
+    const now = Date.now();
+    const incidentAttacker = this.agent.incidents?.lastDamage?.details?.attacker || null;
+    const rawAttacker = data.attacker || incidentAttacker;
+    const attacker = typeof rawAttacker === 'string' ? { name: rawAttacker } : rawAttacker;
+    const attackerName = normalizeItemName(attacker?.name || attacker?.username || '');
+    if (attacker && !isPlayerSource(attacker)) {
+      if (attacker.id !== undefined && attacker.id !== null) {
+        this._provokedIds.set(attacker.id, now + 45000);
+      }
+      if (attackerName) this._provokedNames.set(attackerName, now + 45000);
+    }
+    let evadeFrom = attacker?.position && Number.isFinite(Number(attacker.position.x)) && Number.isFinite(Number(attacker.position.z))
+      ? { x: Number(attacker.position.x), y: Number(attacker.position.y) || 0, z: Number(attacker.position.z) }
+      : null;
+    if (!evadeFrom && Array.isArray(data.nearbyEntities)) {
+      const nearby = data.nearbyEntities.filter((entity) => (
+        entity && !isPlayerSource(entity) && entity.position
+        && Number.isFinite(Number(entity.position.x)) && Number.isFinite(Number(entity.position.z))
+        && (entity.lineOfSight !== false)
+        && (Number.isFinite(Number(entity.distance)) ? Number(entity.distance) : Infinity) <= 6
+      ));
+      const preferred = nearby.find((entity) => (
+        classifyHostile(entity.name).hostile
+        || this._isKnownThreatName(entity.name)
+        || (entity.id !== undefined && this._activeProvokedSet().has(entity.id))
+      )) || nearby[0];
+      if (preferred) {
+        evadeFrom = { x: Number(preferred.position.x), y: Number(preferred.position.y) || 0, z: Number(preferred.position.z) };
+      }
+    }
+    const attributed = Boolean(attacker && (
+      attackerName
+      || (attacker.id !== undefined && attacker.id !== null)
+    ));
+    return { attacker, evadeFrom, unattributed: !attributed };
+  }
+
+  _clearDefenseTimer() {
+    if (this._defenseTimer) {
+      clearTimeout(this._defenseTimer);
+      this._defenseTimer = null;
+    }
+  }
+
+  _scheduleDefenseTick(delayMs = 550) {
+    if (this._defenseTimer) return;
+    if (!this.reflexes.isEnabled() || !this.reflexes.config.underAttackDefense) return;
+    const backend = this.agent.backend;
+    if (!backend?.connected || backend.inWorld === false) return;
+    this._defenseTimer = setTimeout(() => {
+      this._defenseTimer = null;
+      if (!this.reflexes.isDefenseActive()) return;
+      this.runReflexTick({ forceDefense: true }).catch(() => {});
+    }, Math.max(60, Number(delayMs) || 550));
+    this._defenseTimer.unref?.();
+  }
+
+  _preemptForDefense(reason = 'Preempted by under_attack self-defense') {
+    const active = this._getActiveBackendNav();
+    if (active?.state === 'running' && !this._isEscapeTask(active)) {
+      if (this._getOwnedActiveTaskId()) {
+        this._preemptIdleTask(reason);
+      } else if (active.taskId && typeof this.agent.backend?.stop === 'function') {
+        this._defenseStops.set(active.taskId, Date.now());
+        Promise.resolve(this.agent.backend.stop({ taskId: active.taskId, cancelReason: reason })).catch(() => {});
+      }
+    }
+    // Cancel Worker/queue work that would keep issuing ordinary movement or
+    // scripted steps while the deterministic survival reflex takes over.
+    const runtime = runtimeFor(this.agent);
+    for (const cancel of [...(runtime.scripts || [])]) {
+      try { cancel(reason); } catch { /* script already finished */ }
+    }
+    try { this.agent.queue?.requestCancel?.(reason); } catch { /* queue already idle */ }
+    // Abort any runtime-managed long task at its next checkpoint. A fresh
+    // session controller is installed for the reflexive follow-up actions.
+    try { runtime.interrupt?.(reason); } catch { /* ignore */ }
+    if (this._idleScriptRunning && typeof this.agent._activeScriptCancel === 'function') {
+      try { this.agent._activeScriptCancel(reason); } catch { /* ignore */ }
+    }
+    this._lastBusyAt = 0;
   }
 
   notifyUnderAttack(data = {}) {
     if (!(data.danger ?? assessDamage(data).danger)) return;
-    if (!isPlayerSource(data.attacker) && data?.attacker?.id !== undefined && data.attacker.id !== null) {
-      this._provokedIds.set(data.attacker.id, Date.now() + 45000);
-    }
+    const threatInfo = this._noteAttackers(data);
     const ambientDefense = this._isActive() && this._effectiveActivities().includes('self_defense');
-    const reflexDefense = !this._isActive() && this.reflexes.isEnabled() && this.reflexes.config.underAttackDefense;
+    const reflexDefense = this.reflexes.isEnabled() && this.reflexes.config.underAttackDefense;
     if (!ambientDefense && !reflexDefense) return;
+    if (reflexDefense) {
+      this.reflexes.noteUnderAttack(data, threatInfo);
+    }
     // A retreat that is already running is the self-defense response. Repeated
     // hits must not cancel it and burn the flee cooldown while the bot stands
     // in the line of fire; the navigation task's own deadline/stuck guards
     // still keep the escape bounded.
     const running = this._getActiveBackendNav();
-    if (running?.state === 'running' && this._isEscapeTask(running)) return;
+    if (running?.state === 'running' && this._isEscapeTask(running)) {
+      if (reflexDefense) this._scheduleDefenseTick(500);
+      return;
+    }
 
-    const trigger = () => (ambientDefense ? this._tick().catch(() => {}) : this.runReflexTick().catch(() => {}));
+    if (reflexDefense) {
+      // Layer A owns the response whenever reflexes are enabled, even while
+      // ambient idle is active without self_defense or a normal task is in
+      // flight. The defense loop keeps ticking until the threat is gone.
+      if (this._ticking || this._reflexTicking) {
+        this._pendingUnderAttack = data;
+        if (this._ticking && !this._reflexTicking) {
+          this._preemptForDefense();
+          this._epoch++;
+        } else if (this._reflexTicking && this.reflexes._defense.lastAction !== 'engage') {
+          // A respawn-safety/hazard walk inside the reflex tick can block for
+          // seconds. Abort that non-escape navigation so the hit is answered
+          // immediately; an in-progress counter-attack approach is preserved.
+          const active = this._getActiveBackendNav();
+          if (active?.state === 'running' && !this._isEscapeTask(active)
+            && active.taskId && typeof this.agent.backend?.stop === 'function') {
+            this._defenseStops.set(active.taskId, Date.now());
+            Promise.resolve(this.agent.backend.stop({
+              taskId: active.taskId,
+              cancelReason: 'Preempted by under_attack self-defense',
+            })).catch(() => {});
+          }
+        }
+        this._scheduleDefenseTick(250);
+        return;
+      }
+      this._preemptForDefense();
+      this.runReflexTick({ forceDefense: true }).catch(() => {});
+      return;
+    }
 
+    if (!ambientDefense) return;
+    const trigger = () => this._tick().catch(() => {});
     if (this._ticking || this._reflexTicking) {
       this._pendingUnderAttack = data;
-      const active = this._getActiveBackendNav();
-      const owned = this._getOwnedActiveTaskId();
-      if (owned) {
-        this._preemptIdleTask('Preempted by under_attack self-defense');
-      } else if (active?.taskId && typeof this.agent.backend?.stop === 'function') {
-        Promise.resolve(this.agent.backend.stop({ taskId: active.taskId, cancelReason: 'Preempted by under_attack self-defense' })).catch(() => {});
-      }
+      this._preemptForDefense();
       this._epoch++;
-      this._lastBusyAt = 0;
       return;
     }
     const reason = this._busyReason();
@@ -416,7 +551,7 @@ export class IdleController {
       this._preemptIdleTask('Preempted by under_attack self-defense');
       this._lastBusyAt = 0;
       trigger();
-    } else if (reason === 'nav_active' && ambientDefense) {
+    } else if (reason === 'nav_active') {
       const active = this._getActiveBackendNav();
       const backend = this.agent.backend;
       this._idleTaskId = null;
@@ -643,7 +778,7 @@ export class IdleController {
     this.stopReflexWatcher();
     if (!this.reflexes.isEnabled()) return;
     this._reflexTimer = setInterval(() => {
-      if (!this._isActive() && this.reflexes.isEnabled()) {
+      if (this.reflexes.isEnabled() && this._effectiveHasReflexWatch()) {
         this.runReflexTick().catch(() => {});
       }
     }, 3500);
@@ -655,6 +790,10 @@ export class IdleController {
       clearInterval(this._reflexTimer);
       this._reflexTimer = null;
     }
+  }
+
+  _effectiveHasReflexWatch() {
+    return !this._isActive() || !this._effectiveActivities().includes('self_defense');
   }
 
   async disable({ reason = 'Idle disabled' } = {}) {
@@ -740,6 +879,7 @@ export class IdleController {
       clearTimeout(this._timer);
       this._timer = null;
     }
+    this._clearDefenseTimer();
     this.stopReflexWatcher();
     if (wasActive) {
       this.agent.events?.emitEvent?.('idle_state', {
@@ -953,23 +1093,76 @@ export class IdleController {
    * always-on reflexes (respawn, drowning, eat, hazard escape, under-attack)
    * still protect the bot without walking off or doing chores.
    */
-  async runReflexTick() {
-    if (this._ticking || this._reflexTicking || !this.reflexes.isEnabled()) return false;
-    const reason = this._busyReason();
-    if (reason && reason !== 'cooldown') return false;
+  async runReflexTick({ forceDefense = false } = {}) {
+    if (!this.reflexes.isEnabled()) return false;
+    if (this._ticking || this._reflexTicking) {
+      if (forceDefense) this._scheduleDefenseTick(250);
+      return false;
+    }
+    if (!forceDefense) {
+      const reason = this._busyReason();
+      if (reason && reason !== 'cooldown') return false;
+    }
     this._reflexTicking = true;
     const epoch = this._epoch;
+    let nextDelay = 550;
     try {
-      const st = await readBackendState(this.agent.backend);
+      const backend = this.agent.backend;
+      if (!backend?.connected || backend.inWorld === false) {
+        this.reflexes.clearDefense('disconnected');
+        return false;
+      }
+      if (forceDefense) {
+        if (this._busyCount > 0) {
+          // Re-issue preemption: a script/tool may have registered its cancel
+          // hook just after the damage event arrived.
+          this._preemptForDefense();
+          return false;
+        }
+        const active = this._getActiveBackendNav();
+        if (active?.state === 'running') {
+          if (this._isEscapeTask(active)) {
+            // Keep the explicit flee task alive and watch for its completion.
+            nextDelay = 450;
+            return false;
+          }
+          if (active.taskId === this._idleTaskId) this._idleTaskId = null;
+          const markedAt = active.taskId ? (this._defenseStops.get(active.taskId) || 0) : 0;
+          const alreadyStopping = markedAt && Date.now() - markedAt < 1500;
+          if (!alreadyStopping && active.taskId && typeof backend.stop === 'function') {
+            this._defenseStops.set(active.taskId, Date.now());
+            await Promise.resolve(backend.stop({
+              taskId: active.taskId,
+              cancelReason: 'Preempted by under_attack self-defense',
+            })).catch(() => null);
+          }
+          this._lastBusyAt = 0;
+          nextDelay = 150;
+          return false;
+        }
+        const reason = this._busyReason();
+        if (reason === 'script_running' || reason === 'queue_running') {
+          this._preemptForDefense();
+          nextDelay = 180;
+          return false;
+        }
+        if (reason && reason !== 'cooldown') {
+          nextDelay = 220;
+          return false;
+        }
+      }
+      const st = await readBackendState(backend);
       if (!st || epoch !== this._epoch || this._busyCount > 0) return false;
       const tickCtx = this._createTickContext([]);
       const vitals = await this.reflexes.runVitalsReflexes(st, epoch, tickCtx, { reflexOnly: true });
       if (vitals === 'handled') return true;
-      if (await this.reflexes.runHazardReflexes(st, epoch, { reflexOnly: true })) return true;
+      const safetyLocked = vitals === 'safety_lock';
+      if (!safetyLocked && await this.reflexes.runHazardReflexes(st, epoch, { reflexOnly: true })) return true;
       if (this.reflexes.config.underAttackDefense) {
         const defended = await this.reflexes.trySelfDefense(st, epoch, tickCtx, { reflexOnly: true });
         if (defended) return true;
       }
+      if (await this.reflexes.runAutoEatReflex(st, epoch, tickCtx, { reflexOnly: true })) return true;
       return false;
     } finally {
       this._reflexTicking = false;
@@ -977,6 +1170,9 @@ export class IdleController {
         const pending = this._pendingUnderAttack;
         this._pendingUnderAttack = null;
         queueMicrotask(() => this.notifyUnderAttack(pending));
+      }
+      if (forceDefense && this.reflexes.isDefenseActive()) {
+        this._scheduleDefenseTick(nextDelay);
       }
     }
   }
@@ -1029,10 +1225,36 @@ export class IdleController {
       const tickCtx = this._createTickContext(acts);
       const nonSurvival = isNonSurvivalMode(st);
 
-      // Layer A: Vitals reflexes (respawn, death safety lock, drowning, auto-eat)
+      // Layer A: Vitals reflexes (respawn, death safety lock, drowning)
       const vitals = await this.reflexes.runVitalsReflexes(st, epoch, tickCtx, { reflexOnly: false });
       if (vitals === 'handled') {
         acted = true;
+        return;
+      }
+      const safetyLocked = vitals === 'safety_lock';
+      if (safetyLocked) {
+        // The death safety lock blocks ambient chores/movement, but an actual
+        // attacker or hunger still needs a deterministic response.
+        const canDefend = this.reflexes.config.underAttackDefense
+          || this._effectiveActivities().includes('self_defense');
+        if (!nonSurvival && canDefend) {
+          const defended = await this.reflexes.trySelfDefense(st, epoch, tickCtx, { reflexOnly: false });
+          if (defended) {
+            acted = true;
+            return;
+          }
+        }
+        if (await this.reflexes.runAutoEatReflex(st, epoch, tickCtx, { reflexOnly: false })) {
+          acted = true;
+          return;
+        }
+        return;
+      }
+
+      if (!acts.length) {
+        if (await this.reflexes.runAutoEatReflex(st, epoch, tickCtx, { reflexOnly: false })) {
+          acted = true;
+        }
         return;
       }
 
@@ -1051,8 +1273,6 @@ export class IdleController {
           }
         }
       }
-
-      if (!acts.length) return;
 
       const anchor = await this._resolveAnchor(st);
       if (this._isStale(epoch)) return;
@@ -1088,6 +1308,12 @@ export class IdleController {
           acted = Boolean(didDefend);
           return;
         }
+      }
+
+      // Eat in a safe gap after combat/flee has been given first refusal.
+      if (await this.reflexes.runAutoEatReflex(st, epoch, tickCtx, { reflexOnly: false })) {
+        acted = true;
+        return;
       }
 
       if (this.reflexes.isSafetyLocked()) return;
