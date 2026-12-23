@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { COMPASS_DIRECTIONS } from '../core/survey.js';
 import { READ_ONLY, ACTION, DESTRUCTIVE } from './annotations.js';
 
 export const navigationTools = [
@@ -26,6 +27,8 @@ export const navigationTools = [
       goal: z.enum(['near', 'xz', 'block', 'y', 'invert']).optional().describe('Goal type: near, xz, block, y (elevation), invert (flee away)'),
       timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Task timeout (default 180000ms)'),
       waitMs: z.number().int().min(0).max(1800000).optional().describe('How long this tool call waits before returning state="running"'),
+      reversible: z.boolean().optional().describe('Limit planned descents to a single block on foot. Always active during surveys.'),
+      center: z.boolean().optional().describe('Settle within 0.15 block of the final cell centre before reporting arrival. Useful for precise placement.'),
       stuckMs: z.number().int().min(2000).max(300000).optional().describe('No-movement threshold before stuck recovery/failure'),
       allowBreak: z.boolean().optional().describe('Allow pathfinding to dig blocks. Set false for read-only movement.'),
       allowPlace: z.boolean().optional().describe('Allow pathfinding to place temporary blocks. Set false for interaction approaches.'),
@@ -177,7 +180,7 @@ export const navigationTools = [
     ],
     title: 'A* autonomous navigation actions (unified)',
     description:
-      'Unified A* autonomous actions across all modes: explore (explore outward), surface (attempt an upward route), tunnel (safe horizontal tunnel), staircase_mine (validated 45-degree ramp or 3x3 spiral staircase mine; use shape=ramp|spiral|auto; never a 1x1 vertical pit), route_plan (read-only plan with rejections), route_build (build a structured access route asynchronously), route_resume (continue a persisted route), route_list, route_forget, farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear explicit 3D box; approach is still route-safe), pause, resume.',
+      'Unified A* autonomous actions across all modes: explore (with blocks, walk a safe daytime survey and stop when found; no digging or placing), surface (attempt an upward route), tunnel (safe horizontal tunnel), staircase_mine (validated 45-degree ramp or 3x3 spiral staircase mine; use shape=ramp|spiral|auto; never a 1x1 vertical pit), route_plan (read-only plan with rejections), route_build (build a structured access route asynchronously), route_resume (continue a persisted route), route_list, route_forget, farm (harvest mature crops & replant), flee/invert (retreat away from danger/hostiles), clear_area (clear explicit 3D box; approach is still route-safe), pause, resume.',
     inputSchema: {
       action: z.enum(['explore', 'surface', 'tunnel', 'staircase_mine', 'route_plan', 'route_build', 'route_resume', 'route_list', 'route_forget', 'farm', 'flee', 'invert', 'clear_area', 'pause', 'resume']),
       x: z.number().optional().describe('For flee/invert: threat X; for route_plan/route_build: target block X'),
@@ -189,17 +192,19 @@ export const navigationTools = [
       originX: z.number().optional().describe('For explore: origin X'),
       originZ: z.number().optional().describe('For explore: origin Z'),
       distance: z.number().min(1).max(96).optional().describe('For flee/explore: distance in blocks'),
-      radius: z.number().min(2).max(64).optional().describe('For surface/farm: search radius'),
+      radius: z.number().min(2).max(160).optional().describe('Loaded-block survey radius for explore, other actions may cap it at 64'),
       height: z.number().int().min(2).max(5).optional().describe('For tunnel: height (default 2)'),
       width: z.number().int().min(1).max(5).optional().describe('For tunnel: width (default 1)'),
       depth: z.number().int().min(1).max(64).optional().describe('For tunnel: depth; for staircase_mine/route_build: descent depth in blocks'),
-      direction: z.enum(['north', 'south', 'east', 'west']).optional().describe('For tunnel/ramp: cardinal direction (default facing/best valid)'),
+      direction: z.enum(COMPASS_DIRECTIONS).optional().describe('Heading direction: 16-wind compass heading for explore (e.g. northwest, north-northwest); cardinal north/south/east/west for tunnel/ramp'),
+      yaw: z.number().optional().describe('For explore: explicit Minecraft yaw in degrees (0 south, 90 west, 180 north, -90 east)'),
+      allowNight: z.boolean().optional().describe('For explore with blocks: continue surveying at night instead of stopping at NIGHTFALL'),
       shape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('For staircase_mine/route_build: route shape (staircase_mine defaults to ramp for compatibility)'),
       layout: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Alias of shape'),
       toY: z.number().int().optional().describe('For staircase_mine/route_build: target feet Y level'),
       routeId: z.string().optional().describe('For route_resume/route_forget: persisted route id'),
       headroom: z.number().int().min(2).max(3).optional().describe('For route_build: vertical clearance above each tread'),
-      targetMode: z.enum(['adjacent', 'stand']).optional().describe('For route_plan/route_build: adjacent workface (default) or stand on target cell'),
+      targetMode: z.enum(['adjacent', 'stand']).optional().describe('Default adjacent: exit is a safe stand beside the ore; mine workface.target separately. stand: reach the exact cell'),
       maxDrift: z.number().int().min(1).max(128).optional(),
       limit: z.number().int().min(1).max(128).optional(),
       from: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('For clear_area: min corner'),

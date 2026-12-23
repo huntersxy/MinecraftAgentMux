@@ -321,6 +321,56 @@ test('Mineflayer movement stops on water contact unless swimming is explicitly a
   assert.equal(stopped.ok, false);
   assert.equal(stopped.reason, 'DANGER_DROWNING');
   assert.equal(stopped.aborted, true);
+  const held = {};
+  mf.bot.setControlState = (key, value) => { held[key] = value; };
+  mf.bot.oxygenLevel = 20;
+  mf.bot.waitForTicks = async () => { assert.equal(held.jump, true); };
+  const swimming = await mf.move({ forward: 1, jump: true, ticks: 6, allowWater: true });
+  assert.equal(swimming.state.inWater, true);
+  assert.equal(held.jump, false);
+  mf.bot.oxygenLevel = 7;
+  mf.bot.waitForTicks = async () => {
+    if (!held.forward && held.jump) mf.bot.oxygenLevel = 15;
+  };
+  const low = await mf.move({ forward: 1, jump: true, ticks: 6, allowWater: true });
+  assert.equal(low.reason, 'DANGER_DROWNING');
+  assert.equal(mf.bot.oxygenLevel, 15);
+  assert.equal(held.jump, false);
+  assert.equal(held.forward, false);
+  let turned = false;
+  mf.bot.oxygenLevel = 20;
+  mf.bot.entity.position = new Vec3(0.5, 62, 0.5);
+  mf.bot.blockAt = p => ({ name: p.x === 0 && p.y >= 63 ? 'air' : p.y >= 64 ? 'ice' : 'water',
+    boundingBox: p.y >= 64 && p.x !== 0 ? 'block' : 'empty' });
+  mf.look = async ({ yaw }) => { assert.equal(yaw, 90); turned = true; };
+  mf.bot.waitForTicks = async () => { mf.bot.entity.position.x = turned ? 0.5 : 1.5; };
+  const escape = await mf.move({ forward: 1, jump: true, ticks: 10, allowWater: true });
+  assert.equal(escape.reason, 'DANGER_DROWNING');
+  assert.equal(turned, true);
+  assert.equal(held.forward, false);
+  assert.equal(held.jump, false);
+
+  // Even without a prior lastBreath, a swimmer trapped under ice steers toward nearby open water
+  let openYaw = null;
+  mf._swimSurface = null;
+  mf.bot.oxygenLevel = 4;
+  mf.bot.entity.position = new Vec3(0.5, 62, 0.5);
+  mf.bot.blockAt = p => {
+    const openCol = p.x === 2 && p.z === 0;
+    if (openCol && p.y >= 63) return { name: 'air', boundingBox: 'empty' };
+    if (p.y >= 64) return { name: 'ice', boundingBox: 'block' };
+    return { name: 'water', boundingBox: 'empty' };
+  };
+  mf.look = async ({ yaw }) => { openYaw = yaw; };
+  mf.bot.waitForTicks = async () => {
+    if (openYaw !== null) {
+      mf.bot.entity.position.x = 2.5;
+      mf.bot.oxygenLevel = 20;
+    }
+  };
+  const coldEscape = await mf.move({ forward: 0, jump: true, ticks: 10, allowWater: true });
+  assert.equal(coldEscape.reason, 'DANGER_DROWNING');
+  assert.equal(openYaw, -90);
 });
 
 test('a stale bridge descriptor cannot route actions to another game process', async (t) => {

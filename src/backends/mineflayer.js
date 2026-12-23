@@ -14,7 +14,7 @@ import { AgentError, CODES } from '../core/errors.js';
 import { minecraftAngles, movement, slotClick, waitDuration } from '../core/controls.js';
 import { flattenChat, truncate, sleep, clampInt, finishWithin } from '../core/util.js';
 import { NAV_ENGINE } from '../core/nav-config.js';
-import { searchLoadedBlocks } from './block-search.js';
+import { surveyLoadedBlocks } from './block-search.js';
 import { installModdedBlockCompat, installRecipeDecoder } from '../core/mineflayer-compat.js';
 import { applyModdedRegistry, fetchModdedRegistry } from '../core/modded-registry.js';
 import { clearDynamicModdedMetadata, normalizeItemName, setDynamicModdedMetadata, smeltingRecipesFor } from '../core/smelting-data.js';
@@ -94,18 +94,16 @@ function itemObj(item, registry = null) {
 }
 
 function entityItemStack(entity) {
-  const metadata = entity?.metadata;
-  const candidate = metadata?.item
-    ?? metadata?.[8]
-    ?? entity?.item
-    ?? entity?.itemStack
-    ?? null;
-  return candidate && typeof candidate === 'object' ? candidate : null;
-}
-
-function isDroppedItemEntity(entity) {
-  const name = String(entity?.name || entity?.displayName || '').toLowerCase();
-  return name === 'item' || name === 'item_stack' || !!entityItemStack(entity);
+  const name = normalizeItemName(entity?.name || entity?.displayName);
+  // Index 8 is not an item slot on arbitrary entities.
+  if (!['item', 'item_stack'].includes(name)) return null;
+  try {
+    const decoded = entity.getDroppedItem?.();
+    if (decoded?.count > 0) return decoded;
+  } catch { /* partially received component metadata; use the wire id below */ }
+  const raw = entity.metadata?.item ?? entity.metadata?.[8] ?? entity.item ?? entity.itemStack;
+  if (Number.isInteger(raw?.itemId) && raw.itemCount > 0) return { type: raw.itemId, count: raw.itemCount };
+  return raw?.count > 0 ? raw : null;
 }
 
 
@@ -670,6 +668,7 @@ export class MineflayerBackend extends NavigationBackend {
       food: bot.food ?? null,
       foodSaturation: bot.foodSaturation ?? null,
       oxygen,
+      inWater,
       experience: bot.experience
         ? { level: bot.experience.level ?? null, points: bot.experience.points ?? null, progress: bot.experience.progress ?? null }
         : null,
@@ -813,7 +812,7 @@ export class MineflayerBackend extends NavigationBackend {
       if (dist > radius) continue;
       const eName = e.name ?? e.displayName ?? null;
       const loc = e.player ? {} : describeEntity(eName, { displayName: e.displayName });
-      const droppedStack = isDroppedItemEntity(e) ? entityItemStack(e) : null;
+      const droppedStack = entityItemStack(e);
       const droppedItem = droppedStack ? itemObj(droppedStack, bot.registry) : null;
       list.push({
         id: e.id,
@@ -956,13 +955,13 @@ export class MineflayerBackend extends NavigationBackend {
     if (!names.length) throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
     const reg = bot.registry?.blocksByName || {};
     const ids = names.map((n) => reg[n]?.id).filter((id) => id !== undefined);
-    const radLim = clampInt(radius, 1, 64, 24);
+    const radLim = clampInt(radius, 1, 160, 24);
     const lim = clampInt(maxCount, 1, 256, 32);
     const origin = bot.entity.position.floored();
     if (!ids.length) {
       return { ok: true, backend: 'mineflayer', origin: { x: origin.x, y: origin.y, z: origin.z }, radius: radLim, total: 0, truncated: false, blocks: [] };
     }
-    const { positions, total } = searchLoadedBlocks(bot, ids, radLim, lim, { exactTotal: true });
+    const { positions, total, coverage } = await surveyLoadedBlocks(bot, ids, radLim, lim, { exactTotal: true });
     const found = positions.map((pos) => ({
       x: pos.x, y: pos.y, z: pos.z, name: bot.blockAt(pos, false)?.name || 'unknown',
       distance: Math.round(pos.distanceTo(origin) * 100) / 100,
@@ -972,6 +971,7 @@ export class MineflayerBackend extends NavigationBackend {
       backend: 'mineflayer',
       origin: { x: origin.x, y: origin.y, z: origin.z },
       radius: radLim,
+      coverage,
       total,
       truncated: total > lim,
       blocks: found,
@@ -1435,13 +1435,37 @@ export class MineflayerBackend extends NavigationBackend {
       const pulseJump = () => {
         if (!jump) return;
         set('jump', true);
-        set('jump', false);
+        // Swimming needs continuous upward input on every physics tick.
+        // A single queued land jump sinks as soon as the player leaves shore.
+        if (!allowWater) set('jump', false);
       };
       pulseJump();
       if (sprint) set('sprint', true);
       if (sneak) set('sneak', true);
       let remaining = ticks;
+      const prior = this._swimSurface;
+      let lastBreath = prior?.bot === bot && prior.dimension === bot.game?.dimension &&
+        Date.now() - prior.at < 10000 && prior.pos.distanceTo(start) < 6 ? prior.pos : null;
       while (remaining > 0 && !args.signal?.aborted) {
+        if (bot.health === 0 || !bot.entity) {
+          safetyAbort = { reason: 'DEATH', message: 'Movement ended on death' };
+          break;
+        }
+        if (allowWater && jump && bot.entity.isInWater) {
+          const feet = bot.entity.position.floored();
+          const head = bot.blockAt(feet.offset(0, 1, 0));
+          const overhead = bot.blockAt(feet.offset(0, 2, 0));
+          if (head && isAirBlockName(head) && overhead && isAirBlockName(overhead)) {
+            lastBreath = bot.entity.position.clone();
+            this._swimSurface = { bot, pos: lastBreath, dimension: bot.game?.dimension, at: Date.now() };
+          }
+          // A swimmer can glide underneath a frozen surface and remain
+          // trapped there even with jump held. Stop before oxygen runs out.
+          if (isWaterBlockName(head) && overhead?.boundingBox === 'block') {
+            safetyAbort = { reason: 'DANGER_DROWNING', message: 'Blocked surface above swimmer' };
+            break;
+          }
+        }
         const slice = Math.min(2, remaining);
         await this._waitTicks(slice);
         remaining -= slice;
@@ -1460,6 +1484,10 @@ export class MineflayerBackend extends NavigationBackend {
           safetyAbort = { reason: 'DANGER_LAVA', message: 'Movement stopped after entering lava', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null } };
           break;
         }
+        if (water && allowWater && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
+          safetyAbort = { reason: 'DANGER_DROWNING', message: 'Low oxygen; stop horizontal movement and surface', details: { oxygen: bot.oxygenLevel } };
+          break;
+        }
         if (water && !allowWater) {
           safetyAbort = { reason: 'DANGER_DROWNING', message: 'Movement stopped after entering water', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null, allowWater } };
           break;
@@ -1467,6 +1495,50 @@ export class MineflayerBackend extends NavigationBackend {
         if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= DANGER_HEALTH) {
           safetyAbort = { reason: 'DANGER_LOW_HEALTH', message: 'Movement stopped at critically low health', details: { health: bot.health } };
           break;
+        }
+      }
+      if (allowWater && safetyAbort?.reason === 'DANGER_DROWNING' && bot.health !== 0 && bot.entity) {
+        for (const key of ['forward','back','left','right','sneak','sprint']) set(key, false);
+        set('jump', true);
+        const findOpenSurface = (origin) => {
+          const base = origin?.floored?.();
+          if (!base || typeof base.offset !== 'function') return null;
+          let best = null;
+          let bestDist = Infinity;
+          for (let dx = -4; dx <= 4; dx++) {
+            for (let dz = -4; dz <= 4; dz++) {
+              if (dx === 0 && dz === 0) continue;
+              for (let dy = 0; dy <= 2; dy++) {
+                const feet = base.offset(dx, dy, dz);
+                const feetB = bot.blockAt(feet);
+                const headB = bot.blockAt(feet.offset(0, 1, 0));
+                const overB = bot.blockAt(feet.offset(0, 2, 0));
+                if (!feetB || !headB || !overB) continue;
+                if (isLavaBlockName(feetB.name) || isLavaBlockName(headB.name)) continue;
+                if (feetB.boundingBox === 'block') continue;
+                if (!isAirBlockName(headB) || !isAirBlockName(overB)) continue;
+                const dist = Math.hypot(dx, dy, dz);
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  best = feet.offset(0.5, 0, 0.5);
+                }
+              }
+            }
+          }
+          return best;
+        };
+        const curPos = bot.entity.position;
+        const usableLastBreath = lastBreath && Math.hypot(lastBreath.x - curPos.x, lastBreath.z - curPos.z) > 0.45 ? lastBreath : null;
+        const retreat = usableLastBreath || findOpenSurface(curPos) || start;
+        for (let n = 0; n < 30 && !args.signal?.aborted && bot.entity && bot.health !== 0; n++) {
+          const p = bot.entity.position;
+          const dx = retreat.x - p.x, dz = retreat.z - p.z;
+          const reverse = Math.hypot(dx, dz) > 0.45 && isWaterBlockName(bot.blockAt(p.floored().offset(0, 1, 0)));
+          if (reverse) await this.look({ yaw: Math.atan2(-dx, dz) * 180 / Math.PI, pitch: 0 });
+          set('forward', reverse);
+          await this._waitTicks(2);
+          if (!bot.entity || (bot.oxygenLevel > 8 && (!bot.entity.isInWater ||
+              isAirBlockName(bot.blockAt(bot.entity.position.floored().offset(0, 1, 0)))))) break;
         }
       }
     } finally {
@@ -1478,7 +1550,7 @@ export class MineflayerBackend extends NavigationBackend {
         }
       }
     }
-    const end = bot.entity.position.clone();
+    const end = bot.entity?.position?.clone() || start;
     const healthAfter = bot.health ?? null;
     const endPos = posObj(end);
     const startPos = posObj(start);
@@ -1527,6 +1599,31 @@ export class MineflayerBackend extends NavigationBackend {
       });
     }
     return dist;
+  }
+
+  _digFace(bot, target) {
+    const center = target.offset(0.5, 0.5, 0.5);
+    try {
+      this._checkLineOfSight(bot, center, [target]);
+      return undefined;
+    } catch (error) {
+      if (error.details?.reason !== 'LINE_OF_SIGHT_BLOCKED' || !bot.world?.raycast) throw error;
+      // The near face of an upper or lower tread may be exposed even when
+      // the centre ray intersects another block. Require a real first hit.
+      const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0);
+      for (const axis of ['x', 'z', 'y']) {
+        const d = eye[axis] - center[axis];
+        if (Math.abs(d) <= 0.5) continue;
+        const face = new Vec3(0, 0, 0);
+        face[axis] = Math.sign(d);
+        const delta = center.plus(face.scaled(0.5)).minus(eye);
+        const reach = delta.norm();
+        if (reach > MAX_REACH) continue;
+        const hit = bot.world.raycast(eye, delta.normalize(), reach + 0.01);
+        if (hit?.position?.equals(target)) return face;
+      }
+      throw error;
+    }
   }
 
   _checkLineOfSight(bot, target, allowed = []) {
@@ -1657,13 +1754,13 @@ export class MineflayerBackend extends NavigationBackend {
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is not loaded`);
         if (block.name === 'air' || block.name === 'cave_air') throw new AgentError(CODES.ACTION_FAILED, `Block at ${target} is already air`);
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
-        this._checkLineOfSight(bot, target.offset(0.5, 0.5, 0.5), [target]);
+        const face = this._digFace(bot, target);
         if (args.expectedBlock && normalizeItemName(block.name) !== normalizeItemName(args.expectedBlock)) {
           throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', { reason: 'TARGET_CHANGED', actual: block.name });
         }
         const t0 = Date.now();
         const timeoutMs = clampInt(args.timeoutMs, 500, 60000, 30000);
-        if (!await finishWithin(bot.dig(block, true), timeoutMs)) {
+        if (!await finishWithin(bot.dig(block, true, face), timeoutMs)) {
           bot.stopDigging?.();
           throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms`);
         }

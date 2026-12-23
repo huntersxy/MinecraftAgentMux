@@ -344,6 +344,17 @@ export class SurvivalReflexEngine {
     // Drowning survival reflex
     if (this.config.enabled && this.config.drowningEscape && typeof st.oxygen === 'number' && st.oxygen <= 8 && !this.ctrl._onCooldown('auto_oxygen', 8000)) {
       this.ctrl._markActivity('auto_oxygen');
+      // Terrestrial A* rejects submerged starts, so first try the protocol
+      // backend's bounded buoyancy and open-surface retreat.
+      if (st.inWater && typeof this.agent.backend.move === 'function') {
+        const res = await this.agent.backend.move({ jump: true, allowWater: true, forward: 0, ticks: 20 }).catch(() => null);
+        this.ctrl._record('idle_avoid_drowning', { oxygen: st.oxygen, ok: res?.ok ?? false, reason: res?.reason || null });
+        const after = res?.state;
+        const stillDrowning = res?.ok === false || (after?.inWater && typeof after?.oxygen === 'number' && after.oxygen <= 8);
+        if (!stillDrowning) return 'handled';
+        // Still trapped under a ceiling/ice: allow faster retry and fall through to surface recovery.
+        if (this.ctrl._activityCooldowns) this.ctrl._activityCooldowns.set('auto_oxygen', Date.now() - 6000);
+      }
       if (typeof this.agent.backend.navAction === 'function') {
         const res = await this.agent.backend.navAction({ action: 'surface', radius: 12, timeoutMs: 12000, waitMs: 0 }).catch(() => null);
         const taskId = await this.ctrl._adoptIdleTask(res, epoch, { allowWhenDisabled: reflexOnly });

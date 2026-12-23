@@ -1219,3 +1219,21 @@ test('only locally correlated owner chat can turn an internal wakeup into a dire
   admit();
   assert.throws(() => origin.claim(agent, 'go home'), /fresh direct/);
 });
+
+test('survey wakeups report sightings, retries and safety stops separately', () => {
+  const config = normalizeConfig({ mcpServerName: 'minecraft-agent-mux' });
+  const render = (kind, result) => formatWorkerUpdate({ type: 'event', wakeup: {
+    id: 1, kind, data: { taskType: 'survey', result },
+  } }, config);
+  assert.match(render('task_completed', { found: [{ x: 3, y: 5, z: 7 }] }), /Survey sighting only/);
+  assert.match(render('task_failed', { reason: 'NIGHTFALL' }), /Pause exploration/);
+  assert.match(render('task_failed', { reason: 'SEARCH_LIMIT' }), /unvisited heading/);
+});
+
+test('Worker treats an adjacent route exit as a workface, not a failed collection', () => {
+  const text = formatWorkerUpdate({ type: 'event', wakeup: { kind: 'task_completed',
+    data: { taskType: 'route_build', result: { targetMode: 'adjacent', workface: {
+      stand: { x: 3, y: 11, z: 97 }, target: { x: 4, y: 11, z: 97 },
+    } } } } }, normalizeConfig({ mcpServerName: 'minecraft-agent-mux' }));
+  assert.match(text, /mc_mine at workface.target/);
+});

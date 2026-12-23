@@ -209,7 +209,7 @@ export class TaskLearning {
       reason: error ? failureReason(error) : undefined, moves: task.moves, replans: task.replans,
       requested: data.requested, achieved: data.mined ?? data.harvested, remaining: data.remaining,
       ...(data.helper?.observedExtra > 0 && { strategy: data.helper.id }),
-      scored: !data.alreadySatisfied && !(task.type === 'farm' && !data.harvested)
+      scored: task.type !== 'survey' && !data.alreadySatisfied && !(task.type === 'farm' && !data.harvested)
         && !(task.type === 'follow' && result?.endedBy === 'timeout'),
     });
   }

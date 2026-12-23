@@ -302,3 +302,14 @@ test('mining ramps keep target and helper-linked veins out of treads and support
   assert.equal(risky.ok, false);
   assert.equal(risky.rejections[0].reason, 'HARVEST_WOULD_REMOVE_SUPPORT');
 });
+
+test('protected open corridors can be traversed but their blocks cannot be carved', () => {
+  const blocks = flatWorld();
+  const opts = { entrance: {x:0,y:65,z:0}, target: {x:4,y:65,z:0},
+    shape:'corridor', targetMode:'stand', blockAt: blockReader(blocks), isProtected: () => true };
+  const reuse = planAccessRoute(opts);
+  assert.equal(reuse.ok, true);
+  assert.equal(reuse.carveCells.length, 0);
+  blocks.set('2,65,0', { name: 'stone', solid: true });
+  assert.equal(planAccessRoute(opts).ok, false);
+});

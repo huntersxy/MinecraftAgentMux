@@ -28,7 +28,7 @@ export const controlTools = [
       jump: z.boolean().optional(),
       sprint: z.boolean().optional(),
       sneak: z.boolean().optional(),
-      allowWater: z.boolean().optional().describe('Allow swimming through water. Default false stops movement on water contact.'),
+      allowWater: z.boolean().optional().describe('Allow water contact for this movement. Use jump=true to hold upward swim input. Default false stops at water.'),
       ticks: z.number().int().min(1).max(1200).optional().describe('Duration in game ticks (20 ticks = 1s)'),
       durationMs: z.number().int().min(50).max(60000).optional().describe('Duration in milliseconds (alternative to ticks)'),
       yaw: z.number().optional().describe('Minecraft yaw before moving (0 south, 90 west)'),

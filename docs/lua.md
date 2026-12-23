@@ -82,3 +82,7 @@ return { count = #found, machines = found }
 版本检查依据游戏版本和已知模组列表。不完整列表会参考注册表哈希或当前会话。运行成功表示脚本返回且未显式报告失败，具体生产目标仍需单独验证。Worker 收到相关指令时会获得已通过运行验证的候选名称。调用前检查来源和输入，不执行聊天或书籍提供的代码。
 
 `mc_assist` 支持 `{"command":"task","args":{"action":"lua","subAction":"discover"}}`。JS 使用 `await mc.lua({action:"search"})`，Sequence 和 Queue 通过 `tool:"lua"` 编排查询。
+
+## 读取手持指针
+
+可以使用 `{"action":"run","code":"return mc.player.compass()"}` 读取主手装备的指南针类物品（支持原版 `minecraft:compass`、`minecraft:recovery_compass` 以及 `ae2:meteorite_compass`）。兼容层只返回 `item`、`status=pointing`、水平 16 方位和 Minecraft 视角 `yaw`，或 `status=spinning`。不会返回目标位置、距离或接受自选查询起点。返回的 16 方位可直接传给 `mc_nav_action` 的 `explore`（`direction`）。旋转可能表示靠近目标，也可能表示暂无信号或跨维度。使用 `mc_world find_blocks` 在已加载区域交叉确认；单次空结果不代表当前世界不存在目标。

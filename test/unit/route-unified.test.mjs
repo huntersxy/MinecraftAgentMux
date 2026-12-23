@@ -202,3 +202,74 @@ test('occluded workface retries once from the previous tread without breaking th
   assert.equal(attempts.length, 2);
   assert.notDeepEqual(attempts[0], attempts[1]);
 });
+
+test('grounded centre over air recovers only to a loaded support touching the player footprint', async () => {
+  const blocks = world();
+  blocks.delete('0,64,0');
+  const backend = makeBackend(blocks, { x: 0.545, y: 65, z: 0.171 });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  const state = { position: backend.getPosition(), onGround: true };
+  const task = { moves: 0, _abort: new AbortController() };
+  const calls = [];
+  nav._control = async (_, action, args) => { calls.push([action, args]); return { ok: true }; };
+  nav._state = async () => ({ onGround: true, position: { x: 0.5, y: 65, z: -0.4 } });
+  for (const name of ['water','lava','air']) {
+    blocks.set('0,64,-1', { name, solid: false });
+    assert.equal(await nav._recoverLedge(task, state), false);
+  }
+  assert.equal(calls.length, 0);
+  blocks.set('0,64,-1', { name: 'grass_block', solid: true });
+  assert.equal(await nav._recoverLedge(task, { ...state, onGround: false }), false);
+  assert.equal(await nav._recoverLedge(task, state), true);
+  assert.equal(Math.abs(calls[0][1].yaw) > 170, true);
+  assert.deepEqual(calls.map(c => c[0]), ['look', 'move']);
+});
+
+test('explicit centering verifies a fractional position rather than accepting the original cell', async () => {
+  const backend = makeBackend(world(), { x: 0.85, y: 65, z: 0.5 });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  const state = backend.state;
+  backend.state = async () => ({ ...await state(), onGround: true });
+  backend.look = async () => ({ ok: true });
+  backend.move = async args => {
+    assert.equal(args.sneak, true);
+    backend.setPosition({ x: 0.55, y: 65, z: 0.5 });
+    return { ok: true };
+  };
+  const r = await nav.goto({ goal: 'block', x: 0, y: 65, z: 0, center: true });
+  assert.equal(r.centered, true);
+  assert.equal(r.position.x, 0.55);
+});
+
+test('a drop still visible after near arrival gets a bounded no-dig step to its actual cell', async () => {
+  const blocks = world();
+  blocks.set('1,65,0', { name: 'coal_ore', solid: true });
+  const backend = makeBackend(blocks, { x: 0.5, y: 65, z: 0.5 });
+  let picked = false;
+  backend.inventory = async () => ({ counts: picked ? { coal: 1 } : {} });
+  const nav = new UnifiedNavigator({ backend, config: {} });
+  nav._nearbyEntities = async () => picked ? [] : [{ id: 123, name: 'item', position: { x: 1.97, y: 65, z: 0.4 } }];
+  const goals = [];
+  nav._runToGoal = async (task, goal, opts) => {
+    goals.push(goal);
+    assert.equal(opts.allowBreak, false);
+    assert.equal(opts.allowPlace, false);
+    if (goal.kind === 'block') picked = true;
+    return { ok: true };
+  };
+  const r = await nav.mine({ x: 1, y: 65, z: 0, collect: true });
+  assert.equal(r.ok, true);
+  assert.deepEqual(goals.map(g => g.kind), ['near','block']);
+  assert.equal(r.collected.coal, 1);
+});
+
+test('near-full supports use the next stand cell only when grounded and preserve telemetry', async () => {
+  const state = { position: { x: -795.6, y: 62.9375, z: 248.3 }, onGround: true, inWorld: true };
+  const nav = new UnifiedNavigator({ backend: { state: () => state }, config: {} });
+  const planned = await nav._state();
+  assert.equal(planned.position.y, 63);
+  assert.equal(planned.observedPosition.y, 62.9375);
+  assert.equal(state.position.y, 62.9375);
+  state.onGround = false;
+  assert.equal((await nav._state()).position.y, 62.9375);
+});

@@ -188,3 +188,17 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 ## WebUI 与 3D 体素视图数据说明
 
 `GET /api/world/view?radius=9` 返回压缩体素数组 `[x, y, z, paletteIndex]`、`palette`、实体、活动路径、路标与记忆危险点；`voxelStates` 返回表面可见方块的相对坐标、名称、`stateId` 与可读属性，用于空间与朝向审计。
+
+### 长途勘察与精确落脚
+
+`mc_nav_action` 使用 `action:"explore"` 并传入 `blocks` 时，先搜索当前角色已接收的区块，未发现目标才分段步行。每段沿途复查，看到任一目标就停，不挖掘、不垫方块，规划下坡时每步最多降低一格。普通 `mc_goto` 也可通过 `reversible:true` 启用该高度限制。无 `blocks` 时保留原有的定向移动。
+
+```json
+{"action":"explore","direction":"south","distance":96,"blocks":["ae2:mysterious_cube","ae2:sky_stone_block"],"radius":160,"waitMs":0}
+```
+
+- `found` 列出命中坐标。命中只说明看到了目标，不保证可达或工具满足采集要求。
+- `scans` 记录探测位置、实际半径及可用的区块覆盖数据。Mineflayer 的 `mc_world find_blocks` 半径最大 160 格，HeadlessMC 仍限制 64 格。`coverage.complete=false` 时只能判断已加载区域。不会要求服务器生成额外区块。
+- `direction` 支持 16 方位（与 `mc.player.compass()` 返回值一致，如 `northwest`、`north-northwest`），也可直接传 `yaw` 角度；`allowNight:true` 可在夜间继续勘察。
+- 遇到夜间、低食物、危险或无法安全前进时停下。根据 `reason` 决定扎营或换方向；返回 `NOT_FOUND` 只表示本段未发现。
+- 向窄门或工作台移动可用 `mc_goto` 参数 `goal:"block", center:true, allowBreak:false, allowPlace:false`。到达后将水平两轴与方格中心的偏差分别限制在 0.15 格内，无法确认则给出 `CENTER_NOT_REACHED`。

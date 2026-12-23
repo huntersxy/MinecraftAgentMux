@@ -36,8 +36,12 @@ export async function digBlock(nav, task, target, { harvest = false, helper = nu
         if (ranked.length) tools.push(ranked[0]);
       }
       if (tools.length) {
-        equipped = inv.heldItem?.name === tools[0].name ||
-          (await nav._control(task, 'equip', { item: tools[0].name, destination: 'hand' }))?.ok !== false;
+        const held = normalizeBlockName(inv.mainHand?.name || inv.heldItem?.name || '');
+        // Honour an adequate equipped tool while carving the access route.
+        // Save the fastest harvest-capable tool for actual extraction.
+        const selected = (!harvest && tools.find(t => t.name === held)) || tools[0];
+        equipped = held === selected.name ||
+          (await nav._control(task, 'equip', { item: selected.name, destination: 'hand' }))?.ok !== false;
       }
     }
   }
@@ -170,14 +174,28 @@ async function collectNearby(nav, task, mined) {
     await nav._checkpoint(task);
     drops.push(...(await nav._nearbyEntities(12)).filter(relevant));
   }
-  for (const drop of drops.slice(0, 8)) {
-    await nav._runToGoal(task, { kind: 'near', ...drop.position, range: 1 },
-      { timeoutMs: 3000, allowBreak: false, allowPlace: false });
-  }
   if (!drops.length) return [];
-  await sleep(150);
-  return (await nav._nearbyEntities(12)).filter(relevant).slice(0, 64)
-    .map(({ id, position, itemName, itemCount }) => ({ id, position, itemName, itemCount }));
+  const nearby = async () => (await nav._nearbyEntities(12)).filter(relevant);
+  let pending = drops;
+  // A near goal may finish just outside pickup distance. Re-read the live
+  // stack before one precise attempt, never dig or build to chase a drop.
+  for (const exact of [false, true]) {
+    for (const drop of pending.slice(0, 8)) {
+      await nav._checkpoint(task);
+      const { x, y, z } = drop.position;
+      const goal = exact
+        ? { kind: 'block', x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), range: 0 }
+        : { kind: 'near', x, y, z, range: 1 };
+      const step = await nav._runToGoal(task, goal, { timeoutMs: 3000, allowBreak: false, allowPlace: false });
+      if (step?.reason?.startsWith('DANGER_') || step?.reason === 'DEATH') {
+        throw new AgentError(CODES.ACTION_FAILED, 'Drop collection interrupted by danger', { reason: step.reason });
+      }
+    }
+    await sleep(200);
+    pending = await nearby();
+    if (!pending.length) return [];
+  }
+  return pending.slice(0, 64).map(({ id, position, itemName, itemCount }) => ({ id, position, itemName, itemCount }));
 }
 
 export async function runMining(nav, task, spec, blacklist) {

@@ -160,7 +160,7 @@ export const skillTools = [
       autoFlee: z.boolean().optional().describe('For combat_engage: automatically flee away from nearby threats when health <= dangerHealth (default true)'),
       maxHits: z.number().int().min(1).max(40).optional(),
       dangerHealth: z.number().min(1).max(18).optional(),
-      radius: z.number().int().min(1).max(64).optional(),
+      radius: z.number().int().min(1).max(160).optional().describe('find_blocks surveys loaded chunks only. Mineflayer up to 160 with coverage, HeadlessMC up to 64.'),
       yDown: z.number().int().min(1).max(6).optional().describe('For describe_scene: exact scan depth below the player'),
       yUp: z.number().int().min(1).max(8).optional().describe('For describe_scene: exact scan height above the player'),
       includeInventory: z.boolean().optional().describe('For describe_scene: include the inventory snapshot, default true'),

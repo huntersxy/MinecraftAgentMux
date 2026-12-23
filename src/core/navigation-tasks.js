@@ -9,6 +9,7 @@ function response(snapshot, waitMs) {
     ...snapshot.result, ...snapshot, engine: NAV_ENGINE,
     ok: running || snapshot.state === 'completed', running,
     waitedMs: Math.min(waitMs, snapshot.elapsedMs),
+    ...(snapshot.error && snapshot.progress?.position && { lastObservedPosition: snapshot.progress.position }),
     ...(snapshot.error && { reason: snapshot.error.reason, message: snapshot.error.message }),
     // Keep the original A* coordinate list alongside the numeric task result.
     ...(snapshot.result?.minedBlocks && {

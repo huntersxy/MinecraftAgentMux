@@ -14,6 +14,19 @@ function compactTaskResult(result) {
       out[key] = truncate(value, 160);
     }
   }
+  if (result.route?.workface) {
+    out.workface = result.route.workface;
+    out.targetMode = result.route.targetMode;
+  }
+  if (Array.isArray(result.found)) {
+    out.found = result.found.slice(0, 5).map(({ name, x, y, z }) => ({ name, x, y, z }));
+    out.scanCount = result.scans?.length || 0;
+    const last = result.scans?.at(-1);
+    if (last) {
+      out.coverage = last.coverage;
+      out.position = last.position;
+    }
+  }
   if (typeof result.message === 'string') out.message = truncate(result.message, 300);
   if (Array.isArray(result.mined)) out.mined = result.mined.length;
   if (result.collected && typeof result.collected === 'object' && !Array.isArray(result.collected)) {

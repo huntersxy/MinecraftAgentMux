@@ -62,6 +62,8 @@ final class LuaApi implements LuaRuntime.Bridge {
     }
 
     private void registerPlayer() {
+        bind("player.compass", "() -> item, status, direction, yaw (or spinning). Requires held compass, recovery_compass or ae2:meteorite_compass",
+            (p,a) -> HeldCompass.read(p));
         bind("player.state", "() -> name,pos,health,maxHealth,food,air,level,sneaking,onGround", (p,a) ->
             Map.of("name", p.getGameProfile().getName(), "pos", xyz(p.blockPosition()), "health", p.getHealth(),
                 "maxHealth", p.getMaxHealth(), "food", p.getFoodData().getFoodLevel(), "air", p.getAirSupply(),

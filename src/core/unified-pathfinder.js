@@ -294,6 +294,10 @@ function neighbors(node, context) {
         const reference = dy === 0 ? blocks.get(blockKey(node.x, node.y - 1, node.z))
           : blocks.get(blockKey(next.x, next.y - 2, next.z));
         if (!isSupport(reference, config)) continue;
+        // An unrecorded house can still be recognized from its frame.
+        // Never fill a passage in a built floor or between built walls.
+        if (config.protectBuilds && (isStructureBlockName(reference) ||
+          dirs.some(([sx, sz]) => isStructureBlockName(blocks.get(blockKey(support.x + sx, support.y, support.z + sz)))))) continue;
         const face = dy > 0 ? 'up' : dx > 0 ? 'east' : dx < 0 ? 'west' : dz > 0 ? 'south' : 'north';
         place = { x: support.x, y: support.y, z: support.z, face, item: config.scaffold };
       }
@@ -408,6 +412,13 @@ export function planUnifiedPath({ start, goal, blocks, entities = [], config = {
       cameFrom.set(key, { parent: current.key, node: edge.node, edge: { cost: edge.cost, breakPositions: edge.breakPositions || [], ...(edge.place && { place: edge.place }) } });
       open.push({ priority: tentative + goalDistance(edge.node, g), key, node: edge.node });
     }
+  }
+  // Exploration can use a safe prefix even when a sampled waypoint is
+  // obstructed. Never report that prefix as arrival at the original goal.
+  if (cfg.survey && goalDistance(s, g) - best.heuristic >= 2) {
+    const path = reconstruct(cameFrom, best.key, s);
+    return { ok: true, reason: 'SURVEY_PREFIX', path, cost: gScore.get(best.key),
+      expanded, durationMs: Date.now() - startedAt, bounds: box, sampled: map.size };
   }
   return {
     ok: false,

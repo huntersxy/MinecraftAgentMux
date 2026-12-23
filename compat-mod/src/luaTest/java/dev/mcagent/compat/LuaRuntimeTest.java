@@ -25,6 +25,10 @@ public final class LuaRuntimeTest {
     }
 
     public static void main(String[] args) throws Exception {
+        require("north".equals(CompassBearing.read(0,-10).get("direction")), "north");
+        require("east".equals(CompassBearing.read(10,0).get("direction")), "east");
+        require("spinning".equals(CompassBearing.read(0,6).get("status")), "spin");
+        require(CompassBearing.read(100,100).equals(CompassBearing.read(8,8)), "no distance leak");
         CountDownLatch entered = new CountDownLatch(1);
         try (LuaRuntime runtime = new LuaRuntime(Map.of("world.block", "{x} -> id", "world.wait", "test"), (method, params) -> {
             if (method.equals("world.wait")) {

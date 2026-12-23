@@ -225,7 +225,7 @@ export async function inventory(skills, args = {}) {
     for (const drop of drops.slice(0, clampInt(args.max, 1, 16, 8))) {
       if (!drop.position) continue;
       attempts.push({ id: drop.id ?? null, itemName: drop.itemName || null, itemCount: drop.itemCount || null, position: drop.position });
-      await backend.goto({ x: drop.position.x, y: drop.position.y, z: drop.position.z, range: 1, timeoutMs: 3500, stuckMs: 2500 }).catch(() => {});
+      await backend.goto({ ...drop.position, goal: 'block', range: 0, allowBreak: false, allowPlace: false, timeoutMs: 3500, stuckMs: 2500 }).catch(() => {});
       visited++;
       await sleep(150);
     }

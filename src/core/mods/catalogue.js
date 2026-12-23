@@ -31,7 +31,7 @@ export const publications = [
         text: '把指南针或赛特斯石英放入充能器。没有电网时，把木曲柄装在顶部或底部，连续右键曲柄，确认物品已充能再取出。也可从上下接入 AE 或 FE。' },
       { title: '寻找陨石与模板', path: 'ae2-mechanics/meteorites/',
         topics: ['陨石', '神秘方块', '模板', 'meteorite', 'mysterious_cube', 'press'],
-        text: '用陨石指南针寻找最近的神秘方块。检查陨石中心的石英母岩与晶簇，从神秘方块取得压印模板。' },
+        text: '在充能器中加工普通指南针。主手拿陨石指南针后，用 mc_lua 执行 return mc.player.compass() 读取指针。旋转时在身边搜索神秘方块，没有命中则继续探索新区域。检查陨石中心的石英母岩与晶簇，从神秘方块取得压印模板。' },
       { title: '压印器与处理器', path: 'items-blocks-machines/inscriber/',
         topics: ['inscriber', 'processor', '压印器', '压印机', '处理器', '印刷电路'],
         text: '制作处理器前确认压印模板和配方。检查输入槽、能量和成品槽。并行处理时可调小各机器的输入缓冲，减少第一台囤料。' },

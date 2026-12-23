@@ -108,3 +108,7 @@ node --test test/unit/companion-bridge.test.mjs test/unit/dsh-companion-plugin.t
 DSH 的事件唤醒也可能带 `role=user`。插件在 `agent/pre-step` 核对实际接收的消息，仅允许当前用户输入或插件关联的已配置主人游戏聊天触发指令。指令原文须与消息一致，同一条消息只能转发一次。普通进度、失败回报、定时旁白及非主人聊天都不能创建主人指令或调用 `stop_worker`。
 
 MCP 对 `source=dsh_chat` 检查来源类型与消息 ID 并拒绝重复。来源字段用于关联与防误触，不是跨进程身份认证。请只向可信的本机调用方开放控制接口。升级后需要重新加载插件，旧版缺少来源字段的请求会被拒绝。
+
+## 生存勘察任务
+
+Worker 可通过预载的 `mc_nav_action` 发起带 `blocks` 的异步 `explore`，随后让出回合。完成事件附带命中的前五个方块、最后扫描位置和覆盖信息。插件区分发现目标、无结果和危险中止，避免把「看见矿物」报告成「物品已入包」。遇到低血、饥饿或天黑先考虑生存。用 `mc_waypoint` 保存关键地点和返程入口，使用 `mc_inventory` 校验实际掉落。桌面版与独立 headless 执行器不应同时操控同一角色。

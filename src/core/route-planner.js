@@ -237,7 +237,10 @@ export function generateRouteCandidates({
       if (isUnsafeKind(rec)) return { reason: `BLOCKED_${rec.kind.toUpperCase()}`, pos: c, name: rec.name };
       clear.push(c);
       if (protectStructures && rec.kind === 'structure') return { reason: 'PROTECTED_STRUCTURE', pos: c, name: rec.name };
-      if (protectedAt(c.x, c.y, c.z)) return { reason: 'PROTECTED_ZONE', pos: c };
+      // Existing corridors are protected from edits, not from walking.
+      // Reusing known air is safe; a changed cell still fails the executor's
+      // clearance check, and every actual dig rechecks protection.
+      if (!isAirKind(rec.kind) && protectedAt(c.x, c.y, c.z)) return { reason: 'PROTECTED_ZONE', pos: c };
       if (!isAirKind(rec.kind)) carve.push({ ...c, expectedName: rec.name });
       const ck = `${c.x},${c.z}`;
       if (!columns.has(ck)) columns.set(ck, c.y);

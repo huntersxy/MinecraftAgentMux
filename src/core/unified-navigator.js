@@ -1,3 +1,4 @@
+import { resolveHeadingYaw, survey } from './survey.js';
 /**
  * Closed-loop executor for the project-owned voxel planner.
  *
@@ -36,6 +37,17 @@ function finite(value) {
 function floorPosition(pos) {
   if (!pos || finite(pos.x) === null || finite(pos.y) === null || finite(pos.z) === null) return null;
   return { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
+}
+
+// The collision surface of paths and farmland can be a fraction below
+// the grid top. Use the cell above it for planning, without changing the
+// backend's reported coordinates or rounding airborne motion.
+function gridState(state) {
+  const p = state?.position;
+  if (!p || !state.onGround || state.inWater || state.inLava) return state;
+  const top = Math.ceil(p.y);
+  if (top === p.y || top - p.y > 0.125) return state;
+  return { ...state, position: { ...p, y: top }, observedPosition: p };
 }
 
 function horizontalDistance(a, b) {
@@ -183,7 +195,7 @@ export class UnifiedNavigator {
     const dimension = state.game?.dimension || state.dimension;
     if (this.dimension !== dimension) this.visibleHazards = [];
     this.dimension = dimension;
-    return state;
+    return gridState(state);
   }
 
   async _nearbyEntities(radius = 18) {
@@ -202,15 +214,18 @@ export class UnifiedNavigator {
     return Array.isArray(result) ? result : (result?.blocks || []);
   }
 
-  _regionBounds(start, target) {
-    let padding = clampInt(this.pathConfig.regionPadding, 1, 8, 4);
+  _regionBounds(start, target, radius = null, terrain = false) {
+    let padding = radius == null ? clampInt(this.pathConfig.regionPadding, 1, 8, 4) : clampInt(radius, 4, 24, 16);
     const maxBlocks = clampInt(this.pathConfig.regionMaxBlocks, 2000, 32000, 28000);
     const yRadius = Math.max(4, Math.min(8, this.config.maxFallHeight + 3));
+    const horizontal = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+    const height = terrain ? Math.max(yRadius, Math.min(14, horizontal + 2,
+      Math.floor(14000 / ((Math.abs(target.x - start.x) + 3) * (Math.abs(target.z - start.z) + 3))) - 1)) : yRadius;
     const make = (pad) => ({
       minX: Math.min(start.x, target.x) - pad,
       maxX: Math.max(start.x, target.x) + pad,
-      minY: Math.min(start.y, target.y) - yRadius,
-      maxY: Math.max(start.y, target.y) + Math.min(5, yRadius),
+      minY: Math.min(start.y, target.y) - height,
+      maxY: Math.max(start.y, target.y) + (terrain ? height : Math.min(5, yRadius)),
       minZ: Math.min(start.z, target.z) - pad,
       maxZ: Math.max(start.z, target.z) + pad,
     });
@@ -223,8 +238,8 @@ export class UnifiedNavigator {
     return bounds;
   }
 
-  async _readRegion(start, target) {
-    const bounds = this._regionBounds(start, target);
+  async _readRegion(start, target, radius, terrain) {
+    const bounds = this._regionBounds(start, target, radius, terrain);
     if (typeof this.backend.blocksBox === 'function') {
       const result = await this.backend.blocksBox(bounds);
       return { bounds, blocks: result?.blocks || [] };
@@ -305,6 +320,10 @@ export class UnifiedNavigator {
 
   _segmentGoal(current, goal, args) {
     if (positionSatisfies(current, goal)) return goal;
+    // Vertical targets have no fixed X/Z. Recenter the observation on the
+    // current stand so lateral travel to a staircase never turns into a
+    // horizontal command to return to the bottom of the ravine.
+    if (goal.kind === 'y') return { ...goal, x: current.x, z: current.z };
     if (goal.kind === 'flee') {
       const dx = current.x - goal.x, dz = current.z - goal.z;
       const distance = Math.hypot(dx, dz);
@@ -315,11 +334,23 @@ export class UnifiedNavigator {
     const horizontal = horizontalDistance(current, point);
     const segmentLength = clampInt(args.progressiveStep ?? this.pathConfig.segmentLength, 4, 32, 12);
     const threshold = clampInt(args.progressiveThreshold, segmentLength, 64, segmentLength);
-    if (args.progressive === false || horizontal <= threshold + 0.5) return goal;
+    if (horizontal <= threshold + 0.5) return goal;
+    if (args.progressive === false) {
+      try {
+        this._regionBounds(floorPosition(current), floorPosition(point), null, goal.kind === 'xz');
+        return goal;
+      } catch (error) {
+        if (error.code !== CODES.INVALID_ARGS || !error.details?.bounds) throw error;
+      }
+    }
+    // A long direct diagonal can exceed the bounded voxel sample. Continue
+    // toward the requested destination without allocating an oversized box.
     const ratio = segmentLength / horizontal;
     const x = Math.round(current.x + (point.x - current.x) * ratio);
     const z = Math.round(current.z + (point.z - current.z) * ratio);
-    return { kind: 'xz', x, y: current.y, z, range: 1.1 };
+    // A segment is a steering hint. Requiring the exact centreline makes
+    // a tree or rock at an arbitrary intermediate point block long walks.
+    return { kind: 'xz', x, y: current.y, z, range: Math.min(3, segmentLength * 0.25), intermediate: true };
   }
 
   async _planSegment(task, state, goal, args) {
@@ -332,7 +363,9 @@ export class UnifiedNavigator {
       target.x = start.x + Math.round(dx * scale);
       target.z = start.z + Math.round((dz || (!dx ? 1 : 0)) * scale);
     }
-    const region = await this._readRegion(start, target);
+    // XZ has no requested height. Allow a hillside to rise or descend
+    // farther than a single step instead of clipping off its top.
+    const region = await this._readRegion(start, target, segment.kind === 'y' ? args.radius ?? 18 : null, segment.kind === 'xz');
     const entities = await this._nearbyEntities();
     this._checkCancelled(task);
     this.visibleHazards = region.blocks.filter((b) => isHazardBlockName(b)).map(({ x, y, z, name }) => ({ pos: { x, y, z }, name }));
@@ -342,6 +375,9 @@ export class UnifiedNavigator {
       ...DEFAULT_PATHFINDER_CONFIG,
       ...this.pathConfig,
       ...this.config,
+      survey: task.type === 'survey' || segment.kind === 'y' || segment.intermediate === true,
+      // A drop of two blocks is safe on landing but may strand a scout.
+      maxFallHeight: task.type === 'survey' || args.reversible === true ? 1 : this.config.maxFallHeight,
       avoidHostileMobs: this.config.avoidHostileMobs && goal.kind !== 'flee',
       allowBreak: this.config.allowBreak && args.allowBreak !== false,
       allowPlace: this.config.allowPlace && args.allowPlace !== false,
@@ -425,11 +461,94 @@ export class UnifiedNavigator {
     return state;
   }
 
-  async _moveOne(task, from, next, args = {}) {
+  // A grounded player's centre can be over air while the back edge of
+  // their bounding box still touches a full block. Move toward that support
+  // once, never toward an unverified neighbour or down an unknown drop.
+  async _recoverLedge(task, state) {
+    const p = state.position;
+    if (!state.onGround || !p || Math.abs(p.y - Math.round(p.y)) > 0.001) return false;
+    const origin = floorPosition(p);
+    const candidates = [];
+    for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+      const x = origin.x + dx, z = origin.z + dz;
+      const distance = Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z);
+      if (Math.abs(x + 0.5 - p.x) < 0.8 && Math.abs(z + 0.5 - p.z) < 0.8) {
+        candidates.push({ x, y: origin.y, z, distance });
+      }
+    }
+    if (!candidates.length) return false;
+    const positions = [origin, ...candidates].flatMap(({x,y,z}) => [-1,0,1].map(d => ({x,y:y+d,z})));
+    const cells = await this._readBlocksAt(positions);
+    const lookup = (pos, dy) => cells.find(b => b.x === pos.x && b.z === pos.z && b.y === pos.y + dy);
+    const safe = b => b?.name && !b.unknown && !b.missing && b.known !== false && b.loaded !== false &&
+      !isHazardBlockName(b, { includeWater: true, includeTnt: true });
+    const clear = b => safe(b) && (b.isAir || b.solid === false);
+    const below = lookup(origin, -1);
+    // The body may still be entirely out of water at an ice edge. Permit
+    // only a crouched retreat onto the verified dry block under the heels.
+    const overWater = below?.name === 'water' && below.known !== false && !below.unknown &&
+      below.loaded !== false && !below.missing && !state.inWater;
+    if (!(clear(below) || overWater) || !clear(lookup(origin, 0)) || !clear(lookup(origin, 1))) return false;
+    const target = candidates.sort((a,b) => a.distance - b.distance).find(c => {
+      const floor = lookup(c, -1);
+      if (c.x !== origin.x && c.z !== origin.z) {
+        // A corner may be the only remaining support. Both side columns
+        // must be open before sliding diagonally back onto it.
+        const sides = [{ ...c, x: origin.x }, { ...c, z: origin.z }];
+        if (!sides.every(side => clear(lookup(side, 0)) && clear(lookup(side, 1)))) return false;
+      }
+      return safe(floor) && isSolidSupportBlock(floor) && clear(lookup(c, 0)) && clear(lookup(c, 1))
+        && !this.findHazardNear(c);
+    });
+    if (!target) return false;
+    await this._control(task, 'look', { yaw: yawForDirection(target.x + 0.5 - p.x, target.z + 0.5 - p.z), pitch: 0 });
+    const step = await this._control(task, 'move', { signal: task._abort.signal, forward: 1,
+      sneak: true, durationMs: target.distance > 0.8 ? 440 : 320 });
+    task.moves++;
+    if (step?.ok === false) return false;
+    await sleep(150);
+    const end = await this._state();
+    const cell = floorPosition(end.position);
+    return end.onGround && cell.x === target.x && cell.y === target.y && cell.z === target.z;
+  }
+
+  async _centerStand(task, state, tolerance = 0.19) {
+    const cell = floorPosition(state.position);
+    const [support] = await this._readBlocksAt([{ ...cell, y: cell.y - 1 }]);
+    if (!isSolidSupportBlock(support) || support.known === false || support.unknown) return false;
+    for (let i = 0; i < 3; i++) {
+      const p = state.position;
+      const dx = cell.x + 0.5 - p.x, dz = cell.z + 0.5 - p.z;
+      if (Math.max(Math.abs(dx), Math.abs(dz)) <= tolerance) return true;
+      if (!state.onGround || blockKey(p.x,p.y,p.z) !== blockKey(cell.x,cell.y,cell.z) || (await this._safety(state)).danger) return false;
+      await this._control(task, 'look', { yaw: yawForDirection(dx, dz), pitch: 0 });
+      const moved = await this._control(task, 'move', { signal: task._abort.signal, forward: 1, sneak: true,
+        durationMs: Math.min(280, Math.max(100, Math.hypot(dx, dz) * 660)) });
+      if (moved?.ok === false) return false;
+      task.moves++;
+      await sleep(150);
+      state = await this._state();
+    }
+    const p = state.position;
+    return state.onGround && Math.max(Math.abs(cell.x + 0.5 - p.x), Math.abs(cell.z + 0.5 - p.z)) <= tolerance;
+  }
+
+  async _moveOne(task, from, next, args = {}, position = null) {
     const dx = next.x - from.x;
     const dz = next.z - from.z;
     if (Math.abs(dx) + Math.abs(dz) !== 1) return { ok: false, reason: 'INVALID_STEP' };
-    await this._control(task, 'look', { yaw: yawForDirection(dx, dz), pitch: 0 });
+    // Cardinal movement preserves lateral error forever. If the player's
+    // width would clip a door jamb, steer inward along the validated edge.
+    let yaw = yawForDirection(dx, dz);
+    if (position && next.y > from.y) {
+      const lateral = dx ? position.z - from.z - 0.5 : position.x - from.x - 0.5;
+      if (Math.abs(lateral) > 0.21) await this._centerStand(task, await this._state());
+    }
+    if (position && next.y === from.y) {
+      const offset = dx ? position.z - from.z - 0.5 : position.x - from.x - 0.5;
+      if (Math.abs(offset) > 0.18) yaw = yawForDirection(next.x + 0.5 - position.x, next.z + 0.5 - position.z);
+    }
+    await this._control(task, 'look', { yaw, pitch: 0 });
     const durationMs = clampInt(args.stepMs, 80, 800, next.y > from.y ? 300 : 190);
     const moved = await this._control(task, 'move', {
       signal: task._abort.signal,
@@ -440,7 +559,7 @@ export class UnifiedNavigator {
     });
     task.moves++;
     if (moved?.ok === false) return { ok: false, reason: moved.reason || NAV_REASONS.STUCK, state: moved.state || null, moved };
-    let state = moved?.state?.position ? moved.state : await this._state();
+    let state = moved?.state?.position ? gridState(moved.state) : await this._state();
     state = next.y < from.y ? await this._settleDescent(task, next, state) : await this._groundedState(task, state);
     if (next.y > from.y && state.onGround && floorPosition(state.position)?.y === next.y) {
       // Jumping up can land just the front edge of the hitbox on the tread.
@@ -492,7 +611,7 @@ export class UnifiedNavigator {
         if (dig?.ok === false || dig?.broken === false) return { ok: false, reason: NAV_REASONS.NO_PATH, message: 'Could not clear ' + block.name + ' at ' + block.x + ',' + block.y + ',' + block.z, details: dig, state: currentState };
         task.progress = { ...task.progress, blocksDugForPath: (task.progress.blocksDugForPath || 0) + 1 };
       }
-      const step = await this._moveOne(task, from, next, args);
+      const step = await this._moveOne(task, from, next, args, prevPos);
       if (!step.ok) {
         if (step.reason === NAV_REASONS.STUCK) {
           task.failedMoves++;
@@ -521,6 +640,7 @@ export class UnifiedNavigator {
     let lastFailure = null;
     let lastProgress = null;
     let resampledAtMove = -1;
+    const recoveredEdges = new Set();
     const stuckMs = clampInt(args.stuckMs, 2000, 300000, this.config.stuckMs);
     while (Date.now() < deadline) {
       await this._checkpoint(task);
@@ -534,7 +654,7 @@ export class UnifiedNavigator {
         return { ok: true, arrived: true, reason: NAV_REASONS.ARRIVED, position: state.position, state, taskId: task.taskId, engine: NAV_ENGINE, replans: task.replans, moves: task.moves };
       }
       const cell = blockKey(state.position.x, state.position.y, state.position.z);
-      if (lastProgress?.cell !== cell || lastProgress.moves === task.moves) {
+      if (lastProgress?.cell !== cell) {
         lastProgress = { cell, moves: task.moves, at: Date.now() };
       } else if (Date.now() - lastProgress.at >= stuckMs) {
         return { ok: false, reason: NAV_REASONS.STUCK, state, message: 'Repeated movement failed to leave the current cell' };
@@ -548,6 +668,10 @@ export class UnifiedNavigator {
           resampledAtMove = task.moves;
           await sleep(220);
           continue;
+        }
+        if (planned.result.reason === 'START_BLOCKED' && !recoveredEdges.has(cell)) {
+          recoveredEdges.add(cell);
+          if (await this._recoverLedge(task, state)) continue;
         }
         if (planned.result.reason === 'TIME_BUDGET' || planned.result.reason === 'EXPANSION_LIMIT') {
           await sleep(20);
@@ -698,6 +822,10 @@ export class UnifiedNavigator {
       entrance: route.entrance || null,
       exit: route.exit || null,
       targetLevel: route.targetLevel ?? null,
+      ...(route.workface?.target && {
+        workface: route.workface,
+        targetMode: blockKey(route.exit.x, route.exit.y, route.exit.z) === blockKey(route.workface.target.x, route.workface.target.y, route.workface.target.z) ? 'stand' : 'adjacent',
+      }),
       steps: route.steps?.length || 0,
       completed: result?.completed ?? route.completedSteps ?? route.steps?.length ?? 0,
       reused,
@@ -711,7 +839,7 @@ export class UnifiedNavigator {
     const nav = this;
     return {
       async getStand() {
-        const st = await nav.backend.state();
+        const st = await nav._state();
         if (!st?.position) throw new Error('player position unavailable');
         return floorPosition(st.position);
       },
@@ -860,6 +988,13 @@ export class UnifiedNavigator {
       }
       task.goal = this._normalizeGoal(target, floorPosition(state.position));
       const result = await this._runToGoal(task, task.goal, target);
+      if (result.ok && args.center === true) {
+        const centered = await this._centerStand(task, await this._state(), 0.15);
+        const end = await this._state();
+        const arrived = centered && positionSatisfies(end.position, task.goal);
+        return { ...result, ok: arrived, arrived, centered, position: end.position, state: end,
+          reason: arrived ? 'ARRIVED' : 'CENTER_NOT_REACHED' };
+      }
       return { ...result, blocksDugForPath: task.progress.blocksDugForPath || 0, blocksPlaced: task.progress.placed || 0 };
     });
   }
@@ -933,6 +1068,9 @@ export class UnifiedNavigator {
     if (action === 'route_build' || action === 'staircase_mine' || action === 'route_resume') {
       return this.store.run('route_build', args, (task) => this._runRouteAction(task, action, args));
     }
+    if (action === 'explore' && (args.blocks || args.block)) {
+      return this.store.run('survey', { ...args, timeoutMs: args.timeoutMs ?? 90000 }, task => survey(this, task));
+    }
     if (['flee', 'invert', 'surface', 'explore'].includes(action)) {
       return this.store.run('goto', { ...args, timeoutMs: args.timeoutMs ?? 30000 },
         (task) => this._directionalGoal(task, action));
@@ -945,7 +1083,7 @@ export class UnifiedNavigator {
     const p = state.position;
     const { args } = task;
     const distance = Math.max(1, finite(args.distance) ?? 12);
-    const yaw = Number(state.yawDeg || 0) * Math.PI / 180;
+    const yaw = resolveHeadingYaw(args.direction, args.yaw, state.yawDeg) * Math.PI / 180;
     let target = { goal: 'xz', x: p.x - Math.sin(yaw) * distance, z: p.z + Math.cos(yaw) * distance };
     if (action === 'surface') {
       target = { goal: 'y', y: Math.max(p.y + 4, finite(args.y) ?? p.y + 12) };
@@ -961,6 +1099,10 @@ export class UnifiedNavigator {
   async _planRouteAction(action, args, task = null) {
     const base = floorPosition((await this._state()).position);
     const target = action === 'staircase_mine' ? null : floorPosition(args);
+    if (target && args.targetMode !== 'stand' && this.backend.serverMods?.harvestHelper) {
+      const [actual] = await this._readBlocksAt([target]);
+      if (actual?.name) target.name = actual.name;
+    }
     const shape = args.shape || args.layout || args.routeShape || (action === 'staircase_mine' ? 'ramp' : this.config.routeShape);
     const depth = finite(args.toY) !== null ? base.y - Math.floor(args.toY) : Number(args.depth ?? args.steps ?? 10);
     return this._planRouteWithBackend(this._routePlanOptions(base, target, {

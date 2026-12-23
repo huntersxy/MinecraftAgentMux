@@ -18,7 +18,7 @@ function axisSections(center, radius) {
  * the search sphere with the loaded 16³ sections and skip unrelated palettes.
  * Only the nearest hits need Vec3 objects, even for a very common block.
  */
-export function searchLoadedBlocks(bot, ids, radius, limit, { exactTotal = false } = {}) {
+function* sections(bot, ids, radius, limit, { exactTotal = false } = {}) {
   const states = bot.registry?.blocksByStateId;
   const fallback = () => {
     const positions = bot.findBlocks({ matching: ids, maxDistance: radius, count: limit + 1 }) || [];
@@ -36,12 +36,15 @@ export function searchLoadedBlocks(bot, ids, radius, limit, { exactTotal = false
   let total = 0;
   const r2 = radius * radius;
   let farthest = r2;
+  let loaded = 0, requested = 0;
   for (const x of xs) {
     for (const z of zs) {
       const xz2 = x.d2 + z.d2;
       if (xz2 > (exactTotal ? r2 : farthest)) break;
+      requested++;
       const column = bot.world.getColumn(x.base / 16, z.base / 16);
       if (!column) continue;
+      loaded++;
       if (!Number.isInteger(column.minY) || !column.sections) return fallback();
       for (const y of ys) {
         if (xz2 + y.d2 > (exactTotal ? r2 : farthest)) break;
@@ -49,6 +52,7 @@ export function searchLoadedBlocks(bot, ids, radius, limit, { exactTotal = false
         if (!section) continue;
         if (typeof section.get !== 'function') return fallback();
         if (section.palette && !section.palette.some(match)) continue;
+        yield;
         for (local.x = 0; local.x < 16; local.x++) {
           const bx = x.base + local.x;
           const dx2 = (bx - origin.x) ** 2;
@@ -77,5 +81,28 @@ export function searchLoadedBlocks(bot, ids, radius, limit, { exactTotal = false
       }
     }
   }
-  return { total, positions: hits.sort(compare).slice(0, limit).map(({ x, y, z }) => new Vec3(x, y, z)) };
+  return { total, ...(exactTotal && { coverage: { loaded, requested, complete: loaded === requested } }), positions: hits.sort(compare).slice(0, limit).map(({ x, y, z }) => new Vec3(x, y, z)) };
+}
+
+// Synchronous compatibility for local, bounded callers.
+export function searchLoadedBlocks(...args) {
+  const iterator = sections(...args);
+  let step;
+  do { step = iterator.next(); } while (!step.done);
+  return step.value;
+}
+
+// Large surveys must not starve network keepalives when a common material
+// appears in many sections. Only use columns the player has already received.
+export async function surveyLoadedBlocks(...args) {
+  const iterator = sections(...args);
+  let deadline = performance.now() + 12;
+  while (true) {
+    const step = iterator.next();
+    if (step.done) return step.value;
+    if (performance.now() >= deadline) {
+      await new Promise(resolve => setImmediate(resolve));
+      deadline = performance.now() + 12;
+    }
+  }
 }

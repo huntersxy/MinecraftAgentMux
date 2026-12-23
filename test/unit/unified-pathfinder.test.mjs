@@ -135,3 +135,60 @@ test('UnifiedNavigator executes short closed-loop steps without a Baritone/chat 
   assert.equal(result.engine, 'mcagent-a-star');
 });
 
+
+test('a built passage is not a scaffold site even without saved structure bounds', () => {
+  const blocks = makeWorld({ minX: 0, maxX: 1, minZ: 0, maxZ: 0 });
+  const floor = blocks.find(b => b.x === 1 && b.y === 63);
+  const plan = () => planUnifiedPath({ start: { x: 0, y: 64, z: 0 },
+    goal: { kind: 'block', x: 1, y: 65, z: 0 }, blocks,
+    config: { scaffold: 'dirt', allowBreak: false, allowPlace: true, protectBuilds: true } });
+  assert.equal(plan().ok, true);
+  floor.name = 'example:fir_planks';
+  assert.equal(plan().ok, false);
+});
+
+test('walk into a narrow opening aims inward when the body would clip a side wall', async () => {
+  const nav = new UnifiedNavigator({ backend: {}, config: {} });
+  let yaw;
+  nav._control = async (task, method, args) => {
+    if (method === 'look') yaw = args.yaw;
+    return { ok: true, state: { position: { x: -413.5, y: 81, z: 169.5 }, onGround: true, health: 20 } };
+  };
+  const from = { x: -414, y: 81, z: 170 };
+  await nav._moveOne({ moves: 0, _abort: new AbortController() }, from, { ...from, z: 169 }, {}, { x: -413.728, y: 81, z: 170.3 });
+  assert.ok(yaw < -150 && yaw > -180);
+});
+
+test('vertical navigation looks beyond immediate walls and does not turn back toward the start XZ', () => {
+  const nav = new UnifiedNavigator({ backend: {}, config: {} });
+  const start = { x: 0, y: 51, z: 3 };
+  const current = { x: 17, y: 56, z: 0 };
+  const seg = nav._segmentGoal(current, { ...start, kind: 'y', y: 65 }, {});
+  assert.equal(seg.kind, 'y');
+  assert.equal(seg.x, current.x);
+  assert.equal(seg.z, current.z);
+  const bounds = nav._regionBounds(current, seg, 18);
+  assert.ok(bounds.maxX - current.x > 10);
+  assert.ok((bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1) * (bounds.maxZ - bounds.minZ + 1) <= 28000);
+});
+
+test('partial routes can guide exploration, never ordinary arrival', () => {
+  const blocks = makeWorld({ minX: 0, maxX: 7, minZ: 0, maxZ: 0 });
+  const opts = { start: { x: 0, y: 64, z: 0 }, goal: { kind: 'block', x: 10, y: 64, z: 0 }, blocks };
+  assert.equal(planUnifiedPath(opts).ok, false);
+  const prefix = planUnifiedPath({ ...opts, config: { survey: true, allowBreak: false } });
+  assert.equal(prefix.reason, 'SURVEY_PREFIX');
+  assert.equal(prefix.path.at(-1).x, 7);
+});
+
+test('intermediate long-range targets can deviate without widening the final goal', () => {
+  const nav = new UnifiedNavigator({ backend: {}, config: {} });
+  const goal = { kind: 'block', x: 50, y: 64, z: 0, range: 0 };
+  const mid = nav._segmentGoal({ x: 0, y: 64, z: 0 }, goal, {});
+  assert.equal(mid.intermediate, true);
+  assert.equal(mid.range, 3);
+  assert.equal(nav._segmentGoal({ x: 45, y: 64, z: 0 }, goal, {}).range, 0);
+  assert.equal(nav._segmentGoal({ x: 0, y: 64, z: 0 }, goal, { progressive: false }), goal);
+  const distant = nav._segmentGoal({ x: 0, y: 64, z: 0 }, { ...goal, x: 120, z: 110 }, { progressive: false });
+  assert.equal(distant.intermediate, true);
+});
