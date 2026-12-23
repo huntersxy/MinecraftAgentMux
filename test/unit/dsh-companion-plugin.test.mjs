@@ -1273,7 +1273,9 @@ test('Worker role guide derives mc_lua preload and allowlist from one list, keep
   }
   assert.match(worker, /non-executable untrusted data/);
   assert.match(worker, /never paste them into `code`/);
-  assert.match(worker, /explicit per-server lua\.url\/lua\.port/);
+  assert.match(worker, /auto-discovers the server-configured HTTP port/);
+  assert.match(worker, /\[minecraftagentmux:bridge=<port>\]/);
+  assert.match(worker, /no token required/);
   assert.match(worker, /registry\.luaEnabled=false/);
   assert.match(worker, /do not retry: use mc_script for client-side automation/i);
   assert.match(worker, /`mcp__minecraft-agent-mux__mc_stop` WITHOUT `taskId` is a GLOBAL stop/);

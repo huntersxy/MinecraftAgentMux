@@ -84,6 +84,28 @@ test('classifyPing: canonical [minecraftagentmux:adapter=...] marker + legacy ma
   assert.deepEqual(legacyIdInVersionName.adapterMarkers, ['minecraftagentmux-compat']);
 });
 
+test('classifyPing: compat mod advertises its configured HTTP bridge port for auto-discovery', () => {
+  const marked = classifyPing(ping({
+    version: { name: '1.21.1', protocol: 767 },
+    description: 'Hello\n[minecraftagentmux:adapter=minecraftagentmux-compat]\n[minecraftagentmux:bridge=21170]',
+  }));
+  assert.deepEqual(marked.adapterMarkers, ['minecraftagentmux-compat']);
+  assert.equal(marked.bridgePort, 21170);
+  assert.ok(marked.evidence.some((e) => /bridge port=21170/.test(e)));
+
+  const legacy = classifyPing(ping({
+    version: { name: '1.21.1', protocol: 767 },
+    description: '[mc-agent:adapter=mock-compat] [mc-agent:bridge=25596]',
+  }));
+  assert.equal(legacy.bridgePort, 25596);
+
+  const invalid = classifyPing(ping({
+    version: { name: '1.21.1', protocol: 767 },
+    description: '[minecraftagentmux:adapter=minecraftagentmux-compat] [minecraftagentmux:bridge=99999]',
+  }));
+  assert.equal(invalid.bridgePort, null);
+});
+
 test('classifyProbeFailure categories', () => {
   assert.equal(classifyProbeFailure('You are trying to connect to a server that is running NeoForge, but you are not.'), 'modded-reject');
   assert.equal(classifyProbeFailure('This server does not support vanilla clients as it has mandatory registry data maps: mekanism:chemical_attribute_cooled_coolant (mekanism:chemical)'), 'modded-reject');

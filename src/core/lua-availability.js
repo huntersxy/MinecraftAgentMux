@@ -2,13 +2,12 @@
  * Shared endpoint and availability resolution for the NeoForge Lua bridge.
  *
  * Local loopback servers use the historical default (127.0.0.1 + port).
- * Remote servers are supported only through an explicit endpoint configured by
- * the user (per-server lua.url/lua.port or moddedRegistry.url/moddedRegistry.port
- * in config/servers.json, or MC_AGENT_LUA_URL). A bearer token is therefore
- * never sent to an endpoint merely inferred from whatever server was joined.
+ * The compat mod announces its HTTP bridge port in the Server List Ping marker
+ * ([minecraftagentmux:bridge=<port>]); the client stores it on the session and
+ * reuses it for both registry and Lua requests. Explicit per-server lua.* /
+ * moddedRegistry.* URL/port settings still take precedence.
  */
 export const LUA_LOOPBACK_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1', '[::1]']);
-const LUA_TOKEN_RE = /^[a-zA-Z0-9_-]{32,128}$/;
 
 function serverConfigForAgent(agent, session) {
   if (typeof agent?._serverCfg === 'function') return agent._serverCfg(session.host, session.port) || {};
@@ -39,6 +38,29 @@ function normalizeBridgeBase(raw) {
   }
 }
 
+function portFromUrl(raw) {
+  try {
+    const url = new URL(String(raw || ''));
+    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+function discoveredBridgePort(agent, session) {
+  const candidates = [
+    session?.bridgePort,
+    agent?.backend?.registryOptions?.port,
+    portFromUrl(agent?.backend?.moddedRegistry?.summary?.url),
+  ];
+  for (const raw of candidates) {
+    const port = Number(raw);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) return port;
+  }
+  return null;
+}
+
 export function luaBridgeAvailability(agentOrSession, env = process.env) {
   const session = agentOrSession?.session ?? agentOrSession;
   if (!session) {
@@ -57,53 +79,51 @@ export function luaBridgeAvailability(agentOrSession, env = process.env) {
   const explicitUrl = luaCfg.url || env?.MC_AGENT_LUA_URL || registryCfg.url || null;
   const explicitPort = luaCfg.port ?? registryCfg.port ?? null;
   const loopback = LUA_LOOPBACK_HOSTS.includes(host);
+  const discoveredPort = discoveredBridgePort(agentOrSession, session);
 
   let baseUrl = null;
+  let port = null;
+  let source = null;
   if (explicitUrl) {
     baseUrl = normalizeBridgeBase(explicitUrl);
+    port = portFromUrl(baseUrl);
+    source = 'explicit_url';
     if (!baseUrl) {
       return {
         available: false,
         code: 'INVALID_ENDPOINT',
-        message: 'The configured Lua/registry bridge URL is invalid. Use an http(s) URL without embedded credentials.',
+        message: 'The configured Lua/registry bridge URL is invalid. Use an http(s) URL.',
       };
     }
-  } else if (!loopback && explicitPort == null) {
-    return {
-      available: false,
-      code: 'REMOTE_ENDPOINT_REQUIRED',
-      message: `The Lua bridge on remote server "${host || 'unknown'}" needs an explicit endpoint: set lua.url/lua.port or moddedRegistry.url/moddedRegistry.port for this server in config/servers.json (or set MC_AGENT_LUA_URL). Do not retry mc_lua until configured; use mc_script or mc_world instead.`,
-    };
   }
 
   if (!baseUrl) {
-    const rawPort = explicitPort ?? env?.MC_AGENT_LUA_PORT ?? 25595;
-    const port = Number(rawPort);
+    const rawPort = explicitPort ?? discoveredPort ?? (loopback ? (env?.MC_AGENT_LUA_PORT ?? 25595) : null);
+    port = Number(rawPort);
+    if (rawPort == null) {
+      return {
+        available: false,
+        code: 'BRIDGE_PORT_UNKNOWN',
+        message: `Could not discover the compat HTTP bridge port for "${host || 'unknown'}". Update the server compat mod so its Server List Ping includes [minecraftagentmux:bridge=<port>], or set lua.url/lua.port or moddedRegistry.url/moddedRegistry.port for this server in config/servers.json.`,
+      };
+    }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       return {
         available: false,
         code: 'INVALID_PORT',
-        message: 'The Lua bridge needs a valid local MC_AGENT_LUA_PORT (1-65535). Use mc_script instead.',
+        message: 'The Lua bridge needs a valid port (1-65535).',
       };
     }
     baseUrl = `http://${loopback ? '127.0.0.1' : host}:${port}`;
+    source = explicitPort != null ? 'explicit_port' : discoveredPort != null ? 'discovered' : 'default';
   }
 
-  const token = luaCfg.token
-    || (luaCfg.tokenEnv ? env?.[luaCfg.tokenEnv] : null)
-    || env?.MC_AGENT_LUA_TOKEN;
-  if (!LUA_TOKEN_RE.test(token ?? '')) {
-    return {
-      available: false,
-      code: 'TOKEN_NOT_CONFIGURED',
-      message: 'The Lua bridge needs MC_AGENT_LUA_TOKEN in this agent process or lua.token/lua.tokenEnv for this server in config/servers.json (matching MC_AGENT_LUA_TOKEN + MC_AGENT_LUA_PLAYER on the server). Use mc_script or mc_world instead.',
-    };
-  }
   return {
     available: true,
-    token,
     endpoint: baseUrl + '/lua',
     baseUrl,
+    port,
+    source,
     loopback,
   };
 }

@@ -105,13 +105,12 @@ public final class CompatRegistryHttpServer {
             http.createContext("/registry/summary", CompatRegistryHttpServer::handleSummary);
             http.createContext("/registry/snapshot", CompatRegistryHttpServer::handleSnapshot);
             http.createContext("/registry/lookup", CompatRegistryHttpServer::handleLookup);
-            String token = CompatConfig.luaToken();
             String player = CompatConfig.luaPlayer();
-            if (token != null && token.matches("[A-Za-z0-9_-]{32,128}") && player != null && !player.isBlank()) {
+            if (player != null && !player.isBlank()) {
                 try {
                     LuaApi api = new LuaApi(mcServer, player);
                     scripts = new LuaRuntime(api.docs, api);
-                    http.createContext("/lua", new LuaEndpoint(scripts, token, player, mcServer.getPort(), CompatConfig.luaAllowRemote())::handle);
+                    http.createContext("/lua", new LuaEndpoint(scripts, player, mcServer.getPort(), CompatConfig.luaAllowRemote())::handle);
                 } catch (Exception e) {
                     LOG.warn("Lua bridge unavailable", e);
                 }

@@ -8,48 +8,42 @@ import { registerTools } from '../../src/mcp/tools.js';
 import { McAgent } from '../../src/core/agent.js';
 
 const session = { host: '127.0.0.1', port: 25565, username: 'Bot', backend: 'mineflayer' };
-const token = 'x'.repeat(40);
-const config = { MC_AGENT_LUA_TOKEN: token };
 
-test('Lua bridge resolves remote endpoints only from explicit configuration and rejects missing credentials or ambiguous runs', async () => {
+test('Lua bridge auto-discovers the server-advertised bridge port and supports explicit fallbacks', async () => {
   const run = { action: 'run', code: 'return 123' };
-  await assert.rejects(runLua({}, run, config), { code: 'NOT_CONNECTED' });
-  await assert.rejects(runLua({ session }, run, {}), (error) =>
-    error.code === 'UNSUPPORTED_BY_MODE' && /MC_AGENT_LUA_TOKEN/.test(error.message) && /mc_script/.test(error.message));
+  await assert.rejects(runLua({}, run, {}), { code: 'NOT_CONNECTED' });
   const remoteSession = { ...session, host: 'remote.test' };
-  await assert.rejects(runLua({ session: remoteSession }, run, config), (error) =>
-    error.code === 'UNSUPPORTED_BY_MODE' && /explicit endpoint/i.test(error.message) && /remote\.test/.test(error.message) && /lua\.url/.test(error.message));
-  assert.equal(luaBridgeAvailability({ session: remoteSession }, config).code, 'REMOTE_ENDPOINT_REQUIRED');
-  assert.equal(luaBridgeAvailability({ session }, {}).code, 'TOKEN_NOT_CONFIGURED');
-  assert.equal(luaBridgeAvailability({ session }, { MC_AGENT_LUA_TOKEN: token, MC_AGENT_LUA_PORT: '99999' }).code, 'INVALID_PORT');
-  const local = luaBridgeAvailability({ session }, config);
+  await assert.rejects(runLua({ session: remoteSession }, run, {}), (error) =>
+    error.code === 'UNSUPPORTED_BY_MODE' && /discover/i.test(error.message) && /minecraftagentmux:bridge/i.test(error.message));
+  assert.equal(luaBridgeAvailability({ session: remoteSession }, {}).code, 'BRIDGE_PORT_UNKNOWN');
+  const local = luaBridgeAvailability({ session }, {});
   assert.equal(local.available, true);
   assert.equal(local.endpoint, 'http://127.0.0.1:25595/lua');
-  const viaRegistry = luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170/' } }) }, config);
+  assert.equal(luaBridgeAvailability({ session }, { MC_AGENT_LUA_PORT: '99999' }).code, 'INVALID_PORT');
+  const discovered = luaBridgeAvailability({ session: { ...remoteSession, bridgePort: 21170 } }, {});
+  assert.equal(discovered.available, true);
+  assert.equal(discovered.endpoint, 'http://remote.test:21170/lua');
+  assert.equal(discovered.port, 21170);
+  assert.equal(discovered.source, 'discovered');
+  const discoveredFromBackend = luaBridgeAvailability({ session: remoteSession, backend: { registryOptions: { port: 21171 } } }, {});
+  assert.equal(discoveredFromBackend.endpoint, 'http://remote.test:21171/lua');
+  const viaRegistry = luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170/' } }) }, {});
   assert.equal(viaRegistry.available, true);
   assert.equal(viaRegistry.endpoint, 'http://remote.test:21170/lua');
-  const viaServerPort = luaBridgeAvailability({ session: remoteSession, config: { servers: { 'remote.test:25565': { lua: { port: 21200 } } } } }, config);
+  const viaServerPort = luaBridgeAvailability({ session: remoteSession, config: { servers: { 'remote.test:25565': { lua: { port: 21200 } } } } }, {});
   assert.equal(viaServerPort.endpoint, 'http://remote.test:21200/lua');
-  const viaEnv = luaBridgeAvailability({ session: remoteSession }, { ...config, MC_AGENT_LUA_URL: 'https://remote.test:24443/lua' });
+  const explicitBeatsDiscovered = luaBridgeAvailability({ session: { ...remoteSession, bridgePort: 21170 }, _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:22222' } }) }, {});
+  assert.equal(explicitBeatsDiscovered.endpoint, 'http://remote.test:22222/lua');
+  const viaEnv = luaBridgeAvailability({ session: remoteSession }, { MC_AGENT_LUA_URL: 'https://remote.test:24443/lua' });
   assert.equal(viaEnv.endpoint, 'https://remote.test:24443/lua');
-  const viaServerToken = luaBridgeAvailability({
-    session: remoteSession,
-    _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170' }, lua: { token } }),
-  }, {});
-  assert.equal(viaServerToken.available, true);
-  const viaTokenEnv = luaBridgeAvailability({
-    session: remoteSession,
-    _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170' }, lua: { tokenEnv: 'REMOTE_LUA_TOKEN' } }),
-  }, { REMOTE_LUA_TOKEN: token });
-  assert.equal(viaTokenEnv.available, true);
-  assert.equal(luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'ftp://bad' } }) }, config).code, 'INVALID_ENDPOINT');
+  assert.equal(luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'ftp://bad' } }) }, {}).code, 'INVALID_ENDPOINT');
   for (const args of [{ ...run, name: 'foo' }, { action: 'run' }, { action: 'load', name: 'test' },
     { action: 'get', name: '../a' }, { action: 'other' }, { ...run, params: { value: 'x'.repeat(131072) } }]) {
-    await assert.rejects(runLua({ session }, args, config), { code: 'INVALID_ARGS' });
+    await assert.rejects(runLua({ session }, args, {}), { code: 'INVALID_ARGS' });
   }
 });
 
-test('Lua uses an explicitly configured remote bridge endpoint and never sends tokens to an inferred host', async (t) => {
+test('Lua uses discovered or explicitly configured remote bridge endpoints without any token header', async (t) => {
   const requests = [];
   const server = http.createServer(async (req, res) => {
     let data = '';
@@ -65,12 +59,16 @@ test('Lua uses an explicitly configured remote bridge endpoint and never sends t
   const remoteSession = { ...session, host: 'remote.test' };
   const configured = { session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: base } }) };
   const args = { action: 'run', code: 'return 7' };
-  const result = await runLua(configured, args, config);
+  const result = await runLua(configured, args, {});
   assert.equal(result.result, 7);
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0], ['/lua', 'Bearer ' + token, { ...args, player: 'Bot', serverPort: '25565' }]);
-  await assert.rejects(runLua({ session: remoteSession }, args, config), { code: 'UNSUPPORTED_BY_MODE' });
-  assert.equal(requests.length, 1, 'unconfigured remote hosts must not receive the bearer token');
+  assert.deepEqual(requests[0], ['/lua', undefined, { ...args, player: 'Bot', serverPort: '25565' }]);
+  const discovered = { session: { ...session, bridgePort: server.address().port } };
+  assert.equal((await runLua(discovered, args, {})).result, 7);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], ['/lua', undefined, { ...args, player: 'Bot', serverPort: '25565' }]);
+  await assert.rejects(runLua({ session: remoteSession }, args, {}), { code: 'UNSUPPORTED_BY_MODE' });
+  assert.equal(requests.length, 2, 'unknown remote bridge hosts must not be contacted');
 });
 
 test('Lua sends only declared fields and session identity, refuses redirects and discards stale responses', async (t) => {
@@ -87,10 +85,10 @@ test('Lua sends only declared fields and session identity, refuses redirects and
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  const env = { ...config, MC_AGENT_LUA_PORT: server.address().port };
+  const env = { MC_AGENT_LUA_PORT: server.address().port };
   const args = { action: 'run', code: 'return args.x', params: { x: 4 } };
   assert.equal((await runLua(agent, { ...args, player: 'Other', url: 'http://other' }, env)).result, 4);
-  assert.deepEqual(requests[0], ['/lua', 'Bearer ' + token, { ...args, player: 'Bot', serverPort: '25565' }]);
+  assert.deepEqual(requests[0], ['/lua', undefined, { ...args, player: 'Bot', serverPort: '25565' }]);
   await assert.rejects(runLua(agent, args, env), { code: 'SERVER_UNREACHABLE' });
   await assert.rejects(runLua(agent, args, env), { code: 'CANCELLED' });
   assert.equal(requests.length, 3);

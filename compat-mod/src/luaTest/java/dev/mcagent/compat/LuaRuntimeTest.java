@@ -76,19 +76,17 @@ public final class LuaRuntimeTest {
 
     private static void testHttp(LuaRuntime runtime) throws Exception {
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 4);
-        http.createContext("/lua", new LuaEndpoint(runtime,"secret","Bot",25565,true)::handle);
+        http.createContext("/lua", new LuaEndpoint(runtime,"Bot",25565,true)::handle);
         http.start();
         try (var client = HttpClient.newHttpClient()) {
             var uri = URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/lua");
-            for (String token : List.of("wrong","secret")) {
-                for (String player : List.of("Other","Bot")) {
-                    var req = HttpRequest.newBuilder(uri).header("Authorization","Bearer " + token)
-                        .POST(HttpRequest.BodyPublishers.ofString(new Gson().toJson(Map.of("action","run",
-                            "player",player,"serverPort","25565","code","return mc.world.block({x=1}).id")))).build();
-                    var res = client.send(req, HttpResponse.BodyHandlers.ofString());
-                    boolean allowed = token.equals("secret") && player.equals("Bot");
-                    require(allowed ? res.statusCode()==200 && res.body().contains("mod:machine") : res.statusCode()==403,res.body());
-                }
+            for (String player : List.of("Other","Bot")) {
+                var req = HttpRequest.newBuilder(uri)
+                    .POST(HttpRequest.BodyPublishers.ofString(new Gson().toJson(Map.of("action","run",
+                        "player",player,"serverPort","25565","code","return mc.world.block({x=1}).id")))).build();
+                var res = client.send(req, HttpResponse.BodyHandlers.ofString());
+                boolean allowed = player.equals("Bot");
+                require(allowed ? res.statusCode()==200 && res.body().contains("mod:machine") : res.statusCode()==403,res.body());
             }
         } finally { http.stop(0); }
     }

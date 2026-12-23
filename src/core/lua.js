@@ -30,7 +30,7 @@ export async function runLua(agent, args, env = process.env) {
 async function request(agent, session, data, env) {
   const availability = luaBridgeAvailability(agent, env);
   if (!availability.available) throw new AgentError(CODES.UNSUPPORTED_BY_MODE, availability.message);
-  const { token, endpoint } = availability;
+  const { endpoint } = availability;
   const body = JSON.stringify({ ...data, player: session.username, serverPort: String(session.port) });
   if (Buffer.byteLength(body) > 131072) throw new AgentError(CODES.INVALID_ARGS, 'Lua request exceeds 128 KiB');
   const execution = ['run', 'check', 'load'].includes(data.action);
@@ -46,11 +46,11 @@ async function request(agent, session, data, env) {
   try {
     const response = await fetch(endpoint, {
       method: 'POST', body, redirect: 'error', signal: abort ? AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      headers: { 'Content-Type': 'application/json' },
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new AgentError(CODES.BACKEND_ERROR, 'Lua bridge HTTP ' + response.status + ', check that the server bridge has registry.luaEnabled=true with matching MC_AGENT_LUA_TOKEN/PLAYER, and that MC_AGENT_LUA_PORT or the configured endpoint is correct');
+      throw new AgentError(CODES.BACKEND_ERROR, 'Lua bridge HTTP ' + response.status + ', check that the server bridge has registry.luaEnabled=true with matching luaPlayer and server port, and that the discovered/configured endpoint is reachable');
     }
     result = await response.json();
     if (typeof result?.ok !== 'boolean') throw new Error('invalid response');

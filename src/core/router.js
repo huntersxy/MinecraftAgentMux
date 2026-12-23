@@ -48,6 +48,7 @@ function probeDigest(probe) {
     loginReason: lp?.reason ?? null,
     loginDurationMs: lp?.durationMs ?? null,
     adapterMarkers: cl?.adapterMarkers || [],
+    bridgePort: cl?.bridgePort ?? null,
   };
 }
 

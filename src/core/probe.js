@@ -347,6 +347,11 @@ export function classifyPing(ping) {
   if (marker) {
     evidence.push(`explicit adapter marker: ${markerId}${rawMarkerId !== markerId ? ` (legacy alias "${rawMarkerId}")` : ''}`);
   }
+  const bridgeMarkerRe = /\[(?:minecraftagentmux|mc-agent):bridge=(\d{1,5})\]/i;
+  const bridgeMatch = motd.match(bridgeMarkerRe) || versionName.match(bridgeMarkerRe);
+  const bridgePort = bridgeMatch ? Number(bridgeMatch[1]) : null;
+  const validBridgePort = Number.isInteger(bridgePort) && bridgePort >= 1 && bridgePort <= 65535 ? bridgePort : null;
+  if (validBridgePort) evidence.push(`compat HTTP bridge port=${validBridgePort}`);
 
   // --- protocol version / MC version ---
   const protocol = raw.version?.protocol ?? null;
@@ -372,6 +377,7 @@ export function classifyPing(ping) {
     versionName,
     motd,
     adapterMarkers,
+    bridgePort: validBridgePort,
     serverSoftware: isYouer ? 'Youer' : isMohist ? 'Mohist' : isArclight ? 'Arclight' : isPaper ? 'Paper/Purpur/Spigot' : null,
   };
 }

@@ -2,33 +2,14 @@
 
 `mc_lua` 让 Agent 在本机 NeoForge 服务器上组合查询、调试和热替换脚本。脚本可以找到没电的机器、筛选背包材料、核对配方和读取模组教程。实际操作继续使用 `mc_inventory`、`mc_container`、`mc_mine` 等已有工具。
 
-`mc_lua` 既支持本机回环游戏会话（`localhost` / `127.0.0.1` / `::1` / `[::1]`），也支持显式配置了桥接地址的远程服务器。Agent 不会仅凭连接目标把令牌发给任意远程地址：远程服务器必须在 `config/servers.json` 的对应服务器项中配置 `lua.url` / `lua.port`，或复用同一 HTTP 桥的 `moddedRegistry.url` / `moddedRegistry.port`，也可以用 `MC_AGENT_LUA_URL` 显式指定。令牌可来自 Agent 进程的 `MC_AGENT_LUA_TOKEN`，或该服务器配置项的 `lua.token` / `lua.tokenEnv`；服务端可在模组配置 `luaPlayer` / `luaToken` 或环境变量 `MC_AGENT_LUA_PLAYER` / `MC_AGENT_LUA_TOKEN` 中设置相同令牌与玩家名，服务端 `/health` 的 `registry.luaEnabled` 应为 `true`。未配置远程端点或服务端未启用 Lua 时，`mc_lua` 返回 `UNSUPPORTED_BY_MODE`，请改用 `mc_script`（客户端沙箱 JS）或 `mc_world` / `mc_assist observe` 查询。
+`mc_lua` 支持本机和远程 NeoForge 服务器，不需要令牌。兼容模组会在 Server List Ping 的 MOTD 附加 `[minecraftagentmux:adapter=minecraftagentmux-compat]` 与 `[minecraftagentmux:bridge=<实际端口>]`；客户端连接探测时自动读取服务器配置的 HTTP 桥端口，并复用它访问 `/registry/*` 与 `/lua`，无需在 `config/servers.json` 里手写端口。`/lua` 只接受配置玩家名与服务器游戏端口匹配的请求；服务端必须启用桥并以防火墙或可信内网保护，`/health` 的 `registry.luaEnabled` 应为 `true`。桥未启用或端口未知时返回 `UNSUPPORTED_BY_MODE`，请改用 `mc_script` 或 `mc_world`。
 
 ## 首次启用
 
 1. 在 `compat-mod` 下用 JDK 21 运行 `.\build.cmd testLua jar`。将生成的兼容模组替换到服务器，首次升级需重启。LuaJ 运行包已内嵌。
-2. 保持注册表 HTTP 服务开启。本机服可保持 `registryHttpBind = 127.0.0.1`；远程服需要监听 Agent 可达的地址（如内网/VPN 地址或端口映射），启用 `luaAllowRemote = true`，并用防火墙限制来源。在模组配置 `luaPlayer` 填机器人的实际玩家名（区分大小写），在 `luaToken` 填随机令牌；两者留空时回退到环境变量 `MC_AGENT_LUA_PLAYER` / `MC_AGENT_LUA_TOKEN`。令牌使用 32–128 位随机字母、数字、下划线或短横线。玩家名和令牌缺一时脚本入口关闭。托管面板无法添加自定义启动变量时，直接使用配置文件即可。
-3. Agent 进程设置相同的 `MC_AGENT_LUA_TOKEN`。如注册表端口有调整或发生冲突，将 `MC_AGENT_LUA_PORT` 设为实际的本机 HTTP 端口，默认 25595。不要把令牌放进工具参数、脚本或仓库。两个进程若从同一 PowerShell 会话启动，可在启动前运行以下命令，独立启动时通过各自的私密环境配置传入同一个值。
-
-```powershell
-$env:MC_AGENT_LUA_PLAYER = 'AgentBot'
-$env:MC_AGENT_LUA_TOKEN = node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-```
-
-4. 连接游戏服后查看桥接 `/health` 的 `registry.luaEnabled`，再调用 `mc_lua` 的 `discover`。本机服默认请求 `http://127.0.0.1:25595/lua`，可用 `MC_AGENT_LUA_PORT` 调整；远程服在 `config/servers.json` 对应服务器项配置 `lua`，例如：
-
-```json
-{
-  "servers": {
-    "game.example.com:25565": {
-      "moddedRegistry": { "url": "http://game.example.com:21170" },
-      "lua": { "url": "http://game.example.com:21170", "token": "<与服务端 MC_AGENT_LUA_TOKEN 一致的随机令牌>" }
-    }
-  }
-}
-```
-
-   同一模组 HTTP 桥同时提供 `/registry/*` 与 `/lua`，因此已有显式 `moddedRegistry.url` 或 `moddedRegistry.port` 时也会直接复用；也可用 `lua.port` 只指定端口。`lua.tokenEnv` 可指定保存令牌的环境变量名，避免在配置中写入明文；`lua.token` 优先于环境变量。Agent 不跟随 HTTP 重定向，也不会把令牌发给未显式配置的远程地址。仅向可信调用方开放 Agent 服务，能调用该工具的人可使用已配置的权限。
+2. 保持 HTTP 桥开启（`registryHttpEnabled = true`）。本机服可保持 `registryHttpBind = 127.0.0.1`；远程服需监听 Agent 可达的地址（如内网/VPN 地址或端口映射），保持 `luaAllowRemote = true`（默认），并用防火墙限制来源。在模组配置 `luaPlayer` 填机器人的实际玩家名（区分大小写），留空时回退到环境变量 `MC_AGENT_LUA_PLAYER`。通常只需在模组配置或启动变量中改 `registryHttpPort`，端口占用时会自动顺延；MOTD 会广播实际绑定端口。
+3. Agent 不需要额外令牌或端口配置。兼容模组 ≥0.4.2 的 SLP 标记会携带 `bridge=<port>`，连接探测时自动发现并用于注册表与 Lua。如连接的是旧版模组或服务器隐藏了 MOTD 标记，仍可在 `config/servers.json` 对应服务器项显式配置 `lua.url`/`lua.port`、`moddedRegistry.url`/`moddedRegistry.port` 或 `MC_AGENT_LUA_URL` 作为兜底；本机回环在无标记时回退到 `MC_AGENT_LUA_PORT`（默认 25595）。
+4. 连接游戏服后查看桥接 `/health` 的 `registry.luaEnabled`，再调用 `mc_lua` 的 `discover`。`/lua` 没有令牌认证，仅核对配置的 `luaPlayer` 与服务端端口，因此不要把 HTTP 桥裸露公网；请用防火墙/内网限制来源，必要时在服务端设置 `luaAllowRemote = false` 仅允许本机访问。
 
 ## 编写和调试
 

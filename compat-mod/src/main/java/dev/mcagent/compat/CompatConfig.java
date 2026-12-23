@@ -26,7 +26,6 @@ public final class CompatConfig {
     private static final ModConfigSpec.IntValue REGISTRY_HTTP_PORT;
     private static final ModConfigSpec.BooleanValue REGISTRY_WRITE_FILE;
     private static final ModConfigSpec.ConfigValue<String> LUA_PLAYER;
-    private static final ModConfigSpec.ConfigValue<String> LUA_TOKEN;
     private static final ModConfigSpec.BooleanValue LUA_ALLOW_REMOTE;
 
     static {
@@ -83,12 +82,9 @@ public final class CompatConfig {
         LUA_PLAYER = b
                 .comment("Player name allowed to call the read-only /lua endpoint (must match the bot username). Empty falls back to the MC_AGENT_LUA_PLAYER environment variable.")
                 .define("luaPlayer", "");
-        LUA_TOKEN = b
-                .comment("Bearer token required by /lua (32-128 letters, digits, underscore or dash). Empty falls back to MC_AGENT_LUA_TOKEN. Keep the server config private and prefer a firewall or private network in front of the HTTP bridge.")
-                .define("luaToken", "");
         LUA_ALLOW_REMOTE = b
-                .comment("Allow authenticated /lua requests from non-loopback addresses. Enable only for remote agents over a trusted network/firewall; the bearer token is sent on every request.")
-                .define("luaAllowRemote", false);
+                .comment("Allow /lua requests from non-loopback addresses. The endpoint is protected only by network isolation and the player/serverPort match, so keep the HTTP bridge behind a firewall or trusted network. Set false to restrict /lua to loopback callers.")
+                .define("luaAllowRemote", true);
         b.pop();
         SPEC = b.build();
     }
@@ -186,19 +182,8 @@ public final class CompatConfig {
         return env != null ? env.trim() : "";
     }
 
-    public static String luaToken() {
-        try {
-            String s = LUA_TOKEN.get();
-            if (s != null && !s.isBlank()) return s.trim();
-        } catch (Throwable ignored) {
-            /* fallback to environment */
-        }
-        String env = System.getenv("MC_AGENT_LUA_TOKEN");
-        return env != null ? env.trim() : "";
-    }
-
     public static boolean luaAllowRemote() {
-        return get(LUA_ALLOW_REMOTE, false);
+        return get(LUA_ALLOW_REMOTE, true);
     }
 
     public static String adapterId() {

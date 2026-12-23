@@ -1,6 +1,7 @@
 package dev.mcagent.compat;
 
 import java.time.Instant;
+import java.util.regex.Pattern;
 
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -19,6 +20,7 @@ import org.slf4j.LoggerFactory;
 @EventBusSubscriber(modid = McAgentCompatMod.MODID, bus = EventBusSubscriber.Bus.GAME)
 public final class CompatEvents {
     private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
+    private static final Pattern BRIDGE_MARKER = Pattern.compile("(?i)\\s*\\[(?:minecraftagentmux|mc-agent):bridge=\\d{1,5}\\]");
 
     private CompatEvents() {}
 
@@ -31,13 +33,30 @@ public final class CompatEvents {
     public static void onServerStarted(ServerStartedEvent event) {
         MinecraftServer server = event.getServer();
         CompatState.setServerStartedAt(Instant.now().toString());
+        try {
+            CompatRegistryHttpServer.start(server);
+        } catch (Throwable t) {
+            LOG.warn("[minecraftagentmux-compat] failed to start modded registry bridge: {}", t.toString());
+        }
         String marker = CompatConfig.marker();
+        int bridgePort = CompatRegistryHttpServer.boundPort();
+        String bridgeMarker = bridgePort > 0 ? "[minecraftagentmux:bridge=" + bridgePort + "]" : "";
         if (CompatConfig.enabled() && CompatConfig.announceAdapterMarker()) {
             try {
                 String motd = server.getMotd();
                 if (motd == null) motd = "";
-                if (!motd.contains(marker)) {
-                    String updated = motd.isBlank() ? marker : motd + (motd.endsWith("\n") ? "" : "\n") + marker;
+                String cleaned = BRIDGE_MARKER.matcher(motd).replaceAll("").replaceAll("\\s+$", "");
+                StringBuilder builder = new StringBuilder(cleaned);
+                if (!cleaned.contains(marker)) {
+                    if (builder.length() > 0) builder.append('\n');
+                    builder.append(marker);
+                }
+                if (!bridgeMarker.isEmpty() && !cleaned.contains(bridgeMarker)) {
+                    if (builder.length() > 0) builder.append('\n');
+                    builder.append(bridgeMarker);
+                }
+                String updated = builder.toString();
+                if (!updated.equals(motd)) {
                     server.setMotd(updated);
                     server.invalidateStatus();
                 }
@@ -64,11 +83,6 @@ public final class CompatEvents {
                     allMaps, mandatoryMaps, extendedEnums, moddedFlags);
         } catch (Throwable t) {
             LOG.warn("[minecraftagentmux-compat] registry check summary failed: {}", t.toString());
-        }
-        try {
-            CompatRegistryHttpServer.start(server);
-        } catch (Throwable t) {
-            LOG.warn("[minecraftagentmux-compat] failed to start modded registry bridge: {}", t.toString());
         }
     }
 

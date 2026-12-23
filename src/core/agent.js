@@ -204,7 +204,7 @@ export class McAgent extends EventEmitter {
     const marker = /\[(?:minecraftagentmux|mc-agent):adapter=/i.test(probe?.ping?.descriptionText || '');
     if (!marker && !registry.url && !registry.port && !registry.snapshotFile) return null;
     const result = await fetchModdedRegistry({
-      host, serverPort: port, registryUrl: registry.url, registryPort: registry.port,
+      host, serverPort: port, registryUrl: registry.url, registryPort: registry.port ?? probe?.classification?.bridgePort ?? null,
       snapshotFile: registry.snapshotFile, cacheDir: this.config.cacheDir, logger: this.logger,
     }).catch(() => null);
     return result?.snapshot ? serverModInfo(result.snapshot) : null;
@@ -261,7 +261,11 @@ export class McAgent extends EventEmitter {
         // Do not evict a working session on an invalid/unreachable target.
         if (this.backend) await this._disconnect({ silent: true });
         backend = this._makeBackend(decision, req, probe);
-        const registry = req.serverCfg?.moddedRegistry || this.config.moddedRegistry || {};
+        const registry = { ...(req.serverCfg?.moddedRegistry || this.config.moddedRegistry || {}) };
+        const discoveredBridgePort = Number(probe?.classification?.bridgePort);
+        if (registry.url == null && registry.port == null && Number.isInteger(discoveredBridgePort) && discoveredBridgePort >= 1 && discoveredBridgePort <= 65535) {
+          registry.port = discoveredBridgePort;
+        }
         backend.registryOptions = registry;
         info = await this._connectBackend(backend, decision, req, probe, args);
         if (info?.state?.inWorld === false || backend.connected === false) {
@@ -312,6 +316,8 @@ export class McAgent extends EventEmitter {
       requestedVersion: req.version,
       version: this.backends.resolveVersion({ backend, info, config: this.config }),
       connectedAt: new Date().toISOString(),
+      bridgePort: Number.isInteger(Number(probe?.classification?.bridgePort)) && Number(probe.classification.bridgePort) > 0
+        ? Number(probe.classification.bridgePort) : null,
       decision,
       fromCache: usedCache,
       instance: info?.instance || null,
