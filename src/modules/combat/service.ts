@@ -1,0 +1,542 @@
+/**
+ * Active melee combat service.
+ *
+ * Migrated from the legacy combat skill with every effectful dependency
+ * injected as a narrow port. Callers pass an explicit `ActionContext` and
+ * receive the same `combat_engage` result shape as the legacy tool.
+ */
+import type { ClockPort } from '../../ports/platform.ts';
+import type { ActionContext } from '../../ports/session.ts';
+import { AgentError, CODES } from '../../shared/errors.ts';
+import {
+  AERIAL_MELEE_RANGE,
+  AERIAL_MELEE_VERTICAL,
+  computeFleeOrigin,
+} from './combat-tactics.ts';
+import type { CombatDamagePolicy } from './damage.ts';
+import type {
+  CombatAttackOutcome,
+  CombatAttackPort,
+  CombatBackendPort,
+  CombatBlocksQuery,
+  CombatEntityListResult,
+  CombatEntityRecord,
+  CombatEntitySearchResult,
+  CombatEquipResponse,
+  CombatGotoRequest,
+  CombatGotoResult,
+  CombatInventoryPort,
+  CombatKnowledgePort,
+  CombatNavigationPort,
+  CombatObserveQuery,
+  CombatObserveResult,
+  CombatStateView,
+} from './ports.ts';
+
+export type CombatEngageStrategy = 'melee' | 'kite_creeper' | 'shield_approach';
+
+export interface CombatEngageArgs {
+  readonly type?: string | null;
+  readonly name?: string | null;
+  readonly entityId?: number | string | null;
+  readonly hostile?: boolean;
+  readonly radius?: number | string;
+  readonly maxHits?: number | string;
+  readonly kill?: boolean;
+  readonly dangerHealth?: number | string;
+  readonly autoFlee?: boolean;
+  readonly timeoutMs?: number | string;
+  readonly autoEquip?: boolean;
+  readonly useShield?: boolean;
+  readonly allowTerrainModification?: boolean;
+}
+
+export interface CombatTargetIdentity {
+  readonly id: unknown;
+  readonly name: unknown;
+}
+
+export interface CombatNavigationSummary {
+  readonly ok: boolean;
+  readonly running?: boolean;
+  readonly state?: unknown;
+  readonly reason?: unknown;
+  readonly message?: unknown;
+  readonly details?: unknown;
+  readonly goal?: unknown;
+  readonly elapsedMs?: unknown;
+  readonly position?: unknown;
+  stopped?: boolean;
+}
+
+export interface CombatEngageResult {
+  readonly ok: boolean;
+  readonly action: 'combat_engage';
+  readonly target: CombatTargetIdentity | null;
+  readonly strategy: CombatEngageStrategy;
+  readonly weapon: string | null;
+  readonly shieldUsed: boolean;
+  readonly navigation: CombatNavigationSummary | null;
+  readonly hits: number;
+  readonly killed: boolean;
+  readonly fled: boolean;
+  readonly abortReason: string | null;
+  readonly state: CombatStateView;
+}
+
+export interface CombatServiceDeps {
+  readonly backend: CombatBackendPort;
+  readonly attack: CombatAttackPort;
+  readonly inventory: CombatInventoryPort;
+  readonly navigation: CombatNavigationPort;
+  readonly knowledge: CombatKnowledgePort;
+  readonly damage: CombatDamagePolicy;
+  readonly clock: ClockPort;
+  readonly sleep: (milliseconds: number) => Promise<void>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function isCombatEntityRecord(value: unknown): value is CombatEntityRecord {
+  return isRecord(value);
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function truthyOrNull(value: unknown): unknown {
+  if (value) return value;
+  return null;
+}
+
+function pickTargetName(typeName: string | null | undefined, name: string | null | undefined): string | null {
+  if (typeName) return typeName;
+  if (name) return name;
+  return null;
+}
+
+function ignoreError(): void {
+  // Best-effort calls intentionally ignore look/move/stop/flee failures.
+}
+
+function equipItemName(response: CombatEquipResponse | null | undefined): string | null {
+  if (!response) return null;
+  return typeof response.item === 'string' && response.item ? response.item : null;
+}
+
+function readEntitiesField(value: unknown): readonly CombatEntityRecord[] {
+  if (!isRecord(value)) return [];
+  const entities = value['entities'];
+  return isUnknownArray(entities) ? entities.filter(isCombatEntityRecord) : [];
+}
+
+function readEntityList(result: CombatEntityListResult): readonly CombatEntityRecord[] {
+  if (result === null || result === undefined) return [];
+  const candidate: unknown = result;
+  if (isUnknownArray(candidate)) return candidate.filter(isCombatEntityRecord);
+  return readEntitiesField(candidate);
+}
+
+function readObservedEntities(result: CombatObserveResult | null | undefined): readonly CombatEntityRecord[] {
+  return result?.nearbyEntities?.entities ?? [];
+}
+
+function readFoundEntities(result: CombatEntitySearchResult | null | undefined): readonly CombatEntityRecord[] {
+  return result?.entities ?? [];
+}
+
+function readFailureReason(error: unknown): string {
+  if (isRecord(error)) {
+    const details = error['details'];
+    if (isRecord(details)) {
+      const detailReason = details['reason'];
+      if (typeof detailReason === 'string' && detailReason) return detailReason;
+    }
+    const reason = error['reason'];
+    if (typeof reason === 'string' && reason) return reason;
+  }
+  return 'NAVIGATION_FAILED';
+}
+
+function readFailureMessage(error: unknown): string {
+  if (isRecord(error)) {
+    const message = error['message'];
+    if (typeof message === 'string' && message) return message;
+    if (typeof message === 'number' || typeof message === 'boolean' || typeof message === 'bigint') {
+      return String(message);
+    }
+  }
+  return String(error);
+}
+
+function isAborted(ctx: ActionContext): boolean {
+  return ctx.signal?.aborted === true;
+}
+
+/**
+ * Run one bounded melee engagement (`combat_engage`).
+ */
+export async function combatEngage(
+  deps: CombatServiceDeps,
+  args: CombatEngageArgs,
+  ctx: ActionContext,
+): Promise<CombatEngageResult> {
+  const { backend, attack, inventory, navigation, knowledge, damage, clock, sleep } = deps;
+  const targetName = pickTargetName(args.type, args.name);
+  let entityId: unknown = args.entityId;
+  const autoPickHostile = args.hostile === true && !targetName && entityId === undefined;
+  if (!targetName && entityId === undefined && !autoPickHostile) {
+    throw new AgentError(CODES.INVALID_ARGS, 'combat_engage requires type/name, entityId, or hostile=true');
+  }
+
+  // Keep combat discovery in step with entity search. A mob can be returned
+  // by the shared world search at the maximum supported radius, so narrowing
+  // this value here would make a visible target look missing.
+  const radius = clampInt(args.radius, 2, 64, 20);
+  const maxHits = args.kill ? clampInt(args.maxHits, 1, 40, 15) : clampInt(args.maxHits, 1, 20, 1);
+  const dangerHealth = clampInt(args.dangerHealth, 1, 18, damage.dangerHealth);
+  const autoFlee = args.autoFlee !== false;
+  const timeoutDeadline = clock.nowMs() + clampInt(args.timeoutMs, 2000, 120000, 25000);
+  const deadline = ctx.deadlineMs !== undefined
+    ? Math.min(timeoutDeadline, ctx.deadlineMs)
+    : timeoutDeadline;
+
+  let weaponName: string | null = null;
+  let shieldReady = false;
+  let shieldUsed = false;
+
+  if (args.autoEquip !== false) {
+    const eqSword = await inventory.equip({ selector: 'best_sword' }).catch(() => null);
+    const swordItem = equipItemName(eqSword);
+    if (swordItem) {
+      weaponName = swordItem;
+    } else {
+      const eqAxe = await inventory.equip({ selector: 'best_axe' }).catch(() => null);
+      const axeItem = equipItemName(eqAxe);
+      if (axeItem) {
+        weaponName = axeItem;
+      } else {
+        // A pickaxe is an emergency melee weapon when survival has not
+        // produced a sword or axe yet.
+        const eqPickaxe = await inventory.equip({ selector: 'best_pickaxe' }).catch(() => null);
+        const pickaxeItem = equipItemName(eqPickaxe);
+        if (pickaxeItem) weaponName = pickaxeItem;
+      }
+    }
+    if (args.useShield !== false) {
+      const inventoryNow = await inventory.snapshot().catch(() => null);
+      const readiness = knowledge.evaluateCombatReadiness(inventoryNow);
+      if (readiness.hasShield && !readiness.shieldEquipped) {
+        const eqShield = await inventory
+          .equip({ selector: 'shield', destination: 'offhand' })
+          .catch(() => null);
+        shieldReady = eqShield !== null && eqShield !== undefined && eqShield.ok !== false;
+      } else {
+        shieldReady = readiness.shieldEquipped;
+      }
+    }
+  }
+
+  let hits = 0;
+  let killed = false;
+  let fled = false;
+  let abortReason: string | null = null;
+  let strategy: CombatEngageStrategy = 'melee';
+  let engagedTarget: CombatTargetIdentity | null = null;
+  let navigationResult: CombatNavigationSummary | null = null;
+  let consecutiveMisses = 0;
+
+  while (hits < maxHits && clock.nowMs() < deadline) {
+    if (isAborted(ctx)) {
+      abortReason = 'CANCELLED';
+      break;
+    }
+    const state = await backend.state();
+    if (!weaponName && state.heldItem?.name) {
+      weaponName = state.heldItem.name;
+    }
+    const observeQuery: CombatObserveQuery = {
+      includeBlocks: false,
+      includeInventory: false,
+      includeEntities: true,
+      entityRadius: Math.max(radius, 20),
+      chatLimit: 0,
+    };
+    const observation = await backend.observe(observeQuery);
+    const observedEntities = readObservedEntities(observation);
+    // The observe snapshot may be capped or arrive before a distant entity
+    // update. Merge its direct loaded-entity index when the backend exposes
+    // it, so target discovery and engagement share identity and position data.
+    const directEntityResult = backend.listEntities
+      ? await backend.listEntities(Math.max(radius, 20), 128)
+      : null;
+    const directEntities = readEntityList(directEntityResult);
+    const byId = new Map<unknown, CombatEntityRecord>();
+    for (const entity of [...observedEntities, ...directEntities]) {
+      if (entity.id !== undefined && entity.id !== null) byId.set(entity.id, entity);
+    }
+    const entities = [...byId.values()];
+
+    // A distant mob can be present in the backend entity search while the
+    // immediate observe snapshot is still catching up.
+    if (
+      (targetName || entityId !== undefined)
+      && !entities.some((entity) => (
+        entityId !== undefined
+          ? Number(entity.id) === Number(entityId)
+          : knowledge.normalizeItemName(entity.name).includes(knowledge.normalizeItemName(targetName))
+      ))
+    ) {
+      const searched = backend.findEntities
+        ? await backend.findEntities({
+            ...(targetName ? { type: targetName } : {}),
+            radius,
+            maxCount: 128,
+          }).catch(() => null)
+        : null;
+      for (const entity of readFoundEntities(searched)) {
+        if (entity.id !== undefined && entity.id !== null) byId.set(entity.id, entity);
+      }
+      entities.splice(0, entities.length, ...byId.values());
+    }
+
+    if (typeof state.health === 'number' && state.health <= dangerHealth) {
+      abortReason = 'DANGER_LOW_HEALTH';
+      if (autoFlee && navigation.flee) {
+        const nearbyThreats = await knowledge.filterReachableHostiles(entities, state.position, {
+          blocksAt: backend.blocksAt
+            ? (query: CombatBlocksQuery) => backend.blocksAt?.(query)
+            : null,
+          maxDistance: 14,
+          includeProvoked: true,
+        });
+        const origin = computeFleeOrigin(state.position, nearbyThreats);
+        if (origin) {
+          await navigation.flee({
+            x: origin.x,
+            y: origin.y,
+            z: origin.z,
+            distance: 12,
+            timeoutMs: 8000,
+            waitMs: 3500,
+          }).catch(ignoreError);
+          fled = true;
+        }
+      }
+      break;
+    }
+
+    let match: CombatEntityRecord | null = null;
+    if (entityId !== undefined) {
+      match = entities.find((entity) => Number(entity.id) === Number(entityId)) ?? null;
+    } else if (targetName) {
+      const key = knowledge.normalizeItemName(targetName);
+      match = entities.find((entity) => knowledge.normalizeItemName(entity.name).includes(key)) ?? null;
+    } else if (autoPickHostile) {
+      const reachable = await knowledge.filterReachableHostiles(entities, state.position, {
+        blocksAt: backend.blocksAt
+          ? (query: CombatBlocksQuery) => backend.blocksAt?.(query)
+          : null,
+        maxDistance: radius,
+      });
+      const picked = reachable[0];
+      match = picked ? picked.entity : null;
+      if (match) entityId = match.id;
+    }
+
+    if (!match) {
+      if (hits > 0) killed = true;
+      else abortReason = 'TARGET_NOT_FOUND';
+      break;
+    }
+
+    engagedTarget = { id: match.id, name: match.name };
+    const profile = knowledge.classifyHostile(match.name);
+    strategy = profile.archetype === 'explosive'
+      ? 'kite_creeper'
+      : profile.archetype === 'ranged'
+        ? 'shield_approach'
+        : 'melee';
+    const matchDistance = Number(match.distance);
+
+    // Raise offhand shield briefly before closing in on ranged enemies
+    if (
+      shieldReady
+      && strategy === 'shield_approach'
+      && matchDistance > 3.6
+      && matchDistance <= 14
+    ) {
+      if (match.position && attack.lookAt) {
+        await attack.lookAt({
+          x: match.position.x,
+          y: match.position.y + 1.2,
+          z: match.position.z,
+        }).catch(ignoreError);
+      }
+      await attack.useOffhandItem({ holdTicks: 8 }).catch(ignoreError);
+      shieldUsed = true;
+    }
+
+    const desiredReach = strategy === 'kite_creeper' ? 3.4 : 3.1;
+    if (profile.aerial) {
+      const verticalGap = match.position && state.position
+        ? Math.abs(match.position.y - state.position.y)
+        : 0;
+      // A flying target can only be struck during a low pass. Never walk the
+      // route toward its airborne hover point; wait for or evade a real swoop.
+      if (
+        matchDistance > AERIAL_MELEE_RANGE
+        || (Number.isFinite(verticalGap) && verticalGap > AERIAL_MELEE_VERTICAL)
+      ) {
+        abortReason = 'TARGET_OUT_OF_REACH';
+        break;
+      }
+    } else if (matchDistance > desiredReach && match.position) {
+      const gotoRequest: CombatGotoRequest = {
+        x: match.position.x,
+        y: match.position.y,
+        z: match.position.z,
+        range: strategy === 'kite_creeper' ? 2.6 : 2,
+        timeoutMs: Math.min(20000, Math.max(6500, Math.round(matchDistance * 300))),
+        ...(args.allowTerrainModification === false
+          ? {
+              allowBreak: false,
+              allowPlace: false,
+              scaffoldMin: 0,
+              scaffoldBudgetMs: 0,
+            }
+          : {}),
+      };
+      const go: CombatGotoResult | null | undefined = await navigation
+        .goto(gotoRequest)
+        .catch((error: unknown) => ({
+          ok: false,
+          error: {
+            reason: readFailureReason(error),
+            message: readFailureMessage(error),
+          },
+        }));
+      let navSummary: CombatNavigationSummary;
+      if (go) {
+        navSummary = {
+          ok: go.ok !== false,
+          running: Boolean(go.running),
+          state: truthyOrNull(go.state),
+          reason: truthyOrNull(go.error?.reason),
+          message: truthyOrNull(go.error?.message),
+          details: truthyOrNull(go.error?.details),
+          goal: firstTruthyOrNull(go.goal, go.result?.goal),
+          elapsedMs: go.elapsedMs ?? go.result?.elapsedMs ?? null,
+          position: truthyOrNull(go.position),
+        };
+      } else {
+        navSummary = {
+          ok: false,
+          running: false,
+          state: null,
+          reason: 'NAVIGATION_FAILED',
+          message: null,
+          position: null,
+        };
+      }
+      navigationResult = navSummary;
+      if (!go?.ok || go.running) {
+        const navigationReason = go?.error?.reason;
+        if (navigationReason) {
+          abortReason = navigationReason;
+        } else {
+          abortReason = go?.running ? 'NAVIGATION_TIMEOUT' : 'TARGET_UNREACHABLE';
+        }
+        if (go?.running && navigation.stop) {
+          await navigation.stop({
+            taskId: go.taskId,
+            cancelReason: 'combat navigation did not arrive',
+          }).catch(ignoreError);
+          navSummary.stopped = true;
+        }
+        break;
+      }
+    }
+
+    try {
+      const outcome: CombatAttackOutcome = await attack.attackEntity({
+        entityId: match.id,
+        radius: 5,
+      });
+      hits++;
+      consecutiveMisses = 0;
+      if (outcome.entityStillPresent === false) {
+        killed = true;
+        break;
+      }
+      // Creeper kiting: backstep immediately after each hit to reset fuse.
+      if (strategy === 'kite_creeper' && attack.move) {
+        if (match.position && attack.lookAt) {
+          await attack.lookAt({
+            x: match.position.x,
+            y: match.position.y + 1.0,
+            z: match.position.z,
+          }).catch(ignoreError);
+        }
+        await attack.move({ forward: -1, ticks: 10 }).catch(ignoreError);
+      }
+    } catch {
+      consecutiveMisses++;
+      if (consecutiveMisses >= 3) {
+        abortReason = 'TARGET_UNREACHABLE';
+        break;
+      }
+    }
+
+    const cooldown = knowledge.weaponCooldownMs(weaponName);
+    if (hits < maxHits && clock.nowMs() < deadline) {
+      await sleep(Math.min(cooldown, Math.max(100, deadline - clock.nowMs())));
+    }
+  }
+
+  return {
+    ok: hits > 0 && (!abortReason || killed),
+    action: 'combat_engage',
+    target: engagedTarget,
+    strategy,
+    weapon: weaponName,
+    shieldUsed,
+    navigation: navigationResult,
+    hits,
+    killed,
+    fled,
+    abortReason,
+    state: await backend.state(),
+  };
+}
+
+function firstTruthyOrNull(first: unknown, second: unknown): unknown {
+  if (first) return first;
+  if (second) return second;
+  return null;
+}
+
+export class CombatService {
+  private readonly deps: CombatServiceDeps;
+
+  constructor(deps: CombatServiceDeps) {
+    this.deps = deps;
+  }
+
+  engage(args: CombatEngageArgs, ctx: ActionContext): Promise<CombatEngageResult> {
+    return combatEngage(this.deps, args, ctx);
+  }
+}
+
+export function createCombatService(deps: CombatServiceDeps): CombatService {
+  return new CombatService(deps);
+}
