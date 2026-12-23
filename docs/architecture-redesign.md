@@ -23,6 +23,7 @@
 | 会话生命周期 | 需要世界/后端能力的模块是**会话级**：连接建立时由组合根组装，断开或切后端时整批销毁重建；`knowledge`、`memory`、配置等跨会话资产为进程级单例 |
 | 调用上下文 | 取消信号、超时、trace、记忆作用域（`SessionIdentity`）按次作为 `ActionContext` 显式传入，不存隐式「当前会话」全局 |
 | 语言与约束 | 全部改为 TypeScript，开启最严格编译选项与 typescript-eslint 严格类型检查；模块内禁止 `any`、Node 内置模块、动态 import 与循环依赖 |
+| 持久化 | `memory` 模块最终采用 PostgreSQL（本地开发库由 `npm run db:start` 启动）；领域模块只依赖异步仓库端口，SQL 与 `pg` 驱动位于 `src/runtime/storage/` |
 
 ## 3. 目标目录
 
@@ -156,7 +157,23 @@ export function createNavigationModule(deps: {
 - 测试：新模块测试使用 `.test.ts`/TypeScript；现有 `.test.mjs` 在迁移过程中同步改为目标路径，
   收尾时全量转为 TypeScript。
 
-## 7. 分阶段迁移与验收
+## 6.1 PostgreSQL 持久化（最终方案）
+
+- 本地开发库：`npm run db:start`（便携 PostgreSQL 17 位于 `.local/pg`，默认
+  `postgresql://postgres@127.0.0.1:55432/mcagent`）；`db:stop` / `db:status` /
+  `db:migrate` / `db:url` 管理生命周期。`.env.example` 给出 `MC_AGENT_DATABASE_URL`。
+- Schema：[`migrations/postgres/001_memory_schema.sql`](../migrations/postgres/001_memory_schema.sql)
+  直接建立最终规范化表（不经过 JSON 文件/文档表过渡）：`memory_world_entries`、
+  `memory_episodes`、`memory_experiences`、`memory_incidents`、`memory_hazards`、
+  `memory_candidates`、`memory_chests`、`memory_rag_vectors`、`memory_meta`，
+  带作用域、更新时间、过期与去重索引。向量使用 `double precision[]`，余弦由确定性代码计算。
+- 迁移运行器：[`src/runtime/storage/postgres.ts`](../src/runtime/storage/postgres.ts)
+  的 `applyPostgresMigrations` 以 `mca_schema_migrations` 记录已应用文件，可重复执行；
+  单测用注入的假查询器验证，设置 `MC_AGENT_TEST_DATABASE_URL` 时跑真实 PostgreSQL 往返测试。
+- 领域模块：`src/modules/memory/**` 只接收异步仓库接口（`repository.ts`），不接触 `pg`、SQL、
+  `node:*` 或文件系统；PostgreSQL 实现位于 `src/runtime/storage/`，组合根注入。
+
+## 7. 迁移与验收
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |

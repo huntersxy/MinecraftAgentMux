@@ -1,0 +1,75 @@
+/**
+ * PostgreSQL runtime adapter primitives.
+ *
+ * Domain modules never import `pg` or build SQL; repository implementations in
+ * `src/runtime/storage/**` map domain port calls onto these helpers.
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+export type PgPool = pg.Pool;
+export type PgPoolClient = pg.PoolClient;
+export type PgQueryResult<T extends pg.QueryResultRow = pg.QueryResultRow> = pg.QueryResult<T>;
+export type PgPoolConfig = pg.PoolConfig;
+
+export interface SqlQueryable {
+  query<T extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    values?: unknown[],
+  ): Promise<PgQueryResult<T>>;
+}
+
+export interface PostgresConnectionOptions {
+  connectionString: string;
+  max?: number;
+  idleTimeoutMillis?: number;
+  connectionTimeoutMillis?: number;
+  applicationName?: string;
+}
+
+export const DEFAULT_MIGRATIONS_DIR = fileURLToPath(new URL('../../../migrations/postgres', import.meta.url));
+
+export function createPostgresPool(options: PostgresConnectionOptions): PgPool {
+  const config: PgPoolConfig = {
+    connectionString: options.connectionString,
+    max: options.max ?? 10,
+    idleTimeoutMillis: options.idleTimeoutMillis ?? 30_000,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
+    application_name: options.applicationName ?? 'minecraft-agent-mux',
+  };
+  return new pg.Pool(config);
+}
+
+/**
+ * Applies every `*.sql` migration in lexical order once, tracked in
+ * `mca_schema_migrations`. Safe to call on every process start.
+ */
+export async function applyPostgresMigrations(
+  pool: SqlQueryable,
+  migrationsDir: string = DEFAULT_MIGRATIONS_DIR,
+): Promise<string[]> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS mca_schema_migrations (
+      name text PRIMARY KEY,
+      applied_at timestamptz NOT NULL DEFAULT now()
+    )
+  `);
+  const files = readdirSync(migrationsDir).filter((name) => name.endsWith('.sql')).sort();
+  const appliedRows = await pool.query<{ name: string }>('SELECT name FROM mca_schema_migrations');
+  const applied = new Set(appliedRows.rows.map((row) => row.name));
+  const newlyApplied: string[] = [];
+  for (const file of files) {
+    if (applied.has(file)) continue;
+    const sql = readFileSync(path.join(migrationsDir, file), 'utf8');
+    await pool.query(sql);
+    await pool.query('INSERT INTO mca_schema_migrations (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [file]);
+    newlyApplied.push(file);
+  }
+  return newlyApplied;
+}
+
+export async function closePostgresPool(pool: PgPool): Promise<void> {
+  await pool.end();
+}

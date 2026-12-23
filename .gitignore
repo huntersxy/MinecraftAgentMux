@@ -39,3 +39,6 @@ build/
 /playground/mod-metadata.json
 /playlog
 /scripts/minecraft-chat-bridge.mjs
+
+# Local PostgreSQL runtime (binaries, data, logs)
+/.local/
