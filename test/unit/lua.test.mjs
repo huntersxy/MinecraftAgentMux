@@ -32,6 +32,16 @@ test('Lua bridge resolves remote endpoints only from explicit configuration and 
   assert.equal(viaServerPort.endpoint, 'http://remote.test:21200/lua');
   const viaEnv = luaBridgeAvailability({ session: remoteSession }, { ...config, MC_AGENT_LUA_URL: 'https://remote.test:24443/lua' });
   assert.equal(viaEnv.endpoint, 'https://remote.test:24443/lua');
+  const viaServerToken = luaBridgeAvailability({
+    session: remoteSession,
+    _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170' }, lua: { token } }),
+  }, {});
+  assert.equal(viaServerToken.available, true);
+  const viaTokenEnv = luaBridgeAvailability({
+    session: remoteSession,
+    _serverCfg: () => ({ moddedRegistry: { url: 'http://remote.test:21170' }, lua: { tokenEnv: 'REMOTE_LUA_TOKEN' } }),
+  }, { REMOTE_LUA_TOKEN: token });
+  assert.equal(viaTokenEnv.available, true);
   assert.equal(luaBridgeAvailability({ session: remoteSession, _serverCfg: () => ({ moddedRegistry: { url: 'ftp://bad' } }) }, config).code, 'INVALID_ENDPOINT');
   for (const args of [{ ...run, name: 'foo' }, { action: 'run' }, { action: 'load', name: 'test' },
     { action: 'get', name: '../a' }, { action: 'other' }, { ...run, params: { value: 'x'.repeat(131072) } }]) {

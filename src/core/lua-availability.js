@@ -89,12 +89,14 @@ export function luaBridgeAvailability(agentOrSession, env = process.env) {
     baseUrl = `http://${loopback ? '127.0.0.1' : host}:${port}`;
   }
 
-  const token = env?.MC_AGENT_LUA_TOKEN;
+  const token = luaCfg.token
+    || (luaCfg.tokenEnv ? env?.[luaCfg.tokenEnv] : null)
+    || env?.MC_AGENT_LUA_TOKEN;
   if (!LUA_TOKEN_RE.test(token ?? '')) {
     return {
       available: false,
       code: 'TOKEN_NOT_CONFIGURED',
-      message: 'The Lua bridge needs MC_AGENT_LUA_TOKEN in this agent process (and matching MC_AGENT_LUA_TOKEN + MC_AGENT_LUA_PLAYER on the server). Use mc_script or mc_world instead.',
+      message: 'The Lua bridge needs MC_AGENT_LUA_TOKEN in this agent process or lua.token/lua.tokenEnv for this server in config/servers.json (matching MC_AGENT_LUA_TOKEN + MC_AGENT_LUA_PLAYER on the server). Use mc_script or mc_world instead.',
     };
   }
   return {

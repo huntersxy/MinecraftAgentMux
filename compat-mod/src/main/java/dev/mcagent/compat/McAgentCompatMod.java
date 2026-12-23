@@ -23,7 +23,7 @@ import net.neoforged.fml.config.ModConfig;
 @Mod(McAgentCompatMod.MODID)
 public class McAgentCompatMod {
     public static final String MODID = "minecraftagentmux_compat";
-    public static final String VERSION = "0.4.0";
+    public static final String VERSION = "0.4.1";
     public static final String DEFAULT_ADAPTER_ID = "minecraftagentmux-compat";
     public static final String DISPLAY_NAME = "MinecraftAgentMux-Compat";
 

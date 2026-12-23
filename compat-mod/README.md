@@ -1,4 +1,4 @@
-# MinecraftAgentMux-Compat（v0.4.0）
+# MinecraftAgentMux-Compat（v0.4.1）
 
 [返回首页](../README.md) · [系统架构与路由](../docs/architecture.md) · [本地测试服](../servers/README.md)
 
@@ -27,7 +27,7 @@ build.cmd jar
 
 构建环境：Gradle 8.10.2、ModDevGradle 2.0.150、NeoForge 21.1.248（NeoFormRuntime 启用 ECJ 避免部分 JDK 21 环境编译异常）。
 
-1. 停止服务端，将产物 `compat-mod/build/libs/minecraftagentmux-compat-0.4.0.jar` 复制到 NeoForge 服务端 `mods/`（先清理旧版 `minecraftagentmux-compat-*.jar` / `mcagent-compat-*.jar`）。**切勿复制到客户端。**
+1. 停止服务端，将产物 `compat-mod/build/libs/minecraftagentmux-compat-0.4.1.jar` 复制到 NeoForge 服务端 `mods/`（先清理旧版 `minecraftagentmux-compat-*.jar` / `mcagent-compat-*.jar`）。**切勿复制到客户端。**
 2. 启动服务端，确认生成 `config/minecraftagentmux_compat-common.toml`，且 MOTD 附加了 `[minecraftagentmux:adapter=minecraftagentmux-compat]`。
 3. 使用 `mc_probe` 或 `mc_connect({ forceProbe: true })` 验证自动路由为 `adapted:minecraftagentmux-compat`，进服后可发 `/mcagent status` 与 `/mcagent registry` 检查状态。
 
@@ -57,6 +57,9 @@ build.cmd jar
 | `registryHttpBind` | `0.0.0.0` | HTTP 桥监听地址（仅本机访问建议改为 `127.0.0.1`） |
 | `registryHttpPort` | `25595` | HTTP 桥端口（设 `0` 则按 `serverPort + 30` 自动选择；端口占用时顺延 `+1..+5`） |
 | `registryWriteFile` | `true` | 同时在服务端目录写出 `mcagent-registry-snapshot.json` 作为零网络本地回退 |
+| `luaPlayer` | 空 | 允许调用只读 `/lua` 端点的机器人玩家名（需与连接用户名一致）；留空时读取环境变量 `MC_AGENT_LUA_PLAYER` |
+| `luaToken` | 空 | `/lua` 的 Bearer 令牌（32–128 位字母、数字、下划线或短横线）；留空时读取环境变量 `MC_AGENT_LUA_TOKEN`。配置文件含密钥，请限制其权限并用防火墙或内网保护 HTTP 桥 |
+| `luaAllowRemote` | `false` | 允许来自非回环地址的已认证 `/lua` 请求。仅远程 Agent 通过可信网络/防火墙访问时启用；令牌随每次 HTTP 请求发送 |
 
 > 真正的 NeoForge 客户端仍走标准完整协商。跳过协议校验不会让协议端拥有客户端专有渲染或原生模组 GUI；强依赖客户端专有交互的模组请使用 [HeadlessMC 真实客户端](../docs/headlessmc.md)。
 

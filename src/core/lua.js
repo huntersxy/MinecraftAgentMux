@@ -55,9 +55,9 @@ async function request(agent, session, data, env) {
     result = await response.json();
     if (typeof result?.ok !== 'boolean') throw new Error('invalid response');
   } catch (error) {
-    if (abort?.signal.aborted) throw new AgentError(CODES.CANCELLED, 'Lua execution cancelled');
+    if (abort?.signal?.aborted) throw new AgentError(CODES.CANCELLED, 'Lua execution cancelled');
     if (error instanceof AgentError) throw error;
-    throw new AgentError(error.name === 'TimeoutError' ? CODES.TIMEOUT : CODES.SERVER_UNREACHABLE, 'Local Lua bridge unavailable');
+    throw new AgentError(error.name === 'TimeoutError' ? CODES.TIMEOUT : CODES.SERVER_UNREACHABLE, 'Lua bridge unavailable');
   } finally {
     if (abort && agent.luaAbort === abort) agent.luaAbort = null;
   }

@@ -76,7 +76,7 @@ public final class LuaRuntimeTest {
 
     private static void testHttp(LuaRuntime runtime) throws Exception {
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 4);
-        http.createContext("/lua", new LuaEndpoint(runtime,"secret","Bot",25565)::handle);
+        http.createContext("/lua", new LuaEndpoint(runtime,"secret","Bot",25565,true)::handle);
         http.start();
         try (var client = HttpClient.newHttpClient()) {
             var uri = URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/lua");
