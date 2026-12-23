@@ -21,6 +21,9 @@ function compactTaskResult(result) {
   if (Array.isArray(result.found)) {
     out.found = result.found.slice(0, 5).map(({ name, x, y, z }) => ({ name, x, y, z }));
     out.scanCount = result.scans?.length || 0;
+    if (result.heading) out.heading = result.heading;
+    if (result.mode) out.mode = result.mode;
+    if (Array.isArray(result.suggestedNextDirections)) out.suggestedNextDirections = result.suggestedNextDirections;
     const last = result.scans?.at(-1);
     if (last) {
       out.coverage = last.coverage;

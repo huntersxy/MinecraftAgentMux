@@ -199,6 +199,7 @@ export const navigationTools = [
       direction: z.enum(COMPASS_DIRECTIONS).optional().describe('Heading direction: 16-wind compass heading for explore (e.g. northwest, north-northwest); cardinal north/south/east/west for tunnel/ramp'),
       yaw: z.number().optional().describe('For explore: explicit Minecraft yaw in degrees (0 south, 90 west, 180 north, -90 east)'),
       allowNight: z.boolean().optional().describe('For explore with blocks: continue surveying at night instead of stopping at NIGHTFALL'),
+      avoidVisited: z.boolean().optional().describe('For explore with blocks when direction/yaw is omitted: pick an unvisited 32x32 sector heading from WorldMemory (default true)'),
       shape: z.enum(['auto', 'ramp', 'spiral']).optional().describe('For staircase_mine/route_build: route shape (staircase_mine defaults to ramp for compatibility)'),
       layout: z.enum(['auto', 'ramp', 'spiral']).optional().describe('Alias of shape'),
       toY: z.number().int().optional().describe('For staircase_mine/route_build: target feet Y level'),

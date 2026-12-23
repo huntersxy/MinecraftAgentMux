@@ -199,7 +199,7 @@ MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /a
 
 - `found` 列出命中坐标。命中只说明看到了目标，不保证可达或工具满足采集要求。
 - `scans` 记录探测位置、实际半径及可用的区块覆盖数据。Mineflayer 的 `mc_world find_blocks` 半径最大 160 格，HeadlessMC 仍限制 64 格。`coverage.complete=false` 时只能判断已加载区域。不会要求服务器生成额外区块。
-- `direction` 支持 16 方位（与 `mc.player.compass()` 返回值一致，如 `northwest`、`north-northwest`），也可直接传 `yaw` 角度；`allowNight:true` 可在夜间继续勘察。
+- `direction` 支持 16 方位（与 `mc.player.compass()` 返回值一致，如 `northwest`、`north-northwest`），也可直接传 `yaw` 角度；`allowNight:true` 可在夜间继续勘察。省略 `direction`/`yaw` 时默认依据 `WorldMemory` 已勘察的 32×32 网格自动选择未探索方向（`avoidVisited:true`），并返回 `heading`、`mode`（`foot`/`boat`）与 `suggestedNextDirections`。乘船状态下执行 `explore` 会自动走水上/冰面划船巡航扫描。
 - 遇到夜间、低食物、危险或无法安全前进时停下。根据 `reason` 决定扎营或换方向；返回 `NOT_FOUND` 只表示本段未发现。
 - 向窄门或工作台移动可用 `mc_goto` 参数 `goal:"block", center:true, allowBreak:false, allowPlace:false`。到达后将水平两轴与方格中心的偏差分别限制在 0.15 格内，无法确认则给出 `CENTER_NOT_REACHED`。
 

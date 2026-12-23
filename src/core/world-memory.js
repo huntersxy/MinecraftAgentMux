@@ -404,6 +404,34 @@ export class WorldMemory {
     return { protected: false };
   }
 
+  recordSurveySector({ scope, pos, radius = 64, sectorSize = 32, ttlMs = 7 * 24 * 3600 * 1000 } = {}) {
+    if (!pos || !Number.isFinite(Number(pos.x)) || !Number.isFinite(Number(pos.z))) return null;
+    const size = Math.max(16, Math.floor(Number(sectorSize) || 32));
+    const sx = Math.floor(Number(pos.x) / size);
+    const sz = Math.floor(Number(pos.z) / size);
+    const key = `survey:${size}:${sx},${sz}`;
+    return this.remember({
+      scope,
+      key,
+      category: 'survey_sector',
+      value: { sx, sz, sectorSize: size, radius: Number(radius) || 64 },
+      pos: { x: sx * size + size / 2, y: Number.isFinite(Number(pos.y)) ? Number(pos.y) : 64, z: sz * size + size / 2 },
+      ttlMs,
+    });
+  }
+
+  listSurveySectors({ scope, limit = 256 } = {}) {
+    const res = this.recall({ scope, category: 'survey_sector', limit });
+    return (res.entries || []).map((entry) => ({
+      key: entry.key,
+      sx: entry.value?.sx,
+      sz: entry.value?.sz,
+      sectorSize: entry.value?.sectorSize || 32,
+      radius: entry.value?.radius || 64,
+      updatedAt: entry.updatedAt,
+    })).filter((s) => Number.isInteger(s.sx) && Number.isInteger(s.sz));
+  }
+
   async handle(args = {}, scope = {}) {
     const action = String(args.action || 'recall').toLowerCase();
     if (action === 'remember' || action === 'save') return this.remember({ ...args, scope });

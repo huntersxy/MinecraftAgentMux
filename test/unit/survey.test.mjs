@@ -21,8 +21,12 @@ test('extended surveys report incomplete coverage without loading missing chunks
   assert.ok(r.coverage.requested > 100);
 });
 
-import { COMPASS_DIRECTIONS, resolveHeadingYaw, survey } from '../../src/core/survey.js';
+import { COMPASS_DIRECTIONS, chooseUnvisitedHeading, resolveHeadingYaw, survey } from '../../src/core/survey.js';
 import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
+import { WorldMemory } from '../../src/core/world-memory.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 test('16-wind compass directions and explicit yaw map consistently for survey and navigation', async () => {
   assert.equal(COMPASS_DIRECTIONS.length, 16);
@@ -141,4 +145,70 @@ test('drop observations decode item metadata and distinguish adjacent tools from
   assert.equal(entities[0].itemCount, 4);
   assert.equal(entities[1].itemName, 'coal');
   assert.equal(entities[2].itemName, undefined);
+});
+
+test('survey remembers explored 32x32 sectors and automatically picks an unvisited heading', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mc-survey-mem-'));
+  try {
+    const wm = new WorldMemory(path.join(dir, 'world-memory.json'));
+    const scope = { serverKey: 'test-srv', worldId: 'w1', dimension: 'minecraft:overworld' };
+    // Mark south (+Z) sectors as already explored
+    wm.recordSurveySector({ scope, pos: { x: 0, y: 70, z: 24 } });
+    wm.recordSurveySector({ scope, pos: { x: 0, y: 70, z: 48 } });
+    const pick = chooseUnvisitedHeading({ x: 0, z: 0 }, 48, wm.listSurveySectors({ scope }), 0);
+    assert.notEqual(pick.direction, 'south');
+    assert.ok(pick.suggestedNextDirections.length >= 1);
+
+    const goals = [];
+    const position = { x: 0, y: 70, z: 0 };
+    const nav = {
+      worldMemory: wm,
+      _routeScope: () => scope,
+      _checkpoint() {},
+      _state: () => ({ position, yawDeg: 0, health: 20, food: 18, time: { isDay: true } }),
+      _safety: () => ({}),
+      backend: { findBlocks: async () => ({ blocks: [] }) },
+      _runToGoal: async (_task, goal) => {
+        goals.push(goal);
+        position.x = goal.x;
+        position.z = goal.z;
+        return { ok: true };
+      },
+    };
+    const res = await survey(nav, { args: { distance: 20, blocks: ['mod:ore'] } });
+    assert.equal(res.reason, 'NOT_FOUND');
+    assert.notEqual(res.heading, 'south');
+    assert.equal(res.mode, 'foot');
+    assert.ok(Array.isArray(res.suggestedNextDirections) && res.suggestedNextDirections.length >= 1);
+    assert.ok(wm.listSurveySectors({ scope }).length >= 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('survey cruises by boat when riding a water vehicle instead of terrestrial A*', async () => {
+  const position = { x: 0, y: 62, z: 0 };
+  let moveCalls = 0;
+  let footCalls = 0;
+  const nav = {
+    _checkpoint() {},
+    _state: () => ({ position, yawDeg: 0, health: 20, food: 20, time: { isDay: true }, vehicle: { id: 7, name: 'oak_boat' } }),
+    _safety: () => ({}),
+    backend: { findBlocks: async () => ({ blocks: moveCalls >= 2 ? [{ name: 'ae2:sky_stone_block', x: 0, y: 62, z: 20 }] : [] }) },
+    _control: async (_task, op, args) => {
+      if (op === 'move') {
+        assert.equal(args.allowWater, true);
+        moveCalls++;
+        position.z += 6;
+      }
+      return { ok: true, state: { position: { ...position }, vehicle: { id: 7, name: 'oak_boat' } } };
+    },
+    _runToGoal: async () => { footCalls++; return { ok: true }; },
+  };
+  const res = await survey(nav, { args: { direction: 'south', distance: 30, blocks: ['ae2:sky_stone_block'] } });
+  assert.equal(res.ok, true);
+  assert.equal(res.reason, 'FOUND');
+  assert.equal(res.mode, 'boat');
+  assert.equal(footCalls, 0);
+  assert.equal(moveCalls, 2);
 });
