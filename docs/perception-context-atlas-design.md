@@ -148,6 +148,30 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - **何时再上**：远程/本地 embedding 常态开启，或单作用域记忆达数千条以上/多 Worker 并发检索需要下推候选召回时。
 - **届时方案**：只把稠密向量候选召回交给 pgvector（`vector` 列 + HNSW/IVFFlat + 模型/作用域过滤列），BM25、RRF、空间/时效加权仍保留在 `RagEngine`；仓库端口预留 `searchVectors` 扩展位。模型维度不同需按模型分区/表达式索引或分表。
 
+### 6.4 未加载区块缓存、持久化与索引（进阶工具的基础）
+
+`mc_search` / `mc_get` / `mc_craft` 等进阶工具依赖环境感知系统能跨「已加载/未加载/重启」稳定回答物品与工作站在哪里；这是感知系统的核心要求，不是可选优化。
+
+**加载状态与缓存语义**
+
+- 每个区块/列必须有明确状态：`loaded`（实时可读）、`unloaded-cached`（曾观测过、当前未加载，保留最后已知快照并标记陈旧）、`unknown`（从未观测）；**绝不能把未加载区块当成空气/空箱子**。
+- 区块卸载时保留最后已知的低分辨率地形与方块/容器快照到会话内存 LRU + PostgreSQL（按作用域/维度/区块坐标/观测时间/世界版本）。重新进入区块时先显示缓存，再用实时方块事件/差分更新并经 `updatedAt`、来源、置信度标注。
+- 缓存有观测版本/时间与过期策略：容器内容以 `lastInspectedAt` 为准，世界方块变化通过增量方块事件与区块重载差分失效；陈旧数据仍可用于规划，但必须显式标注 `stale`，`mc_get` 等动作到达后先复核。
+
+**持久化与索引（PostgreSQL）**
+
+- 现有 `memory_chests` 已保存建立过索引的容器内容（`items/counts/total_items/last_inspected_at`，按 `scope_key + pos_key`）。在其上增加/派生**容器物品倒排索引**（候选表 `container_item_index`：`scope_key, item_id, container_pos_key, count, last_verified_at, source, confidence`，或对 `counts` JSONB 建 GIN 索引 + 查询函数），使 `mc_search(item)` 不必全表扫描 JSONB；索引在容器扫描、取放、实时观察方块/容器界面时更新。
+- 容器记录需带容器类型（箱子/熔炉/桶/潜影盒等，来自方块注册表/知识分类，不写死单个模组）、维度、坐标、最后核验时间与来源；未加载容器的记录保留为 `indexed/stale` 候选，不删除。
+- 拟新增感知缓存表（名称实现时定）：`atlas_cells`/`chunk_snapshots` 保存区块低分辨率地形/方块摘要（可按压缩 JSONB），`container_item_index` 保存物品倒排，`atlas_hotspots`/`atlas_coverage` 保存热点与探索覆盖；所有表按 `scope_key` 隔离，重启可恢复。
+- 空间索引：按作用域 + 坐标/区块查询附近容器、工作站、热点；地图的 2D 栅格与热点查询共享同一份缓存与覆盖信息，不重复扫描。
+
+**`mc_search` / `mc_get` / `mc_craft` 的语义流程**
+
+1. `mc_search({ item, count?, near?, radius?, includeUnloaded? })`：先查持久容器索引（全历史索引），再对附近已加载的箱子/熔炉/容器实时扫描并更新索引；合并去重、按距离与新鲜度排序，输出带唯一编号（会话内可用于 `mc_get`）的结果列表，每项含位置/维度、容器类型、数量、来源与 `live/indexed/stale` 状态。
+2. `mc_get({ id | item, count? })`：按唯一编号定位目标，自动寻路、接近/必要时加载区块、打开容器、取出所需数量、回读背包校验；若到达后发现目标已减少/移动/容器受保护，返回明确的失败码与更新后的候选列表（可重新搜索），绝不静默拿错或破坏建筑。
+3. `mc_craft({ item, count?, ... })`：结合背包/已索引容器/附近工作站与配方规划，自动取料、寻路到最近可用工作台/工作站（或按策略先收集材料）、合成并回读背包校验；缺料时返回缺口与建议动作，不在缺少材料时假装成功。
+4. 这些进阶工具把感知索引、寻路、容器操作、合成规划确定性串联；AI 也可用基础工具手动完成同样的步骤，或在编排预设脚本中把进阶工具当函数调用。
+
 ## 7. 持久 2D 地图（World Atlas）与 WebUI / DSH 插件页
 
 ### 7.1 服务分层
@@ -201,6 +225,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - [ ] `ports/`：`AdapterContextPort`、上下文/地图相关端口与能力声明；适配器发现（SLP/配置）与无 mod 降级。
 - [ ] `compat-mod`：版本化能力声明、玩家快照、增量事件（含方块放置/破坏归属）、可配置隐私范围；机器人端适配器消费者与契约测试；桥不可达/无能力时不轮询。
 - [ ] `perception`：常驻被动感知循环（会话级生命周期）、事件标准化、`WorldModel`、分层聚类/懒细化、地点/归属/威胁板、与记忆双向联动；零 `agent`/Node 内置模块/显式 any，全注入严格 TS。
+- [ ] `perception` 缓存与索引：未加载区块快照缓存、容器索引持久化与倒排索引、空间/作用域索引、过期/置信度语义，支撑 `mc_search` / `mc_get` / `mc_craft` 与地图。
 - [ ] `reflex` 联动：订阅威胁与主人/家相关事件，抢占/中断与告警去抖（与 combat 边界清晰）。
 - [ ] `ContextBroker` + DSH 插件集成：ContextPacket 按 audience 裁剪、SSE/上下文端点、Worker 唤醒附带、Chat 摘要；保持 Directive Mailbox/Chat 唯一发言人设不变。
 - [ ] PostgreSQL 新迁移（atlas_hotspots/atlas_cells/atlas_coverage 等）与仓库实现、作用域持久化与重启恢复。
