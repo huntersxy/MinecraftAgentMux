@@ -23,6 +23,7 @@ import { clearDynamicLocalization, describeBlock, describeEntity, describeItem }
 import { isWaterBlockName } from '../core/nav-guard.js';
 import { isAirBlockName, isLavaBlockName, isLiquidBlockName, isOpenableBlock, isReplaceableBlock } from '../core/block-taxonomy.js';
 import { doesBlockCollideOnPlacement, placementFootprint, playerOverlapsFootprint } from '../core/placement-geometry.js';
+import { isDurabilityItem, planDigTool } from '../core/tool-selection.js';
 
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
@@ -1711,6 +1712,79 @@ export class MineflayerBackend extends NavigationBackend {
     return new Vec3(Math.floor(Number(x)), Math.floor(Number(y)), Math.floor(Number(z)));
   }
 
+  /**
+   * Final pre-dig guard for every protocol dig request (navigator, skills and
+   * mc_interact alike). It selects by block material/harvest metadata and
+   * switches off a held blade/tool that does not improve this block, rather
+   * than silently wearing it while digging dirt or plants.
+   */
+  async _ensureAutoDigTool(bot, block) {
+    if (this.nav?.config?.autoTool === false) return null;
+    if (!block || !bot?.registry || typeof bot.inventory?.items !== 'function' || typeof bot.equip !== 'function') return null;
+    const registry = bot.registry;
+    const moddedTools = bot._moddedRegistry?.tools || null;
+    const ctx = { registry, moddedTools };
+    const inventory = {
+      items: bot.inventory.items(),
+      mainHand: bot.heldItem ? { name: bot.heldItem.name, maxDurability: bot.heldItem.maxDurability } : null,
+      selectedSlot: bot.quickBarSlot,
+    };
+    const plan = planDigTool({
+      block,
+      inventory,
+      registry,
+      moddedTools,
+      harvest: false,
+      preserveRequiredHeldWeapon: true,
+    });
+    if (plan.selectedName) {
+      if (!plan.needsEquip) return { tool: plan.selectedName };
+      const item = bot.inventory.items().find((it) => normalizeItemName(it?.name) === plan.selectedName);
+      if (!item) throw new AgentError(CODES.ACTION_FAILED, `No inventory stack for ${plan.selectedName}`, { reason: 'TOOL_NOT_FOUND', item: plan.selectedName });
+      try {
+        await bot.equip(item, 'hand');
+      } catch (error) {
+        throw new AgentError(CODES.ACTION_FAILED, `Could not equip ${plan.selectedName} for ${block.name}: ${error.message}`, { reason: 'EQUIP_FAILED', item: plan.selectedName, block: block.name });
+      }
+      let heldName = '';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await this._waitTicks(1).catch(() => {});
+        bot.updateHeldItem?.();
+        heldName = normalizeItemName(bot.heldItem?.name || '');
+        if (heldName === plan.selectedName) return { tool: plan.selectedName };
+      }
+      throw new AgentError(CODES.ACTION_FAILED, `Equipped ${plan.selectedName} for ${block.name} was not confirmed`, {
+        reason: 'EQUIP_NOT_CONFIRMED', requested: plan.selectedName, held: heldName || null, block: block.name,
+      });
+    }
+    if (plan.needsUnequip) {
+      const slots = bot.inventory?.slots || [];
+      let safeSlot = -1;
+      for (let quick = 0; quick < 9; quick++) {
+        const item = slots[36 + quick];
+        if (!item) {
+          safeSlot = quick;
+          break;
+        }
+        if (safeSlot < 0 && !isDurabilityItem(item, ctx)) safeSlot = quick;
+      }
+      if (safeSlot < 0 || typeof bot.setQuickBarSlot !== 'function') {
+        throw new AgentError(CODES.ACTION_FAILED, `No safe bare-hand slot for ${block.name}; refusing to dig with ${plan.heldName}`, {
+          reason: 'BARE_HAND_UNAVAILABLE', block: block.name, held: plan.heldName,
+        });
+      }
+      bot.setQuickBarSlot(safeSlot);
+      const heldAfter = bot.heldItem;
+      if (heldAfter && isDurabilityItem(heldAfter, ctx)) {
+        throw new AgentError(CODES.ACTION_FAILED, `Bare-hand slot switch for ${block.name} was not confirmed`, {
+          reason: 'BARE_HAND_NOT_CONFIRMED', block: block.name, held: normalizeItemName(heldAfter.name || '') || null,
+        });
+      }
+      return { tool: 'bare_hand' };
+    }
+    return { tool: 'bare_hand' };
+  }
+
   async interact(args = {}) {
     if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const bot = this._requireInWorld();
@@ -1804,6 +1878,7 @@ export class MineflayerBackend extends NavigationBackend {
         if (args.expectedBlock && normalizeItemName(block.name) !== normalizeItemName(args.expectedBlock)) {
           throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', { reason: 'TARGET_CHANGED', actual: block.name });
         }
+        await this._ensureAutoDigTool(bot, block);
         const t0 = Date.now();
         const timeoutMs = clampInt(args.timeoutMs, 500, 60000, 30000);
         if (!await finishWithin(bot.dig(block, true, face), timeoutMs)) {

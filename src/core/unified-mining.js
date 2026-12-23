@@ -4,6 +4,7 @@ import { AgentError, CODES } from './errors.js';
 import { blockKey, collectedItems, countHeld, MINING_SKIP_BLOCKS, regionPositions } from './mining.js';
 import { isFallingBlockName, isLiquidBlockName, isStructureBlockName, isUnbreakableBlock } from './block-taxonomy.js';
 import { normalizeBlockName } from './unified-pathfinder.js';
+import { digInventoryView, isDurabilityItem, planDigTool, toolKindOf } from './tool-selection.js';
 import { sleep } from './util.js';
 
 const coords = ({ x, y, z }) => ({ x, y, z });
@@ -12,6 +13,44 @@ const adjacent = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0
 
 // Use the session's block and item registries. Numeric IDs belong to that
 // registry only, so never interpret a bridge slot number as an item ID.
+async function switchToSafeHand(nav, task, inv, ctx) {
+  const items = Array.isArray(inv?.items) ? inv.items : [];
+  const bySlot = new Map();
+  for (const item of items) {
+    const slot = Number(item?.slot);
+    if (Number.isInteger(slot)) bySlot.set(slot, item);
+  }
+  if (bySlot.size) {
+    const slots = [...bySlot.keys()];
+    const hotbarBase = slots.some((slot) => slot >= 0 && slot <= 8) ? 0 : 36;
+    let safeQuick = -1;
+    for (let quick = 0; quick < 9; quick++) {
+      const item = bySlot.get(hotbarBase + quick);
+      if (!item) {
+        safeQuick = quick;
+        break;
+      }
+      if (safeQuick < 0 && !isDurabilityItem(item, ctx)) safeQuick = quick;
+    }
+    if (safeQuick >= 0) {
+      const res = await nav._control(task, 'interact', { action: 'switch_hotbar', slot: safeQuick });
+      if (res?.ok === false) return { ok: false, reason: 'BARE_HAND_SWITCH_FAILED' };
+      const heldAfter = typeof res?.heldItem === 'string' ? res.heldItem : res?.heldItem?.name || '';
+      if (heldAfter && isDurabilityItem(heldAfter, ctx)) return { ok: false, reason: 'BARE_HAND_NOT_CONFIRMED', held: heldAfter };
+      return { ok: true, slot: safeQuick };
+    }
+  }
+  const safe = digInventoryView(inv).items.find((item) => !isDurabilityItem(item, ctx));
+  if (safe && typeof nav.backend.equip === 'function') {
+    const res = await nav._control(task, 'equip', { item: safe.name, destination: 'hand' });
+    if (res?.ok === false) return { ok: false, reason: 'BARE_HAND_SWITCH_FAILED' };
+    const confirmed = String(res?.item || '').toLowerCase().replace(/^minecraft:/, '');
+    if (confirmed && confirmed !== safe.name) return { ok: false, reason: 'BARE_HAND_NOT_CONFIRMED', held: confirmed };
+    return { ok: true, item: safe.name };
+  }
+  return { ok: false, reason: 'BARE_HAND_UNAVAILABLE' };
+}
+
 export async function digBlock(nav, task, target, { harvest = false, helper = null, timeoutMs = 15000 } = {}) {
   const expectedBlock = normalizeBlockName(target.name ?? target.expectedName);
   if (nav._protected(target) || nav.config.blocksToAvoidBreaking.includes(expectedBlock)) {
@@ -19,30 +58,49 @@ export async function digBlock(nav, task, target, { harvest = false, helper = nu
   }
   const registry = nav.backend.navigationRegistry;
   const block = registry?.blocksByName?.[expectedBlock];
+  const moddedTools = nav.backend.bot?._moddedRegistry?.tools || nav.backend.moddedRegistry?.tools || null;
   let equipped = false;
   if (nav.config.autoTool && (block || helper) && typeof nav.backend.equip === 'function') {
     const required = block?.harvestTools && Object.keys(block.harvestTools).length ? block.harvestTools : null;
-    const speeds = registry?.materials?.[block?.material] || {};
-    if (required || Object.keys(speeds).length || helper) {
-      const inv = await nav.backend.inventory();
-      const items = inv.items || Object.keys(inv.counts || {}).filter((name) => inv.counts[name] > 0).map((name) => ({ name }));
-      const tools = items.map(({ name }) => registry?.itemsByName?.[normalizeBlockName(name)])
-        .filter((item) => item && (required ? required[item.id] : speeds[item.id] > 1))
-        .sort((a, b) => (speeds[b.id] || 0) - (speeds[a.id] || 0));
-      if (required && harvest && !tools.length) return { ok: false, reason: 'MISSING_HARVEST_TOOL' };
-      if (helper && !required && !tools.length) {
-        const ranked = items.map(({ name }) => ({ name, score: scoreEquipmentItem(name, helper.rule.tool) }))
-          .filter((it) => it.score > 0).sort((a, b) => b.score - a.score);
-        if (ranked.length) tools.push(ranked[0]);
+    const inv = await nav.backend.inventory();
+    const plan = planDigTool({
+      block: block || { name: expectedBlock },
+      inventory: inv,
+      registry,
+      moddedTools,
+      harvest,
+    });
+    if (plan.missingHarvestTool) return { ok: false, reason: 'MISSING_HARVEST_TOOL' };
+    let selectedName = plan.selectedName;
+    if (!selectedName && helper && !required) {
+      // A server helper rule may name a tool category that the vanilla
+      // material table does not know (e.g. modded log materials). Rank by
+      // the same registry-derived category, never by a weapon's combat score.
+      const ranked = digInventoryView(inv).items
+        .map(({ name }) => ({
+          name,
+          score: scoreEquipmentItem(name, helper.rule.tool),
+          kind: toolKindOf(name, { registry, moddedTools }),
+        }))
+        .filter((it) => it.score > 0 && it.kind !== 'sword' && it.kind !== 'shield')
+        .sort((a, b) => b.score - a.score);
+      if (ranked.length) selectedName = ranked[0].name;
+    }
+    if (selectedName) {
+      const heldName = String(plan.heldName || '').toLowerCase().replace(/^minecraft:/, '');
+      if (heldName !== selectedName) {
+        const res = await nav._control(task, 'equip', { item: selectedName, destination: 'hand' });
+        if (res?.ok === false) return { ok: false, reason: 'EQUIP_FAILED', item: selectedName };
+        const confirmed = String(res?.item || res?.state?.heldItem?.name || res?.inventory?.mainHand?.name || '')
+          .toLowerCase().replace(/^minecraft:/, '');
+        if (confirmed && confirmed !== selectedName) {
+          return { ok: false, reason: 'EQUIP_NOT_CONFIRMED', requested: selectedName, held: confirmed };
+        }
       }
-      if (tools.length) {
-        const held = normalizeBlockName(inv.mainHand?.name || inv.heldItem?.name || '');
-        // Honour an adequate equipped tool while carving the access route.
-        // Save the fastest harvest-capable tool for actual extraction.
-        const selected = (!harvest && tools.find(t => t.name === held)) || tools[0];
-        equipped = held === selected.name ||
-          (await nav._control(task, 'equip', { item: selected.name, destination: 'hand' }))?.ok !== false;
-      }
+      equipped = true;
+    } else if (plan.needsUnequip) {
+      const switched = await switchToSafeHand(nav, task, inv, { registry, moddedTools });
+      if (!switched.ok) return { ok: false, reason: switched.reason || 'BARE_HAND_UNAVAILABLE', ...(switched.held ? { held: switched.held } : {}) };
     }
   }
   const activate = !!helper?.canActivate && equipped;

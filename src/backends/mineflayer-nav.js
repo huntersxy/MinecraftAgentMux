@@ -31,6 +31,7 @@ import {
 import { sleep, clampInt, finishWithin } from '../core/util.js';
 import { createNavConfig, mergeNavConfig } from '../core/nav-config.js';
 import { isHostileEntityName } from '../core/smelting-data.js';
+import { isDurabilityItem, planDigTool } from '../core/tool-selection.js';
 import { planAccessRoute, validateRoutePlan, classifyRouteBlock } from '../core/route-planner.js';
 import { executeRoutePlan, followOpenRoute, verifyRouteOpen } from '../core/route-executor.js';
 import {
@@ -909,6 +910,7 @@ export class MineflayerNavigator {
                 && (!this.navConfig.protectBuilds || !this._isLikelyPlayerStructure(p, blk))) {
                 const tool = this.navConfig?.autoTool !== false ? this._bestTool(blk) : null;
                 if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
+                else if (!tool && this.navConfig?.autoTool !== false) await this._unequipDurabilityTool().catch(() => {});
                 if (task.state !== 'running') return;
                 brokeObstacle = await finishWithin(bot.dig(blk, true), 2000);
                 if (!brokeObstacle) bot.stopDigging?.();
@@ -1667,33 +1669,22 @@ export class MineflayerNavigator {
 
   _bestTool(block) {
     const bot = this.bot;
-    let fastest;
     try {
-      fastest = block.digTime(null, false, false, false, [], bot.entity?.effects || {});
+      const plan = planDigTool({
+        block,
+        inventory: {
+          items: bot.inventory?.items?.() || [],
+          mainHand: bot.heldItem ? { name: bot.heldItem.name, maxDurability: bot.heldItem.maxDurability } : null,
+          selectedSlot: bot.quickBarSlot,
+        },
+        registry: bot.registry || null,
+        moddedTools: bot._moddedRegistry?.tools || null,
+        harvest: true,
+      });
+      return plan.selected || null;
     } catch {
       return null;
     }
-    let best = null;
-    const modTools = bot._moddedRegistry?.tools || null;
-    const harvestTools = block.harvestTools && Object.keys(block.harvestTools).length
-      ? block.harvestTools
-      : null;
-    for (const item of bot.inventory?.items?.() || []) {
-      const isModTool = Boolean(modTools && modTools[item.name]);
-      if (!isModTool && !/_(pickaxe|axe|shovel|hoe|sword)$/.test(item.name) && item.name !== 'shears') continue;
-      if (harvestTools && !harvestTools[item.type] && !harvestTools[String(item.type)]) continue;
-      let t;
-      try {
-        t = block.digTime(item.type, false, false, false, [], bot.entity?.effects || {});
-      } catch {
-        continue;
-      }
-      if (Number.isFinite(t) && t < fastest - 0.01) {
-        fastest = t;
-        best = item;
-      }
-    }
-    return best;
   }
 
   _findGatherTarget(avoidSet = null) {
@@ -1787,9 +1778,9 @@ export class MineflayerNavigator {
       const block = this._findGatherTarget(avoidSet);
       if (!block) break;
       try {
-        const tool = this._bestTool(block);
+        const tool = this.navConfig?.autoTool !== false ? this._bestTool(block) : null;
         if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
-        else if (!tool) await this._unequipDurabilityTool().catch(() => {});
+        else if (!tool && this.navConfig?.autoTool !== false) await this._unequipDurabilityTool().catch(() => {});
         if (task.state !== 'running' || !this._isSafeToBreak(block.position) || this._isUnsafeDigUnderFeet(block.position)) break;
         const dug = await finishWithin(bot.dig(block, true), 2500);
         if (!dug) {
@@ -2306,6 +2297,7 @@ export class MineflayerNavigator {
     try {
       chosenTool = this.navConfig?.autoTool !== false ? this._bestTool(block) : null;
       if (chosenTool && bot.heldItem?.type !== chosenTool.type) await bot.equip(chosenTool, 'hand');
+      else if (!chosenTool && this.navConfig?.autoTool !== false) await this._unequipDurabilityTool().catch(() => {});
     } catch {}
     try {
       if (bot.pathfinder?.setGoal) bot.pathfinder.setGoal(null);
@@ -2722,12 +2714,8 @@ export class MineflayerNavigator {
     const bot = this.bot;
     const held = bot?.heldItem;
     if (!held) return false;
-    const isDurabilityTool =
-      held.maxDurability > 0 ||
-      /_(pickaxe|axe|shovel|hoe|sword)$/.test(String(held.name || '')) ||
-      held.name === 'shears' ||
-      Boolean(bot._moddedRegistry?.tools?.[held.name]);
-    if (!isDurabilityTool) return false;
+    const ctx = { registry: bot.registry || null, moddedTools: bot._moddedRegistry?.tools || null };
+    if (!isDurabilityItem(held, ctx)) return false;
     // Pick an empty hotbar slot (slots 36..44 => quickBarSlot 0..8), or any non-tool hotbar slot
     const invSlots = bot.inventory?.slots || [];
     let bestQuickSlot = -1;
@@ -2737,8 +2725,7 @@ export class MineflayerNavigator {
         bestQuickSlot = q;
         break;
       }
-      const isTool = it.maxDurability > 0 || /_(pickaxe|axe|shovel|hoe|sword)$/.test(String(it.name || ''));
-      if (!isTool && bestQuickSlot < 0) bestQuickSlot = q;
+      if (!isDurabilityItem(it, ctx) && bestQuickSlot < 0) bestQuickSlot = q;
     }
     if (bestQuickSlot >= 0 && typeof bot.setQuickBarSlot === 'function') {
       bot.setQuickBarSlot(bestQuickSlot);
@@ -2913,7 +2900,7 @@ export class MineflayerNavigator {
     let estimatedDigMs = null;
     let chosenTool = null;
     try {
-      chosenTool = this.navConfig.autoTool ? this._bestTool(block) : null;
+      chosenTool = this.navConfig?.autoTool !== false ? this._bestTool(block) : null;
       if (chosenTool) {
         if (bot.heldItem?.type !== chosenTool.type) {
           await bot.equip(chosenTool, 'hand');
@@ -4196,8 +4183,9 @@ export class MineflayerNavigator {
       // Surface recovery must never chew through the house, farm, pen or a
       // decorative pillar while looking for an exit.
       if (this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(p, b)) return false;
-      const tool = this._bestTool(b);
+      const tool = this.navConfig?.autoTool !== false ? this._bestTool(b) : null;
       if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
+      else if (!tool && this.navConfig?.autoTool !== false) await this._unequipDurabilityTool().catch(() => {});
       const timeoutMs = this._surfaceDigTimeoutMs(b, tool);
       if (!await finishWithin(bot.dig(b, true), timeoutMs).catch(() => false)) bot.stopDigging?.();
       await sleep(60);
@@ -4292,8 +4280,9 @@ export class MineflayerNavigator {
         const head = bot.blockAt(headPos);
         if (head && head.boundingBox === 'block') {
           if (!isSurfaceDiggable(head) || MINING_SKIP_BLOCKS.has(head.name) || (this.navConfig?.protectBuilds !== false && this._isLikelyPlayerStructure(headPos, head))) break;
-          const tool = this._bestTool(head);
+          const tool = this.navConfig?.autoTool !== false ? this._bestTool(head) : null;
           if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand').catch(() => {});
+          else if (!tool && this.navConfig?.autoTool !== false) await this._unequipDurabilityTool().catch(() => {});
           if (!await finishWithin(bot.dig(head, true), this._surfaceDigTimeoutMs(head, tool)).catch(() => false)) {
             bot.stopDigging?.();
             break;
