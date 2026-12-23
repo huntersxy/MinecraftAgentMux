@@ -1,0 +1,831 @@
+/**
+ * Project-owned voxel path planner.
+ *
+ * TypeScript migration of `core/unified-pathfinder.js`. The algorithm is pure:
+ * world samples, configuration, entities and time are injected explicitly and
+ * no backend/session object is retained. World data is accepted as `unknown`
+ * and normalized through record guards before planning.
+ */
+import type { ClockPort } from '../../ports/index.ts';
+import {
+  AIR_BLOCK_NAMES,
+  isFallingBlockName,
+  isHazardBlockName,
+  isHostileEntityName,
+  isLiquidBlockName,
+  isReplaceableBlock,
+  isSoftObstructionBlock,
+  isStructureBlockName,
+  isUnbreakableBlock,
+  stripMinecraftNamespace,
+} from '../knowledge/index.ts';
+import {
+  finiteNumberFrom,
+  firstTruthy,
+  integerOr,
+  isRecord,
+  isUnknownArray,
+  normalizeBlockPosition,
+  numberOr,
+  readField,
+  toFiniteNumber,
+} from './internal.ts';
+
+export type PathClock = Pick<ClockPort, 'nowMs'>;
+
+const ZERO_CLOCK: PathClock = Object.freeze({ nowMs: (): number => 0 });
+
+export interface PathPosition {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface PathBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+}
+
+export interface NormalizedBlockRecord {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly name: string;
+  readonly isAir: boolean;
+  readonly solid: boolean;
+  readonly known: boolean;
+  readonly properties: unknown;
+}
+
+export type PathBlockMap = Map<string, NormalizedBlockRecord>;
+
+export type PlacementFace = 'up' | 'east' | 'west' | 'south' | 'north';
+
+export interface PathPlacement {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly face: PlacementFace;
+  readonly item: string;
+}
+
+export interface PathBreakPosition {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly name: string;
+}
+
+export interface PathEdge {
+  readonly cost: number;
+  readonly breakPositions: PathBreakPosition[];
+  readonly place?: PathPlacement;
+}
+
+export interface PathNode {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly edge?: PathEdge;
+}
+
+export interface PathfinderConfig {
+  readonly allowBreak: boolean;
+  readonly allowPlace: boolean;
+  readonly allowParkour: boolean;
+  readonly allowSprint: boolean;
+  readonly maxFallHeight: number;
+  readonly avoidHazards: boolean;
+  readonly avoidHostileMobs: boolean;
+  readonly hostileAvoidRadius: number;
+  readonly protectBuilds: boolean;
+  readonly autoTool: boolean;
+  readonly digCost: number;
+  readonly placeCost: number;
+  readonly maxExpansions: number;
+  readonly timeBudgetMs: number;
+  readonly segmentLength: number;
+  readonly regionPadding: number;
+  readonly regionMaxBlocks: number;
+  /** Building material item used when `allowPlace` permits bridging a sampled gap. */
+  readonly scaffold?: string | null;
+  readonly isProtected?: (block: NormalizedBlockRecord) => unknown;
+  readonly isRisky?: (position: PathPosition) => unknown;
+  readonly dontMineUnderFallingBlock?: boolean;
+  readonly dontCreateFlow?: boolean;
+  readonly blocksToAvoidBreaking?: readonly string[];
+  /** Exploration mode: allow returning the best safe prefix as `SURVEY_PREFIX`. */
+  readonly survey?: boolean;
+}
+
+export type PathfinderConfigInput = Partial<PathfinderConfig>;
+
+export const DEFAULT_PATHFINDER_CONFIG: Readonly<PathfinderConfig> = Object.freeze({
+  allowBreak: true,
+  allowPlace: false,
+  allowParkour: true,
+  allowSprint: true,
+  maxFallHeight: 3,
+  avoidHazards: true,
+  avoidHostileMobs: true,
+  hostileAvoidRadius: 12,
+  protectBuilds: true,
+  autoTool: true,
+  digCost: 3,
+  placeCost: 20,
+  maxExpansions: 18000,
+  timeBudgetMs: 1200,
+  segmentLength: 12,
+  regionPadding: 4,
+  regionMaxBlocks: 28000,
+});
+
+export interface PathResult {
+  readonly ok: boolean;
+  readonly reason: string;
+  readonly path: readonly PathNode[];
+  readonly expanded?: number;
+  readonly durationMs?: number;
+  readonly bounds?: PathBounds;
+  readonly sampled?: number;
+  readonly cost?: number;
+  readonly closest?: PathPosition;
+  readonly closestDistance?: number;
+}
+
+export interface PlanUnifiedPathOptions {
+  readonly start?: unknown;
+  readonly goal?: unknown;
+  readonly blocks?: unknown;
+  readonly entities?: unknown;
+  readonly config?: PathfinderConfigInput | null;
+  readonly bounds?: unknown;
+  readonly blockedNodes?: ReadonlySet<string> | null;
+  /**
+   * Time source for `durationMs` and `timeBudgetMs`. Defaults to a zero clock,
+   * which keeps planning deterministic and never expires the time budget;
+   * production callers should inject the session `ClockPort`.
+   */
+  readonly clock?: PathClock | null;
+}
+
+interface ResolvedGoal {
+  readonly kind: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly range: number;
+  readonly distance: number | null;
+  readonly requiredY: number | null;
+  readonly verticalTolerance: number;
+  readonly avoidPositions: readonly PathPosition[];
+  readonly maxReach: number | null;
+}
+
+interface NeighborContext {
+  readonly blocks: ReadonlyMap<string, NormalizedBlockRecord>;
+  readonly config: PathfinderConfig;
+  readonly bounds: PathBounds;
+  readonly entities: unknown;
+  readonly blockedNodes: ReadonlySet<string> | null;
+  readonly avoidSet: ReadonlySet<string>;
+}
+
+interface PathEdgeCandidate {
+  readonly node: PathPosition;
+  readonly cost: number;
+  readonly breakPositions: PathBreakPosition[];
+  readonly place: PathPlacement | null;
+}
+
+interface CameFromEntry {
+  readonly parent: string | null;
+  readonly node: PathPosition;
+  readonly edge?: PathEdge;
+}
+
+interface OpenEntry {
+  readonly key: string;
+  readonly node: PathPosition;
+  readonly priority: number;
+}
+
+interface BestNode {
+  readonly key: string;
+  readonly node: PathPosition;
+  readonly heuristic: number;
+}
+
+const CARDINAL_DIRECTIONS: readonly (readonly [number, number])[] = Object.freeze([
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+] as const);
+
+export function blockKey(x: number, y: number, z: number): string {
+  return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+}
+
+export function normalizeBlockName(name: unknown): string {
+  return stripMinecraftNamespace(name);
+}
+
+function normalizeAvoidPosition(value: unknown): PathPosition | null {
+  const p = normalizeBlockPosition(value);
+  return p ? { x: p.x, y: p.y, z: p.z } : null;
+}
+
+function normalizedPosition(value: unknown): PathPosition | null {
+  return normalizeAvoidPosition(value);
+}
+
+export function normalizeBlockRecord(record: unknown = {}): NormalizedBlockRecord | null {
+  if (!isRecord(record)) return null;
+  const position = readField(record, 'position');
+  const rawX = readField(record, 'x') ?? readField(position, 'x');
+  const rawY = readField(record, 'y') ?? readField(position, 'y');
+  const rawZ = readField(record, 'z') ?? readField(position, 'z');
+  const x = finiteNumberFrom(rawX, null);
+  const y = finiteNumberFrom(rawY, null);
+  const z = finiteNumberFrom(rawZ, null);
+  if (x === null || y === null || z === null) return null;
+  const rawName = readField(record, 'name') ?? readField(record, 'block') ?? readField(record, 'type');
+  const name = normalizeBlockName(rawName);
+  const known = readField(record, 'known') !== false
+    && readField(record, 'loaded') !== false
+    && !readField(record, 'unknown')
+    && !readField(record, 'missing');
+  const isAir = known && (readField(record, 'isAir') === true || AIR_BLOCK_NAMES.has(name) || name === '');
+  const inferredNonSolid = isAir
+    || readField(record, 'boundingBox') === 'empty'
+    || isReplaceableBlock(record)
+    || isSoftObstructionBlock(record);
+  const rawSolid = readField(record, 'solid');
+  const properties = readField(record, 'properties');
+  const solid = rawSolid === undefined
+    ? !inferredNonSolid
+    : Boolean(rawSolid) && !isAir && !isReplaceableBlock(record);
+  return {
+    x: Math.floor(x),
+    y: Math.floor(y),
+    z: Math.floor(z),
+    name: name !== '' ? name : 'air',
+    isAir,
+    solid,
+    known,
+    properties: firstTruthy(properties) ?? null,
+  };
+}
+
+export function makeBlockMap(records: unknown = []): PathBlockMap {
+  const map: PathBlockMap = new Map();
+  if (records instanceof Map) {
+    for (const [key, value] of records) {
+      const rec = normalizeBlockRecord(value);
+      if (!rec) continue;
+      map.set(typeof key === 'string' && key !== '' ? key : blockKey(rec.x, rec.y, rec.z), rec);
+    }
+    return map;
+  }
+  const blocks = isUnknownArray(records) ? records : readField(records, 'blocks');
+  if (!isUnknownArray(blocks)) return map;
+  for (const value of blocks) {
+    const rec = normalizeBlockRecord(value);
+    if (rec) map.set(blockKey(rec.x, rec.y, rec.z), rec);
+  }
+  return map;
+}
+
+function pointDistance(a: PathPosition, b: PathPosition): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function entityHostile(entity: unknown): boolean {
+  if (!isRecord(entity)) return false;
+  if (entity['type'] === 'player' || entity['type'] === 'object') return false;
+  if (entity['kind'] === 'hostile' || entity['hostile'] === true) return true;
+  const rawName = firstTruthy(entity['name'], entity['typeName'], entity['displayName']);
+  const name = typeof rawName === 'string'
+    ? rawName
+    : typeof rawName === 'number' || typeof rawName === 'boolean'
+      ? String(rawName)
+      : '';
+  return isHostileEntityName(name);
+}
+
+export function isHostileEntity(entity: unknown): boolean {
+  return entityHostile(entity);
+}
+
+function asBounds(bounds: unknown, start: PathPosition, target: PathPosition): PathBounds {
+  const keys = ['minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ'] as const;
+  if (isRecord(bounds) && keys.every((key) => Number.isFinite(Number(bounds[key])))) {
+    return {
+      minX: Math.floor(Number(bounds['minX'])),
+      maxX: Math.floor(Number(bounds['maxX'])),
+      minY: Math.floor(Number(bounds['minY'])),
+      maxY: Math.floor(Number(bounds['maxY'])),
+      minZ: Math.floor(Number(bounds['minZ'])),
+      maxZ: Math.floor(Number(bounds['maxZ'])),
+    };
+  }
+  const pad = 8;
+  return {
+    minX: Math.min(start.x, target.x) - pad,
+    maxX: Math.max(start.x, target.x) + pad,
+    minY: Math.min(start.y, target.y) - 4,
+    maxY: Math.max(start.y, target.y) + 4,
+    minZ: Math.min(start.z, target.z) - pad,
+    maxZ: Math.max(start.z, target.z) + pad,
+  };
+}
+
+function inBounds(pos: PathPosition, bounds: PathBounds): boolean {
+  return pos.x >= bounds.minX && pos.x <= bounds.maxX
+    && pos.y >= bounds.minY && pos.y <= bounds.maxY
+    && pos.z >= bounds.minZ && pos.z <= bounds.maxZ;
+}
+
+function standingNodeOverlapsFootprint(node: PathPosition, footprint: readonly PathPosition[]): boolean {
+  for (const cell of footprint) {
+    if (cell.x === node.x && cell.z === node.z && (cell.y === node.y || cell.y === node.y + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function eyeDistanceToBlock(
+  player: PathPosition,
+  block: PathPosition,
+  options: { readonly eyeHeight?: number; readonly centered?: boolean } = {},
+): number {
+  const eyeHeight = options.eyeHeight ?? 1.62;
+  const centered = options.centered ?? false;
+  const bx = Math.floor(block.x);
+  const by = Math.floor(block.y);
+  const bz = Math.floor(block.z);
+  if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)) return Infinity;
+  const px = player.x + (centered ? 0.5 : 0);
+  const py = player.y + eyeHeight;
+  const pz = player.z + (centered ? 0.5 : 0);
+  if (![px, py, pz].every((n) => Number.isFinite(n))) return Infinity;
+  return Math.hypot(px - (bx + 0.5), py - (by + 0.5), pz - (bz + 0.5));
+}
+
+function resolveGoal(goal: unknown, start: PathPosition): ResolvedGoal | null {
+  if (!isRecord(goal)) return null;
+  const rawX = readField(goal, 'x');
+  const rawY = readField(goal, 'y');
+  const rawZ = readField(goal, 'z');
+  const effectiveX = rawX ?? start.x;
+  const effectiveY = rawY ?? start.y;
+  const effectiveZ = rawZ ?? start.z;
+  if (!Number.isFinite(Number(effectiveX)) || !Number.isFinite(Number(effectiveY)) || !Number.isFinite(Number(effectiveZ))) {
+    return null;
+  }
+  const rawKind = readField(goal, 'kind');
+  const kind = typeof rawKind === 'string' && rawKind !== '' ? rawKind : 'near';
+  const rawAvoid = readField(goal, 'avoidPositions');
+  const avoidPositions: PathPosition[] = [];
+  if (isUnknownArray(rawAvoid)) {
+    for (const candidate of rawAvoid) {
+      const pos = normalizeAvoidPosition(candidate);
+      if (pos) avoidPositions.push(pos);
+    }
+  }
+  const rawMaxReach = readField(goal, 'maxReach');
+  const numericMaxReach = Number(rawMaxReach);
+  const maxReach = Number.isFinite(numericMaxReach) && numericMaxReach > 0 ? numericMaxReach : null;
+  const rawTolerance = readField(goal, 'verticalTolerance');
+  return {
+    kind,
+    x: numberOr(rawX, start.x),
+    y: numberOr(rawY, start.y),
+    z: numberOr(rawZ, start.z),
+    range: Math.max(0, numberOr(readField(goal, 'range'), 0)),
+    distance: finiteNumberFrom(readField(goal, 'distance'), null),
+    requiredY: toFiniteNumber(readField(goal, 'requiredY')),
+    verticalTolerance: rawTolerance === null || rawTolerance === undefined ? 2 : Number(rawTolerance),
+    avoidPositions,
+    maxReach,
+  };
+}
+
+function goalSatisfied(pos: PathPosition, goal: ResolvedGoal): boolean {
+  if (goal.requiredY !== null && Math.abs(pos.y - goal.requiredY) > goal.verticalTolerance) return false;
+  if (goal.avoidPositions.length > 0 && standingNodeOverlapsFootprint(pos, goal.avoidPositions)) return false;
+  if (goal.maxReach !== null && eyeDistanceToBlock(pos, goal, { centered: true }) > goal.maxReach) return false;
+  switch (goal.kind) {
+    case 'y':
+      return Math.abs(pos.y - goal.y) <= goal.range;
+    case 'follow':
+      return Math.hypot(pos.x + 0.5 - goal.x, pos.z + 0.5 - goal.z) <= goal.range;
+    case 'xz':
+      return Math.hypot(pos.x - goal.x, pos.z - goal.z) <= goal.range;
+    case 'flee': {
+      const wanted = goal.distance !== null && goal.distance !== 0
+        ? goal.distance
+        : goal.range !== 0 ? goal.range : 8;
+      return Math.hypot(pos.x - goal.x, pos.z - goal.z) >= Math.max(1, wanted);
+    }
+    case 'near':
+      return pointDistance(pos, goal) <= goal.range;
+    default:
+      return pointDistance(pos, goal) <= Math.max(0.5, goal.range);
+  }
+}
+
+function goalDistance(pos: PathPosition, goal: ResolvedGoal): number {
+  let base: number;
+  switch (goal.kind) {
+    case 'y':
+      base = Math.max(0, Math.abs(pos.y - goal.y) - (goal.range || 0));
+      break;
+    case 'follow':
+      base = Math.max(0, Math.hypot(pos.x + 0.5 - goal.x, pos.z + 0.5 - goal.z) - goal.range);
+      break;
+    case 'xz':
+      base = Math.max(0, Math.hypot(pos.x - goal.x, pos.z - goal.z) - (goal.range || 0));
+      break;
+    case 'flee': {
+      const wanted = goal.distance !== null && goal.distance !== 0
+        ? goal.distance
+        : goal.range !== 0 ? goal.range : 8;
+      base = Math.max(0, wanted - Math.hypot(pos.x - goal.x, pos.z - goal.z));
+      break;
+    }
+    default:
+      base = Math.max(0, pointDistance(pos, goal) - (goal.range || 0));
+      break;
+  }
+  if (goal.avoidPositions.length > 0 && standingNodeOverlapsFootprint(pos, goal.avoidPositions)) {
+    return Math.max(base, 1.5);
+  }
+  return base;
+}
+
+function isHazard(block: NormalizedBlockRecord | undefined): boolean {
+  return isHazardBlockName(block, { includeWater: true, includeTnt: true });
+}
+
+function isFree(block: NormalizedBlockRecord | undefined): boolean {
+  if (!block) return false;
+  return block.known && (block.isAir || !block.solid);
+}
+
+function isSupport(block: NormalizedBlockRecord | undefined, config: PathfinderConfig | null = null): boolean {
+  if (!block || !block.known || block.isAir || !block.solid) return false;
+  if (config?.avoidHazards !== false && isHazard(block)) return false;
+  return true;
+}
+
+function canBreak(
+  block: NormalizedBlockRecord | undefined,
+  config: PathfinderConfig,
+  avoidSet: ReadonlySet<string> | null = null,
+): boolean {
+  if (!block || !block.known || block.isAir || !block.solid) return false;
+  const name = normalizeBlockName(block.name);
+  if (isHazard(block) || isUnbreakableBlock(block)) return false;
+  if (config.protectBuilds && isStructureBlockName(block)) return false;
+  if (config.isProtected?.(block)) return false;
+  if (avoidSet) return !avoidSet.has(name);
+  return !(config.blocksToAvoidBreaking ?? []).some((item) => normalizeBlockName(item) === name);
+}
+
+function entityPenalty(pos: PathPosition, entities: unknown, config: PathfinderConfig): number {
+  if (!config.avoidHostileMobs || !isUnknownArray(entities) || entities.length === 0) return 0;
+  let penalty = 0;
+  const radius = Math.max(0, numberOr(config.hostileAvoidRadius, 12));
+  for (const entity of entities) {
+    if (!entityHostile(entity)) continue;
+    const ep = normalizeAvoidPosition(readField(entity, 'position') ?? entity);
+    if (!ep) continue;
+    const d = Math.hypot(pos.x - ep.x, pos.z - ep.z);
+    if (d <= Math.max(3, radius * 0.35)) return Infinity;
+    if (d < radius) penalty += (radius - d + 1) * 3;
+  }
+  return penalty;
+}
+
+class MinHeap {
+  private readonly items: OpenEntry[] = [];
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  push(item: OpenEntry): void {
+    this.items.push(item);
+    let i = this.items.length - 1;
+    while (i > 0) {
+      const p = Math.floor((i - 1) / 2);
+      const parent = this.items[p];
+      if (!parent || parent.priority <= item.priority) break;
+      this.items[i] = parent;
+      i = p;
+    }
+    this.items[i] = item;
+  }
+
+  pop(): OpenEntry | null {
+    if (this.items.length === 0) return null;
+    const top = this.items[0];
+    const last = this.items.pop();
+    if (!top) return null;
+    if (this.items.length > 0 && last) {
+      let i = 0;
+      for (;;) {
+        const leftIndex = i * 2 + 1;
+        const left = this.items[leftIndex];
+        if (!left) break;
+        const rightIndex = leftIndex + 1;
+        const right = this.items[rightIndex];
+        let childIndex = leftIndex;
+        if (right && right.priority < left.priority) childIndex = rightIndex;
+        const child = this.items[childIndex];
+        if (!child || child.priority >= last.priority) break;
+        this.items[i] = child;
+        i = childIndex;
+      }
+      this.items[i] = last;
+    }
+    return top;
+  }
+}
+
+function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandidate[] {
+  const out: PathEdgeCandidate[] = [];
+  const { blocks, config, bounds, entities, blockedNodes, avoidSet } = context;
+  const maxFall = Math.max(0, integerOr(config.maxFallHeight, 3));
+  const dySteps: number[] = [0, 1];
+  for (let d = 1; d <= maxFall; d++) dySteps.push(-d);
+  for (const [dx, dz] of CARDINAL_DIRECTIONS) {
+    for (const dy of dySteps) {
+      const next: PathPosition = { x: node.x + dx, y: node.y + dy, z: node.z + dz };
+      if (!inBounds(next, bounds) || blockedNodes?.has(blockKey(next.x, next.y, next.z))) continue;
+      // Stepping up requires headroom above current node before jumping.
+      if (dy === 1) {
+        const currentHeadroom = blocks.get(blockKey(node.x, node.y + 2, node.z));
+        if (!isFree(currentHeadroom)) continue;
+      }
+      // Dropping down requires intermediate vertical clearance above the landing column.
+      if (dy < 0) {
+        let dropClear = true;
+        for (let cy = next.y + 2; cy <= node.y + 1; cy++) {
+          if (!isFree(blocks.get(blockKey(next.x, cy, next.z)))) {
+            dropClear = false;
+            break;
+          }
+        }
+        if (!dropClear) continue;
+      }
+      const sideA = blocks.get(blockKey(next.x, next.y, next.z));
+      const sideB = blocks.get(blockKey(next.x, next.y + 1, next.z));
+      const support = blocks.get(blockKey(next.x, next.y - 1, next.z));
+      // Only bridge a sampled, empty cell beside an existing support. Unknown
+      // chunks must never turn into hypothetical floors.
+      let place: PathPlacement | null = null;
+      const scaffold = config.scaffold;
+      if (!isSupport(support, config)) {
+        if (!config.allowPlace || scaffold === null || scaffold === undefined || scaffold === ''
+          || !support?.known || !support.isAir || dy < 0 || config.isProtected?.(support)) continue;
+        const reference = dy === 0
+          ? blocks.get(blockKey(node.x, node.y - 1, node.z))
+          : blocks.get(blockKey(next.x, next.y - 2, next.z));
+        if (!isSupport(reference, config)) continue;
+        // An unrecorded house can still be recognized from its frame.
+        // Never fill a passage in a built floor or between built walls.
+        if (config.protectBuilds && (isStructureBlockName(reference)
+          || CARDINAL_DIRECTIONS.some(([sx, sz]) => isStructureBlockName(blocks.get(blockKey(support.x + sx, support.y, support.z + sz)))))) continue;
+        const face: PlacementFace = dy > 0 ? 'up' : dx > 0 ? 'east' : dx < 0 ? 'west' : dz > 0 ? 'south' : 'north';
+        place = { x: support.x, y: support.y, z: support.z, face, item: scaffold };
+      }
+      if (config.isRisky?.(next)) continue;
+      const breakPositions: PathBreakPosition[] = [];
+      if (!isFree(sideA)) {
+        if (!sideA || !config.allowBreak || !canBreak(sideA, config, avoidSet)) continue;
+        breakPositions.push({ x: next.x, y: next.y, z: next.z, name: sideA.name });
+      }
+      if (!isFree(sideB)) {
+        if (!sideB || !config.allowBreak || !canBreak(sideB, config, avoidSet)) continue;
+        breakPositions.push({ x: next.x, y: next.y + 1, z: next.z, name: sideB.name });
+      }
+      if (breakPositions.length > 0 && (place !== null || breakPositions.some((cell) => {
+        const above = blocks.get(blockKey(cell.x, cell.y + 1, cell.z));
+        if (config.dontMineUnderFallingBlock === true && isFallingBlockName(above)) return true;
+        return config.dontCreateFlow === true && (isLiquidBlockName(above)
+          || CARDINAL_DIRECTIONS.some(([sx, sz]) => isLiquidBlockName(blocks.get(blockKey(cell.x + sx, cell.y, cell.z + sz)))));
+      }))) continue;
+      if (config.avoidHazards && (isHazard(support) || isHazard(sideA) || isHazard(sideB))) continue;
+      const drop = node.y - next.y;
+      const mobPenalty = entityPenalty(next, entities, config);
+      if (!Number.isFinite(mobPenalty)) continue;
+      const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7
+        + breakPositions.length * Math.max(0.1, numberOr(config.digCost, 3)) + mobPenalty;
+      out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, place });
+    }
+  }
+  return out;
+}
+
+function reconstruct(cameFrom: ReadonlyMap<string, CameFromEntry>, endKey: string, start: PathPosition): PathNode[] {
+  const reversed: PathNode[] = [];
+  let key: string | null = endKey;
+  while (key) {
+    const entry = cameFrom.get(key);
+    if (!entry) break;
+    reversed.push({ x: entry.node.x, y: entry.node.y, z: entry.node.z, ...(entry.edge ? { edge: entry.edge } : {}) });
+    key = entry.parent;
+  }
+  reversed.reverse();
+  const first = reversed[0];
+  if (first?.x !== start.x || first.y !== start.y || first.z !== start.z) {
+    reversed.unshift({ x: start.x, y: start.y, z: start.z });
+  }
+  return reversed;
+}
+
+/**
+ * Plan a path through a sampled voxel region.
+ * Unknown cells are blocked. This is deliberate because a real client must
+ * never treat an unread wall as empty space and then interact through it.
+ */
+export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResult {
+  const { start, goal, blocks, config, bounds = null } = options;
+  const entities = options.entities ?? [];
+  const blockedNodes = options.blockedNodes ?? null;
+  const clock = options.clock ?? ZERO_CLOCK;
+  const startedAt = clock.nowMs();
+  const s = normalizedPosition(start);
+  if (!s) return { ok: false, reason: 'INVALID_START', expanded: 0, path: [] };
+  const g = resolveGoal(goal, s);
+  if (!g) return { ok: false, reason: 'INVALID_GOAL', expanded: 0, path: [] };
+  const cfg: PathfinderConfig = { ...DEFAULT_PATHFINDER_CONFIG, ...(config ?? {}) };
+  const map = makeBlockMap(blocks);
+  const box = asBounds(bounds, s, { x: Math.floor(g.x), y: Math.floor(g.y), z: Math.floor(g.z) });
+  const startFeet = map.get(blockKey(s.x, s.y, s.z));
+  const startHead = map.get(blockKey(s.x, s.y + 1, s.z));
+  const startSupport = map.get(blockKey(s.x, s.y - 1, s.z));
+  if (!startFeet || !startHead || !startSupport) {
+    return { ok: false, reason: 'WORLD_SAMPLE_INCOMPLETE', expanded: 0, path: [], bounds: box, sampled: map.size };
+  }
+  const avoidSet = new Set((cfg.blocksToAvoidBreaking ?? []).map((name) => normalizeBlockName(name)));
+  if (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg)) {
+    return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
+  }
+  if (goalSatisfied(s, g)) {
+    return {
+      ok: true,
+      reason: 'ARRIVED',
+      path: [{ x: s.x, y: s.y, z: s.z }],
+      cost: 0,
+      expanded: 0,
+      durationMs: clock.nowMs() - startedAt,
+      bounds: box,
+      sampled: map.size,
+    };
+  }
+
+  const maxExpansions = Math.max(100, integerOr(cfg.maxExpansions, 18000));
+  const budgetMs = Math.max(10, integerOr(cfg.timeBudgetMs, 1200));
+  const open = new MinHeap();
+  const startKey = blockKey(s.x, s.y, s.z);
+  const gScore = new Map<string, number>([[startKey, 0]]);
+  const cameFrom = new Map<string, CameFromEntry>([[startKey, { parent: null, node: s }]]);
+  const closed = new Set<string>();
+  open.push({ priority: goalDistance(s, g), key: startKey, node: s });
+  let expanded = 0;
+  let best: BestNode = { key: startKey, node: s, heuristic: goalDistance(s, g) };
+  while (open.size > 0 && expanded < maxExpansions && clock.nowMs() - startedAt <= budgetMs) {
+    const current = open.pop();
+    if (!current || closed.has(current.key)) continue;
+    closed.add(current.key);
+    expanded++;
+    const h = goalDistance(current.node, g);
+    if (h < best.heuristic) best = { key: current.key, node: current.node, heuristic: h };
+    const currentScore = gScore.get(current.key) ?? 0;
+    if (goalSatisfied(current.node, g)) {
+      const path = reconstruct(cameFrom, current.key, s);
+      return {
+        ok: true,
+        reason: 'FOUND',
+        path,
+        cost: currentScore,
+        expanded,
+        durationMs: clock.nowMs() - startedAt,
+        bounds: box,
+        sampled: map.size,
+      };
+    }
+    for (const edge of neighbors(current.node, { blocks: map, config: cfg, bounds: box, entities, blockedNodes, avoidSet })) {
+      const key = blockKey(edge.node.x, edge.node.y, edge.node.z);
+      if (closed.has(key)) continue;
+      const tentative = currentScore + edge.cost;
+      if (tentative >= (gScore.get(key) ?? Infinity)) continue;
+      gScore.set(key, tentative);
+      cameFrom.set(key, {
+        parent: current.key,
+        node: edge.node,
+        edge: {
+          cost: edge.cost,
+          breakPositions: edge.breakPositions,
+          ...(edge.place ? { place: edge.place } : {}),
+        },
+      });
+      open.push({ priority: tentative + goalDistance(edge.node, g), key, node: edge.node });
+    }
+  }
+  // Exploration can use a safe prefix even when a sampled waypoint is
+  // obstructed. Never report that prefix as arrival at the original goal.
+  if (Boolean(cfg.survey) && goalDistance(s, g) - best.heuristic >= 2) {
+    const path = reconstruct(cameFrom, best.key, s);
+    return {
+      ok: true,
+      reason: 'SURVEY_PREFIX',
+      path,
+      cost: gScore.get(best.key) ?? 0,
+      expanded,
+      durationMs: clock.nowMs() - startedAt,
+      bounds: box,
+      sampled: map.size,
+    };
+  }
+  const elapsed = clock.nowMs() - startedAt;
+  return {
+    ok: false,
+    reason: elapsed > budgetMs ? 'TIME_BUDGET' : expanded >= maxExpansions ? 'EXPANSION_LIMIT' : 'NO_PATH',
+    expanded,
+    durationMs: elapsed,
+    bounds: box,
+    sampled: map.size,
+    closest: best.node,
+    closestDistance: best.heuristic,
+    path: [],
+  };
+}
+
+/**
+ * Goal predicate for a raw goal record (used by executors to confirm arrival).
+ * Contrary to `planUnifiedPath`, missing goal coordinates are not filled from
+ * the position, matching the legacy helper's semantics.
+ */
+export function goalIsSatisfied(position: unknown, goal: unknown): boolean {
+  const pos = normalizeAvoidPosition(position);
+  if (!pos || !isRecord(goal)) return false;
+  const rawRequiredY = readField(goal, 'requiredY');
+  if (rawRequiredY !== null && rawRequiredY !== undefined) {
+    const tolerance = Number(readField(goal, 'verticalTolerance'));
+    if (Math.abs(pos.y - Number(rawRequiredY)) > tolerance) return false;
+  }
+  const rawAvoid = readField(goal, 'avoidPositions');
+  if (isUnknownArray(rawAvoid) && rawAvoid.length > 0) {
+    const avoid: PathPosition[] = [];
+    for (const candidate of rawAvoid) {
+      const cell = normalizeAvoidPosition(candidate);
+      if (cell) avoid.push(cell);
+    }
+    if (standingNodeOverlapsFootprint(pos, avoid)) return false;
+  }
+  const maxReach = Number(readField(goal, 'maxReach'));
+  if (Number.isFinite(maxReach) && maxReach > 0) {
+    const gx = readField(goal, 'x');
+    const gy = readField(goal, 'y');
+    const gz = readField(goal, 'z');
+    if (gx !== undefined && gy !== undefined && gz !== undefined) {
+      if (eyeDistanceToBlock(pos, { x: Number(gx), y: Number(gy), z: Number(gz) }, { centered: true }) > maxReach) return false;
+    }
+  }
+  const rawKind = readField(goal, 'kind');
+  const kind = typeof rawKind === 'string' ? rawKind : '';
+  const range = Math.max(0, numberOr(readField(goal, 'range'), kind === 'near' ? 1 : 0));
+  const goalX = Number(readField(goal, 'x'));
+  const goalY = Number(readField(goal, 'y'));
+  const goalZ = Number(readField(goal, 'z'));
+  const point: PathPosition = { x: goalX, y: goalY, z: goalZ };
+  switch (kind) {
+    case 'y':
+      return Math.abs(pos.y - goalY) <= range;
+    case 'follow':
+      return Math.hypot(pos.x + 0.5 - goalX, pos.z + 0.5 - goalZ) <= range;
+    case 'xz':
+      return Math.hypot(pos.x - goalX, pos.z - goalZ) <= range;
+    case 'flee': {
+      const rawDistance = Number(readField(goal, 'distance'));
+      const distance = Number.isFinite(rawDistance) && rawDistance !== 0
+        ? rawDistance
+        : range !== 0 ? range : 8;
+      return Math.hypot(pos.x - goalX, pos.z - goalZ) >= Math.max(1, distance);
+    }
+    case 'near':
+      return pointDistance(pos, point) <= range;
+    default:
+      return pointDistance(pos, point) <= Math.max(0.5, range);
+  }
+}
