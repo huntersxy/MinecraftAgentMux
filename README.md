@@ -246,6 +246,7 @@ node src/index.js disconnect
 | 完整 MCP 工具契约与导航示例 | [docs/tools.md](docs/tools.md) · [docs/navigation.md](docs/navigation.md) |
 | 自动路由架构、代理分层与设计对齐 | [docs/architecture.md](docs/architecture.md) · [docs/agent-architecture.md](docs/agent-architecture.md) · [docs/mcpfabric-parity.md](docs/mcpfabric-parity.md) |
 | 模块化重设计、被动感知/上下文与持久 2D 地图 | [docs/architecture-redesign.md](docs/architecture-redesign.md) · [docs/perception-context-atlas-design.md](docs/perception-context-atlas-design.md) |
+| 工具层重设计：通用原语、领域入口与可编程预设 | [docs/tool-layer-redesign.md](docs/tool-layer-redesign.md) |
 | 陪伴模式双层插件计划与集成包 | [docs/companion-harness-plugins-plan.md](docs/companion-harness-plugins-plan.md) · [integrations/companion-bridge/README.md](integrations/companion-bridge/README.md) · [integrations/dsh-companion-plugin/README.md](integrations/dsh-companion-plugin/README.md) |
 | 服务端 Compat 模组 / HeadlessMC / 客户端桥 | [compat-mod/README.md](compat-mod/README.md) · [docs/headlessmc.md](docs/headlessmc.md) · [client-mods/baritone-bridge/README.md](client-mods/baritone-bridge/README.md) |
 | 本地测试服与多模组 Playground | [servers/README.md](servers/README.md) · [playground/README.md](playground/README.md) |
