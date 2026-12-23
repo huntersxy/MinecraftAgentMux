@@ -618,10 +618,35 @@ export class StructureBuilder {
 
   async handle(args = {}) {
     const action = String(args.action || 'plan').toLowerCase();
+    if (action === 'help') {
+      return {
+        ok: true,
+        action: 'help',
+        summary: 'Plan, validate, prepare, build, verify or repair parametric presets and custom blueprints. Start with action="presets" to inspect available presets and action="plan" for a read-only site check.',
+        actions: [
+          { action: 'help', description: 'Show this build command reference.' },
+          { action: 'presets', aliases: ['list_presets'], description: 'List parametric presets with aliases, defaults and protection margins.' },
+          { action: 'plan', aliases: ['verify', 'inspect'], description: 'Read-only blueprint generation and structural validation against the current world. Supply preset (plus optional origin and overrides) or blueprint/blocks.' },
+          { action: 'prepare_site', aliases: ['level', 'flatten'], description: 'Clear and level the building footprint before construction.' },
+          { action: 'execute', aliases: ['build', 'repair'], description: 'Prepare and place the blueprint block by block with read-back verification; repair also replaces mismatched blocks. Use strictValidation=true to refuse structurally invalid blueprints first.' },
+        ],
+        guidance: [
+          'For a preset, pass action plus preset and origin, plus top-level overrides such as width, depth, height, interiorHeight, facing, wall, floor, roof, door, bed, torch. Omit origin to build near the bot.',
+          'For a custom structure, pass blueprint or blocks using block names plus absolute coordinates, or coordinates relative to origin.',
+          'execute defaults to rememberStructure=true so completed structures and workstations are protected in WorldMemory. Use strictValidation=true before real builds.',
+        ],
+        presets: listBuildPresets().map(({ id, aliases, summary }) => ({ id, aliases, summary })),
+        examples: [
+          { action: 'presets' },
+          { action: 'plan', preset: 'starter_shelter', width: 5, depth: 5, wall: 'spruce_planks', floor: 'cobblestone', facing: 'west', strictValidation: true },
+          { action: 'execute', preset: 'animal_pen', origin: { x: 10, y: 64, z: -4 }, strictValidation: true },
+        ],
+      };
+    }
     if (action === 'presets' || action === 'list_presets') return { ok: true, action: 'presets', presets: listBuildPresets() };
     if (action === 'prepare_site' || action === 'level' || action === 'flatten') return this.prepareSite(args);
     if (action === 'plan' || action === 'verify' || action === 'inspect') return this.plan(args);
     if (action === 'execute' || action === 'build' || action === 'repair') return this.execute({ ...args, replaceMismatched: action === 'repair' || args.replaceMismatched === true });
-    throw new AgentError(CODES.INVALID_ARGS, `Unknown build action "${args.action}". Supported: presets, plan, verify, prepare_site, execute, repair`);
+    throw new AgentError(CODES.INVALID_ARGS, `Unknown build action "${args.action}". Supported: help, presets, plan, verify, prepare_site, execute, repair`);
   }
 }

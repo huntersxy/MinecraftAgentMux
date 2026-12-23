@@ -55,6 +55,11 @@ test('assistant facade maps high-level collection and scene commands', async () 
   const exec = await dispatchAssistant(agent, { command: 'craft', args: { action: 'execute', item: 'torch', count: 4 } });
   assert.equal(exec.delegatedTool, 'craft');
   assert.equal(calls[3].args.mode, 'execute');
+  const buildHelp = await dispatchAssistant(agent, { command: 'build', args: { action: 'help' } });
+  assert.equal(buildHelp.delegatedTool, 'build');
+  assert.equal(buildHelp.command, 'build');
+  assert.equal(calls[4].tool, 'build');
+  assert.equal(calls[4].args.action, 'help');
 });
 
 test('assistant sends every memory action through the same public dispatch as mc_memory', async () => {

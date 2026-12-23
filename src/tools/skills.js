@@ -181,9 +181,9 @@ export const skillTools = [
     ],
     title: 'Verified blueprint builder & parametric presets',
     description:
-      'Plans, site-prepares, builds, validates, and verifies local JSON blueprints or parametric presets (starter_shelter/house, animal_pen/ranch, crop_farm, workstation_hub/camp, bridge, staircase_entrance). Automatically runs structural playability validation (bed headroom/clearance, chest lid clearance, fence-gate alignment, interior lighting) and registers completed structures + embedded workstations in WorldMemory so mining protects the build zone and future crafting/smelting reuses stations.',
+      'Plans, site-prepares, builds, validates, and verifies local JSON blueprints or parametric presets (starter_shelter/house, animal_pen/ranch, crop_farm, workstation_hub/camp, bridge, staircase_entrance). Use action="help" for supported actions, parameters, examples and presets; action="presets" lists preset defaults. Automatically runs structural playability validation (bed headroom/clearance, chest lid clearance, fence-gate alignment, interior lighting) and registers completed structures + embedded workstations in WorldMemory so mining protects the build zone and future crafting/smelting reuses stations.',
     inputSchema: {
-      action: z.enum(['presets', 'plan', 'verify', 'prepare_site', 'execute', 'repair']).optional(),
+      action: z.enum(['help', 'presets', 'plan', 'verify', 'prepare_site', 'execute', 'repair']).optional(),
       preset: z.string().optional().describe('Parametric preset id or alias: starter_shelter (house), animal_pen (ranch), crop_farm (farm), workstation_hub (camp), bridge, staircase_entrance'),
       name: z.string().optional().describe('Optional structure name for WorldMemory protection zone'),
       origin: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe('Origin coordinate for preset generation'),

@@ -169,6 +169,15 @@ test('StructureBuilder supports presets action and strictValidation rejection', 
     assert.ok(list.presets.some((p) => p.id === 'starter_shelter'));
     assert.ok(list.presets.some((p) => p.id === 'animal_pen'));
 
+    const help = await builder.handle({ action: 'help' });
+    assert.equal(help.ok, true);
+    assert.equal(help.action, 'help');
+    assert.ok(help.actions.some((entry) => entry.action === 'plan'));
+    assert.ok(help.actions.some((entry) => entry.action === 'execute'));
+    assert.ok(help.actions.some((entry) => entry.action === 'help'));
+    assert.ok(help.presets.some((p) => p.id === 'starter_shelter'));
+    assert.ok(help.examples.some((example) => example.action === 'execute'));
+
     const rejected = await builder.handle({
       action: 'execute',
       strictValidation: true,
