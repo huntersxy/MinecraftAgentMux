@@ -44,6 +44,7 @@ export interface HttpRequestInit {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  redirect?: 'error' | 'follow' | 'manual';
 }
 
 export interface HttpResponsePort {

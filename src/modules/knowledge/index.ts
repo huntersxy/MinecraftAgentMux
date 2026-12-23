@@ -3,3 +3,7 @@ export * from './blocks/shape.ts';
 export * from './items/data.ts';
 export * from './localization.ts';
 export * from './tool-selection.ts';
+export * from './mods/catalogue.ts';
+export * from './mods/guides.ts';
+export * from './mods/server-mods.ts';
+export * from './mods/modded-registry.ts';

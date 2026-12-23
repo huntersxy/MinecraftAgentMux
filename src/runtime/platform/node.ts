@@ -81,6 +81,7 @@ const nodeHttp: HttpClientPort = Object.freeze({
       };
       if (init.headers !== undefined) request.headers = init.headers;
       if (init.body !== undefined) request.body = init.body;
+      if (init.redirect !== undefined) request.redirect = init.redirect;
       const response = await fetch(url, request);
       return wrapResponse(response);
     } finally {
