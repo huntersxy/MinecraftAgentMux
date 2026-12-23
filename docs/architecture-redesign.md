@@ -1,0 +1,174 @@
+# 模块化重构与 TypeScript 严格迁移设计
+
+> 状态：P0 进行中。本文档是重构期间的决策记录与验收依据；完成后会合并回
+> [architecture.md](architecture.md) 与 [agent-architecture.md](agent-architecture.md)。
+
+## 1. 为什么要重设计
+
+当前代码已经有分层意识，但 `McAgent` 同时承担路由、会话、工具分发、安全闸门、
+技能容器、记忆与陪伴入口，业务模块通过 `this.agent` / `agent.skills` 互相穿透：
+
+- 一个模块「认识整个系统」，依赖边界只能靠约定；
+- 工具分发是一条混合特例的 `if` 链，横切关注点（忙闲、抢占、取消、低血守卫）散落其中；
+- 前端、MCP、REST、后端与业务逻辑放在同一棵 `src/` 树里，目录不表达职责；
+- 纯 JavaScript 没有编译期契约约束，模块循环与隐式耦合只能靠 review 发现。
+
+## 2. 已确定的设计决策
+
+| 决策 | 内容 |
+| --- | --- |
+| 顶层布局 | `src/modules/<模块>/` 放领域模块；`app/`、`interfaces/`、`tools/`、`runtime/`、`ports/`、`backends/`、`shared/` 放基础设施 |
+| 模块入口 | 每个模块只通过自己的 `index.ts` 对外；跨模块只能 import 对方的 `index.ts` |
+| 依赖注入 | 模块在创建时显式接收依赖；**模块内零 `agent` / `McAgent` 引用**，不保留「先搬文件再断奶」的临时形态 |
+| 会话生命周期 | 需要世界/后端能力的模块是**会话级**：连接建立时由组合根组装，断开或切后端时整批销毁重建；`knowledge`、`memory`、配置等跨会话资产为进程级单例 |
+| 调用上下文 | 取消信号、超时、trace、记忆作用域（`SessionIdentity`）按次作为 `ActionContext` 显式传入，不存隐式「当前会话」全局 |
+| 语言与约束 | 全部改为 TypeScript，开启最严格编译选项与 typescript-eslint 严格类型检查；模块内禁止 `any`、Node 内置模块、动态 import 与循环依赖 |
+
+## 3. 目标目录
+
+```text
+src/
+  index.ts                       # 仅进程启动
+  app/
+    config.ts
+    compose.ts                   # 唯一组合根：创建并注入所有模块、端口与后端
+  interfaces/
+    mcp/                         # MCP 协议
+    http/                        # REST、SSE、WebUI 静态服务
+    cli/                         # CLI 命令解析
+  web/                           # 前端资源
+  tools/
+    definitions/                 # Zod schema、annotations、toolsets、handler 绑定
+    registry.ts
+    middleware/                  # 能力检查、busy/抢占、取消、低血守卫、遥测
+  runtime/
+    session/                     # 会话生命周期、路由、探测、适配器、缓存
+    task/                        # TaskRuntime、GoalManager
+    events/                      # EventHub、audience 路由
+    telemetry/                   # 工具调用追踪
+  ports/                         # BackendPort、StoragePort、EventSink、Clock 等契约
+  backends/
+    mineflayer/                  # 实现端口
+    headlessmc/
+    baritone/
+  modules/                       # 领域模块，只能经 index.ts 对外
+    knowledge/                   # 静态游戏知识与注册表
+    memory/                      # 持久记忆、检索、学习
+    inventory/                   # 背包、装备、容器、转移
+    perception/                  # 只读环境感知
+    navigation/                  # 寻路、矿道、路点、站位
+    building/                    # 蓝图、预设、放置、校验、保护区
+    acquisition/                 # 采矿、采集、合成、烧炼、递归获取
+    combat/                      # 主动战斗与伤害判定
+    reflex/                      # 常驻保命反射（与 idle 解耦）
+    idle/                        # Layer B 闲置自主与 IdlePlan
+    companion/                   # 双层陪伴、指令邮箱、audience 规则
+    automation/                  # 队列、管线、脚本、Lua、自定义工具
+  shared/                        # 无领域知识通用件
+```
+
+每个模块内部推荐结构：
+
+```text
+modules/navigation/
+  index.ts          # 唯一公开 API
+  service.ts        # 用例编排
+  planner/          # 纯算法：无 I/O、无会话对象
+  executor/         # 状态机与执行
+  guard/            # 安全约束策略
+```
+
+## 4. 模块职责与现有代码归属
+
+| 模块 | 职责 | 现有来源（迁移时逐步删除旧路径） |
+| --- | --- | --- |
+| `knowledge` | 静态游戏知识、配方/物品/食物/装备、方块分类、模组注册表与指南、工具选择 | `core/block-taxonomy.js`、`core/world-perception.js`、`core/smelting-data.js`、`core/item-localization.js`、`core/tool-selection.js`、`core/modded-registry.js`、`core/mods/` |
+| `memory` | 记录、检索、作用域、学习；不替业务做决策 | `core/memory/`、`core/world-memory.js`、`core/experience-memory.js`、`core/incident-memory.js`、`core/skills/chest-memory.js` |
+| `inventory` | 背包/装备/进食/丢弃/容器存取/转移等原子物品操作 | `core/skills/inventory.js`、`core/skills/container.js`、`core/skills/transfer.js`、`core/skills/skill-data.js` |
+| `perception` | 只读世界观测、场景、射线、区域扫描、3D 视图数据 | `core/scene-observer.js`、`core/world-view.js`、`core/survey.js`，以及 `skills/world.js` 的只读动作 |
+| `navigation` | 寻路与矿道规划、执行/续跑/取消、导航守卫、路点、交互站位 | `core/route-planner.js`、`core/route-executor.js`、`core/unified-pathfinder.js`、`core/unified-navigator.js`、`core/navigation-tasks.js`、`core/navigation-actions.js`、`core/nav-guard.js`、`core/nav-config.js`、`core/nav-store.js`、`core/waypoints.js`、`core/skills/block-approach.js`、`backends/block-search.js` |
+| `building` | 建造规划、材料预检、逐块放置与回读、保护区、工作站放置 | `core/skills/builder.js`、`core/skills/build-presets.js`、`core/skills/placement.js`、`core/placement-geometry.js`、`core/skills/workstation.js`、`core/structure-renderer.js` |
+| `acquisition` | 资源获取策略：采矿、采集、合成、烧炼、递归获取 | `core/mining.js`、`core/unified-mining.js`、`core/bridge-mining.js`、`core/mods/harvest.js`、`core/skills/craft*.js`、`core/skills/smelt.js`、`core/skills/obtain*.js` |
+| `combat` | 主动战斗、战术、伤害来源判定 | `core/combat-tactics.js`、`core/skills/combat.js`、`core/damage-assessment.js` |
+| `reflex` | 常驻保命反射：低血拦截、进食、重生、溺水、危险撤离、自卫触发 | `core/idle/reflexes.js`、`core/agent.js` 中的低血闸门等 |
+| `idle` | Layer B 闲置自主：计划、预设、行为积木、计划持久化 | `core/idle/` 中除反射外的部分、`core/idle-controller.js` 兼容入口 |
+| `companion` | 双层陪伴编排、指令、audience 规则 | `core/companion.js`、`core/companion-events.js`、`mcp/companion-guidance.js` |
+| `automation` | 可编程编排：队列、管线、sequence、script、Lua、自定义工具 | `core/skills/queue*.js`、`core/skills/pipeline.js`、`core/script`/Lua 相关、自定义工具注册 |
+
+进程/协议基础设施：`core/agent.js` 拆入 `runtime/` 与 `app/compose.ts`；
+`core/assistant.js` 成为 `interfaces`/应用层分发；`core/event-hub.js`、
+`core/session-events.js` → `runtime/events`；`core/tool-monitor.js` →
+`runtime/telemetry` 与 `automation`；`core/skills/world.js` 与
+`core/skills/shortcuts.js` 是旧分发壳，最终删除。
+
+## 5. 依赖与注入模型
+
+### 三类依赖
+
+1. **进程级（构造注入）**：`config`、`logger`、`clock`、`eventBus`、存储、`knowledge`、`memory` 等；
+2. **会话级（每个连接一个 `SessionScope`）**：后端窄端口（如 `WorldReader`、`Mover`、`InventoryAccess`）
+   与 `perception`、`inventory`、`navigation`、`building`、`acquisition`、`combat`、`reflex`、`idle` 等服务实例；
+3. **调用级（`ActionContext`）**：取消信号、超时、traceId、`SessionIdentity` 等，按次显式传递。
+
+模块工厂示例：
+
+```ts
+export function createNavigationModule(deps: {
+  world: WorldReader;
+  mover: Mover;
+  inventory: InventoryAccess;
+  memory: MemoryService;
+  events: EventSink;
+  clock: Clock;
+}): NavigationService {
+  // ...
+}
+```
+
+### 强制规则
+
+- 模块内禁止 import 或引用 `McAgent`、标识符 `agent`、`src/core`、`backends`、`runtime`、`interfaces`、`tools`；
+- 模块内禁止 `node:*` / Node 内置模块，文件与网络 I/O 通过 `src/ports` 注入；
+- 模块间只能 import 其他模块的 `index.ts`，模块依赖图必须无环；
+- 模块实现必须是 TypeScript，禁止显式 `any`、非空断言（ESLint）与动态/CommonJS import；
+- 组合根是唯一允许同时知道所有模块与后端的地方。
+
+以上规则由 [`scripts/check-architecture.ts`](../scripts/check-architecture.ts) 与
+[`eslint.config.js`](../eslint.config.js) 自动检查；架构守卫自带回归测试。
+
+## 6. TypeScript 与最严格约束
+
+- 编译器：TypeScript `5.9.x`（与 typescript-eslint 兼容的严格版本线）。
+- 运行方式：Node.js `>=22.18` 原生类型擦除执行 `.ts`；`erasableSyntaxOnly` 保证不使用
+  需要转译的 enum/namespace/参数属性；因此不再需要构建即可运行。
+- 编译检查：[`tsconfig.json`](../tsconfig.json) 开启
+  `strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`、
+  `noImplicitOverride`、`noPropertyAccessFromIndexSignature`、`noImplicitReturns`、
+  `noFallthroughCasesInSwitch`、`noUncheckedSideEffectImports`、`noUnusedLocals`、
+  `noUnusedParameters`、`allowUnreachableCode: false`、`useUnknownInCatchVariables`、
+  `strictBuiltinIteratorReturn`、`verbatimModuleSyntax`、`isolatedModules`、
+  `erasableSyntaxOnly` 等。
+- Lint：`typescript-eslint` 的 `strictTypeChecked` + `stylisticTypeChecked`，额外禁止
+  `any`、非空断言，要求显式函数返回类型、`consistent-type-imports`、`switch-exhaustiveness-check` 等。
+- 迁移期：旧 `.js` 由 `allowJs: true` / `checkJs: false` 暂时共存，不纳入 lint；所有新增或
+  迁移后的 `.ts` 立即适用全部严格规则。旧路径仅保留 `export * from '...ts'` 兼容 shim，
+  并随模块迁移逐步删除；最终目标是 `checkJs` 也无 JS 可检查（`.js` 源码清零）。
+- 测试：新模块测试使用 `.test.ts`/TypeScript；现有 `.test.mjs` 在迁移过程中同步改为目标路径，
+  收尾时全量转为 TypeScript。
+
+## 7. 分阶段迁移与验收
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| **P0** | 基线全量单测；架构决策文档；TS 最严格配置 + ESLint + 架构守卫；共享叶子模块试点（`shared/errors`、`shared/text-encoding`） | `npm run verify` 通过；基线 429 测试全绿；架构守卫回归测试通过 |
+| **P1** | 建立 `ports/`、`runtime/session/SessionScope`、`app/compose`；迁移 `knowledge`、`memory`（完全注入、零 agent） | 新模块架构守卫通过；对应单测迁移通过；全量单测绿 |
+| **P2** | 会话级模块 `perception` → `inventory` → `navigation` → `combat` → `building` → `acquisition`，补齐后端窄端口 | 每个模块落地即完全注入；35+ 工具行为回归；契约测试覆盖双后端 |
+| **P3** | `reflex`/`idle` 拆分，`companion`、`automation` 迁移；拆 `McAgent` 为 `SessionManager` + `ToolRuntime` + 中间件；删除 `AgentSkills`、`skills/world.js`、`shortcuts.js` | 工具契约与行为无回归；旧 `core/` 业务文件清零；全量测试绿 |
+| **P4** | `interfaces/`（MCP/REST/WebUI）、`backends/`、`web/`、`runtime/` 收尾；删除兼容 shim 与旧路径；文档更新、全量严格检查 | 仓库无 `.js` 源码；`npm run verify`、`npm test` 全绿；提交 |
+
+## 8. 迁移约束
+
+- 行为与对外契约优先：MCP 工具名/参数/返回形状、`mc_assist`、HTTP API、CLI、环境变量保持兼容；
+- 每个阶段独立可运行、可测试、可提交；不长时间停在「编译不过」的中间状态；
+- 不针对单个方块/物品/模组写特判或堆 `if` 分支；模块边界也按通用职责划分；
+- 旧测试是回归安全网：迁移期间不改断言含义，只改导入路径与必要的类型标注。
