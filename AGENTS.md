@@ -108,3 +108,6 @@ npm start
 ## 6. 作为玩家 Agent 使用本项目的提示
 
 如果你是通过 MCP 工具游玩 Minecraft 的 Agent，请参考 [README.md](README.md) 中的 **Agent 上手黄金法则**（会话长驻不反复重登、优先 `mc_assist` / 高阶技能、长任务 `waitMs: 0` 异步执行、善用 `mc_idle` 与 `protectBuilds`）。
+
+
+修改后提交
