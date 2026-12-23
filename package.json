@@ -22,7 +22,7 @@
     "lint": "eslint .",
     "check:arch": "node scripts/check-architecture.ts",
     "verify": "npm run typecheck && npm run lint && npm run check:arch",
-    "test": "node --test \"test/unit/*.test.mjs\"",
+    "test": "node --test --test-concurrency=4 \"test/unit/*.test.*\"",
     "test:nav": "node --test test/unit/nav.test.mjs",
     "test:e2e:nav": "node test/e2e/nav.mjs",
     "test:e2e:baritone": "node test/e2e/baritone-client.mjs",
