@@ -1,0 +1,20 @@
+{
+  "name": "yxsj-panel-cli",
+  "version": "1.0.0",
+  "description": "Standalone CLI for the GameWorld / YxSJCloud game panel and SFTP",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "yxsj-panel": "bin/yxsj-panel.mjs"
+  },
+  "scripts": {
+    "start": "node bin/yxsj-panel.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ssh2": "2.0.0"
+  }
+}
