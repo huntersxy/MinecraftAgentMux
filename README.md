@@ -241,6 +241,7 @@ node src/index.js disconnect
 
 | 主题 | 文档 |
 | --- | --- |
+| 项目流程图（全景与关键子流程） | [docs/flowchart.md](docs/flowchart.md) · [docs/flowchart.svg](docs/flowchart.svg) |
 | 配置、环境变量与排错 | [docs/configuration.md](docs/configuration.md) · [config/servers.example.json](config/servers.example.json) |
 | 完整 MCP 工具契约与导航示例 | [docs/tools.md](docs/tools.md) · [docs/navigation.md](docs/navigation.md) |
 | 自动路由架构、代理分层与设计对齐 | [docs/architecture.md](docs/architecture.md) · [docs/agent-architecture.md](docs/agent-architecture.md) · [docs/mcpfabric-parity.md](docs/mcpfabric-parity.md) |

@@ -1,6 +1,6 @@
 # 系统架构与自动路由
 
-[返回首页](../README.md) · [配置与排错](configuration.md) · [开发指南](../CONTRIBUTING.md)
+[返回首页](../README.md) · [项目流程图](flowchart.md) · [配置与排错](configuration.md) · [开发指南](../CONTRIBUTING.md)
 
 ## 1. 请求与会话流转
 

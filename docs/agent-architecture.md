@@ -1,6 +1,6 @@
 # 四层代理架构与记忆/陪伴设计
 
-[返回首页](../README.md) · [系统架构与路由](architecture.md) · [陪伴模式插件计划](companion-harness-plugins-plan.md)
+[返回首页](../README.md) · [项目流程图](flowchart.md) · [系统架构与路由](architecture.md) · [陪伴模式插件计划](companion-harness-plugins-plan.md)
 
 MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆分为四层：模型负责高层目标选择与少量关键参数，物理寻路、挖矿安全、合成推演、建造核验与生存反射由可单元测试的确定性代码执行。
 
