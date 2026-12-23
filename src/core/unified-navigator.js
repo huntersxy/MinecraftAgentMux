@@ -16,7 +16,7 @@ import { NavigationTasks } from './navigation-tasks.js';
 import { miningSpec, resumeMining } from './mining.js';
 import { digBlock, runMining } from './unified-mining.js';
 import { runFarm, tunnelSpec } from './navigation-actions.js';
-import { evaluateDanger, NAV_REASONS } from './nav-guard.js';
+import { evaluateDanger, guardForGoal, isEmergencyEscapeGoal, NAV_REASONS } from './nav-guard.js';
 import { planAccessRoute, validateRoutePlan } from './route-planner.js';
 import { executeRoutePlan } from './route-executor.js';
 import {
@@ -257,7 +257,19 @@ export class UnifiedNavigator {
     return { bounds, blocks };
   }
 
-  async _safety(state, nearbyBlocks = null) {
+  _dangerGuard(goal = null) {
+    return guardForGoal(goal, {
+      ...this.guard,
+      dangerHealth: this.config.dangerHealth,
+      avoidWater: this.config.avoidHazards,
+    });
+  }
+
+  _moveArgs(goal, args) {
+    return isEmergencyEscapeGoal(goal) ? { ...args, emergencyEscape: true } : args;
+  }
+
+  async _safety(state, nearbyBlocks = null, goal = null) {
     let feetBlock = null;
     let headBlock = null;
     if (nearbyBlocks?.length) {
@@ -274,11 +286,7 @@ export class UnifiedNavigator {
         /* State-level danger fields remain useful when a block read fails. */
       }
     }
-    const danger = evaluateDanger({ ...state, feetBlock, headBlock }, {
-      ...this.guard,
-      dangerHealth: this.config.dangerHealth,
-      avoidWater: this.config.avoidHazards,
-    });
+    const danger = evaluateDanger({ ...state, feetBlock, headBlock }, this._dangerGuard(goal));
     return { danger, feetBlock, headBlock };
   }
 
@@ -436,7 +444,7 @@ export class UnifiedNavigator {
   // The player's 0.6-block footprint can still rest on the old edge even
   // after the centre has crossed into the next column. Wait for physics
   // before sampling a new A* start, then finish only a verified single drop.
-  async _settleDescent(task, next, initial) {
+  async _settleDescent(task, next, initial, goal = null) {
     let state = initial;
     if (state.onGround === undefined) return state;
     for (let pulse = 0; pulse <= 1; pulse++) {
@@ -450,9 +458,9 @@ export class UnifiedNavigator {
       if (cells.length !== 4 || cells.some(b => !b?.name || b.known === false || b.unknown || b.missing
         || b.loaded === false || isHazardBlockName(b, { includeWater: true }))) return state;
       if (!isSolidSupportBlock(cells[0]) || !cells.slice(1).every(b => b.isAir === true)) return state;
-      if ((await this._safety(state)).danger) return state;
+      if ((await this._safety(state, null, goal)).danger) return state;
       await this._control(task, 'look', { yaw: yawForDirection(dx, dz), pitch: 0 });
-      const moved = await this._control(task, 'move', { signal: task._abort.signal, forward: 1, durationMs: 100 });
+      const moved = await this._control(task, 'move', this._moveArgs(goal, { signal: task._abort.signal, forward: 1, durationMs: 100 }));
       if (moved?.ok === false) return moved.state || state;
       task.moves++;
       await sleep(150);
@@ -464,7 +472,7 @@ export class UnifiedNavigator {
   // A grounded player's centre can be over air while the back edge of
   // their bounding box still touches a full block. Move toward that support
   // once, never toward an unverified neighbour or down an unknown drop.
-  async _recoverLedge(task, state) {
+  async _recoverLedge(task, state, goal = null) {
     const p = state.position;
     if (!state.onGround || !p || Math.abs(p.y - Math.round(p.y)) > 0.001) return false;
     const origin = floorPosition(p);
@@ -502,8 +510,8 @@ export class UnifiedNavigator {
     });
     if (!target) return false;
     await this._control(task, 'look', { yaw: yawForDirection(target.x + 0.5 - p.x, target.z + 0.5 - p.z), pitch: 0 });
-    const step = await this._control(task, 'move', { signal: task._abort.signal, forward: 1,
-      sneak: true, durationMs: target.distance > 0.8 ? 440 : 320 });
+    const step = await this._control(task, 'move', this._moveArgs(goal, { signal: task._abort.signal, forward: 1,
+      sneak: true, durationMs: target.distance > 0.8 ? 440 : 320 }));
     task.moves++;
     if (step?.ok === false) return false;
     await sleep(150);
@@ -512,7 +520,7 @@ export class UnifiedNavigator {
     return end.onGround && cell.x === target.x && cell.y === target.y && cell.z === target.z;
   }
 
-  async _centerStand(task, state, tolerance = 0.19) {
+  async _centerStand(task, state, tolerance = 0.19, goal = null) {
     const cell = floorPosition(state.position);
     const [support] = await this._readBlocksAt([{ ...cell, y: cell.y - 1 }]);
     if (!isSolidSupportBlock(support) || support.known === false || support.unknown) return false;
@@ -520,10 +528,10 @@ export class UnifiedNavigator {
       const p = state.position;
       const dx = cell.x + 0.5 - p.x, dz = cell.z + 0.5 - p.z;
       if (Math.max(Math.abs(dx), Math.abs(dz)) <= tolerance) return true;
-      if (!state.onGround || blockKey(p.x,p.y,p.z) !== blockKey(cell.x,cell.y,cell.z) || (await this._safety(state)).danger) return false;
+      if (!state.onGround || blockKey(p.x,p.y,p.z) !== blockKey(cell.x,cell.y,cell.z) || (await this._safety(state, null, goal)).danger) return false;
       await this._control(task, 'look', { yaw: yawForDirection(dx, dz), pitch: 0 });
-      const moved = await this._control(task, 'move', { signal: task._abort.signal, forward: 1, sneak: true,
-        durationMs: Math.min(280, Math.max(100, Math.hypot(dx, dz) * 660)) });
+      const moved = await this._control(task, 'move', this._moveArgs(goal, { signal: task._abort.signal, forward: 1, sneak: true,
+        durationMs: Math.min(280, Math.max(100, Math.hypot(dx, dz) * 660)) }));
       if (moved?.ok === false) return false;
       task.moves++;
       await sleep(150);
@@ -533,7 +541,7 @@ export class UnifiedNavigator {
     return state.onGround && Math.max(Math.abs(cell.x + 0.5 - p.x), Math.abs(cell.z + 0.5 - p.z)) <= tolerance;
   }
 
-  async _moveOne(task, from, next, args = {}, position = null) {
+  async _moveOne(task, from, next, args = {}, position = null, goal = null) {
     const dx = next.x - from.x;
     const dz = next.z - from.z;
     if (Math.abs(dx) + Math.abs(dz) !== 1) return { ok: false, reason: 'INVALID_STEP' };
@@ -542,7 +550,7 @@ export class UnifiedNavigator {
     let yaw = yawForDirection(dx, dz);
     if (position && next.y > from.y) {
       const lateral = dx ? position.z - from.z - 0.5 : position.x - from.x - 0.5;
-      if (Math.abs(lateral) > 0.21) await this._centerStand(task, await this._state());
+      if (Math.abs(lateral) > 0.21) await this._centerStand(task, await this._state(), 0.19, goal);
     }
     if (position && next.y === from.y) {
       const offset = dx ? position.z - from.z - 0.5 : position.x - from.x - 0.5;
@@ -550,32 +558,32 @@ export class UnifiedNavigator {
     }
     await this._control(task, 'look', { yaw, pitch: 0 });
     const durationMs = clampInt(args.stepMs, 80, 800, next.y > from.y ? 300 : 190);
-    const moved = await this._control(task, 'move', {
+    const moved = await this._control(task, 'move', this._moveArgs(goal, {
       signal: task._abort.signal,
       forward: 1,
       jump: next.y > from.y,
       sprint: args.sprint === true && this.config.allowSprint !== false,
       durationMs,
-    });
+    }));
     task.moves++;
     if (moved?.ok === false) return { ok: false, reason: moved.reason || NAV_REASONS.STUCK, state: moved.state || null, moved };
     let state = moved?.state?.position ? gridState(moved.state) : await this._state();
-    state = next.y < from.y ? await this._settleDescent(task, next, state) : await this._groundedState(task, state);
+    state = next.y < from.y ? await this._settleDescent(task, next, state, goal) : await this._groundedState(task, state);
     if (next.y > from.y && state.onGround && floorPosition(state.position)?.y === next.y) {
       // Jumping up can land just the front edge of the hitbox on the tread.
       // Complete the validated forward step before turning or replanning.
       const feet = floorPosition(state.position);
       if (feet.x === from.x && feet.z === from.z) {
         const support = (await this._readBlocksAt([{ x: next.x, y: next.y - 1, z: next.z }]))[0];
-        if (isSolidSupportBlock(support) && !(await this._safety(state)).danger) {
-          await this._control(task, 'move', { signal: task._abort.signal, forward: 1, durationMs: 100 });
+        if (isSolidSupportBlock(support) && !(await this._safety(state, null, goal)).danger) {
+          await this._control(task, 'move', this._moveArgs(goal, { signal: task._abort.signal, forward: 1, durationMs: 100 }));
           task.moves++;
           await sleep(100);
           state = await this._groundedState(task, await this._state());
         }
       }
     }
-    const danger = evaluateDanger(state, { ...this.guard, dangerHealth: this.config.dangerHealth, avoidWater: this.config.avoidHazards });
+    const danger = evaluateDanger(state, this._dangerGuard(goal));
     if (danger) return { ok: false, reason: danger.reason, message: danger.message, state };
     task.progress = { ...task.progress, moves: task.moves, position: state.position, health: state.health };
     return { ok: true, state, moved };
@@ -586,7 +594,7 @@ export class UnifiedNavigator {
     let currentState = await this._state();
     for (let index = 1; index < path.length && index <= maxNodes; index++) {
       await this._checkpoint(task);
-      const safety = await this._safety(currentState);
+      const safety = await this._safety(currentState, null, goal);
       if (safety.danger) return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state: currentState };
       const prevPos = currentState.position ? { x: Number(currentState.position.x), y: Number(currentState.position.y), z: Number(currentState.position.z) } : null;
       const from = floorPosition(currentState.position);
@@ -611,7 +619,7 @@ export class UnifiedNavigator {
         if (dig?.ok === false || dig?.broken === false) return { ok: false, reason: NAV_REASONS.NO_PATH, message: 'Could not clear ' + block.name + ' at ' + block.x + ',' + block.y + ',' + block.z, details: dig, state: currentState };
         task.progress = { ...task.progress, blocksDugForPath: (task.progress.blocksDugForPath || 0) + 1 };
       }
-      const step = await this._moveOne(task, from, next, args, prevPos);
+      const step = await this._moveOne(task, from, next, args, prevPos, goal);
       if (!step.ok) {
         if (step.reason === NAV_REASONS.STUCK) {
           task.failedMoves++;
@@ -645,7 +653,7 @@ export class UnifiedNavigator {
     while (Date.now() < deadline) {
       await this._checkpoint(task);
       const state = await this._groundedState(task, await this._state());
-      const safety = await this._safety(state);
+      const safety = await this._safety(state, null, goal);
       if (safety.danger) {
         return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state, engine: NAV_ENGINE, taskId: task.taskId };
       }
@@ -671,7 +679,7 @@ export class UnifiedNavigator {
         }
         if (planned.result.reason === 'START_BLOCKED' && !recoveredEdges.has(cell)) {
           recoveredEdges.add(cell);
-          if (await this._recoverLedge(task, state)) continue;
+          if (await this._recoverLedge(task, state, goal)) continue;
         }
         if (planned.result.reason === 'TIME_BUDGET' || planned.result.reason === 'EXPANSION_LIMIT') {
           await sleep(20);
@@ -989,7 +997,7 @@ export class UnifiedNavigator {
       task.goal = this._normalizeGoal(target, floorPosition(state.position));
       const result = await this._runToGoal(task, task.goal, target);
       if (result.ok && args.center === true) {
-        const centered = await this._centerStand(task, await this._state(), 0.15);
+        const centered = await this._centerStand(task, await this._state(), 0.15, task.goal);
         const end = await this._state();
         const arrived = centered && positionSatisfies(end.position, task.goal);
         return { ...result, ok: arrived, arrived, centered, position: end.position, state: end,

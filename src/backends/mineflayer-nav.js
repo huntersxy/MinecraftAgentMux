@@ -420,12 +420,15 @@ export class MineflayerNavigator {
         });
         return;
       }
-      if (typeof bot.health === 'number' && bot.health <= this.guard.dangerHealth) {
+      // A flee task carries an explicit guard override (dangerHealth: 0);
+      // its health event must not abort the same retreat the monitor allows.
+      const effectiveGuard = { ...this.guard, ...(task._guardOverrides || {}) };
+      if (typeof bot.health === 'number' && bot.health <= effectiveGuard.dangerHealth) {
         this._finishTask(task, 'failed', {
           error: {
             code: CODES.ACTION_FAILED,
             reason: NAV_REASONS.DANGER_LOW_HEALTH,
-            message: `Bot health dropped to ${bot.health} (<= ${this.guard.dangerHealth}); navigation aborted to avoid death`,
+            message: `Bot health dropped to ${bot.health} (<= ${effectiveGuard.dangerHealth}); navigation aborted to avoid death`,
             details: { health: bot.health, position: posObj(bot.entity?.position) },
           },
         });

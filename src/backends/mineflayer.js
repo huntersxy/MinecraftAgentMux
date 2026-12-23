@@ -1452,6 +1452,9 @@ export class MineflayerBackend extends NavigationBackend {
     const { ticks, durationMs, controls } = movement(args);
     const { forward, strafe, jump, sprint, sneak } = controls;
     const allowWater = args.allowWater === true;
+    // Navigation sets this only for explicit emergency flee goals; death,
+    // lava and drowning guards below still apply.
+    const emergencyEscape = args.emergencyEscape === true;
     if (Number.isFinite(args.yaw) || Number.isFinite(args.pitch)) await this.look({ yaw: args.yaw, pitch: args.pitch });
     const start = bot.entity.position.clone();
     const healthBefore = bot.health ?? null;
@@ -1535,7 +1538,7 @@ export class MineflayerBackend extends NavigationBackend {
           safetyAbort = { reason: 'DANGER_DROWNING', message: 'Movement stopped after entering water', details: { feetBlock: feetBlock?.name || null, headBlock: headBlock?.name || null, allowWater } };
           break;
         }
-        if (typeof bot.health === 'number' && bot.health > 0 && bot.health <= DANGER_HEALTH) {
+        if (!emergencyEscape && typeof bot.health === 'number' && bot.health > 0 && bot.health <= DANGER_HEALTH) {
           safetyAbort = { reason: 'DANGER_LOW_HEALTH', message: 'Movement stopped at critically low health', details: { health: bot.health } };
           break;
         }

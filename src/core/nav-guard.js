@@ -86,6 +86,26 @@ export function evaluateDanger(snapshot = {}, guard = DEFAULT_GUARD) {
   return null;
 }
 
+/**
+ * Explicit flee goals are the navigation layer's emergency-retreat intent.
+ * Ordinary travel, mining, exploration and combat approaches never match.
+ */
+export function isEmergencyEscapeGoal(goal) {
+  return goal?.kind === 'flee';
+}
+
+/**
+ * While retreating, critical health or a fresh damage spike is the reason to
+ * keep moving rather than a reason to freeze in place. Only the low-health and
+ * damage-spike abort rules are lifted: death/0 HP, lava, drowning and terrain
+ * limits still apply, and the task deadline/stuck detector bound the escape.
+ */
+export function guardForGoal(goal, guard = DEFAULT_GUARD) {
+  const g = { ...DEFAULT_GUARD, ...(guard || {}) };
+  if (!isEmergencyEscapeGoal(goal)) return g;
+  return { ...g, dangerHealth: 0, damageWindowMax: Number.POSITIVE_INFINITY };
+}
+
 export function createStuckTracker() {
   return { lastPos: null, lastProgressAt: 0, attempts: 0 };
 }

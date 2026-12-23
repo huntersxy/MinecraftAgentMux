@@ -23,6 +23,7 @@ function fixture(Backend) {
   const cells = new Map();
   const held = {};
   const actions = [];
+  const moveArgs = [];
   const events = [];
   let yaw = 0;
   const player = { position: pos(0.5, 64, 0.5), health: 20, connected: true, inWorld: true };
@@ -49,7 +50,11 @@ function fixture(Backend) {
     { id: 2, username: 'Alex', position: pos(5.5), distance: 5 },
   ] } });
   backend.look = async (args) => { yaw = args.yaw; };
-  backend.move = async () => {
+  backend.move = async (args = {}) => {
+    moveArgs.push(args);
+    if (!args.emergencyEscape && typeof player.health === 'number' && player.health > 0 && player.health <= 10) {
+      return { ok: false, reason: 'DANGER_LOW_HEALTH', message: 'Movement stopped at critically low health', state: state() };
+    }
     const rad = yaw * Math.PI / 180;
     player.position.x -= Math.round(Math.sin(rad));
     player.position.z += Math.round(Math.cos(rad));
@@ -70,7 +75,7 @@ function fixture(Backend) {
     held[args.expectedBlock] = (held[args.expectedBlock] ?? 0) + 1;
     return { ok: true, broken: true };
   };
-  return { backend, player, cells, held, events, actions };
+  return { backend, player, cells, held, events, actions, moveArgs };
 }
 
 for (const Backend of [MineflayerBackend, HeadlessMcBackend]) {
@@ -157,6 +162,86 @@ for (const Backend of [MineflayerBackend, HeadlessMcBackend]) {
       if (health === 5) assert.equal(snapshot.task.error.reason, 'DANGER_LOW_HEALTH');
     }
     assert.equal(events.length, 2);
+  });
+
+  test(name + ': low health blocks ordinary navigation but explicit flee remains a bounded escape', async () => {
+    const { backend, player, cells, actions, moveArgs } = fixture(Backend);
+    const key = ({ x, y, z }) => [x, y, z].join(',');
+
+    // Healthy ordinary navigation never opts into the emergency movement flag.
+    const normal = await backend.goto({ x: 3, z: 0, timeoutMs: 3000 });
+    assert.equal(normal.state, 'completed');
+    assert.ok(moveArgs.length > 0 && moveArgs.every((a) => !a.emergencyEscape));
+    Object.assign(player.position, { x: 0.5, y: 64, z: 0.5 });
+    actions.length = 0;
+    moveArgs.length = 0;
+
+    backend.observe = async () => ({ nearbyEntities: { entities: [
+      { id: 9, name: 'skeleton', position: pos(-2.5, 64, 0.5), distance: 3 },
+    ] } });
+    player.health = 6;
+
+    // Ordinary travel is still refused at critical health and moves nothing.
+    const blocked = await backend.goto({ x: 3, z: 0, timeoutMs: 1500 });
+    assert.equal(blocked.state, 'failed');
+    assert.equal(blocked.error.reason, 'DANGER_LOW_HEALTH');
+    assert.deepEqual(actions, []);
+
+    // The system under-attack flee path (navAction flee) keeps moving and arrives.
+    const viaNav = await backend.navAction({ action: 'flee', x: -2.5, y: 64, z: 0.5, distance: 6, timeoutMs: 3000 });
+    assert.equal(viaNav.state, 'completed');
+    assert.equal(viaNav.result.arrived, true);
+    assert.ok(player.position.x >= 3.5, 'flee moved far enough from the threat');
+    assert.ok(actions.length > 0 && moveArgs.every((a) => a.emergencyEscape === true));
+
+    // An explicit goto flee/invert goal uses the same emergency guard.
+    Object.assign(player.position, { x: 0.5, y: 64, z: 0.5 });
+    actions.length = 0;
+    moveArgs.length = 0;
+    const viaGoto = await backend.goto({ goal: 'invert', x: -2.5, y: 64, z: 0.5, distance: 6, timeoutMs: 3000 });
+    assert.equal(viaGoto.state, 'completed');
+    assert.equal(viaGoto.result.arrived, true);
+    assert.ok(player.position.x >= 3.5, 'goto flee moved far enough from the threat');
+    assert.ok(actions.length > 0 && moveArgs.every((a) => a.emergencyEscape === true));
+
+    // Escape never bypasses death, lava or drowning guards.
+    Object.assign(player.position, { x: 0.5, y: 64, z: 0.5 });
+    player.health = 6;
+    cells.set(key(pos(0, 64, 0)), 'lava');
+    const lava = await backend.navAction({ action: 'flee', x: -2.5, y: 64, z: 0.5, distance: 6, timeoutMs: 1500 });
+    assert.equal(lava.state, 'failed');
+    assert.equal(lava.error.reason, 'DANGER_LAVA');
+    cells.delete(key(pos(0, 64, 0)));
+
+    player.inWater = true;
+    player.oxygen = 3;
+    const drowning = await backend.navAction({ action: 'flee', x: -2.5, y: 64, z: 0.5, distance: 6, timeoutMs: 1500 });
+    assert.equal(drowning.state, 'failed');
+    assert.equal(drowning.error.reason, 'DANGER_DROWNING');
+    delete player.inWater;
+    delete player.oxygen;
+
+    player.health = 0;
+    const dead = await backend.navAction({ action: 'flee', x: -2.5, y: 64, z: 0.5, distance: 6, timeoutMs: 1500 });
+    assert.equal(dead.state, 'failed');
+    assert.equal(dead.error.reason, 'DEATH');
+  });
+
+  test(name + ': an explicit flee that cannot reach safety is still bounded by the task deadline', async () => {
+    const { backend, player, moveArgs } = fixture(Backend);
+    const baseMove = backend.move;
+    backend.move = async (args) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return await baseMove(args);
+    };
+    player.health = 6;
+    const startedAt = Date.now();
+    const timed = await backend.navAction({ action: 'flee', x: -2.5, y: 64, z: 0.5, distance: 1000, timeoutMs: 1000 });
+    assert.equal(timed.state, 'failed');
+    assert.equal(timed.error.reason, 'TIMEOUT');
+    assert.ok(Date.now() - startedAt < 2500);
+    assert.ok(moveArgs.length > 0 && moveArgs.every((a) => a.emergencyEscape === true));
+    await backend.nav.dispose();
   });
 
   test(name + ': no-dig and memory protection constrain planning; placement requires permission and verification', async () => {

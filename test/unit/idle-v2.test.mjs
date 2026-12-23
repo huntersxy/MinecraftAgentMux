@@ -159,6 +159,39 @@ test('Idle v2 Layer A survival reflexes protect bot even when Layer B ambient id
   }
 });
 
+test('Idle v2 repeated under-attack hits do not cancel an active flee escape', async () => {
+  const { agent, mockBackend, calls, cleanup } = createIdleTestAgent();
+  try {
+    await agent.idle.handle({ preset: 'survival_chill', idleDelayMs: 0 });
+    let stopCalls = 0;
+    mockBackend.stop = async () => {
+      stopCalls++;
+      return { ok: true, stopped: true };
+    };
+    const fleeTask = { taskId: 'flee-live', state: 'running', goal: { kind: 'flee' }, args: { action: 'flee' } };
+    mockBackend.nav.store.active = fleeTask;
+    agent.idle._idleTaskId = fleeTask.taskId;
+    agent.idle._activityCooldowns.set('idle_flee', Date.now());
+    const fleeCallsBefore = calls.flee.length;
+
+    agent.idle.notifyUnderAttack({ damage: 2, health: 4, attacker: { id: 77, name: 'skeleton' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(stopCalls, 0, 'the running retreat must not be preempted by another hit');
+    assert.equal(mockBackend.nav.store.active, fleeTask);
+    assert.equal(calls.flee.length, fleeCallsBefore);
+
+    // Passive navigation is still preempted so self-defense can take over.
+    const wanderTask = { taskId: 'wander-live', state: 'running', goal: { kind: 'xz' }, args: { goal: 'xz' } };
+    mockBackend.nav.store.active = wanderTask;
+    agent.idle._idleTaskId = null;
+    agent.idle.notifyUnderAttack({ damage: 2, health: 4, attacker: { id: 78, name: 'zombie' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(stopCalls, 1, 'non-escape navigation is still preempted under attack');
+  } finally {
+    cleanup();
+  }
+});
+
 test('Idle v2 Worker-designed IdlePlan supports plan_context, gather_nearby, tend_farm, and explore', async () => {
   const { agent, calls, cleanup } = createIdleTestAgent();
   try {

@@ -307,6 +307,17 @@ export class IdleController {
     return backend?.nav?.store?.active || backend?.driver?.store?.active || null;
   }
 
+  _isEscapeTask(task) {
+    if (!task) return false;
+    const rawGoal = task.args?.goal;
+    const goalKinds = [
+      task.goal?.kind,
+      rawGoal && typeof rawGoal === 'object' ? rawGoal.kind : rawGoal,
+    ].map((value) => String(value || '').toLowerCase());
+    const action = String(task.args?.action || task.args?.mode || '').toLowerCase();
+    return goalKinds.includes('flee') || goalKinds.includes('invert') || action === 'flee' || action === 'invert';
+  }
+
   _getOwnedActiveTaskId() {
     if (!this._idleTaskId) return null;
     const active = this._getActiveBackendNav();
@@ -378,6 +389,12 @@ export class IdleController {
     const ambientDefense = this._isActive() && this._effectiveActivities().includes('self_defense');
     const reflexDefense = !this._isActive() && this.reflexes.isEnabled() && this.reflexes.config.underAttackDefense;
     if (!ambientDefense && !reflexDefense) return;
+    // A retreat that is already running is the self-defense response. Repeated
+    // hits must not cancel it and burn the flee cooldown while the bot stands
+    // in the line of fire; the navigation task's own deadline/stuck guards
+    // still keep the escape bounded.
+    const running = this._getActiveBackendNav();
+    if (running?.state === 'running' && this._isEscapeTask(running)) return;
 
     const trigger = () => (ambientDefense ? this._tick().catch(() => {}) : this.runReflexTick().catch(() => {}));
 

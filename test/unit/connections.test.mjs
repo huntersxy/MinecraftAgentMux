@@ -390,6 +390,48 @@ test('Mineflayer movement stops on water contact unless swimming is explicitly a
   assert.equal(openYaw, -90);
 });
 
+test('Mineflayer movement allows emergency escape at low health while preserving other safety aborts', async (t) => {
+  const { config } = fixture(t);
+  const mf = new MineflayerBackend({ config, logger });
+  mf.connected = mf.inWorld = true;
+  const held = {};
+  mf.bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, isInWater: false, isInLava: false },
+    health: 6,
+    food: 20,
+    waitForTicks: async () => {},
+    setControlState: (key, value) => { held[key] = value; },
+    blockAt: () => ({ name: 'air', boundingBox: 'empty' }),
+    time: { timeOfDay: 1000, age: 1000, day: 0 },
+    game: { gameMode: 'survival', dimension: 'overworld' },
+    entities: {},
+    players: {},
+  };
+  const blocked = await mf.move({ forward: 1, ticks: 2 });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'DANGER_LOW_HEALTH');
+  const escaped = await mf.move({ forward: 1, ticks: 2, emergencyEscape: true });
+  assert.equal(escaped.ok, true);
+  assert.equal(escaped.aborted, undefined);
+  assert.equal(held.forward, false, 'controls are released after the emergency step');
+
+  mf.bot.blockAt = () => ({ name: 'lava', boundingBox: 'empty' });
+  const lava = await mf.move({ forward: 1, ticks: 2, emergencyEscape: true });
+  assert.equal(lava.ok, false);
+  assert.equal(lava.reason, 'DANGER_LAVA');
+
+  mf.bot.blockAt = () => ({ name: 'water', boundingBox: 'empty' });
+  const water = await mf.move({ forward: 1, ticks: 2, emergencyEscape: true });
+  assert.equal(water.ok, false);
+  assert.equal(water.reason, 'DANGER_DROWNING');
+
+  mf.bot.blockAt = () => ({ name: 'air', boundingBox: 'empty' });
+  mf.bot.health = 0;
+  const dead = await mf.move({ forward: 1, ticks: 2, emergencyEscape: true });
+  assert.equal(dead.ok, false);
+  assert.equal(dead.reason, 'DEATH');
+});
+
 test('a stale bridge descriptor cannot route actions to another game process', async (t) => {
   const { config } = fixture(t);
   const client = new ClientBridgeClient({ profileDir: config.runDir, expectedPid: 12345 });

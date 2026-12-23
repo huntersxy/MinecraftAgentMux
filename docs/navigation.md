@@ -31,6 +31,7 @@
 
 - `mc_mine` 默认 `countMode: "delta"`（本次新增挖掘量）；传 `total` 时先扣除背包存量。任务查询返回的 `task.result` 与直接调用返回的 `result` 都区分 `mined`、`collected` 与 `uncollectedDrops`。
 - 运行中可通过 `mc_path` 查进度、`mc_nav_action({ action: "pause" | "resume" })` 暂停/恢复、`mc_stop` 随时取消。
+- 低血量与连续掉血保护仍会以 `DANGER_LOW_HEALTH` 拒绝普通导航、采矿与探索；只有显式 `flee`/`invert` 脱身目标在受击或低血量时继续移动。死亡/0 血、岩浆、溺水与地形限制仍然生效，脱身过程由任务超时与卡住检测限定预算。
 
 ---
 

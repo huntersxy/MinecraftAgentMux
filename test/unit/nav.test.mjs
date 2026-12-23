@@ -11,6 +11,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -25,6 +26,8 @@ import {
   resetStuckTracker,
   updateStuckTracker,
   updateDamageWindow,
+  guardForGoal,
+  isEmergencyEscapeGoal,
   isLavaBlockName,
   isWaterBlockName,
 } from '../../src/core/nav-guard.js';
@@ -132,6 +135,56 @@ test('nav-guard: danger detection covers death, lava, drowning, low health and d
   assert.equal(isWaterBlockName('bubble_column'), true);
   assert.equal(isWaterBlockName('stone'), false);
   assert.ok(DEFAULT_GUARD.dangerHealth > 0);
+});
+
+test('nav-guard: only explicit flee goals lift low-health and damage-spike aborts', () => {
+  const flee = { kind: 'flee', x: 0, z: 0, distance: 8 };
+  assert.equal(isEmergencyEscapeGoal(flee), true);
+  assert.equal(isEmergencyEscapeGoal({ kind: 'xz', x: 0, z: 0 }), false);
+  assert.equal(isEmergencyEscapeGoal(null), false);
+
+  // Ordinary goals keep the configured critical-health threshold.
+  const regular = guardForGoal({ kind: 'xz' }, { dangerHealth: 10 });
+  assert.equal(regular.dangerHealth, 10);
+  assert.equal(evaluateDanger({ health: 5 }, regular).reason, NAV_REASONS.DANGER_LOW_HEALTH);
+  assert.equal(evaluateDanger({ health: 12, damageWindow: { lost: 11 } }, regular).reason, NAV_REASONS.DANGER_LOW_HEALTH);
+
+  // A retreat can keep moving while low or freshly hit, but lethal hazards stay guarded.
+  const escape = guardForGoal(flee, { dangerHealth: 10 });
+  assert.equal(evaluateDanger({ health: 5 }, escape), null);
+  assert.equal(evaluateDanger({ health: 0.2 }, escape), null);
+  assert.equal(evaluateDanger({ health: 12, damageWindow: { lost: 11 } }, escape), null);
+  assert.equal(evaluateDanger({ health: 0 }, escape).reason, NAV_REASONS.DEATH);
+  assert.equal(evaluateDanger({ dead: true, health: 5 }, escape).reason, NAV_REASONS.DEATH);
+  assert.equal(evaluateDanger({ health: 5, inLava: true }, escape).reason, NAV_REASONS.DANGER_LAVA);
+  assert.equal(evaluateDanger({ health: 5, inWater: true, oxygen: 3 }, escape).reason, NAV_REASONS.DANGER_DROWNING);
+  assert.equal(
+    evaluateDanger({ health: 5, feetBlock: 'water', oxygen: null }, guardForGoal(flee, { dangerHealth: 10, avoidWater: true })).reason,
+    NAV_REASONS.DANGER_DROWNING,
+  );
+});
+
+test('mineflayer-nav: health events do not abort a flee task carrying a guard override', () => {
+  const bot = new EventEmitter();
+  bot.health = 5;
+  bot.entity = { position: new Vec3(0, 64, 0) };
+  const nav = Object.create(MineflayerNavigator.prototype);
+  nav.bot = bot;
+  nav.guard = { dangerHealth: 10 };
+  nav._globalListeners = [];
+  const finished = [];
+  nav._finishTask = (task, state, outcome) => { finished.push({ task, state, outcome }); };
+  nav.store = { active: { state: 'running', _damageWindow: null } };
+  nav._attachGlobalListeners();
+
+  bot.emit('health');
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].outcome.error.reason, 'DANGER_LOW_HEALTH');
+
+  finished.length = 0;
+  nav.store.active = { state: 'running', _guardOverrides: { dangerHealth: 0, damageWindowMax: 999 }, _damageWindow: null };
+  bot.emit('health');
+  assert.equal(finished.length, 0);
 });
 
 test('nav-guard: water avoidance aborts even when oxygen telemetry is unavailable', () => {
