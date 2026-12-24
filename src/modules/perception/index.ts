@@ -17,3 +17,5 @@ export * from './builders.ts';
 export * from './adapter-normalizer.ts';
 export * from './passive-runtime.ts';
 export * from './context-broker.ts';
+export * from './map-layout.ts';
+export * from './map-service.ts';
