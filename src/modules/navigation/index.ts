@@ -1,7 +1,7 @@
 /**
  * Navigation module public API.
  *
- * Planning/safety layer migrated to strict TypeScript:
+ * Planning/safety layers (strict TypeScript, no backend/session objects):
  *  - `pathfinder`: unified voxel A* (injected world samples + clock)
  *  - `route-planner`: structured ramp/spiral/corridor access routes
  *  - `guard`: danger, stuck and damage-window decisions
@@ -9,13 +9,19 @@
  *  - `actions`: tunnel spec and crop metadata
  *  - `block-search`: loaded-section spatial block search
  *
- * Executors (unified navigator, navigation tasks, route executor, backend
- * movement and waypoint persistence) are wired in by later integration layers
- * through explicit ports; nothing here imports a backend or session object.
+ * Execution/service layer (fully injected through explicit ports):
+ *  - `ports`: world reads, movement/look controls, optional block ops,
+ *    inventory, place/waypoint resolvers, events
+ *  - `service`: `NavigationService` (`goto`, `follow`, `stop`, `status`,
+ *    task queries) created via `createNavigationService`
+ *  - `waypoints`: scoped waypoint repository/resolver contracts and helpers
  */
 export * from './actions.ts';
 export * from './block-search.ts';
 export * from './config.ts';
 export * from './guard.ts';
 export * from './pathfinder.ts';
+export type * from './ports.ts';
 export * from './route-planner.ts';
+export * from './service.ts';
+export * from './waypoints.ts';
