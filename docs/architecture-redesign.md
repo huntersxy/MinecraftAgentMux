@@ -73,7 +73,7 @@ src/
 | `acquisition` | 采矿/采集、合成、烧炼、递归获取、容器搜索与取物规划 | `search-service`、`search-ports`、`craft-service`/`craft-planner`、`smelt-service`/`smelt-plan`、`obtain-*`、`mining-plan`、`guards` | search 索引可用；真实 live 扫描/取物/craft/smelt 适配器缺口见 TODO |
 | `combat` | 主动战斗、战术、伤害来源判定 | `service`、`combat-tactics`、`damage`、`damage-assessment` | 严格 TS，注入端口 |
 | `reflex` | 常驻保命反射：低血拦截、进食、重生、溺水、危险撤离、自卫触发 | `engine`、`rules`、`threat-board`、`ports` | 已迁移，并通过 `runtime/backends/reflex-runtime-adapter.ts` 默认挂到 `SessionRuntime`（真实联调待做） |
-| `idle` | Layer B 闲置自主：计划、预设、行为积木、计划持久化 | `controller`、`plan`、`plan-store`、`presets`、`behaviors`、`state`、`adapters` | 已迁移，**尚未自动挂到新 SessionRuntime** |
+| `idle` | Layer B 闲置自主：计划、预设、行为积木、计划持久化 | `controller`、`plan`、`plan-store`、`presets`、`behaviors`、`state`、`adapters` | 已迁移，已通过 `runtime/backends/idle-runtime-adapter.ts` 默认挂到有 raw backend 的 `SessionRuntime`（`options.idle: false` 可关闭；部分行为端口仍为 `UNSUPPORTED` 降级） |
 | `companion` | 双层陪伴编排、指令邮箱、报告、audience 规则、路由 | `controller`、`directives`、`reports`、`router`、`ports`、`types` | 由 `CompanionRuntime` 与 `/api/layers/*` 驱动 |
 | `automation` | 预设注册表/双形态执行、领域入口路由、行列与脚本资源模型 | `preset-registry`、`preset-types`、`builtin-presets`、`declarative-runner`、`sandbox` | 仅内置 `fishing` 类别目前随仓库；队列/管线旧实现仍在 legacy |
 
@@ -121,7 +121,7 @@ src/
 - ✅ `MapService` + `src/runtime/render/map-png.ts` + atlas PG 仓库 + `/api/map/*` + `src/web/` 地图控制台；`mc_observe` 提供 `scene/features/blocks/hotspots/inspect/legend/map_image`。
 - ✅ 协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`，`SessionRuntime` 有 raw backend 时默认启用）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`；✅ `reflex-runtime-adapter` 默认启动 ReflexEngine（1s 周期自保 + 订阅协议威胁 `subscribeThreats` + 自动进食/溺水/危险撤离/基础自卫/夜间安全）。仍无协议事件 push，被动感知富上下文主要依赖适配器 mod。
 - ⚠️ `atlas_cells` 的 terrain 投影已接入 `MapService`（`runtime/adapters/atlas-map-source.ts`，仍需真实写入端数据）；WebUI 无 SSE 实时更新。
-- ✅ `reflex` 已自动挂到新 session 并订阅协议威胁（`SessionReflexOptions` 可配置/关闭）；⚠️ `idle` 尚未自动挂载；`WorldModel → reflex` 的全量抢占链路仍为简化/待联调。
+- ✅ `reflex` 已自动挂到新 session 并订阅协议威胁（`SessionReflexOptions` 可配置/关闭）；✅ `idle` 已通过 `idle-runtime-adapter` 默认挂到有 raw backend 的 session（`SessionIdleOptions` 可配置/关闭，默认预设 `survival_chill`）；⚠️ idle 的采集/容器/熔炉/睡眠/脚本端口仍为 `UNSUPPORTED` 降级，缺真实游戏联调；`WorldModel → reflex` 的全量抢占链路仍为简化/待联调。
 
 ## 8. DSH 插件重写（Chat + Worker）
 
@@ -138,13 +138,13 @@ src/
 | P0 | ✅ 完成 | 架构决策、TS 严格配置 + ESLint + 架构守卫、共享叶子模块 |
 | P1 | ✅ 完成 | 本地 PostgreSQL + schema/迁移、`knowledge`、`memory`、仓库端口、PG 适配器、`app/database`、`SessionScope`/`ports` |
 | P2 | ✅ 模块迁移完成，✅ 采集后端接线已接通 | 12 个领域模块均已迁入严格 TS/注入；`acquisition-runtime-adapter` 已默认接通 raw backend 的 `mc_craft`/`mc_smelt`/live scanner/`mc_get` getExecutor（仍有可选端口限制与真实联调待做） |
-| P3 | ✅ 完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；`reflex` 已自动挂载并接协议威胁，`idle` 仍待自动挂载（P4）；旧文件仍留 legacy 作为旧测试/脚本依赖 |
+| P3 | ✅ 完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；`reflex` 已自动挂载并接协议威胁，`idle` 已通过 `idle-runtime-adapter` 默认挂载（部分端口降级，真实联调遗留）；旧文件仍留 legacy 作为旧测试/脚本依赖 |
 | P4 | ⏳ 进行中 | `interfaces/http`、`web`、`app` 新入口、MCP/REST/地图/层 API 与新插件页面已落盘；尚待真实后端适配器、协议感知接入、legacy 低层连接替换与 `src/legacy/**` 删除、旧脚本迁移、真实联调与文档收尾 |
 
 ## 10. 剩余 TODO（按依赖顺序）
 
 1. **真实后端适配器**：`acquisition-runtime-adapter` 已接通 `getExecutor`（`mc_get`）、live 容器读取器（`mc_search`）、`mc_craft`/`mc_smelt` 会话服务；下一步做真实 Minecraft 后端联调，并补齐可选 `InventoryService`/`MemoryPort`/工作站放置/`collectDrops`/LOS 重试。
-2. **协议感知与 reflex 接入**：把协议方块/实体/状态事件规范化为 `WorldSignal` 喂入 `WorldModel`；实现自动被动循环的协议输入；把 `Permitted` 的威胁信号接到 `reflex` 引擎并挂载到 `SessionRuntime`；评估 `idle` 自动挂载与 Controller 生命周期。
+2. **协议感知与 reflex 接入**：把协议方块/实体/状态事件规范化为 `WorldSignal` 喂入 `WorldModel`；实现自动被动循环的协议输入；把 `Permitted` 的威胁信号接到 `reflex` 引擎并挂载到 `SessionRuntime`；`idle` 已完成自动挂载与 Controller 生命周期接线，剩余采集/容器/熔炉/睡眠/脚本等行为端口实现与真实联调。
 3. **地图收尾**：`atlas_cells` terrain 投影已接入 `MapService`；补地图 SSE/刷新端到端验证。
 4. **legacy 清理**：`SessionManager` 的 config/probe/router/adapters/cache/backend-registry 已迁到 `src/runtime/session/`；剩余低层 `MineflayerBackend`/`HeadlessMcBackend`（及其内部依赖）待迁出；迁移旧测试与旧脚本（`mcp:stdio`、`cli`、`doctor`、`test:nav`）到新入口或正式移除；删除 `src/legacy/**`。
 5. **DSH 联调**：用真实 DSH 宿主 + 真实 Minecraft 会话验证 Chat/Worker 双流、指令邮箱、报告、地图 iframe；把插件运行管理器从旧入口切到 `src/index.ts`。

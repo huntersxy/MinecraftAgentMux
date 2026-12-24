@@ -75,6 +75,8 @@ import type {
   ProtocolSelfSnapshot,
   ReflexRuntimeServices,
   CreateReflexRuntimeOptions,
+  CreateIdleRuntimeOptions,
+  IdleRuntimeServices,
   SessionBackendAdapter,
   BackendSleep,
   ContainerSnapshotReader,
@@ -82,6 +84,7 @@ import type {
 } from '../runtime/backends/index.ts';
 import {
   createAcquisitionRuntimeServices,
+  createIdleRuntimeServices,
   createProtocolContextProviders,
   createProtocolPerceptionBridge,
   createReflexRuntimeServices,
@@ -89,6 +92,7 @@ import {
   resolveBackend,
 } from '../runtime/backends/index.ts';
 import type { ReflexEngine } from '../modules/reflex/index.ts';
+import type { IdleController } from '../modules/idle/index.ts';
 import { loadAtlasMapData, type AtlasMapData } from '../runtime/adapters/atlas-map-source.ts';
 import {
   createMemoryContextProviders,
@@ -198,6 +202,25 @@ export type SessionReflexOptions = Omit<
   readonly enabled?: boolean;
 };
 
+/** Optional idle ambient-runtime controls accepted by the session composition root. */
+export type SessionIdleOptions = Omit<
+  Partial<CreateIdleRuntimeOptions>,
+  | 'backend'
+  | 'adapter'
+  | 'host'
+  | 'navigation'
+  | 'clock'
+  | 'ids'
+  | 'logger'
+  | 'identity'
+  | 'reflexEngine'
+  | 'protocolPerception'
+  | 'memory'
+> & {
+  /** Defaults to true: an idle runtime is created whenever a raw backend exists. */
+  readonly enabled?: boolean;
+};
+
 /** Optional service overrides; takes precedence over top-level convenience options. */
 export interface SessionServiceOverrides {
   readonly host?: SessionToolHost | null;
@@ -254,6 +277,8 @@ export interface SessionRuntimeOptions {
   readonly protocolPerception?: SessionProtocolPerceptionOptions | false;
   /** Reflex survival runtime; default enabled when a backend exists (`false` disables). */
   readonly reflex?: SessionReflexOptions | false;
+  /** Idle ambient runtime; default enabled when a backend exists (`false` disables). */
+  readonly idle?: SessionIdleOptions | false;
   /** Service override bag; takes precedence over top-level convenience fields. */
   readonly services?: SessionServiceOverrides;
 }
@@ -281,6 +306,7 @@ export interface SessionRuntimeServices {
   readonly passive: PassivePerceptionRuntime | null;
   readonly protocolPerception: ProtocolPerceptionBridge | null;
   readonly reflex: ReflexRuntimeServices | null;
+  readonly idle: IdleRuntimeServices | null;
   readonly presetRegistry: PresetRegistry | null;
   readonly atlas: AtlasRepository | null;
   readonly memoryContextProviders: readonly ContextProvider[];
@@ -306,6 +332,10 @@ export interface SessionRuntime {
   readonly reflexRuntime: ReflexRuntimeServices | null;
   /** Convenience alias of `reflexRuntime.engine` (null when no reflex runtime exists). */
   readonly reflexEngine: ReflexEngine | null;
+  /** Idle ambient runtime wired to raw backend/host/navigation/reflex (null without a raw backend or when disabled). */
+  readonly idleRuntime: IdleRuntimeServices | null;
+  /** Convenience alias of `idleRuntime.controller` (null when no idle runtime exists). */
+  readonly idleController: IdleController | null;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -683,6 +713,32 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     }
   }
 
+  /* 8c. Idle ambient runtime: default on whenever a raw backend exists. */
+  const idleOptions = typeof options.idle === 'object' ? options.idle : undefined;
+  let idleRuntime: IdleRuntimeServices | null = null;
+  if (rawBackend !== null && options.idle !== false && idleOptions?.enabled !== false) {
+    try {
+      idleRuntime = createIdleRuntimeServices({
+        ...idleOptions,
+        backend: rawBackend,
+        ...(backendAdapter !== null ? { adapter: backendAdapter } : {}),
+        host,
+        navigation,
+        clock,
+        ids: platform.ids,
+        ...(logger !== undefined ? { logger } : {}),
+        identity,
+        reflexEngine: reflexRuntime?.engine ?? null,
+        protocolPerception: protocolPerceptionBridge,
+        memory,
+      });
+    } catch (error: unknown) {
+      logWarning(logger, 'session-runtime: idle runtime creation failed', {
+        error: errorMessage(error),
+      });
+    }
+  }
+
   /* 9. Tool bindings. The deferred invoker breaks the preset<->runtime cycle. */
   const runtimeInvoker: { current: PresetToolInvoker | null } = { current: null };
   const deferredInvoker: PresetToolInvoker = {
@@ -754,6 +810,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     passive: passiveRuntime,
     protocolPerception: protocolPerceptionBridge,
     reflex: reflexRuntime,
+    idle: idleRuntime,
     presetRegistry,
     atlas: atlasRepository,
     memoryContextProviders,
@@ -795,6 +852,15 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           error: errorMessage(error),
         });
       }
+      if (idleRuntime !== null) {
+        try {
+          await idleRuntime.stop();
+        } catch (error: unknown) {
+          logWarning(logger, 'session-runtime: idle runtime stop failed', {
+            error: errorMessage(error),
+          });
+        }
+      }
       if (navigation?.stop !== undefined) {
         try {
           await navigation.stop(undefined, 'session runtime stopped');
@@ -835,6 +901,15 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           error: errorMessage(error),
         });
       }
+      if (idleRuntime !== null) {
+        try {
+          await idleRuntime.dispose();
+        } catch (error: unknown) {
+          logWarning(logger, 'session-runtime: idle runtime dispose failed', {
+            error: errorMessage(error),
+          });
+        }
+      }
     })();
     return disposePromise;
   };
@@ -871,8 +946,24 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         });
       }
     }
+    if (idleRuntime !== null) {
+      try {
+        // IdleController.start() is async (waypoint binding); the adapter
+        // kicks it off without blocking the synchronous session start().
+        const idleStart = idleRuntime.start();
+        void idleStart.catch((error: unknown) => {
+          logWarning(logger, 'session-runtime: idle runtime start failed', {
+            error: errorMessage(error),
+          });
+        });
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: idle runtime start failed', {
+          error: errorMessage(error),
+        });
+      }
+    }
     // A successful (re)start re-arms stop() so a later stop/dispose cancels it again.
-    if (passiveStarted || protocolStarted || reflexStarted) stopPromise = null;
+    if (passiveStarted || protocolStarted || reflexStarted || idleRuntime !== null) stopPromise = null;
     return passiveRuntime !== null ? passiveStarted : protocolStarted;
   };
 
@@ -918,6 +1009,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     protocolPerceptionBridge,
     reflexRuntime,
     reflexEngine: reflexRuntime?.engine ?? null,
+    idleRuntime,
+    idleController: idleRuntime?.controller ?? null,
     contextBroker,
     toolRegistry: bound.registry,
     toolRuntime: bound.runtime,

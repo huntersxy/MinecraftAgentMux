@@ -1,0 +1,445 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createIdleRuntimeServices } from '../../src/runtime/backends/index.ts';
+import type {
+  IdleNavigationServiceLike,
+  IdleRuntimeTimerScheduler,
+} from '../../src/runtime/backends/index.ts';
+import { createSessionRuntime } from '../../src/app/session-runtime.ts';
+import type { GotoArgs } from '../../src/modules/navigation/index.ts';
+import type { ClockPort, IdPort, LoggerPort, PlatformPorts, SessionIdentity } from '../../src/ports/index.ts';
+
+const IDENTITY: SessionIdentity = Object.freeze({
+  serverKey: 'Idle-Test',
+  host: '127.0.0.1',
+  port: 25565,
+  dimension: 'minecraft:Overworld',
+  worldId: 'Idle Save',
+});
+
+const clock: ClockPort = {
+  nowMs: (): number => Date.parse('2026-01-01T00:00:00.000Z'),
+  nowIso: (): string => '2026-01-01T00:00:00.000Z',
+};
+
+const ids: IdPort = {
+  uuid: (): string => 'idle-test-id',
+};
+
+function silentLogger(): LoggerPort {
+  return { debug: (): void => undefined, info: (): void => undefined, warn: (): void => undefined, error: (): void => undefined };
+}
+
+interface ScheduledTask {
+  readonly delayMs: number;
+  readonly callback: () => void;
+  readonly repeat: boolean;
+  cancelled: boolean;
+}
+
+function createManualScheduler(): {
+  readonly scheduler: IdleRuntimeTimerScheduler;
+  readonly tasks: ScheduledTask[];
+  fire(index: number): void;
+} {
+  const tasks: ScheduledTask[] = [];
+  return {
+    tasks,
+    scheduler: {
+      schedule(delayMs: number, callback: () => void): () => void {
+        const entry: ScheduledTask = { delayMs, callback, repeat: false, cancelled: false };
+        tasks.push(entry);
+        return (): void => {
+          entry.cancelled = true;
+        };
+      },
+      every(delayMs: number, callback: () => void): () => void {
+        const entry: ScheduledTask = { delayMs, callback, repeat: true, cancelled: false };
+        tasks.push(entry);
+        return (): void => {
+          entry.cancelled = true;
+        };
+      },
+    },
+    fire(index: number): void {
+      const entry = tasks[index];
+      assert.ok(entry !== undefined, `expected task ${index}`);
+      if (!entry.repeat) entry.cancelled = true;
+      entry.callback();
+    },
+  };
+}
+
+function createFakeNavigation(): {
+  readonly service: IdleNavigationServiceLike;
+  readonly gotoCalls: GotoArgs[];
+  readonly stopCalls: { readonly taskId?: string; readonly reason?: string }[];
+  running: boolean;
+  taskId: string | null;
+} {
+  const state = {
+    running: false,
+    taskId: null as string | null,
+    gotoCalls: [] as GotoArgs[],
+    stopCalls: [] as { readonly taskId?: string; readonly reason?: string }[],
+    service: null as unknown as IdleNavigationServiceLike,
+  };
+  state.service = {
+    goto: (args: GotoArgs): unknown => {
+      state.gotoCalls.push(args);
+      state.running = true;
+      state.taskId = 'nav-task-1';
+      return Promise.resolve({ ok: true, taskId: 'nav-task-1', state: 'running', running: true });
+    },
+    status: (): unknown => {
+      if (!state.running) return { ok: true, action: 'status', state: 'idle', running: false, taskId: null, activeTaskId: null, tasks: [] };
+      return { ok: true, action: 'goto', state: 'running', running: true, taskId: state.taskId, activeTaskId: state.taskId, tasks: [] };
+    },
+    stop: (taskId?: string, cancelReason?: string): unknown => {
+      state.stopCalls.push({
+        ...(taskId !== undefined ? { taskId } : {}),
+        ...(cancelReason !== undefined ? { reason: cancelReason } : {}),
+      });
+      state.running = false;
+      state.taskId = null;
+      return Promise.resolve({ ok: true, action: 'stop', stopped: true, state: 'cancelled' });
+    },
+  };
+  return state;
+}
+
+function rawState(): Record<string, unknown> {
+  return {
+    connected: true,
+    inWorld: true,
+    dead: false,
+    username: 'Bot',
+    position: { x: 0.5, y: 64, z: 0.5 },
+    blockPosition: { x: 0, y: 64, z: 0 },
+    health: 20,
+    food: 20,
+    oxygen: 20,
+    dimension: 'overworld',
+    gameMode: 'survival',
+    time: { isDay: true },
+    weather: { isRaining: false, thunderState: 0 },
+    players: ['Owner'],
+  };
+}
+
+function createFakeRaw(): {
+  readonly backend: Record<string, unknown>;
+  readonly looks: Record<string, unknown>[];
+  readonly calls: string[];
+  readonly flags: { stateThrows: boolean };
+} {
+  const looks: Record<string, unknown>[] = [];
+  const calls: string[] = [];
+  const flags = { stateThrows: false };
+  const backend: Record<string, unknown> = {
+    state(): unknown {
+      calls.push('state');
+      if (flags.stateThrows) throw new Error('backend state down');
+      return rawState();
+    },
+    inventory(): unknown {
+      calls.push('inventory');
+      return { ok: true, items: [], counts: {}, armor: [], emptySlots: 30 };
+    },
+    observe(): unknown {
+      calls.push('observe');
+      return { ok: true, state: rawState(), nearbyEntities: { entities: [] } };
+    },
+    look(args: Record<string, unknown>): unknown {
+      calls.push('look');
+      looks.push(args);
+      return { ok: true, yaw: args['yaw'] ?? null, pitch: args['pitch'] ?? null };
+    },
+    findBlocks(): unknown {
+      calls.push('findBlocks');
+      return { ok: true, blocks: [] };
+    },
+    blocksAt(): unknown {
+      calls.push('blocksAt');
+      return { ok: true, blocks: [] };
+    },
+    equip(): unknown {
+      calls.push('equip');
+      return { ok: true };
+    },
+    screen(): unknown {
+      calls.push('screen');
+      return { open: false };
+    },
+    status(): unknown {
+      return { ok: true, connected: true, backend: 'fake-idle' };
+    },
+  };
+  return { backend, looks, calls, flags };
+}
+
+async function waitFor(predicate: () => boolean, attempts = 40): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+  assert.ok(predicate(), 'condition was not reached in time');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Idle runtime adapter                                                       */
+/* -------------------------------------------------------------------------- */
+
+void test('idle runtime starts a preset, ticks through the scheduler, lists catalogs and cleans up timers', async () => {
+  const raw = createFakeRaw();
+  const navigation = createFakeNavigation();
+  const sched = createManualScheduler();
+  const services = createIdleRuntimeServices({
+    backend: raw.backend,
+    navigation: navigation.service,
+    clock,
+    ids,
+    identity: IDENTITY,
+    logger: silentLogger(),
+    scheduler: sched.scheduler,
+    preset: 'statue_safe',
+    random: () => 0.5,
+  });
+
+  assert.equal(services.isRunning(), false);
+  assert.equal(await services.start(), true);
+  assert.equal(services.isRunning(), true);
+  assert.equal(services.snapshot().preset, 'statue_safe');
+  assert.equal(sched.tasks.length, 1);
+  assert.equal(sched.tasks[0]?.delayMs, 3500);
+
+  // Fire the controller's scheduled tick; `statue_safe` falls through to look_around.
+  sched.fire(0);
+  await waitFor(() => raw.looks.length >= 1);
+  await waitFor(() => sched.tasks.length >= 2);
+  assert.equal(raw.looks[0]?.['yaw'] !== undefined || raw.looks[0]?.['pitch'] !== undefined, true);
+  assert.ok(services.snapshot().ticks >= 1);
+
+  // Catalogs/summary remain available through the controller.
+  const presets = services.controller.listPresets();
+  assert.ok(presets.some((preset) => preset.id === 'survival_chill'));
+  assert.ok(presets.some((preset) => preset.id === 'statue_safe'));
+  assert.ok(services.controller.listBehaviors().length > 0);
+  const summary = services.controller.summary();
+  assert.equal(summary.enabled, true);
+  assert.equal(summary.preset, 'statue_safe');
+  assert.equal(services.snapshot().summary.preset, 'statue_safe');
+
+  // start() is idempotent while running (no extra timer).
+  const timersBefore = sched.tasks.length;
+  assert.equal(await services.start(), true);
+  assert.equal(sched.tasks.length, timersBefore);
+
+  await services.stop();
+  assert.equal(services.isRunning(), false);
+  assert.equal(sched.tasks.every((task) => task.cancelled), true);
+  await services.stop();
+
+  // The runtime is reusable after stop() until dispose() is called.
+  assert.equal(await services.start(), true);
+  assert.equal(sched.tasks.filter((task) => !task.cancelled).length, 1);
+  assert.equal(services.snapshot().activeTimers, 1);
+  await services.dispose();
+  await services.dispose();
+  assert.equal(services.isDisposed(), true);
+  assert.equal(services.isRunning(), false);
+  assert.equal(sched.tasks.every((task) => task.cancelled), true);
+  assert.equal(await services.start(), false);
+  assert.equal(services.snapshot().disposed, true);
+});
+
+void test('idle runtime adapts navigation to background goto, tracks the idle task and stops it on shutdown', async () => {
+  const raw = createFakeRaw();
+  const navigation = createFakeNavigation();
+  const sched = createManualScheduler();
+  const services = createIdleRuntimeServices({
+    backend: raw.backend,
+    navigation: navigation.service,
+    clock,
+    ids,
+    identity: IDENTITY,
+    logger: silentLogger(),
+    scheduler: sched.scheduler,
+    preset: 'explorer',
+    random: () => 0,
+  });
+
+  assert.equal(await services.start(), true);
+  // explorer's first ambient behavior with random()=0 is explore -> navigation.goto.
+  await services.controller.tick();
+  assert.ok(navigation.gotoCalls.length >= 1, 'expected explore to call navigation.goto');
+  const firstGoto = navigation.gotoCalls[0];
+  assert.ok(firstGoto !== undefined);
+  assert.equal(firstGoto.background, true);
+  assert.equal(firstGoto.target.kind, 'position');
+  assert.equal(firstGoto.target.y, 64);
+  assert.equal(firstGoto.allowBreak, false);
+  assert.equal(firstGoto.allowPlace, false);
+  assert.equal(services.snapshot().summary.activeIdleTaskId, 'nav-task-1');
+
+  await services.stop();
+  assert.ok(navigation.stopCalls.length >= 1, 'expected the active idle navigation task to be stopped');
+  assert.equal(navigation.stopCalls[0]?.taskId, 'nav-task-1');
+  await services.dispose();
+});
+
+void test('idle runtime isolates raw state errors and keeps the controller alive', async () => {
+  const raw = createFakeRaw();
+  raw.flags.stateThrows = true;
+  const sched = createManualScheduler();
+  const services = createIdleRuntimeServices({
+    backend: raw.backend,
+    clock,
+    ids,
+    identity: IDENTITY,
+    logger: silentLogger(),
+    scheduler: sched.scheduler,
+    preset: 'statue_safe',
+  });
+
+  assert.equal(await services.start(), true);
+  await services.controller.tick();
+  assert.equal(services.isRunning(), true);
+  assert.ok(services.snapshot().stateErrors >= 1);
+  assert.equal(services.snapshot().errors, 0);
+  assert.equal(services.snapshot().disposed, false);
+
+  // Firing the scheduled callback also survives the throwing backend.
+  sched.fire(0);
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.equal(services.isRunning(), true);
+  await services.dispose();
+});
+
+/* -------------------------------------------------------------------------- */
+/* SessionRuntime integration                                                 */
+/* -------------------------------------------------------------------------- */
+
+function createFakePlatform(): PlatformPorts {
+  return {
+    clock,
+    ids,
+    hashes: { sha1Hex: (): string => '0000000000000000000000000000000000000000' },
+    files: {
+      exists: (): boolean => false,
+      readText: (): string => '',
+      writeText: (): void => undefined,
+      rename: (): void => undefined,
+      ensureDir: (): void => undefined,
+      dirname: (): string => '.',
+      join: (...parts: string[]): string => parts.join('/'),
+    },
+    env: { get: (): string | undefined => undefined },
+    http: {
+      fetch: (): Promise<never> => Promise.reject(new Error('http unused in idle wiring test')),
+    },
+    createAsyncContext: <TStore>() => ({
+      getStore: (): TStore | undefined => undefined,
+      run: <TResult>(_store: TStore, fn: () => TResult): TResult => fn(),
+    }),
+  };
+}
+
+void test('createSessionRuntime mounts the idle runtime by default and disposes it with the session', async () => {
+  const raw = createFakeRaw();
+  const sched = createManualScheduler();
+  const runtime = await createSessionRuntime({
+    core: { platform: createFakePlatform() },
+    backend: raw.backend,
+    identity: IDENTITY,
+    logger: silentLogger(),
+    passive: { enabled: false },
+    reflex: false,
+    idle: { preset: 'statue_safe', scheduler: sched.scheduler },
+  });
+  try {
+    assert.ok(runtime.idleRuntime !== null);
+    assert.ok(runtime.idleController !== null);
+    assert.equal(runtime.idleController, runtime.idleRuntime.controller);
+    assert.equal(runtime.services.idle, runtime.idleRuntime);
+    assert.equal(runtime.idleRuntime.isRunning(), false, 'idle starts only when SessionRuntime.start() is called');
+
+    runtime.start();
+    await waitFor(() => runtime.idleRuntime?.isRunning() === true);
+    assert.equal(runtime.idleRuntime.snapshot().preset, 'statue_safe');
+    assert.equal(sched.tasks.length, 1);
+
+    // Fire the first scheduled idle tick and confirm the action path runs.
+    sched.fire(0);
+    await waitFor(() => raw.looks.length >= 1);
+
+    await runtime.stop();
+    assert.equal(runtime.idleRuntime.isRunning(), false);
+    assert.equal(sched.tasks.every((task) => task.cancelled), true);
+  } finally {
+    await runtime.dispose();
+  }
+  assert.equal(runtime.idleRuntime.isDisposed(), true);
+  await runtime.dispose();
+});
+
+void test('createSessionRuntime respects idle:false / idle:{enabled:false} and skips idle without a backend', async () => {
+  const platform = createFakePlatform();
+  const raw = createFakeRaw();
+  const disabled = await createSessionRuntime({
+    core: { platform },
+    backend: raw.backend,
+    identity: IDENTITY,
+    logger: silentLogger(),
+    passive: { enabled: false },
+    reflex: false,
+    idle: false,
+  });
+  try {
+    assert.equal(disabled.idleRuntime, null);
+    assert.equal(disabled.idleController, null);
+    assert.equal(disabled.services.idle, null);
+    // start()/stop() still work with idle disabled.
+    disabled.start();
+    await disabled.stop();
+  } finally {
+    await disabled.dispose();
+  }
+
+  const disabledByFlag = await createSessionRuntime({
+    core: { platform },
+    backend: raw.backend,
+    identity: IDENTITY,
+    logger: silentLogger(),
+    passive: { enabled: false },
+    reflex: false,
+    idle: { enabled: false },
+  });
+  try {
+    assert.equal(disabledByFlag.idleRuntime, null);
+    assert.equal(disabledByFlag.services.idle, null);
+  } finally {
+    await disabledByFlag.dispose();
+  }
+
+  const headless = await createSessionRuntime({
+    core: { platform },
+    identity: IDENTITY,
+    logger: silentLogger(),
+    passive: { enabled: false },
+    reflex: false,
+  });
+  try {
+    assert.equal(headless.backend, null);
+    assert.equal(headless.idleRuntime, null);
+    assert.equal(headless.idleController, null);
+    assert.equal(headless.services.idle, null);
+  } finally {
+    await headless.dispose();
+  }
+});

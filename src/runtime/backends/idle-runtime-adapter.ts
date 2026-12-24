@@ -1,0 +1,1000 @@
+/**
+ * Idle runtime wiring: binds the migrated `IdleController` (Layer B ambient
+ * autonomy) to the session's raw backend / tool host / navigation service /
+ * reflex engine / memory / protocol perception bridge through the idle
+ * module's narrow ports.
+ *
+ * Defaults are honest: capabilities that the session does not expose are
+ * wired as explicit `{ ok: false, reason: 'UNSUPPORTED' }` ports (or omitted
+ * where the controller treats the port as optional) instead of fabricated
+ * success. Timers are injectable for tests and always cleaned up by
+ * `stop()` / `dispose()`. This adapter never closes the backend, memory
+ * module or process core.
+ */
+import type {
+  ActionContext,
+  ClockPort,
+  IdPort,
+  LoggerPort,
+  SessionIdentity,
+} from '../../ports/index.ts';
+import {
+  createIdleController,
+  createIdleReflexAdapter,
+  defaultIdleKnowledgePort,
+  DEFAULT_IDLE_PRESET,
+  InMemoryIdlePlanRepository,
+  readVec3,
+  type IdleAcquisitionPort,
+  type IdleActiveTask,
+  type IdleBehaviorId,
+  type IdleContainerPort,
+  type IdleController,
+  type IdleControllerDeps,
+  type IdleCustomToolPort,
+  type IdleEventPort,
+  type IdleFindBlocksQuery,
+  type IdleFurnacePort,
+  type IdleGotoRequest,
+  type IdleInventoryPort,
+  type IdleJsonRecord,
+  type IdleKnowledgePort,
+  type IdleLookRequest,
+  type IdleNavActionRequest,
+  type IdleNavigationPort,
+  type IdleOpportunity,
+  type IdlePerceptionPort,
+  type IdlePlanRepositoryPort,
+  type IdleReflexPort,
+  type IdleRestPort,
+  type IdleSchedulerPort,
+  type IdleScriptPort,
+  type IdleSessionPort,
+  type IdleStopRequest,
+  type IdleSummary,
+  type IdleThreatRef,
+  type IdleVec3,
+  type IdleWaypointPort,
+  type IdleWorldMemoryPort,
+  type IdleWorldReadPort,
+  type IdleChestMemoryPort,
+} from '../../modules/idle/index.ts';
+import type { GotoArgs } from '../../modules/navigation/index.ts';
+import type { MemoryScope } from '../../modules/memory/index.ts';
+import type { ReflexEngine } from '../../modules/reflex/index.ts';
+import type { ProtocolPerceptionBridge } from './protocol-perception-bridge.ts';
+import type { SessionBackendAdapter } from './session-backend-adapter.ts';
+import type { SessionToolHost } from '../../runtime/tools/index.ts';
+
+/* -------------------------------------------------------------------------- */
+/* Public contracts                                                           */
+/* -------------------------------------------------------------------------- */
+
+/** Timer surface accepted by the idle runtime (all methods optional). */
+export interface IdleRuntimeTimerScheduler {
+  schedule?(delayMs: number, callback: () => void): () => void;
+  setTimeout?(delayMs: number, callback: () => void): () => void;
+  every?(intervalMs: number, callback: () => void): () => void;
+}
+
+/** Structural view of the injected `NavigationService` (real service or fake). */
+export interface IdleNavigationServiceLike {
+  goto(args: GotoArgs, ctx: ActionContext): unknown;
+  stop?(taskId?: string, cancelReason?: string): unknown;
+  status?(taskId?: string): unknown;
+}
+
+/** Narrow world-memory view (a real `WorldMemory` is structurally assignable). */
+export interface IdleRuntimeWorldMemoryLike {
+  findStructures(options: { readonly scope?: Partial<MemoryScope> | null; readonly limit?: number }): Promise<readonly unknown[]> | readonly unknown[];
+  findPlacements?(options: { readonly scope?: Partial<MemoryScope> | null; readonly limit?: number }): Promise<readonly unknown[]> | readonly unknown[];
+}
+
+/** Narrow chest-memory view (a real `ChestMemory` is structurally assignable). */
+export interface IdleRuntimeChestMemoryLike {
+  listNearby(query: {
+    readonly serverKey?: string;
+    readonly dimension?: string;
+    readonly worldId?: string;
+    readonly origin?: unknown;
+    readonly radius?: unknown;
+  }): Promise<readonly unknown[]> | readonly unknown[];
+}
+
+/** Narrow process-memory view needed for idle world/chest memory ports. */
+export interface IdleRuntimeMemoryLike {
+  readonly world?: IdleRuntimeWorldMemoryLike | null;
+  readonly chests?: IdleRuntimeChestMemoryLike | null;
+}
+
+/**
+ * Per-port overrides for tests / custom wiring. `undefined` keeps the default
+ * adapter; `null` disables an optional port explicitly.
+ */
+export interface IdleRuntimeOverrides {
+  readonly session?: IdleSessionPort;
+  readonly world?: IdleWorldReadPort;
+  readonly inventory?: IdleInventoryPort;
+  readonly navigation?: IdleNavigationPort;
+  readonly acquisition?: IdleAcquisitionPort | null;
+  readonly containers?: IdleContainerPort | null;
+  readonly furnaces?: IdleFurnacePort | null;
+  readonly rest?: IdleRestPort | null;
+  readonly scripts?: IdleScriptPort | null;
+  readonly tools?: IdleCustomToolPort | null;
+  readonly waypoints?: IdleWaypointPort | null;
+  readonly knowledge?: IdleKnowledgePort;
+  readonly worldMemory?: IdleWorldMemoryPort | null;
+  readonly chestMemory?: IdleChestMemoryPort | null;
+  readonly perception?: IdlePerceptionPort | null;
+  readonly planRepository?: IdlePlanRepositoryPort;
+  readonly reflex?: IdleReflexPort | null;
+  readonly scheduler?: IdleSchedulerPort;
+  readonly events?: IdleEventPort;
+}
+
+export interface CreateIdleRuntimeOptions {
+  /** Connected raw game backend (Mineflayer / HeadlessMC / fake). */
+  readonly backend?: unknown;
+  /** Session backend adapter; its raw backend/host are used when not passed directly. */
+  readonly adapter?: SessionBackendAdapter | null;
+  /** Session tool host (fallback for observe/look/look/inventory). */
+  readonly host?: SessionToolHost | null;
+  /** NavigationService (or structural fake) for goto/stop/status. */
+  readonly navigation?: IdleNavigationServiceLike | null;
+  readonly clock: ClockPort;
+  readonly ids: IdPort;
+  readonly logger?: LoggerPort;
+  readonly identity: SessionIdentity;
+  /** Shared reflex engine; wrapped with `createIdleReflexAdapter`. */
+  readonly reflexEngine?: ReflexEngine | null;
+  /** Protocol perception bridge used for the perception threat port. */
+  readonly protocolPerception?: ProtocolPerceptionBridge | null;
+  /** Process memory module or a narrow `{ world, chests }` view. */
+  readonly memory?: IdleRuntimeMemoryLike | null;
+  /** Preset to enable on `start()` (defaults to the controller's own default preset). */
+  readonly preset?: string;
+  /** Plan repository override; defaults to an in-memory repository (no file I/O). */
+  readonly planRepository?: IdlePlanRepositoryPort;
+  /** Timer scheduler override; defaults to unref'ed Node timers. */
+  readonly scheduler?: IdleRuntimeTimerScheduler;
+  /** Optional sink for controller events (`idle_state`, `idle_replan_needed`, ...). */
+  readonly onEvent?: (type: string, data: Readonly<Record<string, unknown>>) => void;
+  /** Waypoint port override; omitted by default (no fabricated home coordinates). */
+  readonly waypoints?: IdleWaypointPort | null;
+  /** Worker-facing replan opportunity callback. */
+  readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
+  /** Random source override (deterministic tests). */
+  readonly random?: () => number;
+  readonly overrides?: IdleRuntimeOverrides;
+}
+
+export interface IdleRuntimeSnapshot {
+  readonly running: boolean;
+  readonly disposed: boolean;
+  readonly enabled: boolean;
+  readonly active: boolean;
+  readonly preset: string | null;
+  readonly lifecycleState: IdleSummary['lifecycleState'];
+  readonly ticks: number;
+  readonly errors: number;
+  readonly stateReads: number;
+  readonly stateErrors: number;
+  readonly activeTimers: number;
+  readonly lastError: string | null;
+  readonly summary: IdleSummary;
+}
+
+export interface IdleRuntimeServices {
+  readonly controller: IdleController;
+  /** Enable the controller (starts its timer). Idempotent; resolves false on failure. */
+  start(): Promise<boolean>;
+  /** Disable the controller, preempt idle work and cancel runtime timers. */
+  stop(): Promise<void>;
+  /** Permanent idempotent teardown; never touches the backend/memory lifecycle. */
+  dispose(): Promise<void>;
+  isRunning(): boolean;
+  isDisposed(): boolean;
+  snapshot(): IdleRuntimeSnapshot;
+  /** Refresh the cached world state used by the synchronous session port. */
+  refreshState(): Promise<boolean>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Small guards and helpers                                                   */
+/* -------------------------------------------------------------------------- */
+
+type UnknownFn = (...args: unknown[]) => unknown;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asFunction(value: unknown): UnknownFn | null {
+  return typeof value === 'function' ? (value as UnknownFn) : null;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return isRecord(value) && typeof value['then'] === 'function';
+}
+
+function reasonOf(error: unknown): string {
+  if (isRecord(error)) {
+    const details = isRecord(error['details']) ? error['details'] : null;
+    const detailReason = details !== null ? details['reason'] : undefined;
+    if (typeof detailReason === 'string' && detailReason !== '') return detailReason;
+    if (typeof error['reason'] === 'string' && error['reason'] !== '') return error['reason'];
+    if (typeof error['code'] === 'string' && error['code'] !== '') return error['code'];
+  }
+  if (error instanceof Error && error.message !== '') return error.message;
+  if (typeof error === 'string' && error !== '') return error;
+  return 'UNKNOWN_ERROR';
+}
+
+function unsupported(reason = 'UNSUPPORTED', extra: Readonly<Record<string, unknown>> = {}): IdleJsonRecord {
+  return { ok: false, reason, ...extra };
+}
+
+function unwrapState(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const hasFlatState = ['health', 'food', 'oxygen', 'position', 'inWorld', 'dead', 'connected', 'game']
+    .some((key) => key in value);
+  if (!hasFlatState && isRecord(value['state'])) return value['state'];
+  return value;
+}
+
+function extractEntityRows(value: unknown): readonly unknown[] | null {
+  if (Array.isArray(value)) return value as readonly unknown[];
+  if (!isRecord(value)) return null;
+  const nearby = value['nearbyEntities'];
+  if (Array.isArray(nearby)) return nearby as readonly unknown[];
+  if (isRecord(nearby) && Array.isArray(nearby['entities'])) {
+    return nearby['entities'] as readonly unknown[];
+  }
+  const entities = value['entities'];
+  if (Array.isArray(entities)) return entities as readonly unknown[];
+  if (isRecord(entities) && Array.isArray(entities['entities'])) {
+    return entities['entities'] as readonly unknown[];
+  }
+  if (isRecord(value['result'])) return extractEntityRows(value['result']);
+  if (isRecord(value['data'])) return extractEntityRows(value['data']);
+  return null;
+}
+
+function readStatePosition(value: unknown): IdleVec3 | null {
+  if (!isRecord(value)) return null;
+  return readVec3(value['position']);
+}
+
+function defaultTimerScheduler(): IdleRuntimeTimerScheduler {
+  return {
+    schedule(delayMs: number, callback: () => void): () => void {
+      const timer = setTimeout(callback, Math.max(0, delayMs));
+      timer.unref();
+      return (): void => {
+        clearTimeout(timer);
+      };
+    },
+    every(intervalMs: number, callback: () => void): () => void {
+      const timer = setInterval(callback, Math.max(1, intervalMs));
+      timer.unref();
+      return (): void => {
+        clearInterval(timer);
+      };
+    },
+  };
+}
+
+function normalizeEquipDestination(destination: string): 'hand' | 'offhand' | 'head' | 'torso' | 'legs' | 'feet' | undefined {
+  switch (destination) {
+    case 'hand':
+    case 'offhand':
+    case 'head':
+    case 'torso':
+    case 'legs':
+    case 'feet':
+      return destination;
+    default:
+      return undefined;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Factory                                                                    */
+/* -------------------------------------------------------------------------- */
+
+export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): IdleRuntimeServices {
+  const clock = options.clock;
+  const logger = options.logger;
+  const identity = options.identity;
+  const overrides = options.overrides ?? {};
+  const actionCtx: ActionContext = { identity };
+  const raw: Record<string, unknown> | null = isRecord(options.backend)
+    ? options.backend
+    : (options.adapter !== undefined && options.adapter !== null && isRecord(options.adapter.backend)
+      ? options.adapter.backend
+      : null);
+  const host: SessionToolHost | null = options.host ?? options.adapter?.host ?? null;
+  const navigationService: IdleNavigationServiceLike | null = options.navigation ?? null;
+
+  /* ------------------------------- counters ------------------------------- */
+
+  let running = false;
+  let disposed = false;
+  let disposePromise: Promise<void> | null = null;
+  let ticks = 0;
+  let errors = 0;
+  let stateReads = 0;
+  let stateErrors = 0;
+  let lastError: string | null = null;
+  const stateCache: { has: boolean; value: unknown } = { has: false, value: null };
+
+  function safeDebug(message: string, extra?: unknown): void {
+    try {
+      logger?.debug(message, extra);
+    } catch {
+      // Logging must never break idle ticks or lifecycle.
+    }
+  }
+
+  function safeWarn(message: string, extra?: unknown): void {
+    try {
+      logger?.warn(message, extra);
+    } catch {
+      // Logging must never break idle ticks or lifecycle.
+    }
+  }
+
+  /* ------------------------------ scheduler ------------------------------- */
+
+  const baseScheduler: IdleRuntimeTimerScheduler = options.scheduler ?? defaultTimerScheduler();
+  const pendingCancels = new Set<() => void>();
+  let timersDisposed = false;
+
+  function trackCancel(factory: () => () => void, onCancel?: () => void): () => void {
+    if (timersDisposed) return (): void => undefined;
+    let rawCancel: (() => void) | null = null;
+    let cancelled = false;
+    const cancel = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      pendingCancels.delete(cancel);
+      onCancel?.();
+      if (rawCancel !== null) {
+        try {
+          rawCancel();
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: timer cancel failed', { error: reasonOf(error) });
+        }
+      }
+    };
+    try {
+      rawCancel = factory();
+    } catch (error: unknown) {
+      safeDebug('idle-runtime: timer schedule failed', { error: reasonOf(error) });
+      return cancel;
+    }
+    pendingCancels.add(cancel);
+    return cancel;
+  }
+
+  const scheduler: IdleSchedulerPort = {
+    schedule(delayMs: number, callback: () => void): () => void {
+      const delay = Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
+      let cancel = (): void => undefined;
+      const wrapped = (): void => {
+        pendingCancels.delete(cancel);
+        ticks += 1;
+        try {
+          callback();
+        } catch (error: unknown) {
+          errors += 1;
+          lastError = reasonOf(error);
+          safeWarn('idle-runtime: scheduled tick callback failed', { error: lastError });
+        }
+      };
+      cancel = trackCancel((): (() => void) => {
+        if (typeof baseScheduler.schedule === 'function') return baseScheduler.schedule(delay, wrapped);
+        if (typeof baseScheduler.setTimeout === 'function') return baseScheduler.setTimeout(delay, wrapped);
+        const timer = setTimeout(wrapped, delay);
+        timer.unref();
+        return (): void => {
+          clearTimeout(timer);
+        };
+      });
+      return cancel;
+    },
+    every(intervalMs: number, callback: () => void): () => void {
+      const interval = Number.isFinite(intervalMs) ? Math.max(1, intervalMs) : 1;
+      const wrapped = (): void => {
+        try {
+          callback();
+        } catch (error: unknown) {
+          errors += 1;
+          lastError = reasonOf(error);
+          safeWarn('idle-runtime: scheduled interval callback failed', { error: lastError });
+        }
+      };
+      return trackCancel((): (() => void) => {
+        if (typeof baseScheduler.every === 'function') return baseScheduler.every(interval, wrapped);
+        const timer = setInterval(wrapped, interval);
+        timer.unref();
+        return (): void => {
+          clearInterval(timer);
+        };
+      });
+    },
+  };
+
+  function cancelAllTimers(): void {
+    for (const cancel of [...pendingCancels]) {
+      try {
+        cancel();
+      } catch (error: unknown) {
+        safeDebug('idle-runtime: pending timer cancel failed', { error: reasonOf(error) });
+      }
+    }
+    pendingCancels.clear();
+  }
+
+  /* ------------------------------ state/world ----------------------------- */
+
+  async function readStateFromSource(): Promise<unknown> {
+    if (raw !== null) {
+      const stateFn = asFunction(raw['state']);
+      if (stateFn !== null) return await stateFn.call(raw);
+    }
+    if (host !== null) return await host.observe({ action: 'state' }, actionCtx);
+    return null;
+  }
+
+  async function refreshState(): Promise<boolean> {
+    stateReads += 1;
+    try {
+      const value = await readStateFromSource();
+      if (value === null || value === undefined) {
+        stateErrors += 1;
+        safeDebug('idle-runtime: state unavailable');
+        return stateCache.has;
+      }
+      stateCache.value = unwrapState(value);
+      stateCache.has = true;
+      return true;
+    } catch (error: unknown) {
+      stateErrors += 1;
+      lastError = reasonOf(error);
+      safeDebug('idle-runtime: state refresh failed', { error: lastError });
+      return stateCache.has;
+    }
+  }
+
+  function cachedPosition(): IdleVec3 | null {
+    return stateCache.has ? readStatePosition(stateCache.value) : null;
+  }
+
+  function defaultSessionPort(): IdleSessionPort {
+    return {
+      isConnected: (): boolean => {
+        if (!stateCache.has || !isRecord(stateCache.value)) return true;
+        return stateCache.value['connected'] !== false && stateCache.value['inWorld'] !== false;
+      },
+      hasOpenContainer: (): boolean => {
+        if (raw === null) return false;
+        const screenFn = asFunction(raw['screen']);
+        if (screenFn === null) return false;
+        try {
+          const value: unknown = screenFn.call(raw);
+          if (isPromiseLike(value)) return false;
+          return isRecord(value) && value['open'] === true;
+        } catch {
+          return false;
+        }
+      },
+      isScriptRunning: (): boolean => false,
+      isQueueRunning: (): boolean => false,
+      activeNavigationTask: (): IdleActiveTask | null => {
+        if (navigationService === null || typeof navigationService.status !== 'function') return null;
+        try {
+          const value: unknown = navigationService.status();
+          if (isPromiseLike(value) || !isRecord(value)) return null;
+          if (value['running'] !== true) return null;
+          const taskId = value['activeTaskId'] ?? value['taskId'];
+          if (taskId === null || taskId === undefined || taskId === '') return null;
+          return { taskId, state: 'running' };
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: navigation status failed', { error: reasonOf(error) });
+          return null;
+        }
+      },
+      activeDriverTask: (): IdleActiveTask | null => null,
+    };
+  }
+
+  function defaultWorldPort(): IdleWorldReadPort {
+    return {
+      readState: async (): Promise<unknown> => {
+        await refreshState();
+        return stateCache.has ? stateCache.value : null;
+      },
+      observeEntities: async (radius: number): Promise<unknown> => {
+        if (raw === null) return null;
+        const observeFn = asFunction(raw['observe']);
+        if (observeFn !== null) {
+          try {
+            const result: unknown = await observeFn.call(raw, {
+              includeBlocks: false,
+              includeInventory: false,
+              includeEntities: true,
+              entityRadius: radius,
+              chatLimit: 0,
+            });
+            const rows = extractEntityRows(result);
+            if (rows !== null) return { nearbyEntities: { entities: rows } };
+          } catch (error: unknown) {
+            safeDebug('idle-runtime: observeEntities failed', { error: reasonOf(error) });
+          }
+        }
+        const entitiesFn = asFunction(raw['entities']);
+        if (entitiesFn !== null) {
+          try {
+            const result: unknown = await entitiesFn.call(raw, { radius });
+            const rows = extractEntityRows(result);
+            if (rows !== null) return { nearbyEntities: { entities: rows } };
+          } catch (error: unknown) {
+            safeDebug('idle-runtime: entities failed', { error: reasonOf(error) });
+          }
+        }
+        return null;
+      },
+      findBlocks: async (query: IdleFindBlocksQuery): Promise<unknown> => {
+        if (raw === null) return null;
+        const findFn = asFunction(raw['findBlocks']);
+        if (findFn === null) return null;
+        try {
+          return await findFn.call(raw, {
+            blocks: [...query.blocks],
+            radius: query.radius,
+            maxCount: query.maxCount,
+          });
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: findBlocks failed', { error: reasonOf(error) });
+          return null;
+        }
+      },
+      blocksAt: async (positions: readonly IdleVec3[]): Promise<unknown> => {
+        if (raw === null) return null;
+        const blocksFn = asFunction(raw['blocksAt']);
+        if (blocksFn === null) return null;
+        try {
+          return await blocksFn.call(raw, { positions: positions.map((pos) => ({ x: pos.x, y: pos.y, z: pos.z })) });
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: blocksAt failed', { error: reasonOf(error) });
+          return null;
+        }
+      },
+      look: async (request: IdleLookRequest): Promise<unknown> => {
+        if (raw !== null) {
+          const lookFn = asFunction(raw['look']);
+          if (lookFn !== null) {
+            const args: Record<string, unknown> = {};
+            if (request.yaw !== undefined) args['yaw'] = request.yaw;
+            if (request.pitch !== undefined) args['pitch'] = request.pitch;
+            if (args['yaw'] === undefined && args['pitch'] === undefined) {
+              const angles = angleTowards(request);
+              if (angles !== null) {
+                args['yaw'] = angles.yaw;
+                args['pitch'] = angles.pitch;
+              }
+            }
+            if (args['yaw'] !== undefined || args['pitch'] !== undefined) {
+              try {
+                return await lookFn.call(raw, args);
+              } catch (error: unknown) {
+                safeDebug('idle-runtime: look failed', { error: reasonOf(error) });
+              }
+            }
+          }
+        }
+        if (host !== null) {
+          try {
+            return await host.look({
+              ...(request.yaw !== undefined ? { yaw: request.yaw } : {}),
+              ...(request.pitch !== undefined ? { pitch: request.pitch } : {}),
+              ...(request.x !== undefined && request.y !== undefined && request.z !== undefined
+                ? { target: { kind: 'position' as const, x: request.x, y: request.y, z: request.z } }
+                : {}),
+            }, actionCtx);
+          } catch (error: unknown) {
+            safeDebug('idle-runtime: host look failed', { error: reasonOf(error) });
+          }
+        }
+        return unsupported('LOOK_UNAVAILABLE');
+      },
+    };
+  }
+
+  function angleTowards(request: IdleLookRequest): { readonly yaw: number; readonly pitch: number } | null {
+    if (request.x === undefined || request.y === undefined || request.z === undefined) return null;
+    const position = cachedPosition();
+    if (position === null) return null;
+    const dx = request.x - position.x;
+    const dy = request.y - position.y;
+    const dz = request.z - position.z;
+    const horizontal = Math.hypot(dx, dz);
+    if (horizontal < 1e-6 && Math.abs(dy) < 1e-6) return null;
+    return {
+      yaw: (Math.atan2(dz, dx) * 180) / Math.PI - 90,
+      pitch: (-Math.atan2(dy, horizontal) * 180) / Math.PI,
+    };
+  }
+
+  function defaultNavigationPort(): IdleNavigationPort {
+    return {
+      goto: async (request: IdleGotoRequest): Promise<unknown> => {
+        if (navigationService === null) return unsupported('NAVIGATION_UNAVAILABLE');
+        const y = request.y ?? request.requiredY ?? cachedPosition()?.y;
+        if (y === undefined || !Number.isFinite(y)) return unsupported('POSITION_UNAVAILABLE');
+        const args: GotoArgs = {
+          target: { kind: 'position', x: request.x, y, z: request.z },
+          range: request.range ?? 1,
+          ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+          allowBreak: request.allowBreak === true,
+          allowPlace: request.allowPlace === true,
+          background: true,
+        };
+        try {
+          return await navigationService.goto(args, actionCtx);
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: navigation goto failed', { error: reasonOf(error) });
+          return unsupported(reasonOf(error));
+        }
+      },
+      navAction: (request: IdleNavActionRequest): unknown =>
+        unsupported('UNSUPPORTED_NAV_ACTION', { action: request.action }),
+      stop: async (request: IdleStopRequest): Promise<unknown> => {
+        if (navigationService === null || typeof navigationService.stop !== 'function') {
+          return unsupported('NAVIGATION_UNAVAILABLE');
+        }
+        try {
+          return await navigationService.stop(request.taskId, request.cancelReason);
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: navigation stop failed', { error: reasonOf(error) });
+          return unsupported(reasonOf(error));
+        }
+      },
+    };
+  }
+
+  /* ------------------------------ inventory ------------------------------- */
+
+  function defaultInventoryPort(): IdleInventoryPort {
+    return {
+      snapshot: async (): Promise<unknown> => {
+        try {
+          if (raw !== null) {
+            const inventoryFn = asFunction(raw['inventory']);
+            if (inventoryFn !== null) return await inventoryFn.call(raw);
+          }
+          if (host !== null) return await host.inventory({ action: 'summary' }, actionCtx);
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: inventory snapshot failed', { error: reasonOf(error) });
+        }
+        return null;
+      },
+      equip: async (request): Promise<unknown> => {
+        try {
+          if (raw !== null) {
+            const equipFn = asFunction(raw['equip']);
+            if (equipFn !== null) {
+              return await equipFn.call(raw, { item: request.item, destination: request.destination });
+            }
+          }
+          if (host !== null) {
+            const destination = normalizeEquipDestination(request.destination);
+            return await host.inventory({
+              action: 'equip',
+              item: request.item,
+              ...(destination !== undefined ? { destination } : {}),
+            }, actionCtx);
+          }
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: equip failed', { error: reasonOf(error) });
+          return unsupported(reasonOf(error));
+        }
+        return unsupported('UNSUPPORTED');
+      },
+    };
+  }
+
+  /* ------------------------- memory / perception ports -------------------- */
+
+  const memory: IdleRuntimeMemoryLike | null = options.memory ?? null;
+
+  function defaultWorldMemoryPort(): IdleWorldMemoryPort | null {
+    const world = memory?.world ?? null;
+    if (world === null) return null;
+    return {
+      findStructures: (query): Promise<readonly unknown[]> | readonly unknown[] =>
+        world.findStructures({ scope: query.scope, limit: query.limit }),
+      ...(typeof world.findPlacements === 'function'
+        ? {
+          findPlacements: (query: { readonly scope: MemoryScope; readonly limit: number }): Promise<readonly unknown[]> | readonly unknown[] =>
+            world.findPlacements?.({ scope: query.scope, limit: query.limit }) ?? [],
+        }
+        : {}),
+    };
+  }
+
+  function defaultChestMemoryPort(): IdleChestMemoryPort | null {
+    const chests = memory?.chests ?? null;
+    if (chests === null) return null;
+    return {
+      countNearby: async (query): Promise<number | null> => {
+        const origin = cachedPosition();
+        const entries = await chests.listNearby({
+          serverKey: query.scope.serverKey,
+          dimension: query.scope.dimension,
+          ...(query.scope.worldId !== undefined ? { worldId: query.scope.worldId } : {}),
+          ...(origin !== null ? { origin } : {}),
+          ...(query.radius !== undefined && query.radius !== null ? { radius: query.radius } : {}),
+        });
+        return entries.length;
+      },
+    };
+  }
+
+  function threatRefs(rows: readonly unknown[]): readonly IdleThreatRef[] {
+    const selfPos = cachedPosition();
+    const out: IdleThreatRef[] = [];
+    for (const row of rows) {
+      if (!isRecord(row)) continue;
+      const targetRec = isRecord(row['target']) ? row['target'] : null;
+      const targetName = targetRec !== null && typeof targetRec['name'] === 'string'
+        ? targetRec['name']
+        : (typeof row['id'] === 'string' ? row['id'] : null);
+      const priority = typeof row['priority'] === 'string' ? row['priority'] : null;
+      const pos = readVec3(row['position']);
+      const distance = pos !== null && selfPos !== null
+        ? Math.hypot(pos.x - selfPos.x, pos.y - selfPos.y, pos.z - selfPos.z)
+        : null;
+      out.push({ target: targetName, priority, distance });
+    }
+    return out;
+  }
+
+  function defaultPerceptionPort(): IdlePerceptionPort | null {
+    const bridge = options.protocolPerception ?? null;
+    if (bridge === null) return null;
+    return {
+      threats: (): readonly IdleThreatRef[] => {
+        try {
+          return threatRefs(bridge.threats(clock.nowMs()));
+        } catch (error: unknown) {
+          safeDebug('idle-runtime: protocol threats failed', { error: reasonOf(error) });
+          return [];
+        }
+      },
+    };
+  }
+
+  /* -------------------------- default unsupported ------------------------- */
+
+  const unsupportedAcquisition: IdleAcquisitionPort = {
+    mine: (): unknown => unsupported('UNSUPPORTED_ACQUISITION'),
+  };
+  const unsupportedContainers: IdleContainerPort = {
+    scan: (): unknown => unsupported('UNSUPPORTED_CONTAINER_SCAN'),
+    inspect: (): unknown => unsupported('UNSUPPORTED_CONTAINER_INSPECT'),
+  };
+  const unsupportedFurnaces: IdleFurnacePort = {
+    collect: (): unknown => unsupported('UNSUPPORTED_FURNACE_COLLECT'),
+  };
+  const unsupportedRest: IdleRestPort = {
+    sleep: (): unknown => unsupported('UNSUPPORTED_SLEEP'),
+  };
+  const unsupportedScripts: IdleScriptPort = {
+    runScript: (): unknown => unsupported('UNSUPPORTED_SCRIPT_SANDBOX'),
+    runSteps: (): unknown => unsupported('UNSUPPORTED_SCRIPT_SANDBOX'),
+    runCustomTool: (): unknown => unsupported('UNSUPPORTED_CUSTOM_TOOL'),
+  };
+
+  /* ------------------------------ resolve ports --------------------------- */
+
+  const sessionPort: IdleSessionPort = overrides.session ?? defaultSessionPort();
+  const worldPort: IdleWorldReadPort = overrides.world ?? defaultWorldPort();
+  const inventoryPort: IdleInventoryPort = overrides.inventory ?? defaultInventoryPort();
+  const navigationPort: IdleNavigationPort = overrides.navigation ?? defaultNavigationPort();
+  const knowledgePort: IdleKnowledgePort = overrides.knowledge ?? defaultIdleKnowledgePort;
+  const planRepository: IdlePlanRepositoryPort = overrides.planRepository
+    ?? options.planRepository
+    ?? new InMemoryIdlePlanRepository();
+
+  function resolveOptional<T>(override: T | null | undefined, fallback: T | null): T | null {
+    if (override !== undefined) return override;
+    return fallback;
+  }
+
+  const acquisitionPort = resolveOptional(overrides.acquisition, unsupportedAcquisition);
+  const containersPort = resolveOptional(overrides.containers, unsupportedContainers);
+  const furnacesPort = resolveOptional(overrides.furnaces, unsupportedFurnaces);
+  const restPort = resolveOptional(overrides.rest, unsupportedRest);
+  const scriptsPort = resolveOptional(overrides.scripts, unsupportedScripts);
+  const customToolsPort: IdleCustomToolPort | null = overrides.tools ?? null;
+  const waypointsPort: IdleWaypointPort | null = overrides.waypoints !== undefined
+    ? overrides.waypoints
+    : (options.waypoints ?? null);
+  const worldMemoryPort = resolveOptional(overrides.worldMemory, defaultWorldMemoryPort());
+  const chestMemoryPort = resolveOptional(overrides.chestMemory, defaultChestMemoryPort());
+  const perceptionPort = resolveOptional(overrides.perception, defaultPerceptionPort());
+  const reflexPort = overrides.reflex !== undefined
+    ? overrides.reflex
+    : (options.reflexEngine !== undefined && options.reflexEngine !== null
+      ? createIdleReflexAdapter(options.reflexEngine)
+      : null);
+
+  const eventSink = options.onEvent;
+  const eventsPort: IdleEventPort = overrides.events ?? {
+    emit(type: string, data: Readonly<Record<string, unknown>>): void {
+      try {
+        eventSink?.(type, data);
+      } catch (error: unknown) {
+        safeDebug('idle-runtime: event sink failed', { error: reasonOf(error) });
+      }
+      safeDebug(`idle-runtime: event ${type}`, data);
+    },
+  };
+
+  /** Capability probe used when listing presets (honest about degraded ports). */
+  const capabilities = {
+    hasBehavior(behavior: IdleBehaviorId): boolean {
+      switch (behavior) {
+        case 'self_defense':
+        case 'night_safety':
+          return reflexPort !== null;
+        case 'gather_nearby':
+          return acquisitionPort !== null && acquisitionPort !== unsupportedAcquisition && navigationService !== null;
+        case 'inspect_chest':
+          return containersPort !== null && containersPort !== unsupportedContainers;
+        case 'collect_furnace':
+          return furnacesPort !== null && furnacesPort !== unsupportedFurnaces;
+        case 'auto_sleep':
+          return restPort !== null && restPort !== unsupportedRest;
+        case 'tend_farm':
+          return overrides.navigation?.navAction !== undefined;
+        case 'script':
+        case 'custom_tool':
+          return scriptsPort !== null && scriptsPort !== unsupportedScripts;
+        case 'follow_player':
+        case 'collect_drops':
+        case 'explore':
+        case 'wander':
+          return navigationService !== null || overrides.navigation !== undefined;
+        case 'look_around':
+          return true;
+        default:
+          return true;
+      }
+    },
+  };
+
+  /* ------------------------------ controller ------------------------------ */
+
+  const deps: IdleControllerDeps = {
+    clock,
+    ids: options.ids,
+    scheduler,
+    session: sessionPort,
+    world: worldPort,
+    inventory: inventoryPort,
+    navigation: navigationPort,
+    identity,
+    ...(logger !== undefined ? { logger } : {}),
+    events: eventsPort,
+    knowledge: knowledgePort,
+    planRepository,
+    capabilities,
+    ...(reflexPort !== null ? { reflex: reflexPort } : {}),
+    ...(acquisitionPort !== null ? { acquisition: acquisitionPort } : {}),
+    ...(containersPort !== null ? { containers: containersPort } : {}),
+    ...(restPort !== null ? { rest: restPort } : {}),
+    ...(furnacesPort !== null ? { furnaces: furnacesPort } : {}),
+    ...(scriptsPort !== null ? { scripts: scriptsPort } : {}),
+    ...(customToolsPort !== null ? { tools: customToolsPort } : {}),
+    ...(waypointsPort !== null ? { waypoints: waypointsPort } : {}),
+    ...(worldMemoryPort !== null ? { worldMemory: worldMemoryPort } : {}),
+    ...(chestMemoryPort !== null ? { chestMemory: chestMemoryPort } : {}),
+    ...(perceptionPort !== null ? { perception: perceptionPort } : {}),
+    ...(options.onOpportunity !== undefined ? { onOpportunity: options.onOpportunity } : {}),
+    ...(options.random !== undefined ? { random: options.random } : {}),
+  };
+  const controller: IdleController = createIdleController(deps);
+
+  /* ------------------------------- lifecycle ------------------------------ */
+
+  async function start(): Promise<boolean> {
+    if (disposed) return false;
+    if (running) return true;
+    try {
+      if (options.preset !== undefined) {
+        await controller.handle({ preset: options.preset, enabled: true });
+      } else {
+        await controller.start();
+      }
+      if (isDisposed()) {
+        await controller.stop().catch((error: unknown) => {
+          safeDebug('idle-runtime: rollback stop failed', { error: reasonOf(error) });
+        });
+        return false;
+      }
+      running = true;
+      return true;
+    } catch (error: unknown) {
+      errors += 1;
+      lastError = reasonOf(error);
+      running = false;
+      safeWarn('idle-runtime: start failed', { error: lastError, preset: options.preset ?? DEFAULT_IDLE_PRESET });
+      return false;
+    }
+  }
+
+  async function stop(): Promise<void> {
+    if (disposed) return;
+    running = false;
+    try {
+      await controller.stop();
+    } catch (error: unknown) {
+      errors += 1;
+      lastError = reasonOf(error);
+      safeWarn('idle-runtime: stop failed', { error: lastError });
+    }
+    cancelAllTimers();
+  }
+
+  function dispose(): Promise<void> {
+    if (disposePromise !== null) return disposePromise;
+    disposePromise = (async (): Promise<void> => {
+      await stop();
+      timersDisposed = true;
+      cancelAllTimers();
+      disposed = true;
+      running = false;
+      stateCache.has = false;
+      stateCache.value = null;
+    })();
+    return disposePromise;
+  }
+
+  function snapshot(): IdleRuntimeSnapshot {
+    const summary = controller.summary();
+    return {
+      running: running && !disposed,
+      disposed,
+      enabled: summary.enabled,
+      active: summary.active,
+      preset: summary.preset,
+      lifecycleState: summary.lifecycleState,
+      ticks,
+      errors,
+      stateReads,
+      stateErrors,
+      activeTimers: pendingCancels.size,
+      lastError,
+      summary,
+    };
+  }
+
+  function isDisposed(): boolean {
+    return disposed;
+  }
+
+  return {
+    controller,
+    start,
+    stop,
+    dispose,
+    isRunning: (): boolean => running && !disposed,
+    isDisposed: (): boolean => disposed,
+    snapshot,
+    refreshState,
+  };
+}
