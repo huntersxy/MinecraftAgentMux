@@ -160,6 +160,8 @@ export interface CreateProtocolPerceptionBridgeOptions {
   readonly includeEntities?: boolean;
   readonly onThreat?: (threat: ThreatSignal) => void;
   readonly onSnapshot?: (snapshot: ProtocolSelfSnapshot) => void;
+  /** Called after block samples are ingested (e.g. atlas terrain writer); errors are isolated. */
+  readonly onBlockSamples?: (samples: readonly BlockSample[]) => void | Promise<void>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -561,6 +563,7 @@ export class ProtocolPerceptionBridge {
   readonly #includeEntities: boolean;
   readonly #onThreat: ((threat: ThreatSignal) => void) | undefined;
   readonly #onSnapshot: ((snapshot: ProtocolSelfSnapshot) => void) | undefined;
+  readonly #onBlockSamples: ((samples: readonly BlockSample[]) => void | Promise<void>) | undefined;
   readonly #reader: ProtocolPerceptionWorldReader | null;
   readonly #stats: MutableStats = emptyStats();
   readonly #notifiedThreatIds = new Set<string>();
@@ -604,6 +607,7 @@ export class ProtocolPerceptionBridge {
     this.#includeEntities = options.includeEntities !== false;
     this.#onThreat = options.onThreat;
     this.#onSnapshot = options.onSnapshot;
+    this.#onBlockSamples = options.onBlockSamples;
     this.#reader = pickWorldReader(options.adapter);
     if (options.identity !== undefined) {
       this.#defaultContext = { identity: options.identity };
@@ -1010,6 +1014,13 @@ export class ProtocolPerceptionBridge {
         return { ok: false, status: 'skipped', at, requested: positions.length, samples: 0, ingested: false, reason: 'no valid block samples' };
       }
       this.#world.ingestBlockSamples(samples);
+      if (this.#onBlockSamples !== undefined) {
+        try {
+          await this.#onBlockSamples(samples);
+        } catch (error: unknown) {
+          this.#recordError(`onBlockSamples callback failed: ${unknownErrorMessage(error)}`);
+        }
+      }
       this.#stats.blockSamplesIngested += samples.length;
       this.#stats.lastBlockAt = at;
       return { ok: true, status: 'ok', at, requested: positions.length, samples: samples.length, ingested: true };

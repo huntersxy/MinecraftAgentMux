@@ -59,7 +59,7 @@ src/index.ts（启动包装）
 - 记忆联动适配器已实现：`src/runtime/adapters/perception-memory-sink.ts` 与 `memory-context-provider.ts`，把显著感知变化写入记忆并把记忆先验作为 `ContextProvider` 提供给 `ContextBroker`。
 - `ContextBroker` 按受众（chat/worker/plugin/reflex）构建 `ContextPacket`；`/api/context/pack?audience=...` 和 `/api/layers/stream` 帧内 `context` 使用它。
 - 地图：`MapService` 产出 `MapScene`，`/api/map/*` 提供 `scopes/scene|snapshot/image/hotspots/hotspots/:id/inspect/legend/health/refresh`，`src/web/` 页面消费。持久缓存表（`atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index` 等，见 `002_atlas_schema.sql`）**只能被新观测 upsert 覆写或被显式删除/世界重置移除，绝不按时间过期**；`004_map_cache_no_expiry.sql` 已移除旧的 `expires_at` 列与索引。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 只是新鲜度元数据；实时威胁/实体层可保留内存 TTL，不进入持久缓存。
-- **当前限制**：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在 `SessionRuntime` 有 raw backend 时默认启用（自身状态/局部方块样本/邻近敌对实体 → `WorldModel`），`game-event-bridge` 的聊天/受击/死亡/重生/断线事件会即时 `ingestGameEvent` 写入 `WorldModel`（敌对攻击者同时写入威胁），周期状态/方块采样仍为轮询；被动感知富上下文仍主要依赖适配器 mod；`reflex-runtime-adapter.ts` 已把 `ReflexEngine` 默认挂载到 `SessionRuntime`（周期自保 + 协议威胁订阅）；`idle-runtime-adapter.ts` 已把 `IdleController` 默认挂载到有 raw backend 的会话（`options.idle: false` 可关闭，默认预设 `survival_chill`，与 reflex/navigation/memory 共用端口），`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep`（需后端确认 `sleeping` 状态）与 `gather_nearby`（`createIdleMiningPort` 实际挖方块）均已接通；仍缺真实游戏联调；Atlas cells 的 terrain 投影已接入 `MapService`（`runtime/adapters/atlas-map-source.ts`，仍需真实写入端数据）。
+- **当前限制**：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在 `SessionRuntime` 有 raw backend 时默认启用（自身状态/局部方块样本/邻近敌对实体 → `WorldModel`），`game-event-bridge` 的聊天/受击/死亡/重生/断线事件会即时 `ingestGameEvent` 写入 `WorldModel`（敌对攻击者同时写入威胁），周期状态/方块采样仍为轮询；被动感知富上下文仍主要依赖适配器 mod；`reflex-runtime-adapter.ts` 已把 `ReflexEngine` 默认挂载到 `SessionRuntime`（周期自保 + 协议威胁订阅）；`idle-runtime-adapter.ts` 已把 `IdleController` 默认挂载到有 raw backend 的会话（`options.idle: false` 可关闭，默认预设 `survival_chill`，与 reflex/navigation/memory 共用端口），`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep`（需后端确认 `sleeping` 状态）与 `gather_nearby`（`createIdleMiningPort` 实际挖方块）均已接通；仍缺真实游戏联调；Atlas cells 的 terrain 投影已接入 `MapService`，且有 atlas 仓库时由 `atlas-terrain-writer.ts` 从协议方块采样自动 upsert terrain cells。
 
 ## 6. 记忆、RAG 与 PostgreSQL
 
@@ -79,7 +79,7 @@ src/index.ts（启动包装）
 
 1. **真实后端适配器**：`mc_get` 的 `getExecutor`、live 容器读取器、`mc_craft`/`mc_smelt` 的真实后端适配器尚未在入口默认接通，调用可能返回 `GET_PORT_UNAVAILABLE` / `CAPABILITY_UNAVAILABLE`；`mc_search` 的持久索引/仓库可用，但真实扫描与取物仍缺。
 2. **感知、反射与空闲自主**：协议轮询桥、`reflex` 与 `idle` 已自动挂到 `SessionRuntime`（idle 受 `options.idle` 控制）；`game-event-bridge` 已转发 raw 游戏事件给 Companion/reflex/idle；仍缺协议感知事件 push、idle 部分行为端口（采集/容器/熔炉/睡眠/脚本）实现与真实联调。
-3. **地图**：Atlas cells 的 terrain 投影已接入 `MapService`（仍需真实写入端数据）；页面无 SSE 实时更新。
+3. **地图**：Atlas cells 的 terrain 投影已接入 `MapService`，并有 `atlas-terrain-writer.ts` 写入协议方块采样；页面无 SSE 实时更新。
 4. **legacy 清理**：`SessionManager` 仅过渡依赖 legacy 低层客户端后端构造器；`src/legacy/**`、旧测试、`mcp:stdio`/`cli`/`doctor` 旧脚本待迁移删除。
 5. **联调**：DSH 插件重写版无真实宿主/游戏联调记录。
 

@@ -63,7 +63,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 启动后打开 `http://127.0.0.1:8767/ui/`：可切换作用域、平移/缩放、开关图层（terrain / coverage / places / hotspots / threats / live-entities / routes）、点击热点查看归属/证据/时间线/关联记忆，并手动刷新或请求重扫。页面只读消费 `/api/map/*`，列出服务端真实返回的数据而不伪造地图内容。
 
 - 地图缓存（`atlas_cells`、`atlas_hotspots`、`atlas_coverage`、`container_item_index` 等）**永不到期**：`observedAt` 等时间只是元数据，记录只能被新观测覆写或被显式删除；实时威胁/实体层保留内存 TTL，不写入持久缓存。
-- 当前限制：`atlas_cells` 的 terrain / `atlas_coverage` 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`），但仍需真实写入端数据；页面尚无 SSE 自动更新；没有真实游戏会话时地图为空态。
+- 当前限制：`atlas_cells` 的 terrain / `atlas_coverage` 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`），协议方块采样经 `atlas-terrain-writer.ts` 按最高方块/列自动写入 terrain cells（需有真实方块观测才会产生数据）；页面尚无 SSE 自动更新；没有真实游戏会话时地图为空态。
 
 ---
 
@@ -107,7 +107,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 - **legacy 仍在链路中**：低层 Mineflayer/HeadlessMC 后端实现（`src/legacy/backends/{mineflayer,headlessmc}.js` 及其内部依赖）仍由 `SessionManager` 的后端工厂过渡构造；连接配置/探测/路由/适配器/缓存/后端注册表已迁入 `src/runtime/session/`。`src/legacy/**` 整体尚未删除，旧测试仍引用 legacy 路径。
 - **协议感知/反射/闲置自主/游戏事件接线**：协议轮询桥（自身状态/样本/邻近敌对实体）已默认喂入 `WorldModel` 与威胁信号；`game-event-bridge` 订阅 raw backend 的 `gameEvent`/`disconnected`（Mineflayer）或轮询 HeadlessMC bridge，把聊天/受击/死亡/重生/断线**即时 push** 进 `WorldModel`（`protocol-observed` 信号；受击者若为敌对生物还会写入 `hostile-entity` 威胁并通知订阅者），同时转发给 Companion（`startApplication` 已接 `companion.publishEvent`，`mc_chat` 成功调用 `noteOutgoingChat` 防回显）；`reflex` 已通过 `reflex-runtime-adapter` 默认随 `SessionRuntime` 启动（周期 1s 自保 + 订阅协议威胁）；`idle` 已通过 `idle-runtime-adapter` 默认挂到有 raw backend 的 `SessionRuntime`（`options.idle: false` 可关闭，默认预设 `survival_chill`；`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep` 与 `gather_nearby` 已接通——采集由 `createIdleMiningPort` 执行 findBlocks→导航→`interact dig_block` 并只统计确认破坏的方块；`collect_drops` 的掉落物收集仍由 idle 自身行为处理）。周期状态/方块/实体采样仍为低频轮询，真实游戏联调待做。
 - **进阶工具后端适配器**：`src/runtime/backends/acquisition-runtime-adapter.ts` 已把 `mc_craft`、`mc_smelt`、`mc_search` 的 live 容器扫描与 `mc_get` 的 `getExecutor` 接到 raw backend（有 raw 后端时由 `SessionRuntime` 默认装配）；仍待真实游戏联调。未实现可选 `InventoryService` 组合、同步 `MemoryPort`、`smelt` 的 `collectDrops`、工作站放置注入与 LOS 重试；这些能力缺失时会返回明确错误/降级。
-- **地图**：Atlas `cells` 的 terrain 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`），仍需真实写入端数据；实时层（玩家/实体/威胁）未持久化。
+- **地图**：Atlas `cells` 的 terrain 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`）；`SessionRuntime` 在存在 atlas 仓库时用 `atlas-terrain-writer.ts` 把协议方块采样按最高方块/列写入 terrain cells；实时层（玩家/实体/威胁）未持久化。
 - **CLI/脚本**：仅支持 HTTP `serve` CLI；`mcp:stdio`、`cli`、`doctor` 仍为 legacy 脚本，待迁移。
 - **验证边界**：DSH 插件重写与共享地图页尚无真实 DSH/游戏联调；`npm run verify` 与单元/集成测试状态见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

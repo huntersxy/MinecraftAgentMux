@@ -41,6 +41,7 @@ import {
   perceptionScopeKey,
   WorldModel,
   type AtlasRepository,
+  type BlockSample,
   type ContextBroker,
   type ContextProvider,
   type MapCoverageInput,
@@ -103,6 +104,7 @@ import {
   type MemoryContextSource,
 } from '../runtime/adapters/memory-context-provider.ts';
 import { createPerceptionMemorySink } from '../runtime/adapters/perception-memory-sink.ts';
+import { createAtlasTerrainWriter } from '../runtime/adapters/atlas-terrain-writer.ts';
 import {
   bindToolRuntime,
   createRuntimePresetToolInvoker,
@@ -196,6 +198,7 @@ export interface SessionProtocolPerceptionOptions {
   readonly includeEntities?: boolean;
   readonly onThreat?: (threat: ThreatSignal) => void;
   readonly onSnapshot?: (snapshot: ProtocolSelfSnapshot) => void;
+  readonly onBlockSamples?: (samples: readonly BlockSample[]) => void | Promise<void>;
 }
 
 /** Optional reflex runtime controls accepted by the session composition root. */
@@ -566,6 +569,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   const protocolPerceptionOptions = typeof options.protocolPerception === 'object'
     ? options.protocolPerception
     : undefined;
+  const atlasTerrainWriter = atlasRepository !== null
+    ? createAtlasTerrainWriter({ atlas: atlasRepository, scopeKey, clock, ...(logger !== undefined ? { logger } : {}) })
+    : null;
   const protocolPerceptionBridge: ProtocolPerceptionBridge | null =
     backendAdapter !== null
     && options.protocolPerception !== false
@@ -579,6 +585,16 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         scope: perceptionScope,
         ...(logger !== undefined ? { logger } : {}),
         ...(owner !== undefined ? { owner } : {}),
+        ...(atlasTerrainWriter !== null
+          ? {
+              onBlockSamples: async (samples: Parameters<NonNullable<SessionProtocolPerceptionOptions['onBlockSamples']>>[0]): Promise<void> => {
+                if (protocolPerceptionOptions?.onBlockSamples !== undefined) {
+                  await protocolPerceptionOptions.onBlockSamples(samples);
+                }
+                await atlasTerrainWriter.recordBlockSamples(samples);
+              },
+            }
+          : {}),
       })
       : null;
 
