@@ -19,8 +19,8 @@
 
 ## 启动与静态挂载
 
-页面是完全静态的资源，没有构建步骤。未来 `src/interfaces/http/app-server` 的
-`webRoot` 指向本目录即可。推荐 URL 布局：
+页面是完全静态的资源，没有构建步骤。新入口 `src/app/main.ts` 已把本目录作为
+`createAppServer` 的 `webRoot`，默认通过 `/ui/`（以及 `/`）提供。URL 布局：
 
 - 将 `src/web/` 挂载到 `/web/`（例如 `GET /web/` → `index.html`，`GET /web/styles.css`、
   `/web/map-viewer.js` 等同目录静态文件）；
@@ -37,7 +37,7 @@ npx --yes serve src/web -l 4321
 # 浏览器打开 http://127.0.0.1:4321/index.html?scopeKey=<scopeKey>
 ```
 
-> 当前仓库里服务端尚未挂载 `src/web/`；本目录不修改任何 server 代码。
+> 新入口默认挂载 `/ui/` 与 `/`（旧 legacy server 不提供新版地图页面）。
 
 ## URL 参数
 

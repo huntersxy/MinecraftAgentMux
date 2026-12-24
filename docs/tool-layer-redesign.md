@@ -10,7 +10,7 @@
 - ✅ 领域入口动态生成与预设系统已实现：内置类别仅 `fishing`（`mc_fishing`，内置 `mc_fishing_default`、`mc_fishing_patience`）；`domainEntry` 实际支持 `skill/execute/save/list/get/validate/delete/enable/disable/export/import`（`help/doc/manual/describe` → `skill`，`run` → `execute`）；声明式与 JS 沙箱双形态；自定义预设校验通过即生效并存 PostgreSQL；chat/plugin 只读。
 - ✅ 工具运行时（Zod、audience、execution 元数据、profiles 自动导出、错误归一化）与 `bindToolRuntime` 显式绑定已实现；`mc_map` 未成为独立工具，地图/读图能力并入 `mc_observe`。
 - ✅ DSH 双层集成：插件已按新面重写（原生 `mc_layers`/`mc_worker_report`/`mc_worker_ack`），但无真实 DSH + 游戏联调。
-- ⚠️ 与下文“进阶工具可自动完成”的完整语义相比，当前缺口：`mc_get` 的 `getExecutor`、live 容器扫描、`mc_craft`/`mc_smelt` 真实后端适配器未在入口默认接通，可能返回 `GET_PORT_UNAVAILABLE`/`CAPABILITY_UNAVAILABLE`；`mc_search` 仅持久索引可用。`mc_build`/`mc_mine`/`mc_store`/`mc_travel` 等未成为新工具（分别归领域/预设或未实现）。工具集裁剪不再是旧 `MC_AGENT_TOOLSETS`，而是按声明 audience 生成 chat/worker/plugin/admin profile。
+- ✅ `acquisition-runtime-adapter`（`src/runtime/backends/acquisition-runtime-adapter.ts`）已把 `mc_search` live scanner、`mc_get` 的 `getExecutor`、`mc_craft` 与 `mc_smelt` 接到 raw backend，有 raw backend 时由 `SessionRuntime` 默认装配；仍待真实游戏联调，且可选 `InventoryService`/同步 `MemoryPort`/工作站放置/`collectDrops`/LOS 重试未接。`mc_build`/`mc_mine`/`mc_store`/`mc_travel` 等未成为新工具（分别归领域/预设或未实现）。工具集裁剪不再是旧 `MC_AGENT_TOOLSETS`，而是按声明 audience 生成 chat/worker/plugin/admin profile。
 
 ## 1. 目标
 
@@ -142,7 +142,7 @@ target:
 
 ## 6. 决策落点与剩余问题
 
-1. **基础/进阶精确契约**：已落在 `src/tools/definitions/base.ts`、`advanced.ts` 并以 [tools.md](tools.md) 为文档；`mc_search` 结果 id、`mc_get` 取物执行与 `mc_craft`/`mc_smelt` 真实后端适配器仍有接线缺口。
+1. **基础/进阶精确契约**：已落在 `src/tools/definitions/base.ts`、`advanced.ts` 并以 [tools.md](tools.md) 为文档；`mc_search` 结果 id、`mc_get` 取物执行与 `mc_craft`/`mc_smelt` 已由 acquisition runtime adapter 接 raw backend，真实游戏联调与可选端口补齐仍在后续。
 2. **领域入口清单**：机制与自定义类别注入已实现，但仓库内置仅 `fishing`；`mc_building`/`mc_mining`/`mc_farming` 等尚未作为内置类别落地（需要时按同一 manifest 机制新增，无需加 `if` 分支）。
 3. **预设 manifest/语法/限制**：最终 schema 在 `src/modules/automation/preset-types.ts`，声明式 `when/repeat/delayMs/onError`、模板引用、组步骤与沙箱白名单/超时/步数上限已实现并有单测；自定义预设版本/启用/导入导出已实现。
 4. **工具 profile 与 DSH 预载**：现有实现按声明 audience 生成 chat/worker/plugin/admin profile；Worker 不调用 `mc_chat`/`mc_connect`/`mc_disconnect`；DSH Worker 预载 18 个静态工具并按需加载领域入口。是否进一步按任务裁剪 profile 留待真实联调数据决定。

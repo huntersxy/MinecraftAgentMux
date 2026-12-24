@@ -38,6 +38,8 @@ export interface RawGameBackend {
   readonly inventory?: () => RawBackendResult;
   readonly screen?: () => RawBackendResult;
   readonly container?: () => RawBackendResult;
+  readonly closeContainer?: (args?: RawBackendArgs) => RawBackendResult;
+  readonly recipes?: (args: RawBackendArgs) => RawBackendResult;
   readonly blocksAt?: (args: RawBackendArgs) => RawBackendResult;
   readonly blocksBox?: (args: RawBackendArgs) => RawBackendResult;
   readonly findBlocks?: (args: RawBackendArgs) => RawBackendResult;
@@ -57,6 +59,7 @@ export interface RawGameBackend {
   readonly interact?: (args: RawBackendArgs) => RawBackendResult;
   readonly click?: (args: RawBackendArgs) => RawBackendResult;
   readonly equip?: (args: RawBackendArgs) => RawBackendResult;
+  readonly craftAtMenu?: (args: RawBackendArgs) => RawBackendResult;
 
   /** Optional navigation control helpers. */
   readonly releaseNavigationControls?: (args?: RawBackendArgs) => RawBackendResult;
@@ -72,6 +75,8 @@ export const RAW_BACKEND_METHOD_NAMES = Object.freeze([
   'inventory',
   'screen',
   'container',
+  'closeContainer',
+  'recipes',
   'blocksAt',
   'blocksBox',
   'findBlocks',
@@ -87,6 +92,7 @@ export const RAW_BACKEND_METHOD_NAMES = Object.freeze([
   'interact',
   'click',
   'equip',
+  'craftAtMenu',
   'releaseNavigationControls',
   'setControl',
 ] as const satisfies readonly (keyof RawGameBackend)[]);

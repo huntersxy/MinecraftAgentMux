@@ -137,13 +137,13 @@ src/
 | --- | --- | --- |
 | P0 | ✅ 完成 | 架构决策、TS 严格配置 + ESLint + 架构守卫、共享叶子模块 |
 | P1 | ✅ 完成 | 本地 PostgreSQL + schema/迁移、`knowledge`、`memory`、仓库端口、PG 适配器、`app/database`、`SessionScope`/`ports` |
-| P2 | ✅ 模块迁移完成，⚠️ 真实后端接线未完成 | 12 个领域模块均已迁入严格 TS/注入并通过守卫；会话级装配已建。`getExecutor`、live container reader、craft/smelt 真实后端适配器仍未在入口默认接通 |
+| P2 | ✅ 模块迁移完成，✅ 采集后端接线已接通 | 12 个领域模块均已迁入严格 TS/注入；`acquisition-runtime-adapter` 已默认接通 raw backend 的 `mc_craft`/`mc_smelt`/live scanner/`mc_get` getExecutor（仍有可选端口限制与真实联调待做） |
 | P3 | ✅ 大部分完成，⚠️ 反射接入未完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；但 `reflex`/`idle` 未自动挂载、`McAgent` 等旧文件仍留 legacy 作为旧测试/脚本依赖 |
 | P4 | ⏳ 进行中 | `interfaces/http`、`web`、`app` 新入口、MCP/REST/地图/层 API 与新插件页面已落盘；尚待真实后端适配器、协议感知接入、legacy 低层连接替换与 `src/legacy/**` 删除、旧脚本迁移、真实联调与文档收尾 |
 
 ## 10. 剩余 TODO（按依赖顺序）
 
-1. **真实后端适配器**：接通 `getExecutor`（`mc_get`/取物）、live 容器读取器（`mc_search` 实时扫描）、`mc_craft`/`mc_smelt` 的真实会话服务；把 HTTP/WS 与工具调用验证覆盖到 Minecraft 后端，消除 `GET_PORT_UNAVAILABLE`/`CAPABILITY_UNAVAILABLE`。
+1. **真实后端适配器**：`acquisition-runtime-adapter` 已接通 `getExecutor`（`mc_get`）、live 容器读取器（`mc_search`）、`mc_craft`/`mc_smelt` 会话服务；下一步做真实 Minecraft 后端联调，并补齐可选 `InventoryService`/`MemoryPort`/工作站放置/`collectDrops`/LOS 重试。
 2. **协议感知与 reflex 接入**：把协议方块/实体/状态事件规范化为 `WorldSignal` 喂入 `WorldModel`；实现自动被动循环的协议输入；把 `Permitted` 的威胁信号接到 `reflex` 引擎并挂载到 `SessionRuntime`；评估 `idle` 自动挂载与 Controller 生命周期。
 3. **地图收尾**：把 `atlas_cells` terrain 投影并入 `MapService`，补地图 SSE/刷新端到端验证。
 4. **legacy 清理**：`SessionManager` 的 config/probe/router/adapters/cache/backend-registry 已迁到 `src/runtime/session/`；剩余低层 `MineflayerBackend`/`HeadlessMcBackend`（及其内部依赖）待迁出；迁移旧测试与旧脚本（`mcp:stdio`、`cli`、`doctor`、`test:nav`）到新入口或正式移除；删除 `src/legacy/**`。

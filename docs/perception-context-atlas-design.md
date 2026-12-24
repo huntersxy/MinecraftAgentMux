@@ -5,7 +5,7 @@
 **当前实现快照（与下文设计的差异）**
 
 - ✅ 已实现：`perception` 严格 TS 模块（`lod`、`world-model`、`threat-board`、`context-broker`、`passive-runtime`、`map-service`、`atlas-repository` 端口等）；`AdapterContextPort` 与 compat-mod `/context/v1/*` 归一化适配器；记忆感知 sink / memory context provider；PostgreSQL atlas 仓库与 `002_atlas_schema`、`004_map_cache_no_expiry`；`MapService` + `runtime/render/map-png.ts` + `/api/map/*` + `src/web/` 2D 控制台 + DSH 插件页 iframe；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image` 动作。
-- ⚠️ 未完成/有差异：真实协议事件与状态尚未主动喂入 `WorldModel`/`reflex`，被动感知目前主要以适配器 mod 为输入（无 mod 时无富上下文）；`reflex` 未自动订阅/抢占；`atlas_cells` 的 terrain 投影尚未并入 `MapService`；`container_item_index`/`liveScanner`/`getExecutor` 的真实后端适配器未在入口默认接通；页面无 SSE 自动更新。
+- ⚠️ 未完成/有差异：真实协议事件与状态尚未主动喂入 `WorldModel`/`reflex`，被动感知目前主要以适配器 mod 为输入（无 mod 时无富上下文）；`reflex` 未自动订阅/抢占；`atlas_cells` 的 terrain 投影尚未并入 `MapService`；`container_item_index`/`liveScanner`/`getExecutor` 已由 `acquisition-runtime-adapter` 接通 raw backend（有 raw 后端时默认装配），真实游戏联调待做；页面无 SSE 自动更新。
 - 命名差异：设计中的独立 `mc_map` 工具**未作为独立工具落地**，其“读图 + 热点/详情/图例”能力并入 `mc_observe`（`map_image`/`hotspots`/`inspect`/`legend`）；`/api/companion/*` 已被 `/api/layers/*` + `/api/context/pack` 取代。
 
 ## 1. 目标
@@ -236,7 +236,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 | compat-mod 玩家快照、增量事件、方块归属、隐私配置 | ✅ 实现 | `/context/v1/{capabilities,players,events}`；`contextEnabled`、`contextExposeInventory`、`contextAllowPlayers`、`contextEventBufferSize`（`[compat]`） |
 | `perception` 常驻被动循环、`WorldModel`、LOD 聚类、地点/威胁板、注入严格 TS | ✅ 模块已实现；⚠️ 协议输入未接 | `passive-runtime`/`world-model`/`lod`/`threat-board`；`main.ts` 仅在 adapter context 存在时注入 unref 调度器；真实协议事件/状态尚未喂入 |
 | 记忆双向联动（感知 → 记忆、记忆先验 → 感知/上下文） | ✅ 适配器已实现 | `runtime/adapters/perception-memory-sink.ts`、`memory-context-provider.ts`；覆盖受 mod 输入限制 |
-| 持久缓存与索引：atlas 表、容器倒排、作用域隔离、不过期语义 | ✅ 结构/仓库已实现；⚠️ 真实写入适配未齐 | `002_atlas_schema`、`004_map_cache_no_expiry`、`postgres-atlas-repository.ts`；`mc_search` 索引可用，但 live scanner/`getExecutor` 未默认接通 |
+| 持久缓存与索引：atlas 表、容器倒排、作用域隔离、不过期语义 | ✅ 结构/仓库已实现；✅ raw backend 适配已接入 | `002_atlas_schema`、`004_map_cache_no_expiry`、`postgres-atlas-repository.ts`；`acquisition-runtime-adapter` 的 live scanner/`getExecutor` 在有 raw backend 时由 `SessionRuntime` 默认装配 |
 | `reflex` 订阅威胁、抢占去抖 | ⚠️ 模块已迁移，未接入新会话 | `modules/reflex` 存在且通过架构守卫；`SessionRuntime` 尚未自动挂载，协议威胁未驱动 |
 | `ContextBroker` + `/api/context/pack` + `/api/layers/*` SSE + DSH 插件集成 | ✅ API 与插件重写已落盘；⚠️ 无真实联调 | 新端点见 `layer-api.ts`；插件用 `mc_layers`/`mc_worker_report`/`mc_worker_ack`；尚未在真实 DSH + 真实游戏会话验证 |
 | PostgreSQL atlas 迁移与重启恢复 | ✅ 迁移/仓库完成；⚠️ 地形投影未并入 | 热点持久化与预载已接；`atlas_cells` terrain 投影尚未并入 `MapService` |

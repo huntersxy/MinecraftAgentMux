@@ -6,3 +6,4 @@
 export * from './raw-backend-types.ts';
 export * from './session-backend-adapter.ts';
 export * from './search-ports.ts';
+export * from './acquisition-runtime-adapter.ts';

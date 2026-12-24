@@ -69,7 +69,7 @@ import {
 import type { NavigationToolService } from '../runtime/tools/index.ts';
 import type { SessionBackendAdapter, BackendSleep, ContainerSnapshotReader, RawGameBackend } from '../runtime/backends/index.ts';
 import {
-  createLiveContainerScannerPort,
+  createAcquisitionRuntimeServices,
   createSessionBackendAdapter,
   resolveBackend,
 } from '../runtime/backends/index.ts';
@@ -232,6 +232,7 @@ export interface SessionRuntimeServices {
   readonly atlas: AtlasRepository | null;
   readonly memoryContextProviders: readonly ContextProvider[];
   readonly liveScanner: LiveContainerScannerPort | null;
+  readonly getExecutor?: GetItemExecutionPort | null;
   readonly world: WorldModel;
   readonly map: MapService;
 }
@@ -390,6 +391,18 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     });
   }
 
+  /* 1b. Navigation: override or adapter-backed real NavigationService. */
+  let navigation: SessionNavigationOverride | null;
+  if (overrides.navigation !== undefined) {
+    navigation = overrides.navigation;
+  } else if (options.navigation !== undefined) {
+    navigation = options.navigation;
+  } else if (backendAdapter !== null) {
+    navigation = backendAdapter.createNavigationService();
+  } else {
+    navigation = null;
+  }
+
   /* 2. Session world model + map service (live world + persisted atlas hotspots). */
   const worldModel = new WorldModel({ clock });
   const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
@@ -399,6 +412,21 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     source: createSessionMapSource(worldModel, persistedHotspots),
     scope: perceptionScope,
   });
+
+  /* 2b. Acquisition runtime services from the raw backend (craft/smelt/get/live scan). */
+  const acquisitionRuntime = rawBackend === null
+    ? null
+    : createAcquisitionRuntimeServices({
+      backend: rawBackend,
+      navigation,
+      clock,
+      ids: platform.ids,
+      ...(logger !== undefined ? { logger } : {}),
+      identity,
+      atlas: atlasRepository,
+      ...(options.sleep !== undefined ? { wait: options.sleep } : {}),
+      ...(overrides.containerReader !== undefined ? { readContainer: overrides.containerReader } : {}),
+    });
 
   /* 3. Process-level collaborators resolved through the narrow core view. */
   const memory: MemoryModule | null = core.memory ?? null;
@@ -468,21 +496,18 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   let liveScanner: LiveContainerScannerPort | null = null;
   if (overrides.liveScanner !== undefined) {
     liveScanner = overrides.liveScanner;
-  } else if (rawBackend !== null) {
-    const candidate = createLiveContainerScannerPort(rawBackend, clock, {
-      ...(overrides.containerReader !== undefined
-        ? { readContainer: overrides.containerReader }
-        : {}),
-      ...(logger !== undefined ? { logger } : {}),
-    });
-    if (candidate.available) {
-      liveScanner = candidate;
+  } else if (acquisitionRuntime !== null) {
+    if (acquisitionRuntime.liveScanner.available) {
+      liveScanner = acquisitionRuntime.liveScanner;
     } else {
       logDebug(logger, 'session-runtime: live container scanner unavailable; search uses persistent index only', {
-        reason: candidate.reason ?? 'unknown',
+        reason: acquisitionRuntime.liveScanner.reason ?? 'unknown',
       });
     }
   }
+  const getExecutor: GetItemExecutionPort | null = overrides.getExecutor !== undefined
+    ? overrides.getExecutor
+    : acquisitionRuntime?.getExecutor ?? null;
   let searchService: SearchService | null;
   if (overrides.search !== undefined) {
     searchService = overrides.search;
@@ -498,22 +523,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ...(overrides.memoryChests !== undefined && overrides.memoryChests !== null
         ? { memoryChests: overrides.memoryChests }
         : {}),
-      ...(overrides.getExecutor !== undefined && overrides.getExecutor !== null
-        ? { getExecutor: overrides.getExecutor }
-        : {}),
+      ...(getExecutor !== null ? { getExecutor } : {}),
     });
-  }
-
-  /* 7. Navigation: override or adapter-backed real NavigationService. */
-  let navigation: SessionNavigationOverride | null;
-  if (overrides.navigation !== undefined) {
-    navigation = overrides.navigation;
-  } else if (options.navigation !== undefined) {
-    navigation = options.navigation;
-  } else if (backendAdapter !== null) {
-    navigation = backendAdapter.createNavigationService();
-  } else {
-    navigation = null;
   }
 
   /* 8. Host and optional acquisition-style services. */
@@ -522,17 +533,27 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     : backendAdapter?.host ?? null;
   const acquisition: SessionAcquisitionToolService | null = overrides.acquisition !== undefined
     ? overrides.acquisition
-    : options.acquisition ?? null;
+    : options.acquisition !== undefined
+      ? options.acquisition
+      : acquisitionRuntime?.acquisition ?? null;
   const craft: CraftToolService | null = overrides.craft !== undefined
     ? overrides.craft
     : options.craft !== undefined
       ? options.craft
-      : acquisition;
+      : overrides.acquisition !== undefined
+        ? overrides.acquisition
+        : options.acquisition !== undefined
+          ? options.acquisition
+          : acquisitionRuntime?.craft ?? null;
   const smelt: SmeltToolService | null = overrides.smelt !== undefined
     ? overrides.smelt
     : options.smelt !== undefined
       ? options.smelt
-      : acquisition;
+      : overrides.acquisition !== undefined
+        ? overrides.acquisition
+        : options.acquisition !== undefined
+          ? options.acquisition
+          : acquisitionRuntime?.smelt ?? null;
   const inventory: InventoryToolService | null = overrides.inventory !== undefined
     ? overrides.inventory
     : options.inventory ?? null;
@@ -610,6 +631,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     atlas: atlasRepository,
     memoryContextProviders,
     liveScanner,
+    getExecutor,
     world: worldModel,
     map: mapService,
   };
