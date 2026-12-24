@@ -14,3 +14,6 @@ export * from './lod.ts';
 export * from './places.ts';
 export * from './world-model.ts';
 export * from './builders.ts';
+export * from './adapter-normalizer.ts';
+export * from './passive-runtime.ts';
+export * from './context-broker.ts';
