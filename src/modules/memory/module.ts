@@ -28,6 +28,7 @@ export interface MemoryModuleOptions {
   maxEntries?: number;
   maxExperiences?: number;
   maxEpisodes?: number;
+  maxVectors?: number;
   damage?: DamageClassifierPort;
   mods?: ModHintsPort;
   currentScope?: () => Partial<MemoryScope> | null;

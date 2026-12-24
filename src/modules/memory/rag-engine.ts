@@ -31,6 +31,15 @@ const ASCII_SUBTOKEN_RE = /[a-z0-9]{2,}/g;
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 const RRF_K = 60;
+const VEC_MIN_SCORE = 0.15;
+
+function createGate(): { readonly promise: Promise<void>; release(): void } {
+  let release: () => void = (): void => undefined;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release: (): void => { release(); } };
+}
 
 export interface MemoryDocument extends JsonRecord {
   docId: string;
@@ -151,6 +160,7 @@ export function normalizeVector(vector: unknown): number[] | null {
   if (!list.length) return null;
   const nums: number[] = [];
   for (const item of list) {
+    if (typeof item !== 'number' && typeof item !== 'string') return null;
     const n = Number(item);
     if (!Number.isFinite(n)) return null;
     nums.push(n);
@@ -158,7 +168,7 @@ export function normalizeVector(vector: unknown): number[] | null {
   let norm = 0;
   for (const n of nums) norm += n * n;
   norm = Math.sqrt(norm);
-  if (!norm) return null;
+  if (!Number.isFinite(norm) || norm <= 0) return null;
   return nums.map((n) => Math.round((n / norm) * 1e6) / 1e6);
 }
 
@@ -167,8 +177,20 @@ export function cosineSimilarity(a: unknown, b: unknown): number {
   const right = asArray(b);
   if (!left.length || left.length !== right.length) return 0;
   let dot = 0;
-  for (let i = 0; i < left.length; i++) dot += Number(left[i]) * Number(right[i]);
-  return dot;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let i = 0; i < left.length; i++) {
+    const x = Number(left[i]);
+    const y = Number(right[i]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    dot += x * y;
+    leftNorm += x * x;
+    rightNorm += y * y;
+  }
+  if (leftNorm <= 0 || rightNorm <= 0) return 0;
+  const similarity = dot / Math.sqrt(leftNorm * rightNorm);
+  if (!Number.isFinite(similarity)) return 0;
+  return Math.max(-1, Math.min(1, similarity));
 }
 
 interface CachedVector {
@@ -197,8 +219,10 @@ export class RagEngine {
   private readonly clock: ClockPort;
   private readonly logger: LoggerPort | null;
   private readonly _queryCache = new Map<string, number[]>();
+  private readonly _queryInflight = new Map<string, Promise<number[] | null>>();
   private readonly _pendingJobs = new Set<Promise<void>>();
   private readonly _vectors = new Map<string, CachedVector>();
+  private _indexChain: Promise<void> = Promise.resolve();
 
   constructor(repository: MemoryRepository, options: RagEngineOptions) {
     this.repository = repository;
@@ -217,6 +241,8 @@ export class RagEngine {
 
   async init(): Promise<void> {
     this._vectors.clear();
+    this._queryCache.clear();
+    this._queryInflight.clear();
     const rows = await this.repository.loadVectors(this.embeddingModel);
     for (const row of rows) {
       if (!row.hash || !Array.isArray(row.vector) || !row.vector.length) continue;
@@ -225,6 +251,10 @@ export class RagEngine {
         vector: [...row.vector],
         updatedAt: row.updatedAt ?? null,
       });
+    }
+    if (this._vectors.size > this.maxVectors) {
+      this.trimLocalVectors();
+      await this.repository.trimVectors(this.embeddingModel, this.maxVectors);
     }
   }
 
@@ -260,10 +290,18 @@ export class RagEngine {
         body: JSON.stringify({ model: this.embeddingModel, input: texts }),
         timeoutMs: this.embeddingTimeoutMs,
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        this.logger?.debug(`rag embedding request failed: HTTP ${String(response.status)}`);
+        return null;
+      }
       const body = await response.json();
       const rows = asArray(isRecord(body) ? body['data'] : undefined);
-      if (rows.length !== texts.length) return null;
+      if (rows.length !== texts.length) {
+        this.logger?.debug(
+          `rag embedding response count mismatch: received ${String(rows.length)}, expected ${String(texts.length)}`,
+        );
+        return null;
+      }
       const indexed = rows.map((row, position) => ({
         position,
         row,
@@ -281,19 +319,30 @@ export class RagEngine {
   async embedQuery(query: unknown): Promise<number[] | null> {
     if (!this.remoteEnabled()) return null;
     const text = (query === null || query === undefined ? '' : toText(query)).trim();
+    if (!text) return null;
     const key = `${this.embeddingModel}:${text.toLowerCase()}`;
     const cached = this._queryCache.get(key);
     if (cached) return cached;
-    const vectors = await this.embedTexts([text]);
-    const vector = vectors?.[0] ?? null;
-    if (vector) {
-      this._queryCache.set(key, vector);
-      if (this._queryCache.size > 128) {
-        const first = this._queryCache.keys().next().value;
-        if (first !== undefined) this._queryCache.delete(first);
+    const inflight = this._queryInflight.get(key);
+    if (inflight) return await inflight;
+    const request = (async (): Promise<number[] | null> => {
+      const vectors = await this.embedTexts([text]);
+      const vector = vectors?.[0] ?? null;
+      if (vector) {
+        this._queryCache.set(key, vector);
+        if (this._queryCache.size > 128) {
+          const first = this._queryCache.keys().next().value;
+          if (first !== undefined) this._queryCache.delete(first);
+        }
       }
+      return vector;
+    })();
+    this._queryInflight.set(key, request);
+    try {
+      return await request;
+    } finally {
+      this._queryInflight.delete(key);
     }
-    return vector;
   }
 
   getCachedVector(docId: string, textHash: string): number[] | null {
@@ -314,6 +363,24 @@ export class RagEngine {
     if (!this.remoteEnabled() || !docs.length) {
       return { indexed: 0, total: docs.length, mode: 'local' };
     }
+    const missingCount = this.#missingDocuments(docs).length;
+    if (missingCount === 0) return { indexed: 0, total: docs.length, mode: 'hybrid' };
+    if (options.background === true) {
+      const job: Promise<void> = this.#runIndex(docs, docs.length)
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          this.logger?.debug(`rag background index failed: ${errorMessage(error)}`);
+        })
+        .finally(() => {
+          this._pendingJobs.delete(job);
+        });
+      this._pendingJobs.add(job);
+      return { indexed: 0, pending: missingCount, total: docs.length, mode: 'hybrid' };
+    }
+    return await this.#runIndex(docs, docs.length);
+  }
+
+  #missingDocuments(docs: readonly MemoryDocument[]): PendingDocument[] {
     const missing: PendingDocument[] = [];
     for (const doc of docs) {
       if (!doc.docId || !doc.text || (doc.embedding && doc.embedding.length > 0)) continue;
@@ -322,9 +389,26 @@ export class RagEngine {
       if (cached?.hash === h) continue;
       missing.push({ docId: doc.docId, hash: h, text: doc.text.slice(0, 2000) });
     }
-    if (!missing.length) return { indexed: 0, total: docs.length, mode: 'hybrid' };
+    return missing;
+  }
 
-    const run = async (): Promise<IndexDocumentsResult> => {
+  async #withIndexLock<TResult>(task: () => Promise<TResult>): Promise<TResult> {
+    const previous = this._indexChain;
+    const gate = createGate();
+    this._indexChain = gate.promise;
+    await previous;
+    try {
+      return await task();
+    } finally {
+      gate.release();
+    }
+  }
+
+  async #runIndex(docs: readonly MemoryDocument[], total: number): Promise<IndexDocumentsResult> {
+    // Re-check missing documents only after acquiring the lock so concurrent
+    // searches/background jobs never embed or overwrite the same document twice.
+    return await this.#withIndexLock(async (): Promise<IndexDocumentsResult> => {
+      const missing = this.#missingDocuments(docs);
       let indexed = 0;
       const batchSize = 32;
       for (let i = 0; i < missing.length; i += batchSize) {
@@ -353,27 +437,14 @@ export class RagEngine {
         this.trimLocalVectors();
         await this.repository.trimVectors(this.embeddingModel, this.maxVectors);
       }
-      return { indexed, total: docs.length, mode: 'hybrid' };
-    };
-
-    if (options.background === true) {
-      const job: Promise<void> = run()
-        .then(() => undefined)
-        .catch((error: unknown) => {
-          this.logger?.debug(`rag background index failed: ${errorMessage(error)}`);
-        })
-        .finally(() => {
-          this._pendingJobs.delete(job);
-        });
-      this._pendingJobs.add(job);
-      return { indexed: 0, pending: missing.length, total: docs.length, mode: 'hybrid' };
-    }
-    return await run();
+      return { indexed, total, mode: 'hybrid' };
+    });
   }
 
   async flushPending(): Promise<void> {
-    if (!this._pendingJobs.size) return;
-    await Promise.allSettled([...this._pendingJobs]);
+    while (this._pendingJobs.size) {
+      await Promise.allSettled([...this._pendingJobs]);
+    }
   }
 
   /**
@@ -395,14 +466,18 @@ export class RagEngine {
       return { mode: this.remoteEnabled() ? 'hybrid' : 'local', totalCandidates: 0, hits: [] };
     }
 
-    const posX = position ? Number(position.x) : NaN;
-    const posY = position ? Number(position.y) : NaN;
-    const posZ = position ? Number(position.z) : NaN;
+    const rawPosX = position ? Number(position.x) : NaN;
+    const rawPosY = position ? Number(position.y) : NaN;
+    const rawPosZ = position ? Number(position.z) : NaN;
+    const hasPosition = Number.isFinite(rawPosX) && Number.isFinite(rawPosY) && Number.isFinite(rawPosZ);
+    const posX = hasPosition ? rawPosX : NaN;
+    const posY = hasPosition ? rawPosY : NaN;
+    const posZ = hasPosition ? rawPosZ : NaN;
 
     // No query -> return most recent entries, with optional spatial distance.
     if (!cleanQuery) {
       const ranked: RagHit[] = filtered.map((doc) => {
-        const dist = position && doc.pos && (!scope || sameScope(doc.scope, scope))
+        const dist = hasPosition && doc.pos && (!scope || sameScope(doc.scope, scope))
           ? Math.round(Math.hypot(
             doc.pos.x - posX,
             doc.pos.y - posY,
@@ -478,7 +553,14 @@ export class RagEngine {
       } else {
         void this.indexDocuments(filtered, { background: true });
       }
-      queryVec = await this.embedQuery(cleanQuery);
+      // Only pay for a query embedding when at least one candidate vector is
+      // actually available; otherwise the search is purely lexical anyway.
+      const hasVectors = filtered.some((doc) => {
+        if (doc.embedding && doc.embedding.length > 0) return true;
+        const h = pickText(doc.textHash, hashText(doc.text, this.hashes));
+        return this.getCachedVector(doc.docId, h) !== null;
+      });
+      queryVec = hasVectors ? await this.embedQuery(cleanQuery) : null;
       if (queryVec) usedRemote = true;
     }
 
@@ -487,7 +569,8 @@ export class RagEngine {
       const h = pickText(doc.textHash, hashText(doc.text, this.hashes));
       const vec = doc.embedding ?? this.getCachedVector(doc.docId, h);
       if (!vec) return 0;
-      return Math.max(0, cosineSimilarity(queryVec, vec));
+      const similarity = cosineSimilarity(queryVec, vec);
+      return Number.isFinite(similarity) ? Math.max(0, Math.min(1, similarity)) : 0;
     });
 
     // 3) Rank-based Reciprocal Rank Fusion (RRF) + blended score
@@ -498,12 +581,13 @@ export class RagEngine {
     const vecOrder = usedRemote
       ? filtered
         .map((_, i) => i)
-        .filter((i) => (vectorScores[i] ?? 0) > 0.15)
+        .filter((i) => (vectorScores[i] ?? 0) >= VEC_MIN_SCORE)
         .sort((a, b) => (vectorScores[b] ?? 0) - (vectorScores[a] ?? 0))
       : [];
 
     const lexRank = new Map(lexOrder.map((idx, rank) => [idx, rank + 1]));
     const vecRank = new Map(vecOrder.map((idx, rank) => [idx, rank + 1]));
+    const maxRrf = 2 / (RRF_K + 1);
 
     const nowMs = this.clock.nowMs();
     const hits: RagHit[] = [];
@@ -512,7 +596,7 @@ export class RagEngine {
       if (!doc) continue;
       const lex = normLex[i] ?? 0;
       const vec = vectorScores[i] ?? 0;
-      if (lex <= 0 && vec < 0.2) continue;
+      if (lex <= 0 && vec < VEC_MIN_SCORE) continue;
 
       let rrf = 0;
       const lexPosition = lexRank.get(i);
@@ -520,12 +604,13 @@ export class RagEngine {
       const vecPosition = vecRank.get(i);
       if (vecPosition !== undefined) rrf += 1 / (RRF_K + vecPosition);
       const rawBlend = usedRemote && vec > 0 ? (0.45 * lex + 0.55 * vec) : lex;
-      let score = rawBlend * 0.8 + Math.min(1, rrf * RRF_K) * 0.2;
+      const rrfNorm = maxRrf > 0 ? Math.min(1, rrf / maxRrf) : 0;
+      let score = rawBlend * 0.8 + rrfNorm * 0.2;
 
       if (allScopes && scope && sameScope(doc.scope, scope)) score *= 1.15;
 
       let dist: number | null = null;
-      if (position && doc.pos && (!scope || sameScope(doc.scope, scope))
+      if (hasPosition && doc.pos && (!scope || sameScope(doc.scope, scope))
         && Number.isFinite(doc.pos.x) && Number.isFinite(doc.pos.z)) {
         dist = Math.round(Math.hypot(
           doc.pos.x - posX,

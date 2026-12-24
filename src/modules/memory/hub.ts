@@ -50,7 +50,7 @@ import {
 } from './rag-engine.ts';
 import type { MemoryRepository } from './repository.ts';
 import { normalizeScope, sameScope, scopeKey } from './scope.ts';
-import type { JsonRecord, MemoryScope } from './types.ts';
+import type { JsonRecord, MemoryScope, Vec3 } from './types.ts';
 import { WorldMemory, type WorldSummary } from './world-memory.ts';
 
 export const MEMORY_DOMAINS: readonly MemoryDomain[] = Object.freeze(['world', 'experience', 'incidents', 'chests']);
@@ -65,6 +65,7 @@ export interface MemoryHubOptions {
   maxEntries?: number;
   maxExperiences?: number;
   maxEpisodes?: number;
+  maxVectors?: number;
   damage?: DamageClassifierPort;
   mods?: ModHintsPort;
   currentScope?: () => Partial<MemoryScope> | null;
@@ -183,6 +184,47 @@ export interface HubStatsResult extends JsonRecord {
   rag: RagStatsResult;
 }
 
+export type MemoryHintAudience = 'chat' | 'worker' | 'reflex' | 'plugin';
+
+/** Structured memory hint shared with context/adapters without coupling to audit strings. */
+export interface MemoryHint {
+  readonly id: string;
+  readonly domain: MemoryDomain;
+  readonly docId: string;
+  readonly summary: string;
+  readonly score: number;
+  readonly lexicalScore: number;
+  readonly vectorScore: number;
+  readonly scope: MemoryScope;
+  readonly pos: Vec3 | null;
+  readonly distance: number | null;
+  readonly updatedAt: string | null;
+  readonly data: unknown;
+}
+
+export interface ContextHintsOptions {
+  query?: unknown;
+  scope?: Partial<MemoryScope> | null;
+  domains?: unknown;
+  allScopes?: boolean;
+  position?: unknown;
+  limit?: number | undefined;
+  minScore?: number | undefined;
+  useRemote?: boolean | undefined;
+  audience?: MemoryHintAudience | null;
+}
+
+export interface ContextHintsResult extends JsonRecord {
+  ok: true;
+  action: 'context_hints';
+  mode: string;
+  query: string;
+  audience: MemoryHintAudience | null;
+  count: number;
+  hints: MemoryHint[];
+  contextBlock: string;
+}
+
 export interface ContextHitLike {
   summary?: unknown;
   distance?: unknown;
@@ -201,6 +243,21 @@ export interface CollectedDocuments {
 
 function isDomain(value: string): value is MemoryDomain {
   return value === 'world' || value === 'experience' || value === 'incidents' || value === 'chests';
+}
+
+const HINT_AUDIENCE_DEFAULT_LIMITS: Readonly<Record<MemoryHintAudience, number>> = {
+  chat: 4,
+  worker: 10,
+  reflex: 4,
+  plugin: 16,
+};
+
+function parseHintAudience(value: unknown): MemoryHintAudience | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'chat' || normalized === 'worker' || normalized === 'reflex' || normalized === 'plugin'
+    ? normalized
+    : null;
 }
 
 function normalizeDomains(domains: unknown): MemoryDomain[] {
@@ -270,10 +327,10 @@ export class MemoryHub {
     this.mods = services.mods ?? null;
   }
 
-  async _collectWorldDocs(): Promise<MemoryDocument[]> {
+  async _collectWorldDocs(scope: Partial<MemoryScope> | null = null): Promise<MemoryDocument[]> {
     const docs: MemoryDocument[] = [];
     await this.world.pruneExpired();
-    const entries = await this.repository.listWorldEntries(null);
+    const entries = await this.repository.listWorldEntries(scope ? scopeKey(scope) : null);
     for (const entry of entries) {
       const scope = normalizeScope(entry.scope);
       const valueObj = isRecord(entry.value) ? entry.value : null;
@@ -305,9 +362,9 @@ export class MemoryHub {
     return docs;
   }
 
-  async _collectExperienceDocs(): Promise<MemoryDocument[]> {
+  async _collectExperienceDocs(scope: Partial<MemoryScope> | null = null): Promise<MemoryDocument[]> {
     const docs: MemoryDocument[] = [];
-    const entries = await this.experience.listEntries(null);
+    const entries = await this.experience.listEntries(scope);
     for (const entry of entries) {
       const lessons = entry.lessons ?? [];
       const tags = entry.tags ?? [];
@@ -426,9 +483,11 @@ export class MemoryHub {
     return docs;
   }
 
-  async _collectChestDocs(): Promise<MemoryDocument[]> {
+  async _collectChestDocs(scope: Partial<MemoryScope> | null = null): Promise<MemoryDocument[]> {
     const docs: MemoryDocument[] = [];
-    const rows = await this.repository.listAllChests();
+    const rows = scope
+      ? await this.repository.listChests(scopeKey(scope))
+      : await this.repository.listAllChests();
     for (const entry of rows) {
       const scope = normalizeScope(entry.scope);
       const itemPairs = Object.entries(entry.counts)
@@ -466,11 +525,12 @@ export class MemoryHub {
 
   async _collectDocuments(options: CollectDocumentsOptions = {}): Promise<CollectedDocuments> {
     const active = normalizeDomains(options.domains);
+    const scope = options.scope ?? null;
     const docs: MemoryDocument[] = [];
-    if (active.includes('world')) docs.push(...(await this._collectWorldDocs()));
-    if (active.includes('experience')) docs.push(...(await this._collectExperienceDocs()));
-    if (active.includes('incidents')) docs.push(...(await this._collectIncidentDocs(options.scope ?? null)));
-    if (active.includes('chests')) docs.push(...(await this._collectChestDocs()));
+    if (active.includes('world')) docs.push(...(await this._collectWorldDocs(scope)));
+    if (active.includes('experience')) docs.push(...(await this._collectExperienceDocs(scope)));
+    if (active.includes('incidents')) docs.push(...(await this._collectIncidentDocs(scope)));
+    if (active.includes('chests')) docs.push(...(await this._collectChestDocs(scope)));
     return { domains: active, docs };
   }
 
@@ -543,6 +603,55 @@ export class MemoryHub {
       count: res.count,
       grouped,
       hits: res.hits,
+      contextBlock: res.contextBlock,
+    };
+  }
+
+  /**
+   * Structured cross-domain memory hints for external context providers.
+   * Keeps the same filtering/ranking/fallback semantics as `search`/`contextPack`
+   * while avoiding parsing the human-readable `contextBlock`.
+   */
+  async contextHints(options: ContextHintsOptions = {}): Promise<ContextHintsResult> {
+    const audience = options.audience === undefined || options.audience === null
+      ? null : parseHintAudience(options.audience);
+    const defaultLimit = audience ? HINT_AUDIENCE_DEFAULT_LIMITS[audience] : 8;
+    const res = await this.search({
+      query: options.query ?? '',
+      domains: options.domains,
+      scope: options.scope ?? null,
+      allScopes: options.allScopes === true,
+      position: options.position,
+      limit: options.limit ?? defaultLimit,
+      ...(options.minScore !== undefined ? { minScore: options.minScore } : {}),
+      ...(options.useRemote !== undefined ? { useRemote: options.useRemote } : {}),
+    });
+    const hints: MemoryHint[] = [];
+    for (const hit of res.hits) {
+      if (!isDomain(hit.domain)) continue;
+      hints.push({
+        id: `${hit.domain}:${hit.id}`,
+        domain: hit.domain,
+        docId: hit.docId,
+        summary: hit.summary,
+        score: hit.score,
+        lexicalScore: hit.lexicalScore,
+        vectorScore: hit.vectorScore,
+        scope: normalizeScope(hit.scope),
+        pos: hit.pos ?? null,
+        distance: hit.distance ?? null,
+        updatedAt: hit.updatedAt ?? null,
+        data: hit.data,
+      });
+    }
+    return {
+      ok: true,
+      action: 'context_hints',
+      mode: res.mode,
+      query: res.query,
+      audience,
+      count: hints.length,
+      hints,
       contextBlock: res.contextBlock,
     };
   }
@@ -687,6 +796,19 @@ export class MemoryHub {
         allScopes,
       });
     }
+    if (['context_hints', 'memory_hints'].includes(action)) {
+      return await this.contextHints({
+        query: pickText(args['query'], args['task'], args['key']),
+        domains: args['domains'],
+        scope,
+        position: refPos,
+        limit: args['limit'] === undefined || args['limit'] === null
+          ? undefined : numericOption(args['limit'], 8),
+        minScore: numericOption(args['minScore'], 0.05),
+        allScopes,
+        audience: parseHintAudience(args['audience']),
+      });
+    }
     if (action === 'reindex') {
       return await this.reindex({ domains: args['domains'], scope: allScopes ? null : scope });
     }
@@ -777,6 +899,7 @@ export async function createMemoryHub(options: MemoryHubOptions): Promise<Memory
     clock: platform.clock,
     ...loggerOption,
     ...(options.embedding !== undefined ? { embedding: options.embedding } : {}),
+    ...(options.maxVectors !== undefined ? { maxVectors: options.maxVectors } : {}),
   });
   await rag.init();
   return new MemoryHub({

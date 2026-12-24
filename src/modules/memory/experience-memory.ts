@@ -422,28 +422,45 @@ export class ExperienceMemory {
     if (!id) throw new AgentError(CODES.INVALID_ARGS, 'learn requires an episode with experienceId');
     const previous = await this.repository.getExperience(id);
     const performance = facts.performance;
-    const toolList = typeof episode.tool === 'string' ? [episode.tool] : [];
-    const tagList = [episode.target, episode.strategy].filter((value): value is string => (
+    const episodeTools = typeof episode.tool === 'string' ? [episode.tool] : [];
+    const episodeTags = [episode.target, episode.strategy].filter((value): value is string => (
       typeof value === 'string'
     ));
+    const nextTask = facts.task ?? previous?.task;
+    const nextSummary = facts.summary ?? previous?.summary;
     const entry: ExperienceRecord = {
+      ...(previous ?? {}),
       id,
-      scope: normalizeScope(episode.scope),
-      ...(facts.task !== undefined ? { task: facts.task } : {}),
-      ...(facts.summary !== undefined ? { summary: facts.summary } : {}),
-      ...(facts.lessons !== undefined ? { lessons: normalizeList(facts.lessons) } : {}),
+      scope: normalizeScope(previous?.scope ?? episode.scope),
+      ...(nextTask !== undefined ? { task: nextTask } : {}),
+      ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+      lessons: mergeUnique(previous?.lessons, facts.lessons ?? []),
       performance,
       source: 'execution',
-      ...(episode.outcome !== undefined ? { outcome: episode.outcome } : {}),
+      ...(episode.outcome !== undefined
+        ? { outcome: episode.outcome }
+        : previous?.outcome !== undefined ? { outcome: previous.outcome } : {}),
       ...(typeof performance.attempts === 'number' ? { attempts: performance.attempts } : {}),
-      tools: toolList,
-      tags: tagList,
+      tools: mergeUnique(previous?.tools, episodeTools),
+      tags: mergeUnique(previous?.tags, episodeTags),
       createdAt: previous?.createdAt ?? episode.at,
       updatedAt: episode.at,
       reuseCount: previous?.reuseCount ?? 0,
     };
+    const previousText = previous ? textOf(previous) : null;
+    const nextText = textOf(entry);
+    const canReuseEmbedding = previous !== null && previousText === nextText
+      && Array.isArray(previous.embedding) && previous.embedding.length > 0
+      && previous.embeddingModel === this.embeddingModel;
+    if (!canReuseEmbedding) {
+      delete entry.embedding;
+      delete entry.embeddingModel;
+    }
     await this.repository.upsertExperience(entry);
     await this.repository.trimExperiences(this.maxEntries);
+    if (!canReuseEmbedding && this.remoteEnabled()) {
+      this._scheduleEmbedding(entry.id, entry.updatedAt ?? episode.at);
+    }
   }
 
   private _scheduleEmbedding(id: string, updatedAt: string): void {
@@ -473,13 +490,10 @@ export class ExperienceMemory {
   }
 
   private endpointUrl(): string {
-    const url = new URL(this.embeddingUrl);
-    if (!/\/embeddings\/?$/i.test(url.pathname)) {
-      if (/\/v1\/?$/i.test(url.pathname)) {
-        url.pathname = `${url.pathname.replace(/\/?$/, '')}/embeddings`;
-      }
-    }
-    return url.toString();
+    const raw = this.embeddingUrl.replace(/\/+$/, '');
+    if (/\/embeddings$/i.test(raw)) return raw;
+    if (/\/v1$/i.test(raw)) return `${raw}/embeddings`;
+    return `${raw}/v1/embeddings`;
   }
 
   private async _embedTexts(texts: readonly string[]): Promise<(number[] | null)[] | null> {
@@ -581,7 +595,12 @@ export class ExperienceMemory {
     ]));
     const totalWeight = queryTokens.reduce((sum, token) => sum + (weights.get(token) ?? 0), 0);
     const qLower = q.toLowerCase();
-    const queryVector = await this._queryEmbedding(q);
+    const embeddable = docs.some(({ entry }) => (
+      entry.embeddingModel === this.embeddingModel
+      && Array.isArray(entry.embedding)
+      && entry.embedding.length > 0
+    ));
+    const queryVector = embeddable && q ? await this._queryEmbedding(q) : null;
     const semanticUsed = queryVector !== null && docs.some(({ entry }) => (
       entry.embeddingModel === this.embeddingModel
       && Array.isArray(entry.embedding)
