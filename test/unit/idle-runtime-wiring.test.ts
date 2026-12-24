@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createIdleContainersPort, createIdleFurnacesPort, createIdleRuntimeServices } from '../../src/runtime/backends/index.ts';
+import {
+  createIdleContainersPort,
+  createIdleFurnacesPort,
+  createIdleRuntimeServices,
+  createIdleScriptsPort,
+} from '../../src/runtime/backends/index.ts';
 import type {
   IdleNavigationServiceLike,
   IdleRuntimeTimerScheduler,
@@ -123,6 +128,75 @@ void test('idle furnaces port maps collect_furnace requests to the smelt service
   assert.equal((thrown as { ok: boolean }).ok, false);
   assert.equal((thrown as { reason: string }).reason, 'FURNACE_COLLECT_FAILED');
   assert.equal(createIdleFurnacesPort({ identity: IDENTITY, smelt: null }), null);
+});
+
+void test('idle scripts port runs sandbox code and declarative steps with allowlist/budget and cancellation', async () => {
+  const calls: { readonly source: string; readonly maxSteps: number | undefined; readonly timeoutMs: number | undefined; readonly signal: AbortSignal | undefined }[] = [];
+  const port = createIdleScriptsPort({
+    identity: IDENTITY,
+    allowedTools: ['mc_observe', 'mc_wait'],
+    sandbox: {
+      run: (input) => {
+        calls.push({ source: input.source, maxSteps: input.maxSteps, timeoutMs: input.timeoutMs, signal: input.ctx.signal });
+        if (input.source.includes('throw')) return Promise.resolve({ ok: false, error: { code: 'SCRIPT_BAD', message: 'boom' } });
+        return Promise.resolve({ ok: true, value: { done: true }, stats: { calls: 1, durationMs: 2 } });
+      },
+    },
+    invoker: {
+      invoke: (toolName, args) => {
+        assert.equal(toolName, 'mc_observe');
+        assert.deepEqual(args, { action: 'state' });
+        return Promise.resolve({ ok: true });
+      },
+    },
+  });
+  assert.ok(port !== null);
+  assert.ok(port.runScript !== undefined);
+  const okResult = await port.runScript({ code: 'return 1', params: {}, timeoutMs: 3000, maxCalls: 5 });
+  assert.deepEqual(okResult, { ok: true, value: { done: true }, stats: { calls: 1, durationMs: 2 } });
+  const firstCall = calls[0];
+  assert.ok(firstCall);
+  assert.equal(firstCall.timeoutMs, 3000);
+  assert.equal(firstCall.maxSteps, 5);
+  assert.ok(firstCall.signal instanceof AbortSignal);
+  const failed = await port.runScript({ code: 'throw', params: {}, timeoutMs: 1000, maxCalls: 2 });
+  assert.deepEqual(failed, { ok: false, reason: 'SCRIPT_BAD', error: 'boom' });
+
+  const steps = await port.runSteps?.({
+    steps: [{ tool: 'mc_observe', args: { action: 'state' } }],
+    timeoutMs: 2000,
+  });
+  const stepsRecord = steps as { ok: boolean; result: unknown };
+  assert.equal(stepsRecord.ok, true);
+  assert.deepEqual(stepsRecord.result, { ok: true });
+
+  // Cancel aborts an in-flight script's ActionContext signal.
+  let seenSignal: AbortSignal | undefined;
+  const cancellable = createIdleScriptsPort({
+    identity: IDENTITY,
+    allowedTools: ['mc_observe'],
+    sandbox: {
+      run: (input) => {
+        seenSignal = input.ctx.signal;
+        return new Promise((resolve) => {
+          input.ctx.signal?.addEventListener('abort', () => { resolve({ ok: false, error: { code: 'PRESET_CANCELLED', message: 'cancelled' } }); });
+        });
+      },
+    },
+    invoker: { invoke: () => Promise.resolve(null) },
+  });
+  assert.ok(cancellable !== null);
+  const pending = cancellable.runScript?.({ code: 'await new Promise(() => {})', params: {}, timeoutMs: 5000, maxCalls: 1 });
+  await cancellable.cancelActive?.('idle stopped');
+  const cancelled = await pending;
+  assert.equal(seenSignal?.aborted, true);
+  assert.equal((cancelled as { ok: boolean }).ok, false);
+
+  assert.equal(createIdleScriptsPort({ identity: IDENTITY, allowedTools: [], sandbox: { run: () => Promise.resolve({ ok: true }) }, invoker: { invoke: () => Promise.resolve(null) } })?.runScript !== undefined, true);
+  const noTools = createIdleScriptsPort({ identity: IDENTITY, allowedTools: [], sandbox: { run: () => Promise.resolve({ ok: true }) }, invoker: { invoke: () => Promise.resolve(null) } });
+  const rejected = await noTools?.runScript?.({ code: 'return 1', params: {}, timeoutMs: 1000, maxCalls: 1 });
+  assert.equal((rejected as { ok: boolean }).ok, false);
+  assert.equal((rejected as { reason: string }).reason, 'UNSUPPORTED_SCRIPT_SANDBOX');
 });
 
 const clock: ClockPort = {

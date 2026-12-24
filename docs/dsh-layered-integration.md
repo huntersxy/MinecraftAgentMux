@@ -12,7 +12,7 @@
 - 绑定与身份：服务端 `CompanionController.attachChat` 没有 HTTP 路由，`/api/layers/status` 的 `chat` 字段可能为空/旧值；Chat 绑定与 `DirectiveOrigin` 校验在插件本地完成，`posture` 写入降级为本地偏好。服务端姿态只读。
 - Worker：DSH 预设 `mc-companion-worker`，任务首个唤醒 `startActivation` 启动，后续 `steer` 复用；完成/强停/TTL/卸载时销毁。预载 18 个静态工具（基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect` + 进阶 6），领域入口经 `/mcp` `tools/list` 动态发现并按需加载；硬禁止 `mc_chat`、`mc_connect`、`mc_disconnect` 与旧工具名。
 - 插件页面已重写为分层控制台（运行时、layer KPI、上下文、指令、报告、预设、地图）并嵌入共享地图 `iframe`（`/ui/index.html?embed=1`，经 owner 只读代理 `/ui/*` 与 `/api/map/*`）。
-- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；协议轮询桥已接 WorldModel、`reflex`/`idle` 已自动挂载、`game-event-bridge` 已把 raw 游戏事件转发到 Companion；idle 的 `inspect_chest` 与 `collect_furnace` 已接通，采集/睡眠/脚本端口仍为 `UNSUPPORTED` 降级、协议感知本身仍轮询、Worker 尚未通过事件驱动 replan，会影响真实陪伴任务的可执行范围。
+- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；协议轮询桥已接 WorldModel、`reflex`/`idle` 已自动挂载、`game-event-bridge` 已把 raw 游戏事件转发到 Companion；idle 的 `inspect_chest`、`collect_furnace` 与沙箱 `script`/declarative steps 已接通，采集/睡眠端口仍为 `UNSUPPORTED` 降级、协议感知本身仍轮询、Worker 尚未通过事件驱动 replan，会影响真实陪伴任务的可执行范围。
 
 ## 1. 不可改变的双层不变量
 

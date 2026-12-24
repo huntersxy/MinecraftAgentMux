@@ -114,6 +114,7 @@ import {
   type ToolProfileMap,
 } from '../runtime/tools/index.ts';
 import { TOOL_ERROR_CODES } from '../tools/core/index.ts';
+import { createPresetSandbox } from '../runtime/sandbox/preset-sandbox.ts';
 import type {
   ToolAudience,
   ToolCallContext,
@@ -736,31 +737,6 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   /* 8c. Idle ambient runtime: default on whenever a raw backend exists. */
   const idleOptions = typeof options.idle === 'object' ? options.idle : undefined;
   let idleRuntime: IdleRuntimeServices | null = null;
-  if (rawBackend !== null && options.idle !== false && idleOptions?.enabled !== false) {
-    try {
-      idleRuntime = createIdleRuntimeServices({
-        ...idleOptions,
-        backend: rawBackend,
-        ...(backendAdapter !== null ? { adapter: backendAdapter } : {}),
-        host,
-        navigation,
-        clock,
-        ids: platform.ids,
-        ...(logger !== undefined ? { logger } : {}),
-        identity,
-        reflexEngine: reflexRuntime?.engine ?? null,
-        protocolPerception: protocolPerceptionBridge,
-        memory,
-        readContainer: acquisitionRuntime?.readContainer ?? null,
-        scopeKey,
-        smelt,
-      });
-    } catch (error: unknown) {
-      logWarning(logger, 'session-runtime: idle runtime creation failed', {
-        error: errorMessage(error),
-      });
-    }
-  }
 
   /* 8d. Raw backend event bridge: chat/under_attack/death/respawn/disconnected. */
   const gameEventsOptions = typeof options.gameEvents === 'object' ? options.gameEvents : undefined;
@@ -874,6 +850,34 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   };
   const bound = bindToolRuntime(bindOptions);
   runtimeInvoker.current = createRuntimePresetToolInvoker(bound.runtime);
+  if (rawBackend !== null && options.idle !== false && idleOptions?.enabled !== false) {
+    try {
+      idleRuntime = createIdleRuntimeServices({
+        ...idleOptions,
+        backend: rawBackend,
+        ...(backendAdapter !== null ? { adapter: backendAdapter } : {}),
+        host,
+        navigation,
+        clock,
+        ids: platform.ids,
+        ...(logger !== undefined ? { logger } : {}),
+        identity,
+        reflexEngine: reflexRuntime?.engine ?? null,
+        protocolPerception: protocolPerceptionBridge,
+        memory,
+        readContainer: acquisitionRuntime?.readContainer ?? null,
+        scopeKey,
+        smelt,
+        scriptSandbox: core.presetSandbox ?? createPresetSandbox({}),
+        scriptInvoker: deferredInvoker,
+        scriptAllowedTools: bound.registry.list().map((definition) => definition.name),
+      });
+    } catch (error: unknown) {
+      logWarning(logger, 'session-runtime: idle runtime creation failed', {
+        error: errorMessage(error),
+      });
+    }
+  }
   const profiles: ToolProfileMap = bound.profiles;
 
   /* 10. Resolved service bundle + lifecycle closures. */

@@ -67,6 +67,11 @@ import type { SessionBackendAdapter } from './session-backend-adapter.ts';
 import type { SessionToolHost } from '../../runtime/tools/index.ts';
 import type { ContainerSnapshotReader } from './search-ports.ts';
 import { CONTAINER_BLOCKS } from '../../modules/knowledge/index.ts';
+import {
+  runDeclarativePreset,
+  type PresetSandboxPort,
+  type PresetToolInvoker,
+} from '../../modules/automation/index.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public contracts                                                           */
@@ -170,6 +175,11 @@ export interface CreateIdleRuntimeOptions {
   readonly scopeKey?: string;
   /** Optional smelt service (e.g. acquisition SmeltService) enabling collect_furnace. */
   readonly smelt?: IdleFurnaceCollector | null;
+  /** Optional automation sandbox + tool invoker enabling idle script behaviors. */
+  readonly scriptSandbox?: PresetSandboxPort | null;
+  readonly scriptInvoker?: PresetToolInvoker | null;
+  /** Public tool names the idle script sandbox may call; empty disables runScript. */
+  readonly scriptAllowedTools?: readonly string[];
   /** Worker-facing replan opportunity callback. */
   readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
   /** Random source override (deterministic tests). */
@@ -196,6 +206,80 @@ export interface IdleRuntimeSnapshot {
 /** Narrow structural view of a smelting service used by the idle furnace port. */
 export interface IdleFurnaceCollector {
   smelt(args: unknown, ctx: ActionContext): unknown;
+}
+
+/** Dependencies for the idle scripts port (sandboxed JS + declarative steps). */
+export interface IdleScriptRunnerOptions {
+  readonly identity: SessionIdentity;
+  readonly sandbox: PresetSandboxPort;
+  readonly invoker: PresetToolInvoker;
+  readonly allowedTools: readonly string[];
+}
+
+/**
+ * Builds the idle `scripts` port from the automation preset sandbox and a tool
+ * invoker. JavaScript runs only inside the sandbox (allowlisted tools, step
+ * budget, timeout); declarative steps run through the declarative runner.
+ * Returns null when the sandbox or invoker is missing.
+ */
+export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScriptPort | null {
+  const { sandbox, invoker } = options;
+  const allowedTools = options.allowedTools;
+  const actionCtx: ActionContext = { identity: options.identity };
+  let activeAbort: AbortController | null = null;
+
+  return {
+    runScript: async (request): Promise<unknown> => {
+      if (allowedTools.length === 0) return unsupported('UNSUPPORTED_SCRIPT_SANDBOX', { error: 'no allowlisted tools' });
+      const abort = new AbortController();
+      activeAbort = abort;
+      try {
+        const result = await sandbox.run({
+          source: request.code,
+          apiVersion: 1,
+          params: request.params,
+          ctx: { identity: options.identity, signal: abort.signal },
+          timeoutMs: request.timeoutMs,
+          maxSteps: request.maxCalls,
+        });
+        if (result.ok) return { ok: true, value: result.value ?? null, stats: result.stats ?? null };
+        return {
+          ok: false,
+          reason: result.error?.code ?? 'SCRIPT_FAILED',
+          error: result.error?.message ?? 'sandbox script failed',
+        };
+      } catch (error: unknown) {
+        return unsupported('SCRIPT_FAILED', { error: reasonOf(error) });
+      } finally {
+        if (activeAbort === abort) activeAbort = null;
+      }
+    },
+    runSteps: async (request): Promise<unknown> => {
+      try {
+        const result = await runDeclarativePreset(
+          [...request.steps] as Parameters<typeof runDeclarativePreset>[0],
+          {
+            invoker,
+            ctx: actionCtx,
+            maxStepExecutions: Math.max(1, Math.min(200, request.steps.length * 4)),
+          },
+        );
+        if (result.ok) return { ok: true, result: result.result ?? null, steps: result.steps };
+        return {
+          ok: false,
+          reason: result.error?.code ?? 'SCRIPT_STEPS_FAILED',
+          error: result.error?.message ?? 'declarative steps failed',
+          steps: result.steps,
+        };
+      } catch (error: unknown) {
+        return unsupported('SCRIPT_STEPS_FAILED', { error: reasonOf(error) });
+      }
+    },
+    cancelActive: (reason: string): void => {
+      if (activeAbort !== null) activeAbort.abort(reason);
+      activeAbort = null;
+    },
+  };
 }
 
 /**
@@ -988,7 +1072,16 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
   const defaultFurnaces = createIdleFurnacesPort({ smelt: options.smelt ?? null, identity });
   const furnacesPort = resolveOptional(overrides.furnaces, defaultFurnaces ?? unsupportedFurnaces);
   const restPort = resolveOptional(overrides.rest, unsupportedRest);
-  const scriptsPort = resolveOptional(overrides.scripts, unsupportedScripts);
+  const defaultScripts = options.scriptSandbox !== undefined && options.scriptSandbox !== null
+    && options.scriptInvoker !== undefined && options.scriptInvoker !== null
+    ? createIdleScriptsPort({
+        identity,
+        sandbox: options.scriptSandbox,
+        invoker: options.scriptInvoker,
+        allowedTools: options.scriptAllowedTools ?? [],
+      })
+    : null;
+  const scriptsPort = resolveOptional(overrides.scripts, defaultScripts ?? unsupportedScripts);
   const customToolsPort: IdleCustomToolPort | null = overrides.tools ?? null;
   const waypointsPort: IdleWaypointPort | null = overrides.waypoints !== undefined
     ? overrides.waypoints
