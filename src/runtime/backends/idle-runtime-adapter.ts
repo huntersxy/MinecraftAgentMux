@@ -65,6 +65,8 @@ import type { ReflexEngine } from '../../modules/reflex/index.ts';
 import type { ProtocolPerceptionBridge } from './protocol-perception-bridge.ts';
 import type { SessionBackendAdapter } from './session-backend-adapter.ts';
 import type { SessionToolHost } from '../../runtime/tools/index.ts';
+import type { ContainerSnapshotReader } from './search-ports.ts';
+import { CONTAINER_BLOCKS } from '../../modules/knowledge/index.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public contracts                                                           */
@@ -162,6 +164,10 @@ export interface CreateIdleRuntimeOptions {
   readonly onEvent?: (type: string, data: Readonly<Record<string, unknown>>) => void;
   /** Waypoint port override; omitted by default (no fabricated home coordinates). */
   readonly waypoints?: IdleWaypointPort | null;
+  /** Optional real container snapshot reader (from acquisition runtime) enabling inspect_chest. */
+  readonly readContainer?: ContainerSnapshotReader | null;
+  /** Canonical scope key passed to the container reader (defaults from identity). */
+  readonly scopeKey?: string;
   /** Worker-facing replan opportunity callback. */
   readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
   /** Random source override (deterministic tests). */
@@ -198,6 +204,114 @@ export interface IdleRuntimeServices {
   snapshot(): IdleRuntimeSnapshot;
   /** Refresh the cached world state used by the synchronous session port. */
   refreshState(): Promise<boolean>;
+}
+
+/**
+ * Builds the idle `containers` port from a raw backend (`findBlocks`/`blocksAt`)
+ * and an injected container snapshot reader (normally the acquisition runtime's
+ * `readContainer`). Returns `null` when either capability is missing so the
+ * controller reports the behavior as unavailable rather than fabricating data.
+ */
+export function createIdleContainersPort(options: {
+  readonly backend: unknown;
+  readonly readContainer: ContainerSnapshotReader;
+  readonly identity: SessionIdentity;
+  readonly scopeKey?: string;
+}): IdleContainerPort | null {
+  const raw = isRecord(options.backend) ? options.backend : null;
+  if (raw === null) return null;
+  const findFn = asFunction(raw['findBlocks']);
+  if (findFn === null) return null;
+  const reader = options.readContainer;
+  const identity = options.identity;
+  const actionCtx: ActionContext = { identity };
+  const scopeKey = options.scopeKey
+    ?? `${identity.serverKey}|${identity.dimension}${identity.worldId !== undefined ? `|${encodeURIComponent(identity.worldId)}` : ''}`;
+  const scope = {
+    serverKey: identity.serverKey,
+    dimension: identity.dimension,
+    ...(identity.worldId !== undefined ? { worldId: identity.worldId } : {}),
+  };
+
+  function blockPosOf(value: unknown): IdleVec3 | null {
+    if (!isRecord(value)) return null;
+    const nested = isRecord(value['pos']) ? value['pos'] : value;
+    const x = Number(nested['x']);
+    const y = Number(nested['y']);
+    const z = Number(nested['z']);
+    if (![x, y, z].every((n) => Number.isFinite(n))) return null;
+    return { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
+  }
+
+  return {
+    scan: async (request): Promise<unknown> => {
+      try {
+        const result: unknown = await findFn.call(raw, {
+          blocks: [...CONTAINER_BLOCKS],
+          radius: request.radius,
+          maxCount: request.maxCount,
+        });
+        const rows: readonly unknown[] = isRecord(result) && Array.isArray(result['blocks'])
+          ? result['blocks']
+          : (Array.isArray(result) ? result : []);
+        const containers: { readonly pos: IdleVec3; readonly name: string; readonly indexed: boolean }[] = [];
+        for (const row of rows) {
+          const pos = blockPosOf(row);
+          if (pos === null) continue;
+          const name = isRecord(row) && typeof row['name'] === 'string' && row['name'] !== '' ? row['name'] : 'chest';
+          containers.push({ pos, name, indexed: false });
+        }
+        return { ok: true, containers };
+      } catch (error: unknown) {
+        return unsupported('CONTAINER_SCAN_FAILED', { error: reasonOf(error) });
+      }
+    },
+    inspect: async (request): Promise<unknown> => {
+      try {
+        const pos: IdleVec3 = {
+          x: Math.floor(request.x),
+          y: Math.floor(request.y),
+          z: Math.floor(request.z),
+        };
+        let blockName = 'chest';
+        const blocksFn = asFunction(raw['blocksAt']);
+        if (blocksFn !== null) {
+          try {
+            const result: unknown = await blocksFn.call(raw, { positions: [pos] });
+            const rows: readonly unknown[] = isRecord(result) && Array.isArray(result['blocks'])
+              ? result['blocks']
+              : (Array.isArray(result) ? result : []);
+            const first = rows[0];
+            if (isRecord(first) && typeof first['name'] === 'string' && first['name'] !== '') blockName = first['name'];
+          } catch {
+            // Block name is only a hint for the reader; opening still uses the position.
+          }
+        }
+        const view: unknown = await reader({ position: pos, block: blockName, scopeKey, scope }, actionCtx);
+        const slots: readonly unknown[] = isRecord(view) && Array.isArray(view['slots']) ? view['slots'] : [];
+        const items: { readonly name: string; readonly count: number }[] = [];
+        let totalItems = 0;
+        for (const slot of slots) {
+          if (!isRecord(slot)) continue;
+          const item = isRecord(slot['item']) ? slot['item'] : null;
+          if (item === null) continue;
+          const name = typeof item['name'] === 'string' ? item['name'] : null;
+          const count = Number(item['count']);
+          if (name === null || name === '' || !Number.isFinite(count) || count <= 0) continue;
+          items.push({ name, count });
+          totalItems += count;
+        }
+        return {
+          ok: true,
+          inspected: [{ pos, block: blockName, totalItems, items }],
+          inspectedCount: 1,
+          recorded: { totalItems, block: blockName, pos },
+        };
+      } catch (error: unknown) {
+        return unsupported('CONTAINER_INSPECT_FAILED', { error: reasonOf(error) });
+      }
+    },
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -815,7 +929,15 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
   }
 
   const acquisitionPort = resolveOptional(overrides.acquisition, unsupportedAcquisition);
-  const containersPort = resolveOptional(overrides.containers, unsupportedContainers);
+  const defaultContainers = options.readContainer !== undefined && options.readContainer !== null
+    ? createIdleContainersPort({
+        backend: raw,
+        readContainer: options.readContainer,
+        identity,
+        ...(options.scopeKey !== undefined ? { scopeKey: options.scopeKey } : {}),
+      })
+    : null;
+  const containersPort = resolveOptional(overrides.containers, defaultContainers ?? unsupportedContainers);
   const furnacesPort = resolveOptional(overrides.furnaces, unsupportedFurnaces);
   const restPort = resolveOptional(overrides.rest, unsupportedRest);
   const scriptsPort = resolveOptional(overrides.scripts, unsupportedScripts);

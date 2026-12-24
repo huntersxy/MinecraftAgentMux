@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createIdleRuntimeServices } from '../../src/runtime/backends/index.ts';
+import { createIdleContainersPort, createIdleRuntimeServices } from '../../src/runtime/backends/index.ts';
 import type {
   IdleNavigationServiceLike,
   IdleRuntimeTimerScheduler,
@@ -16,6 +16,76 @@ const IDENTITY: SessionIdentity = Object.freeze({
   port: 25565,
   dimension: 'minecraft:Overworld',
   worldId: 'Idle Save',
+});
+
+void test('idle containers port scans raw container blocks and inspects through the injected snapshot reader', async () => {
+  const requests: { position: { x: number; y: number; z: number }; block: string; scopeKey: string; scope: unknown }[] = [];
+  const raw = {
+    findBlocks: (): unknown => ({
+      ok: true,
+      blocks: [
+        { x: 1, y: 64, z: 2, name: 'chest' },
+        { pos: { x: 3, y: 64, z: 4 }, name: 'barrel' },
+        { x: 'bad', y: 64, z: 2 },
+      ],
+    }),
+    blocksAt: (): unknown => ({ blocks: [{ name: 'chest' }] }),
+  };
+  const port = createIdleContainersPort({
+    backend: raw,
+    identity: IDENTITY,
+    scopeKey: 'idle-test|overworld|Idle%20Save',
+    readContainer: (request) => {
+      requests.push(request);
+      return Promise.resolve({
+        open: true,
+        slots: [
+          { index: 0, item: null },
+          { index: 27, item: { name: 'iron_ingot', count: 5 } },
+          { index: 28, item: { name: 'coal', count: 2 } },
+        ],
+      });
+    },
+  });
+  assert.ok(port !== null);
+  const scanned = await port.scan({ radius: 12, maxCount: 4 });
+  const scanRecord = scanned as { ok: boolean; containers: { pos: { x: number; y: number; z: number }; name: string; indexed: boolean }[] };
+  assert.equal(scanRecord.ok, true);
+  assert.deepEqual(scanRecord.containers.map((entry) => entry.pos), [{ x: 1, y: 64, z: 2 }, { x: 3, y: 64, z: 4 }]);
+  const firstContainer = scanRecord.containers[0];
+  assert.ok(firstContainer);
+  assert.equal(firstContainer.name, 'chest');
+  assert.equal(firstContainer.indexed, false);
+
+  const inspected = await port.inspect({ x: 1, y: 64, z: 2, timeoutMs: 5000 });
+  const inspectRecord = inspected as {
+    ok: boolean;
+    inspected: { pos: { x: number; y: number; z: number }; block: string; totalItems: number; items: { name: string; count: number }[] }[];
+    inspectedCount: number;
+  };
+  assert.equal(inspectRecord.ok, true);
+  assert.equal(inspectRecord.inspectedCount, 1);
+  const firstInspected = inspectRecord.inspected[0];
+  assert.ok(firstInspected);
+  assert.equal(firstInspected.block, 'chest');
+  assert.equal(firstInspected.totalItems, 7);
+  assert.deepEqual(firstInspected.items, [{ name: 'iron_ingot', count: 5 }, { name: 'coal', count: 2 }]);
+  assert.equal(requests.length, 1);
+  const firstRequest = requests[0];
+  assert.ok(firstRequest);
+  assert.deepEqual(firstRequest.position, { x: 1, y: 64, z: 2 });
+  assert.equal(firstRequest.scopeKey, 'idle-test|overworld|Idle%20Save');
+
+  const failing = createIdleContainersPort({
+    backend: raw,
+    identity: IDENTITY,
+    readContainer: () => Promise.reject(new Error('container denied')),
+  });
+  assert.ok(failing !== null);
+  const failed = await failing.inspect({ x: 1, y: 64, z: 2, timeoutMs: 1000 });
+  assert.equal((failed as { ok: boolean }).ok, false);
+  assert.equal((failed as { reason: string }).reason, 'CONTAINER_INSPECT_FAILED');
+  assert.equal(createIdleContainersPort({ backend: {}, identity: IDENTITY, readContainer: () => Promise.resolve(null) }), null);
 });
 
 const clock: ClockPort = {

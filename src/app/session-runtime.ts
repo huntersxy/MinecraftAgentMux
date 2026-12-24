@@ -751,6 +751,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         reflexEngine: reflexRuntime?.engine ?? null,
         protocolPerception: protocolPerceptionBridge,
         memory,
+        readContainer: acquisitionRuntime?.readContainer ?? null,
+        scopeKey,
       });
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: idle runtime creation failed', {
