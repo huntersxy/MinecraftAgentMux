@@ -9,6 +9,7 @@ import type { ProcessCore } from '../../src/app/runtime-core.ts';
 import { nodePlatform } from '../../src/runtime/platform/node.ts';
 import { createPresetSandbox } from '../../src/runtime/sandbox/preset-sandbox.ts';
 import type { SessionIdentity } from '../../src/ports/index.ts';
+import type { IdleOpportunity } from '../../src/modules/idle/index.ts';
 
 const IDENTITY: SessionIdentity = Object.freeze({
   serverKey: 'e2e.test:25565',
@@ -136,7 +137,7 @@ void test('raw game chat event flows through SessionRuntime, Companion routing a
     handleSignals: false,
     owner: 'Alex',
     createProcessCore: () => Promise.resolve(createFakeCore()),
-    runtimeOptions: { idle: false },
+    runtimeOptions: { idle: { enabled: false } },
     createSessionManager: (managerOptions: SessionManagerOptions): SessionManager => {
       // Capture the gameEvents callback wired by startApplication to companion.publishEvent.
       const runtimeOptions = managerOptions.runtimeOptions ?? {};
@@ -192,6 +193,68 @@ void test('raw game chat event flows through SessionRuntime, Companion routing a
     assert.match(sseText, /event: wakeup/);
     assert.match(sseText, /player_chat|chat/);
     assert.ok(companionPublishCount >= 1, 'game event should be forwarded to companion.publishEvent');
+  } finally {
+    await app.close();
+  }
+});
+
+void test('idle opportunities and replan events published by SessionRuntime wake the Worker layer through startApplication', async () => {
+  let idleOptions: {
+    readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
+    readonly onEvent?: (type: string, data: Readonly<Record<string, unknown>>) => void;
+  } | undefined;
+  const app = await startApplication({
+    host: '127.0.0.1',
+    port: 0,
+    handleSignals: false,
+    owner: 'Alex',
+    createProcessCore: () => Promise.resolve(createFakeCore()),
+    runtimeOptions: { idle: { enabled: false } },
+    createSessionManager: (managerOptions: SessionManagerOptions): SessionManager => {
+      const runtimeOptions = managerOptions.runtimeOptions ?? {};
+      idleOptions = runtimeOptions.idle === false || runtimeOptions.idle === undefined
+        ? undefined
+        : runtimeOptions.idle;
+      return {
+        connect: () => Promise.reject(new Error('not used')),
+        disconnect: () => Promise.reject(new Error('not used')),
+        status: () => Promise.resolve({}),
+        current: () => null,
+        bindServerHooks: () => ({
+          status: () => Promise.resolve({}),
+          connect: () => Promise.reject(new Error('not used')),
+          disconnect: () => Promise.reject(new Error('not used')),
+        }),
+        shutdown: () => Promise.resolve(),
+        onChange: () => (): void => undefined,
+      };
+    },
+  });
+  try {
+    assert.ok(idleOptions !== undefined);
+    assert.equal(typeof idleOptions.onOpportunity, 'function');
+    assert.equal(typeof idleOptions.onEvent, 'function');
+    const frames: unknown[] = [];
+    const stream = app.companionRuntime.companion.openStream('worker', (frame) => { frames.push(frame); });
+    try {
+      idleOptions.onOpportunity?.({
+        kind: 'idle_opportunity',
+        reason: 'replan',
+        planId: 'plan-1',
+        summary: 'Plan needs redesign after a mining failure',
+        at: new Date().toISOString(),
+      });
+      idleOptions.onEvent?.('idle_replan_needed', { reason: 'stuck', planId: 'plan-2', summary: 'Replan after stuck' });
+      for (let i = 0; i < 30 && frames.length < 2; i += 1) {
+        await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+      }
+    } finally {
+      stream.unsubscribe();
+    }
+    assert.ok(frames.length >= 2, `expected two worker wakeups, got ${String(frames.length)}`);
+    const text = JSON.stringify(frames);
+    assert.match(text, /idle_opportunity/);
+    assert.match(text, /idle_replan_needed|Plan needs redesign|Replan after stuck/);
   } finally {
     await app.close();
   }

@@ -673,10 +673,46 @@ export async function startApplication(
             }
           },
         };
+    const userIdleOptions = mergedRuntimeOptions.idle;
+    let idleOption = userIdleOptions;
+    if (userIdleOptions !== false) {
+      const baseIdle = userIdleOptions ?? {};
+      const userOnIdleEvent = baseIdle.onEvent;
+      const userOnOpportunity = baseIdle.onOpportunity;
+      idleOption = {
+        ...baseIdle,
+        onEvent: (type: string, data: Readonly<Record<string, unknown>>): void => {
+          try {
+            userOnIdleEvent?.(type, data);
+          } catch (error: unknown) {
+            logSafely(logger, 'warn', 'idle event sink failed', { type, error: errorText(error) });
+          }
+          if (type === 'idle_replan_needed') {
+            void companion.companion.publishEvent({ type: 'idle_replan_needed', data }).catch((error: unknown) => {
+              logSafely(logger, 'warn', 'companion idle replan publish failed', { error: errorText(error) });
+            });
+          }
+        },
+        onOpportunity: (opportunity): void => {
+          try {
+            userOnOpportunity?.(opportunity);
+          } catch (error: unknown) {
+            logSafely(logger, 'warn', 'idle opportunity sink failed', { error: errorText(error) });
+          }
+          void companion.companion.publishEvent({ type: 'idle_opportunity', data: { ...opportunity } }).catch((error: unknown) => {
+            logSafely(logger, 'warn', 'companion idle opportunity publish failed', { error: errorText(error) });
+          });
+        },
+      };
+    }
     manager = createManager({
       core: processCore,
       logger,
-      runtimeOptions: { ...mergedRuntimeOptions, gameEvents: gameEventsOption },
+      runtimeOptions: {
+        ...mergedRuntimeOptions,
+        gameEvents: gameEventsOption,
+        ...(idleOption !== undefined ? { idle: idleOption } : {}),
+      },
       env: processCore.env,
       ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
     });

@@ -12,7 +12,7 @@
 - 绑定与身份：服务端提供 `POST /api/layers/chat/bind`（调用 `attachChat`）与 `POST /api/layers/posture`（调用 `configure`，写入服务端 posture/autoResumePosture/owner）；`GET /api/layers/status` 会反映已绑定的 Chat。DSH 插件 `start` 会调用 `POST /api/layers/chat/bind`（失败时降级为本地绑定并明确提示），`posture` 写入调用 `POST /api/layers/posture`；`DirectiveOrigin` 与本地 Chat 会话归属仍由插件权威校验。
 - Worker：DSH 预设 `mc-companion-worker`，任务首个唤醒 `startActivation` 启动，后续 `steer` 复用；完成/强停/TTL/卸载时销毁。预载 18 个静态工具（基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect` + 进阶 6），领域入口经 `/mcp` `tools/list` 动态发现并按需加载；硬禁止 `mc_chat`、`mc_connect`、`mc_disconnect` 与旧工具名。
 - 插件页面已重写为分层控制台（运行时、layer KPI、上下文、指令、报告、预设、地图）并嵌入共享地图 `iframe`（`/ui/index.html?embed=1`，经 owner 只读代理 `/ui/*` 与 `/api/map/*`）。
-- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；协议轮询桥已接 WorldModel、`reflex`/`idle` 已自动挂载、`game-event-bridge` 已把 raw 游戏事件即时 push 到 `WorldModel`（`ingestGameEvent`）并转发到 Companion；idle 的 `inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep` 与 `gather_nearby`（真实 `dig_block`）已接通；周期状态/方块采样仍轮询、Worker 尚未通过事件驱动 replan，真实游戏行为仍需联调。
+- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；协议轮询桥已接 WorldModel、`reflex`/`idle` 已自动挂载、`game-event-bridge` 已把 raw 游戏事件即时 push 到 `WorldModel`（`ingestGameEvent`）并转发到 Companion；idle 的 `inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep` 与 `gather_nearby`（真实 `dig_block`）已接通；`startApplication` 已把 idle `onOpportunity`/`idle_replan_needed` 事件转发到 Companion（Worker 收到 `idle_opportunity` 唤醒）；周期状态/方块采样仍轮询，真实游戏行为仍需联调。
 
 ## 1. 不可改变的双层不变量
 
