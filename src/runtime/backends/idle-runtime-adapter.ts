@@ -66,7 +66,7 @@ import type { ProtocolPerceptionBridge } from './protocol-perception-bridge.ts';
 import type { SessionBackendAdapter } from './session-backend-adapter.ts';
 import type { SessionToolHost } from '../../runtime/tools/index.ts';
 import type { ContainerSnapshotReader } from './search-ports.ts';
-import { CONTAINER_BLOCKS } from '../../modules/knowledge/index.ts';
+import { BED_BLOCKS, CONTAINER_BLOCKS } from '../../modules/knowledge/index.ts';
 import {
   runDeclarativePreset,
   type PresetSandboxPort,
@@ -180,6 +180,8 @@ export interface CreateIdleRuntimeOptions {
   readonly scriptInvoker?: PresetToolInvoker | null;
   /** Public tool names the idle script sandbox may call; empty disables runScript. */
   readonly scriptAllowedTools?: readonly string[];
+  /** Optional wait primitive for the rest/sleep confirmation poll (tests/virtual clocks). */
+  readonly restWait?: (ms: number) => Promise<void>;
   /** Worker-facing replan opportunity callback. */
   readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
   /** Random source override (deterministic tests). */
@@ -278,6 +280,81 @@ export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScr
     cancelActive: (reason: string): void => {
       if (activeAbort !== null) activeAbort.abort(reason);
       activeAbort = null;
+    },
+  };
+}
+
+/**
+ * Builds the idle `rest` port (auto_sleep): find a nearby bed via raw
+ * `findBlocks`, walk to it through the injected navigation service, right-click
+ * it with `use_block`, then confirm the sleeping state from raw `state()`.
+ * Never reports success unless the backend confirms sleeping.
+ */
+export function createIdleRestPort(options: {
+  readonly backend: unknown;
+  readonly navigation?: IdleNavigationServiceLike | null;
+  readonly identity: SessionIdentity;
+  readonly wait?: (ms: number) => Promise<void>;
+}): IdleRestPort | null {
+  const raw = isRecord(options.backend) ? options.backend : null;
+  if (raw === null) return null;
+  const findFn = asFunction(raw['findBlocks']);
+  if (findFn === null) return null;
+  const navigation = options.navigation ?? null;
+  const actionCtx: ActionContext = { identity: options.identity };
+  const wait = options.wait ?? ((ms: number): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+  return {
+    sleep: async (request): Promise<unknown> => {
+      try {
+        const found: unknown = await findFn.call(raw, { blocks: [...BED_BLOCKS], radius: request.radius, maxCount: 1 });
+        const rows: readonly unknown[] = isRecord(found) && Array.isArray(found['blocks'])
+          ? found['blocks']
+          : (Array.isArray(found) ? found : []);
+        const first = rows[0];
+        const posSource = isRecord(first) && isRecord(first['pos']) ? first['pos'] : first;
+        if (!isRecord(posSource)) return unsupported('BED_NOT_FOUND');
+        const x = Number(posSource['x']);
+        const y = Number(posSource['y']);
+        const z = Number(posSource['z']);
+        if (![x, y, z].every((n) => Number.isFinite(n))) return unsupported('BED_NOT_FOUND');
+        const bed = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
+        if (navigation !== null && typeof navigation.goto === 'function') {
+          const navResult: unknown = await navigation.goto({
+            target: { kind: 'position', x: bed.x, y: bed.y, z: bed.z },
+            range: 2,
+            timeoutMs: 10000,
+            allowBreak: false,
+            allowPlace: false,
+            background: true,
+          }, actionCtx);
+          if (isRecord(navResult) && navResult['ok'] === false) {
+            return unsupported('NAVIGATION_FAILED', { bed, reason: typeof navResult['reason'] === 'string' ? navResult['reason'] : undefined });
+          }
+        }
+        const interactFn = asFunction(raw['interact']);
+        if (interactFn === null) return unsupported('SLEEP_UNSUPPORTED', { bed });
+        const interactResult: unknown = await interactFn.call(raw, { action: 'use_block', x: bed.x, y: bed.y, z: bed.z });
+        if (isRecord(interactResult) && interactResult['ok'] === false) {
+          return unsupported(
+            typeof interactResult['reason'] === 'string' ? interactResult['reason'] : 'SLEEP_INTERACT_FAILED',
+            { bed },
+          );
+        }
+        if (isRecord(interactResult) && (interactResult['sleeping'] === true || interactResult['slept'] === true)) {
+          return { ok: true, bed };
+        }
+        await wait(350);
+        const stateFn = asFunction(raw['state']);
+        if (stateFn !== null) {
+          const state: unknown = await stateFn.call(raw);
+          if (isRecord(state) && (state['sleeping'] === true || state['isSleeping'] === true || state['inBed'] === true)) {
+            return { ok: true, bed };
+          }
+        }
+        return unsupported('SLEEP_NOT_CONFIRMED', { bed });
+      } catch (error: unknown) {
+        return unsupported('SLEEP_FAILED', { error: reasonOf(error) });
+      }
     },
   };
 }
@@ -1071,7 +1148,13 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
   const containersPort = resolveOptional(overrides.containers, defaultContainers ?? unsupportedContainers);
   const defaultFurnaces = createIdleFurnacesPort({ smelt: options.smelt ?? null, identity });
   const furnacesPort = resolveOptional(overrides.furnaces, defaultFurnaces ?? unsupportedFurnaces);
-  const restPort = resolveOptional(overrides.rest, unsupportedRest);
+  const defaultRest = createIdleRestPort({
+    backend: raw,
+    navigation: navigationService,
+    identity,
+    ...(options.restWait !== undefined ? { wait: options.restWait } : {}),
+  });
+  const restPort = resolveOptional(overrides.rest, defaultRest ?? unsupportedRest);
   const defaultScripts = options.scriptSandbox !== undefined && options.scriptSandbox !== null
     && options.scriptInvoker !== undefined && options.scriptInvoker !== null
     ? createIdleScriptsPort({

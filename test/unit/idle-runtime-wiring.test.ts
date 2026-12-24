@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createIdleContainersPort,
   createIdleFurnacesPort,
+  createIdleRestPort,
   createIdleRuntimeServices,
   createIdleScriptsPort,
 } from '../../src/runtime/backends/index.ts';
@@ -197,6 +198,53 @@ void test('idle scripts port runs sandbox code and declarative steps with allowl
   const rejected = await noTools?.runScript?.({ code: 'return 1', params: {}, timeoutMs: 1000, maxCalls: 1 });
   assert.equal((rejected as { ok: boolean }).ok, false);
   assert.equal((rejected as { reason: string }).reason, 'UNSUPPORTED_SCRIPT_SANDBOX');
+});
+
+void test('idle rest port walks to a bed, uses it and only reports success when sleeping is confirmed', async () => {
+  const interacts: unknown[] = [];
+  const gotos: unknown[] = [];
+  const raw = {
+    findBlocks: (): unknown => ({ blocks: [{ x: 5, y: 64, z: 6, name: 'red_bed' }] }),
+    interact: (args: unknown): unknown => { interacts.push(args); return Promise.resolve({ ok: true }); },
+    state: (): unknown => Promise.resolve({ sleeping: true }),
+  };
+  const port = createIdleRestPort({
+    backend: raw,
+    identity: IDENTITY,
+    wait: () => Promise.resolve(),
+    navigation: { goto: (args: GotoArgs): unknown => { gotos.push(args); return Promise.resolve({ ok: true }); } },
+  });
+  assert.ok(port !== null);
+  const result = await port.sleep({ radius: 12 });
+  assert.deepEqual(result, { ok: true, bed: { x: 5, y: 64, z: 6 } });
+  assert.equal(gotos.length, 1);
+  assert.deepEqual(interacts, [{ action: 'use_block', x: 5, y: 64, z: 6 }]);
+
+  const awake = createIdleRestPort({
+    backend: { findBlocks: () => ({ blocks: [{ x: 5, y: 64, z: 6 }] }), interact: () => ({ ok: true }), state: () => ({ sleeping: false }) },
+    identity: IDENTITY,
+    wait: () => Promise.resolve(),
+  });
+  assert.ok(awake !== null);
+  const awakeResult = await awake.sleep({ radius: 8 });
+  assert.equal((awakeResult as { ok: boolean }).ok, false);
+  assert.equal((awakeResult as { reason: string }).reason, 'SLEEP_NOT_CONFIRMED');
+
+  const noBed = createIdleRestPort({ backend: { findBlocks: () => ({ blocks: [] }) }, identity: IDENTITY, wait: () => Promise.resolve() });
+  assert.ok(noBed !== null);
+  const noBedResult = await noBed.sleep({ radius: 8 });
+  assert.equal((noBedResult as { reason: string }).reason, 'BED_NOT_FOUND');
+
+  const rejected = createIdleRestPort({
+    backend: { findBlocks: () => ({ blocks: [{ x: 1, y: 64, z: 1 }] }), interact: () => ({ ok: false, reason: 'NOT_NIGHT' }) },
+    identity: IDENTITY,
+    wait: () => Promise.resolve(),
+  });
+  assert.ok(rejected !== null);
+  const rejectedResult = await rejected.sleep({ radius: 8 });
+  assert.equal((rejectedResult as { ok: boolean }).ok, false);
+  assert.equal((rejectedResult as { reason: string }).reason, 'NOT_NIGHT');
+  assert.equal(createIdleRestPort({ backend: {}, identity: IDENTITY }), null);
 });
 
 const clock: ClockPort = {
