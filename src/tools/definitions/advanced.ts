@@ -118,19 +118,20 @@ export const smeltTool = defineTool({
   category: 'advanced',
   title: 'Plan, start, monitor or collect smelting',
   description:
-    'Smelting workflow around furnaces. action: plan (inspect recipe/fuel availability and return a plan), start (load input/fuel at the furnace and smelt, waiting or returning a task), status (inspect furnace progress) or collect (take smelted output and return leftovers). Missing input/fuel returns structured gaps.',
+    'Smelting workflow around furnaces. action: plan (inspect recipe/fuel availability and return a plan), start (load input/fuel at the furnace and smelt, waiting or returning a task), status (inspect furnace progress) or collect (take smelted output and return leftovers). Provide input (e.g. raw_iron) for plan/start, or item (desired smelted output, e.g. iron_ingot) to look up a compatible recipe. Missing input/fuel returns structured gaps.',
   inputSchema: z.object({
     action: z.enum(['plan', 'start', 'status', 'collect']).optional().default('plan')
       .describe('plan (default) | start | status | collect'),
     input: z.string().min(1).optional().describe('Item to smelt (required for plan/start, e.g. "raw_iron")'),
+    item: z.string().min(1).optional().describe('Optional smelted output item id/name to narrow recipes (alternative to input for plan/start)'),
     count: z.number().int().min(1).max(2304).optional().describe('Quantity to smelt or collect'),
     fuel: z.string().min(1).optional().describe('Fuel item id/name (default: best available fuel)'),
     fuelCount: z.number().int().min(1).max(2304).optional().describe('Fuel quantity to load (default: enough for count)'),
     pos: blockPositionSchema.optional().describe('Furnace block position; omit to find/remember the nearest usable furnace'),
     timeoutMs: z.number().int().min(1000).max(1800000).optional().describe('Timeout for start/wait operations in ms'),
   }).superRefine((value, ctx) => {
-    if ((value.action === 'plan' || value.action === 'start') && value.input === undefined) {
-      ctx.addIssue({ code: 'custom', path: ['input'], message: `input is required for action="${value.action}"` });
+    if ((value.action === 'plan' || value.action === 'start') && value.input === undefined && value.item === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['input'], message: `input or item is required for action="${value.action}"` });
     }
   }),
   annotations: { ...ACTION_ANNOTATIONS, openWorldHint: true },

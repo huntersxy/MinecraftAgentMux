@@ -33,22 +33,12 @@ const FISHING_CONFIG_SCHEMA: PresetParamsSchema = {
       minLength: 1,
       description: 'Item name used as the fishing rod.',
     },
-    bait: {
-      type: 'string',
-      default: '',
-      description: 'Optional bait item name; an empty string disables bait.',
-    },
     waterSearchRadius: {
       type: 'integer',
       default: 16,
       minimum: 2,
       maximum: 64,
       description: 'Radius (blocks) searched for a fishable water surface.',
-    },
-    requireOpenSky: {
-      type: 'boolean',
-      default: true,
-      description: 'Only cast when the water surface has open sky above it.',
     },
     autoEquipRod: {
       type: 'boolean',
@@ -61,9 +51,7 @@ const FISHING_CONFIG_SCHEMA: PresetParamsSchema = {
 
 const FISHING_CONFIG_DEFAULTS = {
   rod: 'fishing_rod',
-  bait: '',
   waterSearchRadius: 16,
-  requireOpenSky: true,
   autoEquipRod: true,
 } as const;
 
@@ -79,19 +67,24 @@ const FISHING_API = [
     summary: 'Observe nearby blocks, entities, item drops and inventory contents.',
   },
   {
-    name: 'mc_move',
+    name: 'mc_inventory',
     domain: 'base',
-    summary: 'Short local body control: move, jump, sneak, sprint or wait for a duration.',
+    summary: 'Equip the rod into the main hand and inspect inventory contents.',
+  },
+  {
+    name: 'mc_wait',
+    domain: 'base',
+    summary: 'Wait for a bite for a bounded number of milliseconds or game ticks.',
   },
   {
     name: 'mc_use',
     domain: 'base',
-    summary: 'Use an item or block (right-click semantics): equip, cast, reel in, eat, place.',
+    summary: 'Use the rod (right-click semantics) to cast toward water and reel in.',
   },
   {
     name: 'mc_goto',
     domain: 'advanced',
-    summary: 'Reach a target once: position, block, entity, item drop or waypoint.',
+    summary: 'Walk to the nearest water surface within the configured search radius.',
   },
   {
     name: 'mc_search',
@@ -115,37 +108,32 @@ const FISHING_CATEGORY: PresetCategoryManifest = {
   toolName: 'mc_fishing',
   title: 'Fishing',
   summary:
-    'Catch fish (and junk or treasure) with a fishing rod. The default flow finds water, equips the rod, then repeats cast -> wait for bite -> reel in -> collect drops.',
+    'Catch fish (and junk or treasure) with a fishing rod. The default flow equips the rod, walks to nearby water, then repeats cast -> wait for a bite -> reel in.',
   defaultFlow: [
     {
-      title: 'Inspect status and surroundings',
-      detail: 'Read player status and nearby blocks/entities to confirm a rod, a free hand and a fishable water surface.',
-      tools: ['mc_status', 'mc_observe'],
+      title: 'Inspect status and inventory',
+      detail: 'Read player status and inventory to confirm the configured rod and a usable hand slot.',
+      tools: ['mc_status', 'mc_inventory'],
     },
     {
       title: 'Equip the rod',
-      detail: 'When autoEquipRod is enabled, move the configured rod into the main hand.',
-      tools: ['mc_use'],
+      detail: 'When autoEquipRod is enabled, equip the configured rod into the main hand.',
+      tools: ['mc_inventory'],
     },
     {
-      title: 'Cast toward water',
-      detail: 'Use the rod toward a water surface within waterSearchRadius, optionally honouring requireOpenSky and bait.',
-      tools: ['mc_use'],
+      title: 'Approach fishable water',
+      detail: 'Walk to the nearest water block within waterSearchRadius so a cast can reach the water surface.',
+      tools: ['mc_goto'],
     },
     {
-      title: 'Wait for a bite',
-      detail: 'Wait in place for waitMs; stop early when a bite is observed (the tool runtime returns once the bite event arrives or the wait elapses).',
-      tools: ['mc_move', 'mc_observe'],
+      title: 'Cast and wait for a bite',
+      detail: 'Use the rod (right-click), then wait in place for waitMs using a bounded wait.',
+      tools: ['mc_use', 'mc_wait'],
     },
     {
       title: 'Reel in',
       detail: 'Use the rod again to reel in the catch.',
       tools: ['mc_use'],
-    },
-    {
-      title: 'Collect drops',
-      detail: 'When collectDrops is enabled, walk to nearby item drops and pick them up; collection failures are non-fatal and reported.',
-      tools: ['mc_goto', 'mc_observe'],
     },
     {
       title: 'Repeat and report',
@@ -155,7 +143,7 @@ const FISHING_CATEGORY: PresetCategoryManifest = {
   ],
   usage: [
     'Read this manual first: `mc_fishing({})`.',
-    'Execute a preset: `mc_fishing({ preset: "mc_fishing_default", args: { waitMs: 9000, collectDrops: true } })` (optional `config` overrides: `{ "requireOpenSky": false }`).',
+    'Execute a preset: `mc_fishing({ preset: "mc_fishing_default", args: { waitMs: 9000 }, config: { "waterSearchRadius": 24 } })`.',
     'List or inspect presets: `mc_fishing({ action: "list" })`, `mc_fishing({ action: "get", preset: "mc_fishing_default" })`.',
     'Save a custom preset: `mc_fishing({ action: "save", manifest: { ... } })`; validation failures return structured issues and persist nothing.',
     'Manage presets: `action: "enable" | "disable" | "delete" | "export" | "import"` with `preset` (and `asName` / `overwrite` for import).',
@@ -164,7 +152,7 @@ const FISHING_CATEGORY: PresetCategoryManifest = {
     'Preset ids use `mc_<category>_<suffix>`, for example `mc_fishing_1`; built-in ids (for example `mc_fishing_default`) are read-only and cannot be overridden, disabled or deleted.',
     'Declarative implementation: `{ "kind": "declarative", "steps": [ ... ] }`. A tool step is `{ id, tool, args?, when?, repeat?, delayMs?, onError? }`; a group step is `{ kind: "group", id, steps: [...], when?, repeat?, delayMs?, onError? }` and repeats its nested steps as a unit.',
     'Step arguments are JSON with templates: `$params.x`, `$config.x`, `$prev`, `$prev.path`, `$steps.<id>.path`, `$steps.<id>`, arrays via numeric segments (`$steps.find.items.0.name`) and `$$` for a literal dollar sign. A string that is exactly one reference keeps its original type; embedded references are interpolated as text.',
-    '`when` accepts a boolean, a template reference (`"$params.collectDrops"`, `"!$prev.ok"`) or literal text; conditions are re-evaluated before every attempt and missing references are falsy.',
+    '`when` accepts a boolean, a template reference (`"$config.autoEquipRod"`, `"!$prev.ok"`) or literal text; conditions are re-evaluated before every attempt and missing references are falsy.',
     'Failures (thrown errors or a tool returning `{ ok: false, ... }`) stop the preset by default; `onError: "continue"` continues with the next attempt/step. Cancellation and budget exhaustion are always fatal. Every attempt is recorded in `steps`.',
     'Sandbox implementation: `{ "kind": "sandbox", "language": "javascript", "apiVersion": 1, "source": "async function (mc, params, ctx, config) { ... }", "timeoutMs"?: number, "maxSteps"?: number }`. The script may call only the API tools listed below (allowlist), with `await mc.call("mc_search", { ... })` or sugar `await mc.search({ ... })`; it never gets `require`, `import`, `process`, `fs`, network or timers.',
     'Every save validates the full manifest, then persists and activates it immediately with version = previous version + 1 (new presets start at version 1). `createdAt` is preserved on updates; `updatedAt` is set by the registry clock. Disabled presets stay listed but refuse execution.',
@@ -187,11 +175,12 @@ const FISHING_CATEGORY: PresetCategoryManifest = {
         '  "implementation": {',
         '    "kind": "declarative",',
         '    "steps": [',
-        '      { "id": "equip", "tool": "mc_use", "args": { "item": "$config.rod", "intent": "equip", "hand": "main_hand" } },',
+        '      { "id": "equip", "tool": "mc_inventory", "args": { "action": "equip", "item": "$config.rod", "destination": "hand" }, "when": "$config.autoEquipRod" },',
+        '      { "id": "approach", "tool": "mc_goto", "args": { "target": { "kind": "block", "block": "water", "radius": "$config.waterSearchRadius" }, "range": 3, "timeoutMs": 30000 } },',
         '      { "kind": "group", "id": "cycle", "repeat": 2, "steps": [',
-        '        { "id": "cast", "tool": "mc_use", "args": { "item": "$config.rod", "intent": "cast", "target": { "kind": "water", "searchRadius": "$config.waterSearchRadius" } } },',
-        '        { "id": "wait", "tool": "mc_move", "args": { "mode": "wait", "durationMs": "$params.waitMs" } },',
-        '        { "id": "reel", "tool": "mc_use", "args": { "item": "$config.rod", "intent": "reel" } }',
+        '        { "id": "cast", "tool": "mc_use", "args": { "target": { "kind": "item", "item": "$config.rod" } } },',
+        '        { "id": "wait", "tool": "mc_wait", "args": { "ms": "$params.waitMs" } },',
+        '        { "id": "reel", "tool": "mc_use", "args": { "target": { "kind": "item", "item": "$config.rod" } } }',
         '      ] }',
         '    ]',
         '  }',
@@ -204,8 +193,9 @@ const FISHING_CATEGORY: PresetCategoryManifest = {
       code: [
         'async function (mc, params, ctx, config) {',
         '  const status = await mc.status({});',
-        '  await mc.use({ item: config.rod, intent: "equip", hand: "main_hand" });',
-        '  const cast = await mc.use({ item: config.rod, intent: "cast", target: { kind: "water", searchRadius: config.waterSearchRadius } });',
+        '  await mc.inventory({ action: "equip", item: config.rod, destination: "hand" });',
+        '  await mc.goto({ target: { kind: "block", block: "water", radius: config.waterSearchRadius }, range: 3, timeoutMs: 30000 });',
+        '  const cast = await mc.use({ target: { kind: "item", item: config.rod } });',
         '  mc.log({ attempt: 1, castOk: cast && cast.ok !== false, traceId: ctx.traceId });',
         '  return { status, cast };',
         '}',
@@ -227,8 +217,8 @@ const FISHING_DEFAULT: PresetManifest = {
   name: 'mc_fishing_default',
   category: 'fishing',
   version: 1,
-  description:
-    'Default fishing flow: inspect status, equip the configured rod, then run three cast -> wait -> reel cycles with optional non-fatal drop collection.',
+    description:
+      'Default fishing flow: inspect status, equip the configured rod, approach nearby water, then run three cast -> wait -> reel cycles.',
   paramsSchema: {
     type: 'object',
     description: 'Parameters for the default fishing flow.',
@@ -240,22 +230,10 @@ const FISHING_DEFAULT: PresetManifest = {
         maximum: 30000,
         description: 'How long to wait for a bite on each cast (milliseconds).',
       },
-      collectDrops: {
-        type: 'boolean',
-        default: true,
-        description: 'Walk to nearby item drops after reeling in.',
-      },
-      dropFilter: {
-        type: 'string',
-        default: '',
-        description: 'Item name to collect (empty string means any item drop).',
-      },
     },
     additionalProperties: false,
   },
-  configDefaults: {
-    requireOpenSky: true,
-  },
+  configDefaults: {},
   implementation: {
     kind: 'declarative',
     steps: [
@@ -266,9 +244,19 @@ const FISHING_DEFAULT: PresetManifest = {
       },
       {
         id: 'equip_rod',
-        tool: 'mc_use',
-        args: { item: '$config.rod', intent: 'equip', hand: 'main_hand' },
+        tool: 'mc_inventory',
+        args: { action: 'equip', item: '$config.rod', destination: 'hand' },
         when: '$config.autoEquipRod',
+      },
+      {
+        id: 'approach_water',
+        tool: 'mc_goto',
+        args: {
+          target: { kind: 'block', block: 'water', radius: '$config.waterSearchRadius' },
+          range: 3,
+          timeoutMs: 30000,
+          background: false,
+        },
       },
       {
         kind: 'group',
@@ -279,34 +267,18 @@ const FISHING_DEFAULT: PresetManifest = {
             id: 'cast',
             tool: 'mc_use',
             args: {
-              item: '$config.rod',
-              intent: 'cast',
-              bait: '$config.bait',
-              target: {
-                kind: 'water',
-                searchRadius: '$config.waterSearchRadius',
-                requireOpenSky: '$config.requireOpenSky',
-              },
+              target: { kind: 'item', item: '$config.rod' },
             },
           },
           {
             id: 'wait_for_bite',
-            tool: 'mc_move',
-            args: { mode: 'wait', durationMs: '$params.waitMs' },
+            tool: 'mc_wait',
+            args: { ms: '$params.waitMs' },
           },
           {
             id: 'reel_in',
             tool: 'mc_use',
-            args: { item: '$config.rod', intent: 'reel' },
-          },
-          {
-            id: 'collect_drops',
-            tool: 'mc_goto',
-            args: {
-              target: { kind: 'nearest_item_drop', radius: 6, name: '$params.dropFilter' },
-            },
-            when: '$params.collectDrops',
-            onError: 'continue',
+            args: { target: { kind: 'item', item: '$config.rod' } },
           },
         ],
       },
@@ -318,7 +290,7 @@ const FISHING_DEFAULT: PresetManifest = {
     ],
   },
   requirements: {
-    capabilities: ['use_item', 'inventory_read', 'movement_wait'],
+      capabilities: ['status', 'inventory', 'goto', 'use', 'wait'],
     items: [{ name: 'fishing_rod', count: 1 }],
     environment: ['water_nearby'],
   },
@@ -338,8 +310,8 @@ const FISHING_PATIENCE: PresetManifest = {
   name: 'mc_fishing_patience',
   category: 'fishing',
   version: 1,
-  description:
-    'Patient fishing variant: five cast cycles with a longer wait, open-sky preference disabled and no automatic drop collection.',
+    description:
+      'Patient fishing variant: five cast cycles with a longer wait after approaching water.',
   paramsSchema: {
     type: 'object',
     description: 'Parameters for the patient fishing flow.',
@@ -351,18 +323,10 @@ const FISHING_PATIENCE: PresetManifest = {
         maximum: 60000,
         description: 'How long to wait for a bite on each cast (milliseconds).',
       },
-      collectDrops: {
-        type: 'boolean',
-        default: false,
-        description: 'Walk to nearby item drops after reeling in.',
-      },
     },
     additionalProperties: false,
   },
-  configDefaults: {
-    requireOpenSky: false,
-    bait: '',
-  },
+  configDefaults: {},
   implementation: {
     kind: 'declarative',
     steps: [
@@ -373,9 +337,19 @@ const FISHING_PATIENCE: PresetManifest = {
       },
       {
         id: 'equip_rod',
-        tool: 'mc_use',
-        args: { item: '$config.rod', intent: 'equip', hand: 'main_hand' },
+        tool: 'mc_inventory',
+        args: { action: 'equip', item: '$config.rod', destination: 'hand' },
         when: '$config.autoEquipRod',
+      },
+      {
+        id: 'approach_water',
+        tool: 'mc_goto',
+        args: {
+          target: { kind: 'block', block: 'water', radius: '$config.waterSearchRadius' },
+          range: 3,
+          timeoutMs: 30000,
+          background: false,
+        },
       },
       {
         kind: 'group',
@@ -386,38 +360,25 @@ const FISHING_PATIENCE: PresetManifest = {
             id: 'cast',
             tool: 'mc_use',
             args: {
-              item: '$config.rod',
-              intent: 'cast',
-              target: {
-                kind: 'water',
-                searchRadius: '$config.waterSearchRadius',
-                requireOpenSky: '$config.requireOpenSky',
-              },
+              target: { kind: 'item', item: '$config.rod' },
             },
           },
           {
             id: 'wait_for_bite',
-            tool: 'mc_move',
-            args: { mode: 'wait', durationMs: '$params.waitMs' },
+            tool: 'mc_wait',
+            args: { ms: '$params.waitMs' },
           },
           {
             id: 'reel_in',
             tool: 'mc_use',
-            args: { item: '$config.rod', intent: 'reel' },
-          },
-          {
-            id: 'collect_drops',
-            tool: 'mc_goto',
-            args: { target: { kind: 'nearest_item_drop', radius: 6 } },
-            when: '$params.collectDrops',
-            onError: 'continue',
+            args: { target: { kind: 'item', item: '$config.rod' } },
           },
         ],
       },
     ],
   },
   requirements: {
-    capabilities: ['use_item', 'movement_wait'],
+    capabilities: ['status', 'inventory', 'goto', 'use', 'wait'],
     items: [{ name: 'fishing_rod', count: 1 }],
     environment: ['water_nearby'],
   },

@@ -1339,8 +1339,8 @@ void test('mc_fishing reads its skill, executes presets, saves and lists custom 
   // Execute a built-in preset through the registry's configured invoker.
   const executed = await bound.runtime.invoke('mc_fishing', {
     preset: 'mc_fishing_default',
-    args: { waitMs: 9000, collectDrops: true },
-    config: { requireOpenSky: false },
+    args: { waitMs: 9000 },
+    config: { waterSearchRadius: 24 },
   }, ctx);
   const execStructured = readStructured(executed);
   assert.equal(execStructured['ok'], true);

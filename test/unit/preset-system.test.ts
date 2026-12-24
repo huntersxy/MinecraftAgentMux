@@ -328,8 +328,8 @@ void test('mc_fishing_default executes declaratively through the fake invoker wi
     'fishing',
     {
       preset: 'mc_fishing_default',
-      args: { waitMs: 1500, collectDrops: false },
-      config: { requireOpenSky: false },
+      args: { waitMs: 1500 },
+      config: { waterSearchRadius: 24 },
     },
     makeContext(),
   );
@@ -341,26 +341,30 @@ void test('mc_fishing_default executes declaratively through the fake invoker wi
   assert.equal(result.execution.version, 1);
 
   const tools = invokerBox.calls.map((call) => call.toolName);
-  assert.equal(tools.filter((tool) => tool === 'mc_use').length, 7);
-  assert.equal(tools.filter((tool) => tool === 'mc_move').length, 3);
-  assert.equal(tools.filter((tool) => tool === 'mc_goto').length, 0);
+  assert.equal(tools.filter((tool) => tool === 'mc_use').length, 6);
+  assert.equal(tools.filter((tool) => tool === 'mc_wait').length, 3);
+  assert.equal(tools.filter((tool) => tool === 'mc_goto').length, 1);
+  assert.equal(tools.filter((tool) => tool === 'mc_inventory').length, 1);
   assert.equal(tools.filter((tool) => tool === 'mc_status').length, 2);
 
-  const equipCall = invokerBox.calls.find((call) => call.toolName === 'mc_use' && call.args['intent'] === 'equip');
-  assert.deepEqual(equipCall?.args, { item: 'fishing_rod', intent: 'equip', hand: 'main_hand' });
-  const castCall = invokerBox.calls.find((call) => call.toolName === 'mc_use' && call.args['intent'] === 'cast');
-  assert.deepEqual(castCall?.args, {
-    item: 'fishing_rod',
-    intent: 'cast',
-    bait: '',
-    target: { kind: 'water', searchRadius: 16, requireOpenSky: false },
+  const equipCall = invokerBox.calls.find((call) => call.toolName === 'mc_inventory');
+  assert.deepEqual(equipCall?.args, { action: 'equip', item: 'fishing_rod', destination: 'hand' });
+  const approachCall = invokerBox.calls.find((call) => call.toolName === 'mc_goto');
+  assert.deepEqual(approachCall?.args, {
+    target: { kind: 'block', block: 'water', radius: 24 },
+    range: 3,
+    timeoutMs: 30000,
+    background: false,
   });
-  const waitCall = invokerBox.calls.find((call) => call.toolName === 'mc_move');
-  assert.deepEqual(waitCall?.args, { mode: 'wait', durationMs: 1500 });
+  const castCall = invokerBox.calls.find((call) => call.toolName === 'mc_use');
+  assert.deepEqual(castCall?.args, { target: { kind: 'item', item: 'fishing_rod' } });
+  const waitCall = invokerBox.calls.find((call) => call.toolName === 'mc_wait');
+  assert.deepEqual(waitCall?.args, { ms: 1500 });
 
   const steps = result.execution.steps ?? [];
   assert.ok(steps.some((step) => step.stepId === 'equip_rod' && step.ok && step.skipped !== true));
-  assert.equal(steps.filter((step) => step.stepId === 'collect_drops' && step.skipped === true).length, 3);
+  assert.ok(steps.some((step) => step.stepId === 'approach_water' && step.ok));
+  assert.equal(steps.some((step) => step.stepId === 'collect_drops'), false);
   assert.equal(invokerBox.calls[0]?.ctx.traceId, 'trace-1');
   assert.deepEqual(result.result, { ok: true, tool: 'mc_status', info: 'status' });
 

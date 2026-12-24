@@ -311,6 +311,7 @@ export function mapSmeltArgs(args: SmeltToolArgs): Readonly<Record<string, unkno
   return {
     action: args.action,
     ...(args.input !== undefined ? { input: args.input } : {}),
+    ...(args.item !== undefined ? { item: args.item } : {}),
     ...(args.count !== undefined ? { count: args.count } : {}),
     ...(args.fuel !== undefined ? { fuel: args.fuel } : {}),
     ...(args.fuelCount !== undefined ? { fuelCount: args.fuelCount } : {}),

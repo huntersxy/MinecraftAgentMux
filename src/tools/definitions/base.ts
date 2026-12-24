@@ -386,10 +386,10 @@ export const observeTool = defineTool({
   category: 'base',
   title: 'Observe the world, perception atlas and map',
   description:
-    'Read-only perception/map query entry. action: state (player/world state), scene (default composite snapshot), features (semantic features/places), blocks (nearby blocks), hotspots (atlas hotspots), inspect (hotspot/place detail via placeId), map_image (rendered PNG with legend, hotspot index and coordinate transform). Filter with radius/center/bounds/layers/level; never mutates the world or tasks.',
+    'Read-only perception/map query entry. action: state (player/world state), scene (default composite snapshot), features (semantic features/places), blocks (nearby blocks), hotspots (atlas hotspots), inspect (hotspot/place detail via placeId), legend (layer/symbol legend), map_image (rendered PNG with legend, hotspot index and coordinate transform). Filter with radius/center/bounds/layers/level; never mutates the world or tasks.',
   inputSchema: z.object({
-    action: z.enum(['state', 'scene', 'features', 'blocks', 'hotspots', 'inspect', 'map_image']).optional().default('scene')
-      .describe('state | scene (default) | features | blocks | hotspots | inspect | map_image'),
+    action: z.enum(['state', 'scene', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image']).optional().default('scene')
+      .describe('state | scene (default) | features | blocks | hotspots | inspect | legend | map_image'),
     radius: z.number().min(1).max(256).optional().describe('Query radius in blocks'),
     center: positionSchema.optional().describe('Query center; defaults to the player position'),
     bounds: z.object({
