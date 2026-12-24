@@ -25,12 +25,12 @@ DeepSeek Harness（DSH）原生双层陪伴插件：**Chat 层（当前 DSH 主�
 | `start`（别名 `bind`，可选 `owner`） | 本地绑定当前 DSH 会话为 Chat 层；校验 `GET /api/layers/status` 与 `/healthz`；准备一次性 Worker 能力；订阅 `/api/layers/stream?audience=chat` 与 `audience=worker`；预载 Chat 只读工具；注入初始 `GET /api/context/pack?audience=chat` |
 | `status` | 本地绑定/Worker 子代理状态 + `GET /api/layers/status` 摘要（chat/worker/owner/posture/pendingDirectives/report） |
 | `directive`（`text`、`mode`、`urgency`） | 校验本地新鲜主人来源（`DirectiveOrigin`）后 `POST /api/layers/directives`，只发送 `text/mode/urgency/source=chat`；不发送旧 `metadata/origin` 字段，不调用任何 stop |
-| `posture`（可选 `posture`） | 读取服务端 posture；写入时**降级为本地偏好**：`/api/layers/*` 只读暴露 posture、没有写路由，因此仅记录本地偏好并如实报告服务端当前 posture，不调用旧配置接口 |
+| `posture`（可选 `posture`） | 省略时读取服务端 posture；提供时调用 `POST /api/layers/posture` 更新服务端 posture（`autoResumePosture=false`），失败时如实报告、不调用旧配置接口 |
 | `stop_worker`（`reason` 备注） | 仅在主人明确要求时 `POST /api/layers/worker/stop`，服务端 stop reason 固定 `owner_request`（自由文本 `reason` 只作本地记录/提示），成功后销毁本地 Worker 子代理 |
 | `stop` | 结束本地陪伴绑定：停止双流、销毁 Worker、清空游标；不调用服务端 stop/configure 路由 |
 | `context`（`audience=chat|worker|plugin`，可选 `query`） | `GET /api/context/pack?audience=...`，按受众格式化 ContextPacket |
 
-说明：服务端现已提供 `POST /api/layers/chat/bind` 与 `POST /api/layers/posture` 路由；当前版本插件仍以 **DSH 本地 Chat 绑定**为准、posture 仅记录本地偏好（尚未调用这两个新路由），服务端 `GET /api/layers/status` 的 `chat` 字段在插件本地绑定时可能保持 `null`/旧值。插件不会伪造这些字段或调用旧接口。
+说明：`start` 会先调用 `POST /api/layers/chat/bind` 把当前 DSH 会话绑定为服务端 Chat 层（失败时降级为本地绑定并明确提示）；`posture` 写入调用 `POST /api/layers/posture`。`DirectiveOrigin` 与本地 Chat 会话归属仍由插件权威校验，插件不会伪造状态或调用旧接口。
 
 ## 3. Chat SSE 与 Worker SSE
 
@@ -87,7 +87,7 @@ DeepSeek Harness（DSH）原生双层陪伴插件：**Chat 层（当前 DSH 主�
 config:
   baseUrl: http://127.0.0.1:8767
   mcpServerName: minecraft-agent-mux
-  posture: companion                 # 初始本地 posture 偏好；服务端 posture 仍只读
+  posture: companion                 # 初始 posture 偏好（posture 工具会通过 /api/layers/posture 更新服务端）
   commandTimeoutMs: 8000
   stateFile: <DSH_HOME>/mc-companion/state.json
   chat:

@@ -193,6 +193,24 @@ export function createLayerHttpClient({ baseUrl, fetchImpl = globalThis.fetch, t
         },
       });
     },
+    /** POST /api/layers/chat/bind — bind this DSH conversation as the server Chat layer. */
+    async bindChat({ sessionId, label, owner } = {}) {
+      const body = {
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(label !== undefined ? { label } : {}),
+        ...(owner !== undefined ? { owner } : {}),
+      };
+      return await request('POST', '/api/layers/chat/bind', { body });
+    },
+    /** POST /api/layers/posture — update the server-side posture/config preference. */
+    async setPosture({ posture, autoResumePosture, owner } = {}) {
+      const body = {
+        ...(posture !== undefined ? { posture } : {}),
+        ...(autoResumePosture !== undefined ? { autoResumePosture } : {}),
+        ...(owner !== undefined ? { owner } : {}),
+      };
+      return await request('POST', '/api/layers/posture', { body });
+    },
     async listPresets({ category, includeDisabled } = {}) {
       return await request('GET', '/api/presets', {
         query: {

@@ -642,6 +642,34 @@ function createMockLayerServer() {
       }
       return;
     }
+    if (req.method === 'POST' && url.pathname === '/api/layers/chat/bind') {
+      try {
+        validateKeys(body || {}, ['sessionId', 'chatSessionId', 'session', 'id', 'label', 'owner']);
+        if (typeof body?.sessionId !== 'string' || !body.sessionId.trim()) throw new Error('sessionId is required');
+        state.chatBinding = {
+          sessionId: body.sessionId,
+          label: body.label ?? null,
+          boundAt: nowIso(),
+          owner: body.owner ?? state.owner,
+        };
+        state.owner = body.owner ?? state.owner;
+        sendJson(200, { ok: true, binding: state.chatBinding, replacedSessionId: null, summary: projectStatus() });
+      } catch (error) {
+        sendError(400, 'INVALID_ARGS', error.message);
+      }
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/layers/posture') {
+      try {
+        validateKeys(body || {}, ['posture', 'autoResumePosture', 'owner']);
+        if (typeof body?.posture !== 'string' || !body.posture.trim()) throw new Error('posture is required');
+        state.posture = body.posture.trim().toLowerCase();
+        sendJson(200, { ok: true, posture: state.posture, summary: projectStatus() });
+      } catch (error) {
+        sendError(400, 'INVALID_ARGS', error.message);
+      }
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/api/layers/stream') {
       const audience = url.searchParams.get('audience');
       if (!['chat', 'worker', 'plugin'].includes(audience)) {
@@ -990,7 +1018,8 @@ test('DSH companion plugin uses the new layer control plane end to end (Chat SSE
     assert.match(enabled, /Never instruct the Worker to talk to the player/);
     assert.match(enabled, /mc_layers/);
     assert.match(enabled, /Layer control plane: GET \/api\/layers\/status/);
-    assert.match(enabled, /local Chat binding is authoritative/);
+    assert.match(enabled, /server Chat binding active/);
+    assert.ok(mock.requests.some((r) => r.method === 'POST' && r.path === '/api/layers/chat/bind' && r.body?.sessionId === chatAgent.id));
     assert.match(enabled, /\[Context · chat/);
     assert.match(enabled, /Owner Steve is online/);
     assert.doesNotMatch(enabled, /\/mc-/);
@@ -1404,19 +1433,19 @@ test('DSH companion plugin uses the new layer control plane end to end (Chat SSE
     assert.match(disconnectText, /mc_connect/);
     assert.equal(disconnectText.includes('mc_companion'), false);
 
-    /* -------------------- posture (degraded/local) + context ------------- */
+    /* -------------------- posture (server write) + context ---------------- */
     await admit('user', '保护我', 'real-posture');
     const posture = await runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'posture', posture: 'bodyguard' }, chatAgent);
     assert.match(posture, /bodyguard/);
-    assert.match(posture, /recorded locally/);
-    assert.match(posture, /no posture write route/i);
-    assert.match(posture, /read-only via \/api\/layers\/status/i);
+    assert.match(posture, /updated on the server/);
+    assert.match(posture, /POST \/api\/layers\/posture/);
+    assert.ok(mock.requests.some((r) => r.method === 'POST' && r.path === '/api/layers/posture' && r.body?.posture === 'bodyguard'));
     assert.equal(mock.requests.some((r) => r.path.startsWith('/api/companion/configure')), false);
     await assert.rejects(() => runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'posture', posture: 'not-a-posture' }, chatAgent), /Unknown posture/);
     const currentPosture = await runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'posture' }, chatAgent);
-    assert.match(currentPosture, /Current posture: off/);
+    assert.match(currentPosture, /Current posture: bodyguard/);
     assert.match(currentPosture, /local preference: bodyguard/);
-    assert.match(currentPosture, /read-only via \/api\/layers\/status/);
+    assert.match(currentPosture, /server-reported via \/api\/layers\/status/);
 
     await admit('user', '看看上下文', 'real-context');
     const contextResult = await runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'context', audience: 'chat' }, chatAgent);
@@ -1433,7 +1462,7 @@ test('DSH companion plugin uses the new layer control plane end to end (Chat SSE
     assert.match(status, /Worker Layer: one-shot subagent per task/);
     assert.match(status, new RegExp(`active child=${secondRun.childId}`));
     assert.match(status, /Server layer status:/);
-    assert.match(status, /local Chat binding is authoritative/);
+    assert.match(status, /local DSH Chat binding remains authoritative/);
     assert.doesNotMatch(status, /Worker session:/);
 
     /* ----------------------------- stop_worker --------------------------- */
@@ -1598,6 +1627,14 @@ test('mc_layers native tool maps actions to new layer HTTP endpoints through inj
         summary: 'stopped task-1',
       });
     }
+    if (pathname === '/api/layers/chat/bind') {
+      statusPayload.chat = { sessionId: body.sessionId, label: body.label ?? null, boundAt: new Date(now).toISOString(), owner: body.owner ?? statusPayload.owner };
+      return respond(200, { ok: true, binding: statusPayload.chat, replacedSessionId: null, summary: statusPayload });
+    }
+    if (pathname === '/api/layers/posture') {
+      statusPayload.posture = String(body.posture || '').toLowerCase();
+      return respond(200, { ok: true, posture: statusPayload.posture, summary: statusPayload });
+    }
     if (pathname === '/api/layers/stream') {
       const signal = init.signal;
       abortControllers.push(signal);
@@ -1673,12 +1710,13 @@ test('mc_layers native tool maps actions to new layer HTTP endpoints through inj
 
     await admit('保护我', 'real-fetch-2');
     const postureMessage = await runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'posture', posture: 'bodyguard' }, chatAgent);
-    assert.match(postureMessage, /recorded locally/);
-    assert.equal(calls.some((c) => c.path === '/api/companion/configure' || c.path === '/api/layers/posture'), false);
+    assert.match(postureMessage, /updated on the server/);
+    assert.equal(calls.some((c) => c.path === '/api/companion/configure'), false);
+    assert.ok(calls.some((c) => c.method === 'POST' && c.path === '/api/layers/posture' && c.body?.posture === 'bodyguard'));
 
     const statusMessage = await runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'status' }, chatAgent);
     assert.match(statusMessage, /Server layer status: state=chat_bound/);
-    assert.match(statusMessage, /local Chat binding is authoritative/);
+    assert.match(statusMessage, /local DSH Chat binding remains authoritative/);
 
     await admit('别挖了', 'real-fetch-3');
     const stopMessage = await runTool(fake.tools, CONTROL_TOOL_NAME, { action: 'stop_worker', reason: 'owner said stop' }, chatAgent);
