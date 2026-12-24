@@ -40,6 +40,7 @@ import {
   type IdleJsonRecord,
   type IdleKnowledgePort,
   type IdleLookRequest,
+  type IdleMineRequest,
   type IdleNavActionRequest,
   type IdleNavigationPort,
   type IdleOpportunity,
@@ -182,6 +183,8 @@ export interface CreateIdleRuntimeOptions {
   readonly scriptAllowedTools?: readonly string[];
   /** Optional wait primitive for the rest/sleep confirmation poll (tests/virtual clocks). */
   readonly restWait?: (ms: number) => Promise<void>;
+  /** Optional wait primitive between mined blocks (tests/virtual clocks). */
+  readonly miningWait?: (ms: number) => Promise<void>;
   /** Worker-facing replan opportunity callback. */
   readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
   /** Random source override (deterministic tests). */
@@ -355,6 +358,149 @@ export function createIdleRestPort(options: {
       } catch (error: unknown) {
         return unsupported('SLEEP_FAILED', { error: reasonOf(error) });
       }
+    },
+  };
+}
+
+/** Idle mining port with test/lifecycle inspection helpers. */
+export interface IdleMiningPort extends IdleAcquisitionPort {
+  whenIdle(): Promise<void>;
+  lastResult(): unknown;
+  isMining(): boolean;
+}
+
+/**
+ * Builds the idle `acquisition` port (gather_nearby): find requested blocks via
+ * raw `findBlocks`, walk to each with the navigation service, dig with raw
+ * `interact({ action: 'dig_block' })`, and report the number of blocks actually
+ * broken. The initial call returns a task-like `{ ok, taskId }` immediately so
+ * the idle controller can adopt it; mining continues asynchronously and the
+ * final outcome is observable through `lastResult()` / `whenIdle()`.
+ */
+export function createIdleMiningPort(options: {
+  readonly backend: unknown;
+  readonly navigation?: IdleNavigationServiceLike | null;
+  readonly identity: SessionIdentity;
+  readonly wait?: (ms: number) => Promise<void>;
+}): IdleMiningPort | null {
+  const raw = isRecord(options.backend) ? options.backend : null;
+  if (raw === null) return null;
+  const findFn = asFunction(raw['findBlocks']);
+  const interactFn = asFunction(raw['interact']);
+  if (findFn === null || interactFn === null) return null;
+  const navigation = options.navigation ?? null;
+  const actionCtx: ActionContext = { identity: options.identity };
+  const wait = options.wait ?? ((ms: number): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+  let sequence = 0;
+  let active: Promise<void> | null = null;
+  let running = false;
+  let last: unknown = null;
+
+  function positionOf(row: unknown): { readonly x: number; readonly y: number; readonly z: number; readonly name: string } | null {
+    if (!isRecord(row)) return null;
+    const source = isRecord(row['pos']) ? row['pos'] : row;
+    const x = Number(source['x']);
+    const y = Number(source['y']);
+    const z = Number(source['z']);
+    if (![x, y, z].every((n) => Number.isFinite(n))) return null;
+    const name = typeof row['name'] === 'string' ? row['name'] : (typeof row['block'] === 'string' ? row['block'] : '');
+    return { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), name };
+  }
+
+  return {
+    isMining: (): boolean => running,
+    lastResult: (): unknown => last,
+    whenIdle: async (): Promise<void> => {
+      if (active !== null) await active;
+    },
+    mine: async (request: IdleMineRequest): Promise<unknown> => {
+      if (running) return { ok: false, reason: 'MINE_BUSY' };
+      let found: unknown;
+      try {
+        found = await findFn.call(raw, {
+          blocks: [...request.blocks],
+          radius: request.radius,
+          maxCount: Math.max(1, request.count),
+        });
+      } catch (error: unknown) {
+        return unsupported('FIND_BLOCKS_FAILED', { error: reasonOf(error) });
+      }
+      const rows: readonly unknown[] = isRecord(found) && Array.isArray(found['blocks'])
+        ? found['blocks']
+        : (Array.isArray(found) ? found : []);
+      const targets: { readonly x: number; readonly y: number; readonly z: number; readonly name: string }[] = [];
+      for (const row of rows) {
+        const pos = positionOf(row);
+        if (pos !== null) targets.push(pos);
+      }
+      if (targets.length === 0) {
+        last = { ok: false, reason: 'NO_BLOCKS_FOUND', blocks: [...request.blocks] };
+        return last;
+      }
+      sequence += 1;
+      const taskId = `idle-mine-${String(sequence)}`;
+      running = true;
+      active = (async (): Promise<void> => {
+        let mined = 0;
+        const minedBlocks: { readonly x: number; readonly y: number; readonly z: number; readonly name: string }[] = [];
+        let failure: string | null = null;
+        try {
+          for (const target of targets.slice(0, Math.max(1, request.count))) {
+            if (navigation !== null && typeof navigation.goto === 'function') {
+              try {
+                const nav: unknown = await navigation.goto({
+                  target: { kind: 'position', x: target.x, y: target.y, z: target.z },
+                  range: 2,
+                  timeoutMs: Math.max(1000, Math.min(request.timeoutMs, 8000)),
+                  allowBreak: false,
+                  allowPlace: false,
+                  background: false,
+                }, actionCtx);
+                if (isRecord(nav) && nav['ok'] === false) {
+                  failure = typeof nav['reason'] === 'string' ? nav['reason'] : 'NAVIGATION_FAILED';
+                  break;
+                }
+              } catch (error: unknown) {
+                failure = reasonOf(error);
+                break;
+              }
+            }
+            try {
+              const result: unknown = await interactFn.call(raw, {
+                action: 'dig_block',
+                x: target.x,
+                y: target.y,
+                z: target.z,
+                ...(target.name !== '' ? { expectedBlock: target.name } : {}),
+                timeoutMs: Math.max(1000, Math.min(request.timeoutMs, 10000)),
+              });
+              if (isRecord(result) && result['ok'] === true) {
+                mined += 1;
+                minedBlocks.push(target);
+              } else {
+                failure = isRecord(result) && typeof result['reason'] === 'string' ? result['reason'] : 'DIG_FAILED';
+                break;
+              }
+            } catch (error: unknown) {
+              failure = reasonOf(error);
+              break;
+            }
+            if (request.waitMs > 0) await wait(request.waitMs);
+          }
+        } finally {
+          running = false;
+          last = {
+            ok: mined > 0,
+            taskId,
+            mined,
+            blocks: minedBlocks,
+            requested: request.count,
+            collectRequested: request.collect,
+            ...(failure !== null ? { reason: failure } : {}),
+          };
+        }
+      })();
+      return { ok: true, taskId, state: 'running', target: targets[0], targets: targets.length };
     },
   };
 }
@@ -1136,7 +1282,13 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
     return fallback;
   }
 
-  const acquisitionPort = resolveOptional(overrides.acquisition, unsupportedAcquisition);
+  const defaultAcquisition = createIdleMiningPort({
+    backend: raw,
+    navigation: navigationService,
+    identity,
+    ...(options.miningWait !== undefined ? { wait: options.miningWait } : {}),
+  });
+  const acquisitionPort = resolveOptional(overrides.acquisition, defaultAcquisition ?? unsupportedAcquisition);
   const defaultContainers = options.readContainer !== undefined && options.readContainer !== null
     ? createIdleContainersPort({
         backend: raw,

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createIdleContainersPort,
   createIdleFurnacesPort,
+  createIdleMiningPort,
   createIdleRestPort,
   createIdleRuntimeServices,
   createIdleScriptsPort,
@@ -245,6 +246,63 @@ void test('idle rest port walks to a bed, uses it and only reports success when 
   assert.equal((rejectedResult as { ok: boolean }).ok, false);
   assert.equal((rejectedResult as { reason: string }).reason, 'NOT_NIGHT');
   assert.equal(createIdleRestPort({ backend: {}, identity: IDENTITY }), null);
+});
+
+void test('idle mining port gathers nearby blocks through navigation and raw dig_block, reporting only verified digs', async () => {
+  const digs: unknown[] = [];
+  const gotos: unknown[] = [];
+  const raw = {
+    findBlocks: (): unknown => ({ blocks: [{ x: 10, y: 63, z: 4, name: 'oak_log' }, { pos: { x: 11, y: 63, z: 4 }, name: 'oak_log' }] }),
+    interact: (args: unknown): unknown => {
+      digs.push(args);
+      return Promise.resolve({ ok: true, broken: true });
+    },
+  };
+  const port = createIdleMiningPort({
+    backend: raw,
+    identity: IDENTITY,
+    wait: () => Promise.resolve(),
+    navigation: { goto: (args: GotoArgs): unknown => { gotos.push(args); return Promise.resolve({ ok: true }); } },
+  });
+  assert.ok(port !== null);
+  const started = await port.mine({ blocks: ['oak_log'], count: 2, radius: 12, legitMine: true, timeoutMs: 5000, waitMs: 10, collect: true });
+  const startedRecord = started as { ok: boolean; taskId: string; state: string; targets: number };
+  assert.equal(startedRecord.ok, true);
+  assert.equal(startedRecord.state, 'running');
+  assert.equal(startedRecord.targets, 2);
+  assert.ok(startedRecord.taskId.startsWith('idle-mine-'));
+  await port.whenIdle();
+  const result = port.lastResult() as { ok: boolean; mined: number; blocks: { x: number; y: number; z: number }[]; taskId: string; collectRequested: boolean };
+  assert.equal(result.ok, true);
+  assert.equal(result.mined, 2);
+  assert.equal(result.taskId, startedRecord.taskId);
+  assert.equal(result.collectRequested, true);
+  assert.deepEqual(result.blocks.map((block) => [block.x, block.y, block.z]), [[10, 63, 4], [11, 63, 4]]);
+  assert.equal(gotos.length, 2);
+  assert.deepEqual(digs, [
+    { action: 'dig_block', x: 10, y: 63, z: 4, expectedBlock: 'oak_log', timeoutMs: 5000 },
+    { action: 'dig_block', x: 11, y: 63, z: 4, expectedBlock: 'oak_log', timeoutMs: 5000 },
+  ]);
+
+  const empty = createIdleMiningPort({ backend: { findBlocks: () => ({ blocks: [] }), interact: () => ({ ok: true }) }, identity: IDENTITY });
+  assert.ok(empty !== null);
+  const none = await empty.mine({ blocks: ['oak_log'], count: 1, radius: 8, legitMine: true, timeoutMs: 1000, waitMs: 0, collect: true });
+  assert.equal((none as { ok: boolean }).ok, false);
+  assert.equal((none as { reason: string }).reason, 'NO_BLOCKS_FOUND');
+
+  const failedDig = createIdleMiningPort({
+    backend: { findBlocks: () => ({ blocks: [{ x: 1, y: 64, z: 1, name: 'stone' }] }), interact: () => ({ ok: false, reason: 'OUT_OF_REACH' }) },
+    identity: IDENTITY,
+    wait: () => Promise.resolve(),
+  });
+  assert.ok(failedDig !== null);
+  await failedDig.mine({ blocks: ['stone'], count: 1, radius: 8, legitMine: true, timeoutMs: 1000, waitMs: 0, collect: false });
+  await failedDig.whenIdle();
+  const failed = failedDig.lastResult() as { ok: boolean; mined: number; reason: string };
+  assert.equal(failed.ok, false);
+  assert.equal(failed.mined, 0);
+  assert.equal(failed.reason, 'OUT_OF_REACH');
+  assert.equal(createIdleMiningPort({ backend: { findBlocks: () => ({}) }, identity: IDENTITY }), null);
 });
 
 const clock: ClockPort = {
