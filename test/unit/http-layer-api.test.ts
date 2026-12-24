@@ -267,6 +267,40 @@ function companionWithoutCapabilities(controller: CompanionController): LayerCom
   };
 }
 
+void test('POST /api/layers/chat/bind binds the Chat session and POST /api/layers/posture updates the server posture', async () => {
+  const h = createHarness();
+  const bindResponse = await h.handler(
+    jsonRequest('POST', '/api/layers/chat/bind', { sessionId: 'dsh-chat-1', owner: 'Owner', label: 'DSH Chat' }),
+  );
+  assert.equal(bindResponse.status, 200);
+  const bindBody = expectRecord(await readJson<unknown>(bindResponse), 'bind response');
+  assert.equal(bindBody['ok'], true);
+  const binding = expectRecord(bindBody['binding'], 'binding');
+  assert.equal(binding['sessionId'], 'dsh-chat-1');
+  assert.equal(binding['label'], 'DSH Chat');
+  assert.equal(h.controller.summary().chat?.sessionId, 'dsh-chat-1');
+  assert.equal(h.controller.summary().chat?.owner, 'Owner');
+
+  const postureResponse = await h.handler(
+    jsonRequest('POST', '/api/layers/posture', { posture: 'survival_chill', autoResumePosture: false }),
+  );
+  assert.equal(postureResponse.status, 200);
+  const postureBody = expectRecord(await readJson<unknown>(postureResponse), 'posture response');
+  assert.equal(postureBody['ok'], true);
+  assert.equal(postureBody['posture'], 'survival_chill');
+  assert.equal(h.controller.summary().posture, 'survival_chill');
+
+  // Input validation and unsupported capability behavior.
+  await expectError(await h.handler(jsonRequest('POST', '/api/layers/posture', { posture: 123 })), 400, 'INVALID_ARGS');
+  await expectError(await h.handler(jsonRequest('POST', '/api/layers/posture', { posture: 'survival_chill', autoResumePosture: 'yes' })), 400, 'INVALID_ARGS');
+  await expectError(await h.handler(jsonRequest('POST', '/api/layers/posture', { posture: 'survival_chill', unknownKey: true })), 400, 'INVALID_ARGS');
+  await expectError(await h.handler(jsonRequest('POST', '/api/layers/chat/bind', { sessionId: 'dsh-chat-1', extra: true })), 400, 'INVALID_ARGS');
+  await expectError(await h.handler(jsonRequest('GET', '/api/layers/chat/bind')), 405, 'METHOD_NOT_ALLOWED');
+  const minimalHandler = createLayerApiHandler({ companion: companionWithoutCapabilities(h.controller), logger: h.logger });
+  await expectError(await minimalHandler(jsonRequest('POST', '/api/layers/chat/bind', { sessionId: 'x' })), 501, 'CHAT_BINDING_UNAVAILABLE');
+  await expectError(await minimalHandler(jsonRequest('POST', '/api/layers/posture', { posture: 'survival_chill' })), 501, 'POSTURE_UNAVAILABLE');
+});
+
 /* -------------------------------------------------------------------------- */
 /* Harness                                                                    */
 /* -------------------------------------------------------------------------- */

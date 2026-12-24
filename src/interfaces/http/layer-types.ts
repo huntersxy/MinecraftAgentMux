@@ -12,6 +12,7 @@ import type { SessionIdentity } from '../../ports/session.ts';
 import type { PresetEntry, PresetManifest, PresetRegistry } from '../../modules/automation/index.ts';
 import type {
   AcknowledgeDirectiveResult,
+  ChatBindingResult,
   ChatPolicy,
   CompanionDirective,
   CompanionExperienceCandidate,
@@ -57,6 +58,10 @@ export interface LayerCompanion {
   acknowledgeDirective(input: unknown): Promise<AcknowledgeDirectiveResult>;
   deliverReport(raw: unknown): Promise<CompanionReportResult>;
   stopWorker(input?: unknown): Promise<StopWorkerResult>;
+  /** Optional Chat layer binding (`POST /api/layers/chat/bind`). */
+  attachChat?(input: unknown): Promise<ChatBindingResult>;
+  /** Optional server-side config/posture update (`POST /api/layers/posture`). */
+  configure?(patch: unknown): Promise<CompanionSummary>;
   openStream?(
     audience: StreamAudience,
     listener: (frame: CompanionStreamFrame) => void,

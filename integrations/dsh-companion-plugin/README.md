@@ -30,7 +30,7 @@ DeepSeek Harness（DSH）原生双层陪伴插件：**Chat 层（当前 DSH 主�
 | `stop` | 结束本地陪伴绑定：停止双流、销毁 Worker、清空游标；不调用服务端 stop/configure 路由 |
 | `context`（`audience=chat|worker|plugin`，可选 `query`） | `GET /api/context/pack?audience=...`，按受众格式化 ContextPacket |
 
-说明：服务端 `CompanionController.attachChat` 没有 HTTP 路由，`layer-api.ts` 也没有 posture 写路由；因此 **Chat 绑定是 DSH 本地权威状态**，服务端 `GET /api/layers/status` 里的 `chat` 字段可能保持 `null`/旧值（状态输出会明确提示），`enabled`/`owner` 仅作服务端参考。插件不会伪造这些字段或调用旧接口。
+说明：服务端现已提供 `POST /api/layers/chat/bind` 与 `POST /api/layers/posture` 路由；当前版本插件仍以 **DSH 本地 Chat 绑定**为准、posture 仅记录本地偏好（尚未调用这两个新路由），服务端 `GET /api/layers/status` 的 `chat` 字段在插件本地绑定时可能保持 `null`/旧值。插件不会伪造这些字段或调用旧接口。
 
 ## 3. Chat SSE 与 Worker SSE
 

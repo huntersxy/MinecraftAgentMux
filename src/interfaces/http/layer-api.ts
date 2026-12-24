@@ -9,6 +9,8 @@
  *   POST /api/layers/directives/ack         worker directive acknowledgement
  *   POST /api/layers/reports                worker report (self-reported, never a policy win)
  *   POST /api/layers/worker/stop            the ONLY route that explicitly stops the Worker task
+ *   POST /api/layers/chat/bind              bind the single Chat layer session (owner/trusted layer)
+ *   POST /api/layers/posture                update the companion posture/config preference
  *   GET  /api/layers/stream?audience=...    SSE frames (chat|worker|plugin; reflex stays internal)
  *   GET  /api/presets?category=             preset list for the resolved session scope
  *   GET  /api/presets/:category/:name       one preset in a category
@@ -84,6 +86,9 @@ export const MAX_REPORT_SUMMARY_LENGTH = 4000;
 export const MAX_ID_LENGTH = 128;
 export const MAX_ACTOR_LENGTH = 64;
 export const MAX_CONTEXT_QUERY_LENGTH = 2000;
+
+const CHAT_BIND_KEYS: ReadonlySet<string> = new Set(['sessionId', 'chatSessionId', 'session', 'id', 'label', 'owner']);
+const POSTURE_KEYS: ReadonlySet<string> = new Set(['posture', 'autoResumePosture', 'owner']);
 
 const MAX_ACK_TEXT_LENGTH = 1000;
 const MAX_LIST_ITEMS = 100;
@@ -1104,6 +1109,39 @@ async function handleStopWorker(request: Request, services: LayerApiServices): P
 }
 
 /* -------------------------------------------------------------------------- */
+/* Chat binding / posture                                                     */
+/* -------------------------------------------------------------------------- */
+
+async function handleBindChat(request: Request, services: LayerApiServices): Promise<Response> {
+  const body = await readJsonObjectBody(request, 'Chat binding');
+  assertAllowedKeys(body, CHAT_BIND_KEYS, 'Chat binding');
+  if (services.companion.attachChat === undefined) {
+    throw new LayerApiError(501, 'CHAT_BINDING_UNAVAILABLE', 'Companion does not support Chat binding');
+  }
+  const result = await services.companion.attachChat(body);
+  return jsonResponse(200, { ok: true, ...result });
+}
+
+async function handleSetPosture(request: Request, services: LayerApiServices): Promise<Response> {
+  const body = await readJsonObjectBody(request, 'Posture');
+  assertAllowedKeys(body, POSTURE_KEYS, 'Posture');
+  if (!hasOwn(body, 'posture') || typeof body['posture'] !== 'string' || body['posture'].trim() === '') {
+    throw new LayerApiError(400, 'INVALID_ARGS', '"posture" must be a non-empty string');
+  }
+  if (hasOwn(body, 'autoResumePosture') && body['autoResumePosture'] !== undefined && typeof body['autoResumePosture'] !== 'boolean') {
+    throw new LayerApiError(400, 'INVALID_ARGS', '"autoResumePosture" must be a boolean');
+  }
+  if (hasOwn(body, 'owner') && body['owner'] !== undefined && body['owner'] !== null && typeof body['owner'] !== 'string') {
+    throw new LayerApiError(400, 'INVALID_ARGS', '"owner" must be a string or null');
+  }
+  if (services.companion.configure === undefined) {
+    throw new LayerApiError(501, 'POSTURE_UNAVAILABLE', 'Companion does not support posture updates');
+  }
+  const summary = await services.companion.configure(body);
+  return jsonResponse(200, { ok: true, posture: summary.posture, summary });
+}
+
+/* -------------------------------------------------------------------------- */
 /* SSE stream                                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1400,6 +1438,12 @@ async function routeLayerRequest(
     case '/api/layers/worker/stop':
       requireMethod(request, 'POST');
       return handleStopWorker(request, services);
+    case '/api/layers/chat/bind':
+      requireMethod(request, 'POST');
+      return handleBindChat(request, services);
+    case '/api/layers/posture':
+      requireMethod(request, 'POST');
+      return handleSetPosture(request, services);
     case '/api/layers/stream':
       requireMethod(request, 'GET');
       return handleStream(request, url, services);
