@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN" data-map-page="true">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="description" content="MinecraftAgentMux 持久 2D 世界地图：作用域切换、图层图例、热点详情与证据时间线。" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http: https:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  />
+  <title>MinecraftAgentMux · 世界地图</title>
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzIyYzU1ZSIvPjxwYXRoIGQ9Ik04IDlsMTYgMy0xIDE1LTE1LTN6IiBmaWxsPSIjZmZmIi8+PC9zdmc+" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="map-page">
+  <a class="skip-link" href="#map-viewport">跳到地图</a>
+
+  <div id="map-root" class="map-app" data-map-viewer>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-text">
+          <h1 class="brand-title">MinecraftAgentMux · 世界地图</h1>
+          <p class="brand-sub">持久 2D 世界图集 · 热点、归属与证据时间线</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="field scope-field">
+          <span class="field-label">作用域</span>
+          <select data-map-role="scope-select" aria-label="选择地图作用域" disabled>
+            <option value="">加载中…</option>
+          </select>
+        </label>
+
+        <div class="status-group" aria-live="polite">
+          <span class="status-pill" data-map-role="conn-state" data-state="loading">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span data-map-role="conn-text">加载中…</span>
+          </span>
+          <span class="meta-text" data-map-role="last-updated">尚未刷新</span>
+        </div>
+
+        <div class="action-group">
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-map-role="refresh-button"
+            title="重新获取作用域、场景与热点（不会触发服务端重扫）"
+          >刷新</button>
+          <button
+            type="button"
+            class="btn"
+            data-map-role="rescan-button"
+            title="请求服务端重扫当前作用域（POST /api/map/refresh）"
+          >重扫</button>
+          <button
+            type="button"
+            class="btn btn-icon"
+            data-map-role="theme-toggle"
+            aria-label="切换颜色主题"
+            title="切换颜色主题"
+          >◐</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="notice-banner error-banner" data-map-role="error-banner" role="alert" hidden></div>
+    <div class="notice-line" data-map-role="action-notice" role="status" aria-live="polite" hidden></div>
+
+    <main class="map-layout">
+      <section class="panel map-panel" aria-label="2D 世界地图">
+        <div class="map-toolbar">
+          <div class="zoom-controls" role="group" aria-label="缩放控制">
+            <button type="button" class="btn btn-icon" data-map-role="zoom-out" aria-label="缩小地图" title="缩小（-）">−</button>
+            <span class="zoom-level" data-map-role="zoom-level" aria-live="off">100%</span>
+            <button type="button" class="btn btn-icon" data-map-role="zoom-in" aria-label="放大地图" title="放大（+）">+</button>
+            <button type="button" class="btn" data-map-role="zoom-reset" title="重置视图（0）">重置视图</button>
+          </div>
+          <div class="map-summary" data-map-role="scene-summary">等待地图数据…</div>
+        </div>
+
+        <div
+          class="map-viewport"
+          id="map-viewport"
+          data-map-role="viewport"
+          tabindex="0"
+          role="region"
+          aria-label="2D 世界地图：拖动平移，滚轮缩放，Tab 选择热点标记"
+          aria-describedby="map-help"
+        >
+          <canvas class="map-canvas" data-map-role="canvas" aria-hidden="true"></canvas>
+          <div class="map-overlay" data-map-role="markers"></div>
+          <div class="map-fallback-chip" data-map-role="fallback-notice" hidden>底图不可用 · 已使用本地绘制</div>
+          <div class="map-state" data-map-role="map-state" role="status" hidden></div>
+        </div>
+
+        <div class="map-footer">
+          <span class="map-help" id="map-help">拖动平移 · 滚轮缩放 · 点击热点标记查看详情；键盘聚焦地图后可用 + / − / 0 与方向键。</span>
+          <span class="cursor-coords" data-map-role="cursor-coords" aria-hidden="true">X — · Z —</span>
+        </div>
+      </section>
+
+      <aside class="map-side" aria-label="地图信息">
+        <section class="panel side-panel" aria-labelledby="legend-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="legend-heading">图层与图例</h2>
+            <span class="panel-hint">勾选切换服务端图层</span>
+          </div>
+          <div class="layer-toggles" data-map-role="layer-toggles" role="group" aria-label="图层开关"></div>
+          <div class="legend-list" data-map-role="legend" aria-live="polite"></div>
+        </section>
+
+        <section class="panel side-panel detail-panel" aria-labelledby="detail-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="detail-heading">热点详情</h2>
+            <span class="panel-hint" data-map-role="detail-hint"></span>
+          </div>
+          <div class="detail-body" data-map-role="detail" aria-live="polite"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <noscript>
+    <div class="noscript">此地图页面需要启用 JavaScript 才能加载世界图集数据并显示交互式热点。</div>
+  </noscript>
+
+  <script type="module" src="./map-viewer.js"></script>
+</body>
+</html>
