@@ -58,6 +58,8 @@ import type {
 import type { LayerApiServices, LayerContextPackBuilder } from '../interfaces/http/layer-types.ts';
 import type { MapApiServices } from '../interfaces/http/map-types.ts';
 import { nodePlatform } from '../runtime/platform/node.ts';
+import type { GameEventEnvelope } from '../runtime/backends/index.ts';
+import { normalizeChatArgs } from '../shared/text-encoding.ts';
 import { createStderrLogger } from './app-logger.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -300,6 +302,7 @@ function enforceToolAudience(
  */
 export function createDynamicToolRuntime(
   getManager: () => SessionManager | null,
+  options: { readonly onOutgoingChat?: (message: string) => void } = {},
 ): Pick<ToolRuntime, 'invoke'> {
   return {
     async invoke(
@@ -331,13 +334,24 @@ export function createDynamicToolRuntime(
       }
 
       const audience: ToolAudience = ctx.audience ?? ctx.caller?.audience ?? 'worker';
-      return await active.runtime.invokeTool(shortName, rawArgs, {
+      const result = await active.runtime.invokeTool(shortName, rawArgs, {
         audience,
         ...(ctx.caller !== undefined ? { caller: ctx.caller } : {}),
         ...(ctx.traceId !== undefined ? { traceId: ctx.traceId } : {}),
         ...(ctx.deadlineMs !== undefined ? { deadlineMs: ctx.deadlineMs } : {}),
         ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       });
+      if (shortName === 'chat' && options.onOutgoingChat !== undefined && isRecord(rawArgs)) {
+        try {
+          const message = typeof rawArgs['message'] === 'string'
+            ? rawArgs['message']
+            : normalizeChatArgs(rawArgs).message;
+          options.onOutgoingChat(message);
+        } catch {
+          // Echo suppression is best-effort; the chat itself already succeeded.
+        }
+      }
+      return result;
     },
   };
 }
@@ -640,10 +654,29 @@ export async function startApplication(
     });
     const companion = companionRuntime;
 
+    const userGameEvents = mergedRuntimeOptions.gameEvents;
+    const gameEventsOption = userGameEvents === false
+      ? false
+      : {
+          ...(userGameEvents ?? {}),
+          onEvent: async (event: GameEventEnvelope): Promise<void> => {
+            if (typeof userGameEvents === 'object' && userGameEvents.onEvent !== undefined) {
+              await userGameEvents.onEvent(event);
+            }
+            try {
+              await companion.companion.publishEvent(event);
+            } catch (error: unknown) {
+              logSafely(logger, 'warn', 'companion event publish failed', {
+                type: event.type,
+                error: errorText(error),
+              });
+            }
+          },
+        };
     manager = createManager({
       core: processCore,
       logger,
-      runtimeOptions: mergedRuntimeOptions,
+      runtimeOptions: { ...mergedRuntimeOptions, gameEvents: gameEventsOption },
       env: processCore.env,
       ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
     });
@@ -651,7 +684,10 @@ export async function startApplication(
 
     /* Stable dynamic services: every getter reads `manager.current()` per request. */
     const staticRegistry = createStaticToolRegistry();
-    const toolRuntime = createDynamicToolRuntime((): SessionManager | null => manager);
+    const toolRuntime = createDynamicToolRuntime(
+      (): SessionManager | null => manager,
+      { onOutgoingChat: (message: string): void => { companion.companion.noteOutgoingChat(message); } },
+    );
 
     const dynamicContext: LayerContextPackBuilder = async (query): Promise<ContextPacket> => {
       const broker = manager?.current()?.runtime.contextBroker;

@@ -78,7 +78,7 @@ src/index.ts（启动包装）
 ## 8. 未完成项与已知缺口
 
 1. **真实后端适配器**：`mc_get` 的 `getExecutor`、live 容器读取器、`mc_craft`/`mc_smelt` 的真实后端适配器尚未在入口默认接通，调用可能返回 `GET_PORT_UNAVAILABLE` / `CAPABILITY_UNAVAILABLE`；`mc_search` 的持久索引/仓库可用，但真实扫描与取物仍缺。
-2. **感知、反射与空闲自主**：协议轮询桥、`reflex` 与 `idle` 已自动挂到 `SessionRuntime`（idle 受 `options.idle` 控制）；仍缺真实事件 push、idle 部分行为端口（采集/容器/熔炉/睡眠/脚本）实现与真实联调。
+2. **感知、反射与空闲自主**：协议轮询桥、`reflex` 与 `idle` 已自动挂到 `SessionRuntime`（idle 受 `options.idle` 控制）；`game-event-bridge` 已转发 raw 游戏事件给 Companion/reflex/idle；仍缺协议感知事件 push、idle 部分行为端口（采集/容器/熔炉/睡眠/脚本）实现与真实联调。
 3. **地图**：Atlas cells 的 terrain 投影已接入 `MapService`（仍需真实写入端数据）；页面无 SSE 实时更新。
 4. **legacy 清理**：`SessionManager` 仅过渡依赖 legacy 低层客户端后端构造器；`src/legacy/**`、旧测试、`mcp:stdio`/`cli`/`doctor` 旧脚本待迁移删除。
 5. **联调**：DSH 插件重写版无真实宿主/游戏联调记录。

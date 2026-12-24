@@ -77,6 +77,9 @@ import type {
   CreateReflexRuntimeOptions,
   CreateIdleRuntimeOptions,
   IdleRuntimeServices,
+  GameEventBridge,
+  GameEventEnvelope,
+  GameEventBridgePollScheduler,
   SessionBackendAdapter,
   BackendSleep,
   ContainerSnapshotReader,
@@ -85,6 +88,7 @@ import type {
 import {
   createAcquisitionRuntimeServices,
   createIdleRuntimeServices,
+  createGameEventBridge,
   createProtocolContextProviders,
   createProtocolPerceptionBridge,
   createReflexRuntimeServices,
@@ -279,8 +283,21 @@ export interface SessionRuntimeOptions {
   readonly reflex?: SessionReflexOptions | false;
   /** Idle ambient runtime; default enabled when a backend exists (`false` disables). */
   readonly idle?: SessionIdleOptions | false;
+  /** Raw backend event bridge (chat/under_attack/death/respawn/disconnected); default enabled when a backend exists. */
+  readonly gameEvents?: SessionGameEventsOptions | false;
   /** Service override bag; takes precedence over top-level convenience fields. */
   readonly services?: SessionServiceOverrides;
+}
+
+/** Optional overrides for the raw backend -> companion/reflex game event bridge. */
+export interface SessionGameEventsOptions {
+  readonly enabled?: boolean;
+  /** Consumer callback (e.g. companion controller.publishEvent). Runtime reflex/idle intake still runs. */
+  readonly onEvent?: (event: GameEventEnvelope) => void | Promise<void>;
+  readonly onDisconnected?: (info: unknown) => void | Promise<void>;
+  readonly scheduler?: GameEventBridgePollScheduler;
+  readonly enablePolling?: boolean;
+  readonly pollIntervalMs?: number;
 }
 
 /** Per-call options accepted by `invokeTool`/`invoke`. */
@@ -307,6 +324,7 @@ export interface SessionRuntimeServices {
   readonly protocolPerception: ProtocolPerceptionBridge | null;
   readonly reflex: ReflexRuntimeServices | null;
   readonly idle: IdleRuntimeServices | null;
+  readonly gameEvents: GameEventBridge | null;
   readonly presetRegistry: PresetRegistry | null;
   readonly atlas: AtlasRepository | null;
   readonly memoryContextProviders: readonly ContextProvider[];
@@ -336,6 +354,8 @@ export interface SessionRuntime {
   readonly idleRuntime: IdleRuntimeServices | null;
   /** Convenience alias of `idleRuntime.controller` (null when no idle runtime exists). */
   readonly idleController: IdleController | null;
+  /** Raw backend event bridge for chat/combat/death/disconnect (null without a raw backend or when disabled). */
+  readonly gameEvents: GameEventBridge | null;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -739,6 +759,62 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     }
   }
 
+  /* 8d. Raw backend event bridge: chat/under_attack/death/respawn/disconnected. */
+  const gameEventsOptions = typeof options.gameEvents === 'object' ? options.gameEvents : undefined;
+  let gameEventBridge: GameEventBridge | null = null;
+  if (rawBackend !== null && options.gameEvents !== false && gameEventsOptions?.enabled !== false) {
+    const userOnEvent = gameEventsOptions?.onEvent;
+    const handleRuntimeEvent = async (event: GameEventEnvelope): Promise<void> => {
+      try {
+        if (event.type === 'under_attack') {
+          if (idleRuntime !== null) await idleRuntime.controller.notifyUnderAttack(event.data);
+          else if (reflexRuntime !== null) await reflexRuntime.engine.noteUnderAttack(event.data);
+        } else if (event.type === 'respawn' && idleRuntime !== null) {
+          await idleRuntime.controller.notifyRespawn();
+        }
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: game event intake failed', {
+          type: event.type,
+          error: errorMessage(error),
+        });
+      }
+    };
+    try {
+      gameEventBridge = createGameEventBridge({
+        backend: rawBackend,
+        clock,
+        ...(logger !== undefined ? { logger } : {}),
+        onEvent: async (event: GameEventEnvelope): Promise<void> => {
+          if (userOnEvent !== undefined) {
+            try {
+              await userOnEvent(event);
+            } catch (error: unknown) {
+              logWarning(logger, 'session-runtime: game event consumer failed', {
+                type: event.type,
+                error: errorMessage(error),
+              });
+            }
+          }
+          await handleRuntimeEvent(event);
+        },
+        ...(gameEventsOptions?.onDisconnected !== undefined
+          ? { onDisconnected: gameEventsOptions.onDisconnected }
+          : {}),
+        ...(gameEventsOptions?.scheduler !== undefined ? { scheduler: gameEventsOptions.scheduler } : {}),
+        ...(gameEventsOptions?.enablePolling !== undefined
+          ? { enablePolling: gameEventsOptions.enablePolling }
+          : {}),
+        ...(gameEventsOptions?.pollIntervalMs !== undefined
+          ? { pollIntervalMs: gameEventsOptions.pollIntervalMs }
+          : {}),
+      });
+    } catch (error: unknown) {
+      logWarning(logger, 'session-runtime: game event bridge creation failed', {
+        error: errorMessage(error),
+      });
+    }
+  }
+
   /* 9. Tool bindings. The deferred invoker breaks the preset<->runtime cycle. */
   const runtimeInvoker: { current: PresetToolInvoker | null } = { current: null };
   const deferredInvoker: PresetToolInvoker = {
@@ -811,6 +887,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     protocolPerception: protocolPerceptionBridge,
     reflex: reflexRuntime,
     idle: idleRuntime,
+    gameEvents: gameEventBridge,
     presetRegistry,
     atlas: atlasRepository,
     memoryContextProviders,
@@ -849,6 +926,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         reflexRuntime?.stop();
       } catch (error: unknown) {
         logWarning(logger, 'session-runtime: reflex runtime stop failed', {
+          error: errorMessage(error),
+        });
+      }
+      try {
+        gameEventBridge?.stop();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: game event bridge stop failed', {
           error: errorMessage(error),
         });
       }
@@ -898,6 +982,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         reflexRuntime?.dispose();
       } catch (error: unknown) {
         logWarning(logger, 'session-runtime: reflex runtime dispose failed', {
+          error: errorMessage(error),
+        });
+      }
+      try {
+        gameEventBridge?.dispose();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: game event bridge dispose failed', {
           error: errorMessage(error),
         });
       }
@@ -962,8 +1053,19 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         });
       }
     }
+    if (gameEventBridge !== null) {
+      try {
+        gameEventBridge.start();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: game event bridge start failed', {
+          error: errorMessage(error),
+        });
+      }
+    }
     // A successful (re)start re-arms stop() so a later stop/dispose cancels it again.
-    if (passiveStarted || protocolStarted || reflexStarted || idleRuntime !== null) stopPromise = null;
+    if (passiveStarted || protocolStarted || reflexStarted || idleRuntime !== null || gameEventBridge !== null) {
+      stopPromise = null;
+    }
     return passiveRuntime !== null ? passiveStarted : protocolStarted;
   };
 
@@ -1011,6 +1113,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     reflexEngine: reflexRuntime?.engine ?? null,
     idleRuntime,
     idleController: idleRuntime?.controller ?? null,
+    gameEvents: gameEventBridge,
     contextBroker,
     toolRegistry: bound.registry,
     toolRuntime: bound.runtime,

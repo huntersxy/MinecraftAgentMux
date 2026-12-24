@@ -119,7 +119,7 @@ src/
 - ✅ `perception` 的 LOD 聚类、`WorldModel`、`ThreatBoard`、`PassivePerceptionRuntime`、`ContextBroker`、`MapService`；`main.ts` 在 adapter context 存在时为被动感知注入 unref 调度器。
 - ✅ 感知记忆 sink（`perception-memory-sink.ts`）与记忆上下文提供者（`memory-context-provider.ts`）适配器已实现；`MemoryHub`/`RagEngine`/PG 仓库已实现。
 - ✅ `MapService` + `src/runtime/render/map-png.ts` + atlas PG 仓库 + `/api/map/*` + `src/web/` 地图控制台；`mc_observe` 提供 `scene/features/blocks/hotspots/inspect/legend/map_image`。
-- ✅ 协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`，`SessionRuntime` 有 raw backend 时默认启用）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`；✅ `reflex-runtime-adapter` 默认启动 ReflexEngine（1s 周期自保 + 订阅协议威胁 `subscribeThreats` + 自动进食/溺水/危险撤离/基础自卫/夜间安全）。仍无协议事件 push，被动感知富上下文主要依赖适配器 mod。
+- ✅ 协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`，`SessionRuntime` 有 raw backend 时默认启用）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`；✅ `reflex-runtime-adapter` 默认启动 ReflexEngine（1s 周期自保 + 订阅协议威胁 `subscribeThreats` + 自动进食/溺水/危险撤离/基础自卫/夜间安全）；✅ `idle-runtime-adapter` 默认挂载 IdleController；✅ `game-event-bridge` 订阅 raw `gameEvent`/`disconnected`（或轮询 HeadlessMC bridge）并把聊天/受击/死亡/重生/断线转发给 Companion（`main.ts` 接 `companion.publishEvent`，`mc_chat` 成功调用 `noteOutgoingChat`）；⚠️ 协议感知本身仍为轮询，富上下文主要依赖适配器 mod。
 - ⚠️ `atlas_cells` 的 terrain 投影已接入 `MapService`（`runtime/adapters/atlas-map-source.ts`，仍需真实写入端数据）；WebUI 无 SSE 实时更新。
 - ✅ `reflex` 已自动挂到新 session 并订阅协议威胁（`SessionReflexOptions` 可配置/关闭）；✅ `idle` 已通过 `idle-runtime-adapter` 默认挂到有 raw backend 的 session（`SessionIdleOptions` 可配置/关闭，默认预设 `survival_chill`）；⚠️ idle 的采集/容器/熔炉/睡眠/脚本端口仍为 `UNSUPPORTED` 降级，缺真实游戏联调；`WorldModel → reflex` 的全量抢占链路仍为简化/待联调。
 
