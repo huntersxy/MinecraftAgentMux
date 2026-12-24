@@ -5,7 +5,7 @@
 **当前实现快照（与下文设计的差异）**
 
 - ✅ 已实现：`perception` 严格 TS 模块（`lod`、`world-model`、`threat-board`、`context-broker`、`passive-runtime`、`map-service`、`atlas-repository` 端口等）；`AdapterContextPort` 与 compat-mod `/context/v1/*` 归一化适配器；记忆感知 sink / memory context provider；PostgreSQL atlas 仓库与 `002_atlas_schema`、`004_map_cache_no_expiry`；`MapService` + `runtime/render/map-png.ts` + `/api/map/*` + `src/web/` 2D 控制台 + DSH 插件页 iframe；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image` 动作。
-- ⚠️ 未完成/有差异：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在有 raw backend 时由 `SessionRuntime` 默认装配，把自身状态（`protocol-self`）、局部方块样本/邻近敌对实体（`protocol-observed`）喂入 `WorldModel` 并提供 `protocol.self` 上下文；但它只是低频轮询（默认 state 1.5s / 方块样本 8s，带半径与样本预算），无协议事件 push，`reflex` 未自动订阅/抢占；被动感知的富上下文仍主要依赖适配器 mod；`atlas_cells` 的 terrain 投影已由 `runtime/adapters/atlas-map-source.ts` 接入 `MapService`（仍需真实写入端数据）；`container_item_index`/`liveScanner`/`getExecutor` 已由 `acquisition-runtime-adapter` 接通 raw backend（有 raw 后端时默认装配），真实游戏联调待做；页面无 SSE 自动更新。
+- ⚠️ 未完成/有差异：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在有 raw backend 时由 `SessionRuntime` 默认装配，把自身状态（`protocol-self`）、局部方块样本/邻近敌对实体（`protocol-observed`）喂入 `WorldModel` 并提供 `protocol.self` 上下文；但它只是低频轮询（默认 state 1.5s / 方块样本 8s，带半径与样本预算），无协议事件 push；`reflex-runtime-adapter.ts` 已默认挂载 `ReflexEngine` 并通过 `subscribeThreats` 接收协议威胁信号（周期自保/自动进食/撤离/基础自卫/夜间安全），真实游戏联调待做；被动感知的富上下文仍主要依赖适配器 mod；`atlas_cells` 的 terrain 投影已由 `runtime/adapters/atlas-map-source.ts` 接入 `MapService`（仍需真实写入端数据）；`container_item_index`/`liveScanner`/`getExecutor` 已由 `acquisition-runtime-adapter` 接通 raw backend（有 raw 后端时默认装配）；页面无 SSE 自动更新。
 - 命名差异：设计中的独立 `mc_map` 工具**未作为独立工具落地**，其“读图 + 热点/详情/图例”能力并入 `mc_observe`（`map_image`/`hotspots`/`inspect`/`legend`）；`/api/companion/*` 已被 `/api/layers/*` + `/api/context/pack` 取代。
 
 ## 1. 目标
@@ -235,10 +235,10 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 | --- | --- | --- |
 | `ports/` 的 `AdapterContextPort`、上下文/地图端口与能力声明、无 mod 降级 | ✅ 实现 | `src/ports/context.ts`、`src/runtime/adapters/compat-context*.ts`；无 mod/无桥/关闭时不轮询不猜测 |
 | compat-mod 玩家快照、增量事件、方块归属、隐私配置 | ✅ 实现 | `/context/v1/{capabilities,players,events}`；`contextEnabled`、`contextExposeInventory`、`contextAllowPlayers`、`contextEventBufferSize`（`[compat]`） |
-| `perception` 常驻被动循环、`WorldModel`、LOD 聚类、地点/威胁板、注入严格 TS | ✅ 模块已实现；✅ 协议轮询桥已接 | `passive-runtime`/`world-model`/`lod`/`threat-board`；`main.ts` 仅在 adapter context 存在时注入 unref 调度器；`runtime/backends/protocol-perception-bridge.ts` 在 `SessionRuntime` 有 raw backend 时默认启用（state 1.5s / 方块样本 8s，预算受 `maxBlockSamples` 限制），无事件 push、`reflex` 未接 |
+| `perception` 常驻被动循环、`WorldModel`、LOD 聚类、地点/威胁板、注入严格 TS | ✅ 模块已实现；✅ 协议轮询桥已接 | `passive-runtime`/`world-model`/`lod`/`threat-board`；`main.ts` 仅在 adapter context 存在时注入 unref 调度器；`runtime/backends/protocol-perception-bridge.ts` 在 `SessionRuntime` 有 raw backend 时默认启用（state 1.5s / 方块样本 8s，预算受 `maxBlockSamples` 限制），无事件 push；`reflex-runtime-adapter` 已订阅协议威胁 |
 | 记忆双向联动（感知 → 记忆、记忆先验 → 感知/上下文） | ✅ 适配器已实现 | `runtime/adapters/perception-memory-sink.ts`、`memory-context-provider.ts`；覆盖受 mod 输入限制 |
 | 持久缓存与索引：atlas 表、容器倒排、作用域隔离、不过期语义 | ✅ 结构/仓库已实现；✅ raw backend 适配已接入 | `002_atlas_schema`、`004_map_cache_no_expiry`、`postgres-atlas-repository.ts`；`acquisition-runtime-adapter` 的 live scanner/`getExecutor` 在有 raw backend 时由 `SessionRuntime` 默认装配 |
-| `reflex` 订阅威胁、抢占去抖 | ⚠️ 模块已迁移，未接入新会话 | `modules/reflex` 存在且通过架构守卫；`SessionRuntime` 尚未自动挂载，协议威胁未驱动 |
+| `reflex` 订阅威胁、抢占去抖 | ✅ 模块已迁移并默认挂载 | `modules/reflex` + `runtime/backends/reflex-runtime-adapter.ts`；`SessionRuntime` 有 raw backend 时默认启动周期自保并订阅协议威胁（真实联调待做，可用 `SessionReflexOptions` 关闭/配置） |
 | `ContextBroker` + `/api/context/pack` + `/api/layers/*` SSE + DSH 插件集成 | ✅ API 与插件重写已落盘；⚠️ 无真实联调 | 新端点见 `layer-api.ts`；插件用 `mc_layers`/`mc_worker_report`/`mc_worker_ack`；尚未在真实 DSH + 真实游戏会话验证 |
 | PostgreSQL atlas 迁移与重启恢复 | ✅ 迁移/仓库完成；✅ terrain 投影已接入 | 热点持久化与预载已接；`atlas_cells` terrain / `atlas_coverage` 投影经 `runtime/adapters/atlas-map-source.ts` 接入 `/api/map/*` 与 `SessionRuntime`；仍需真实写入端数据 |
 | `MapService` + PNG + `/api/map/*` + 2D 地图页 + DSH iframe | ✅ 已实现 | `runtime/render/map-png.ts`、`interfaces/http/map-api.ts`、`src/web/`、插件页面 `iframe`；页面无 SSE 自动更新 |

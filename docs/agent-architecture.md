@@ -31,7 +31,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆开：模�
 
 - **`MemoryHub` + `RagEngine`**（`src/modules/memory/`）：统一世界记忆（基地/工作站/保护区/路线）、经验记忆、事故/危险记忆、箱子记忆与单次经历。检索为 BM25 + 中英文分词 + 可选远程 embedding + RRF + 作用域/空间/时效加权；向量存 `memory_rag_vectors.vector double precision[]`，pgvector 暂缓。
 - **学习**：`episodes`/`learning`/`skill-outcomes` 仍然以真实执行结果（背包净增量、任务终态、实际采集/移动结果）计分，自报成功不改变策略分数；`ExperienceMemory` 保存策略摘要。新工具面下 `mc_search`/`mc_get` 等真实执行链路尚未全部接通，因此这些学习通路的线上覆盖也有限（以模块单测为准）。
-- **目标与监督**：旧的 `GoalManager` 目标/队列监督属 legacy；新 `automation` 模块提供预设注册/执行与沙箱编排，`idle`/`reflex` 提供计划与反射策略模型，但尚未自动挂载到新会话（当前限制）。
+- **目标与监督**：旧的 `GoalManager` 目标/队列监督属 legacy；新 `automation` 模块提供预设注册/执行与沙箱编排，`reflex` 已通过 `reflex-runtime-adapter` 默认挂载到 `SessionRuntime`（周期 1s + 协议威胁订阅），`idle` 仍只有模块实现、尚未自动挂载到新会话（当前限制）。
 - **记忆与感知联动**：`perception-memory-sink` 把显著感知变化写入记忆，`memory-context-provider` 把记忆先验注入 `ContextBroker`；上线依赖适配器 mod 输入。
 
 ## 5. 双层陪伴（Chat + Worker）与 DSH

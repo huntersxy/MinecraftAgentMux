@@ -145,7 +145,7 @@ type FollowTarget =
 2. `mc_search`：持久容器索引（Atlas/PostgreSQL）已可用，但 live 容器读取器（`ContainerSnapshotReader`/`liveScanner`）在默认后端未接通时只查索引，真实扫描与取物仍缺。
 3. `mc_craft`/`mc_smelt`：模块规划与执行服务已有单测，但真实后端适配器未在入口默认注入；调用可能返回 `CAPABILITY_UNAVAILABLE`。
 4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；基础动作的具体能力以 `mc_status.capabilities` 为准。
-5. 被动感知/地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`（无事件 push，`reflex` 未接），`atlas_cells` terrain 投影已接入 `MapService`（仍需真实写入端数据）；无真实会话或适配器 mod 时地图/热点可能为空。
+5. 被动感知/地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`（无事件 push；`reflex` 已默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`（仍需真实写入端数据）；无真实会话或适配器 mod 时地图/热点可能为空。
 6. `src/web/README.md` 中“服务端尚未挂载”的描述已过时：`app-server` 已挂载 `/ui/`（`npm start` 后打开 `http://127.0.0.1:8767/ui/`）。
 
 旧工具表不再维护；历史实现见 [src/legacy/tools/](../src/legacy/tools/) 与 [docs/architecture-redesign.md](architecture-redesign.md)。

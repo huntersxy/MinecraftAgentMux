@@ -72,7 +72,7 @@ src/
 | `building` | 蓝图/预设、材料预检、放置与回读、保护区、工作站放置 | `blueprint`、`presets`、`placement`、`placement-geometry`、`service`、`runtime`、`structure-renderer`、`workstation` | 新工具面未单列 build 工具（归领域/预设） |
 | `acquisition` | 采矿/采集、合成、烧炼、递归获取、容器搜索与取物规划 | `search-service`、`search-ports`、`craft-service`/`craft-planner`、`smelt-service`/`smelt-plan`、`obtain-*`、`mining-plan`、`guards` | search 索引可用；真实 live 扫描/取物/craft/smelt 适配器缺口见 TODO |
 | `combat` | 主动战斗、战术、伤害来源判定 | `service`、`combat-tactics`、`damage`、`damage-assessment` | 严格 TS，注入端口 |
-| `reflex` | 常驻保命反射：低血拦截、进食、重生、溺水、危险撤离、自卫触发 | `engine`、`rules`、`threat-board`、`ports` | 已迁移，**尚未自动挂到新 SessionRuntime** |
+| `reflex` | 常驻保命反射：低血拦截、进食、重生、溺水、危险撤离、自卫触发 | `engine`、`rules`、`threat-board`、`ports` | 已迁移，并通过 `runtime/backends/reflex-runtime-adapter.ts` 默认挂到 `SessionRuntime`（真实联调待做） |
 | `idle` | Layer B 闲置自主：计划、预设、行为积木、计划持久化 | `controller`、`plan`、`plan-store`、`presets`、`behaviors`、`state`、`adapters` | 已迁移，**尚未自动挂到新 SessionRuntime** |
 | `companion` | 双层陪伴编排、指令邮箱、报告、audience 规则、路由 | `controller`、`directives`、`reports`、`router`、`ports`、`types` | 由 `CompanionRuntime` 与 `/api/layers/*` 驱动 |
 | `automation` | 预设注册表/双形态执行、领域入口路由、行列与脚本资源模型 | `preset-registry`、`preset-types`、`builtin-presets`、`declarative-runner`、`sandbox` | 仅内置 `fishing` 类别目前随仓库；队列/管线旧实现仍在 legacy |
@@ -119,9 +119,9 @@ src/
 - ✅ `perception` 的 LOD 聚类、`WorldModel`、`ThreatBoard`、`PassivePerceptionRuntime`、`ContextBroker`、`MapService`；`main.ts` 在 adapter context 存在时为被动感知注入 unref 调度器。
 - ✅ 感知记忆 sink（`perception-memory-sink.ts`）与记忆上下文提供者（`memory-context-provider.ts`）适配器已实现；`MemoryHub`/`RagEngine`/PG 仓库已实现。
 - ✅ `MapService` + `src/runtime/render/map-png.ts` + atlas PG 仓库 + `/api/map/*` + `src/web/` 地图控制台；`mc_observe` 提供 `scene/features/blocks/hotspots/inspect/legend/map_image`。
-- ⚠️ 协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`，`SessionRuntime` 有 raw backend 时默认启用）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`；仍无协议事件 push，`reflex` 未接，被动感知富上下文主要依赖适配器 mod。
+- ✅ 协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`，`SessionRuntime` 有 raw backend 时默认启用）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`；✅ `reflex-runtime-adapter` 默认启动 ReflexEngine（1s 周期自保 + 订阅协议威胁 `subscribeThreats` + 自动进食/溺水/危险撤离/基础自卫/夜间安全）。仍无协议事件 push，被动感知富上下文主要依赖适配器 mod。
 - ⚠️ `atlas_cells` 的 terrain 投影已接入 `MapService`（`runtime/adapters/atlas-map-source.ts`，仍需真实写入端数据）；WebUI 无 SSE 实时更新。
-- ⚠️ `reflex`/`idle` 模块尚未自动挂到新 session；`WorldModel → reflex` 的自动抢占链路未接通。
+- ✅ `reflex` 已自动挂到新 session 并订阅协议威胁（`SessionReflexOptions` 可配置/关闭）；⚠️ `idle` 尚未自动挂载；`WorldModel → reflex` 的全量抢占链路仍为简化/待联调。
 
 ## 8. DSH 插件重写（Chat + Worker）
 
@@ -138,7 +138,7 @@ src/
 | P0 | ✅ 完成 | 架构决策、TS 严格配置 + ESLint + 架构守卫、共享叶子模块 |
 | P1 | ✅ 完成 | 本地 PostgreSQL + schema/迁移、`knowledge`、`memory`、仓库端口、PG 适配器、`app/database`、`SessionScope`/`ports` |
 | P2 | ✅ 模块迁移完成，✅ 采集后端接线已接通 | 12 个领域模块均已迁入严格 TS/注入；`acquisition-runtime-adapter` 已默认接通 raw backend 的 `mc_craft`/`mc_smelt`/live scanner/`mc_get` getExecutor（仍有可选端口限制与真实联调待做） |
-| P3 | ✅ 大部分完成，⚠️ 反射接入未完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；但 `reflex`/`idle` 未自动挂载、`McAgent` 等旧文件仍留 legacy 作为旧测试/脚本依赖 |
+| P3 | ✅ 完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；`reflex` 已自动挂载并接协议威胁，`idle` 仍待自动挂载（P4）；旧文件仍留 legacy 作为旧测试/脚本依赖 |
 | P4 | ⏳ 进行中 | `interfaces/http`、`web`、`app` 新入口、MCP/REST/地图/层 API 与新插件页面已落盘；尚待真实后端适配器、协议感知接入、legacy 低层连接替换与 `src/legacy/**` 删除、旧脚本迁移、真实联调与文档收尾 |
 
 ## 10. 剩余 TODO（按依赖顺序）

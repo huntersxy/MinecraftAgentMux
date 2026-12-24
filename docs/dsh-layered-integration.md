@@ -1,6 +1,6 @@
 # DSH 双层入口与 MinecraftAgentMux 融合设计（Chat + Worker）
 
-> 状态：**已实现并落盘，尚无真实 DSH 宿主 + 真实游戏会话联调**。服务端层 API（`/api/layers/*`、`/api/context/pack`、`/api/presets*`、`/api/map/*`）与 `integrations/dsh-companion-plugin/` 重写已完成单元/模拟验证；真实协议感知与 reflex 自动联动仍未接通（见 [architecture-redesign.md](architecture-redesign.md) 第 7、10 节）。
+> 状态：**已实现并落盘，尚无真实 DSH 宿主 + 真实游戏会话联调**。服务端层 API（`/api/layers/*`、`/api/context/pack`、`/api/presets*`、`/api/map/*`）与 `integrations/dsh-companion-plugin/` 重写已完成单元/模拟验证；协议轮询感知已接 `WorldModel`，`reflex` 已自动挂载并订阅协议威胁；真实事件 push、`idle` 自动挂载与真实联调仍待做（见 [architecture-redesign.md](architecture-redesign.md) 第 7、10 节）。
 > 相关文档：[perception-context-atlas-design.md](perception-context-atlas-design.md)、
 > [tool-layer-redesign.md](tool-layer-redesign.md)、[architecture-redesign.md](architecture-redesign.md)、[插件 README](../integrations/dsh-companion-plugin/README.md)。
 
@@ -12,7 +12,7 @@
 - 绑定与身份：服务端 `CompanionController.attachChat` 没有 HTTP 路由，`/api/layers/status` 的 `chat` 字段可能为空/旧值；Chat 绑定与 `DirectiveOrigin` 校验在插件本地完成，`posture` 写入降级为本地偏好。服务端姿态只读。
 - Worker：DSH 预设 `mc-companion-worker`，任务首个唤醒 `startActivation` 启动，后续 `steer` 复用；完成/强停/TTL/卸载时销毁。预载 18 个静态工具（基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect` + 进阶 6），领域入口经 `/mcp` `tools/list` 动态发现并按需加载；硬禁止 `mc_chat`、`mc_connect`、`mc_disconnect` 与旧工具名。
 - 插件页面已重写为分层控制台（运行时、layer KPI、上下文、指令、报告、预设、地图）并嵌入共享地图 `iframe`（`/ui/index.html?embed=1`，经 owner 只读代理 `/ui/*` 与 `/api/map/*`）。
-- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；协议轮询桥已接 WorldModel（无事件 push，reflex 未接）、部分进阶工具后端适配器未接通，会影响真实陪伴任务的可执行范围。
+- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；协议轮询桥已接 WorldModel、`reflex` 已自动挂载（无事件 push、idle 未自动挂载、部分可选端口未接），会影响真实陪伴任务的可执行范围。
 
 ## 1. 不可改变的双层不变量
 

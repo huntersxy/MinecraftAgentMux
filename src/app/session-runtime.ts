@@ -73,6 +73,8 @@ import type {
   ProtocolPerceptionScheduler,
   ProtocolPerceptionTickResult,
   ProtocolSelfSnapshot,
+  ReflexRuntimeServices,
+  CreateReflexRuntimeOptions,
   SessionBackendAdapter,
   BackendSleep,
   ContainerSnapshotReader,
@@ -82,9 +84,11 @@ import {
   createAcquisitionRuntimeServices,
   createProtocolContextProviders,
   createProtocolPerceptionBridge,
+  createReflexRuntimeServices,
   createSessionBackendAdapter,
   resolveBackend,
 } from '../runtime/backends/index.ts';
+import type { ReflexEngine } from '../modules/reflex/index.ts';
 import { loadAtlasMapData, type AtlasMapData } from '../runtime/adapters/atlas-map-source.ts';
 import {
   createMemoryContextProviders,
@@ -185,6 +189,15 @@ export interface SessionProtocolPerceptionOptions {
   readonly onSnapshot?: (snapshot: ProtocolSelfSnapshot) => void;
 }
 
+/** Optional reflex runtime controls accepted by the session composition root. */
+export type SessionReflexOptions = Omit<
+  Partial<CreateReflexRuntimeOptions>,
+  'backend' | 'adapter' | 'host' | 'navigation' | 'clock' | 'logger' | 'identity'
+> & {
+  /** Defaults to true: a reflex runtime is created whenever a raw backend exists. */
+  readonly enabled?: boolean;
+};
+
 /** Optional service overrides; takes precedence over top-level convenience options. */
 export interface SessionServiceOverrides {
   readonly host?: SessionToolHost | null;
@@ -239,6 +252,8 @@ export interface SessionRuntimeOptions {
   readonly passive?: SessionPassiveOptions;
   /** Protocol state/block/entity polling bridge; default enabled when a backend exists. */
   readonly protocolPerception?: SessionProtocolPerceptionOptions | false;
+  /** Reflex survival runtime; default enabled when a backend exists (`false` disables). */
+  readonly reflex?: SessionReflexOptions | false;
   /** Service override bag; takes precedence over top-level convenience fields. */
   readonly services?: SessionServiceOverrides;
 }
@@ -265,6 +280,7 @@ export interface SessionRuntimeServices {
   readonly context: ContextBroker;
   readonly passive: PassivePerceptionRuntime | null;
   readonly protocolPerception: ProtocolPerceptionBridge | null;
+  readonly reflex: ReflexRuntimeServices | null;
   readonly presetRegistry: PresetRegistry | null;
   readonly atlas: AtlasRepository | null;
   readonly memoryContextProviders: readonly ContextProvider[];
@@ -286,6 +302,10 @@ export interface SessionRuntime {
   readonly passiveRuntime: PassivePerceptionRuntime | null;
   /** Protocol state/block/entity -> WorldModel bridge (null without a raw backend). */
   readonly protocolPerceptionBridge: ProtocolPerceptionBridge | null;
+  /** Reflex runtime wired to raw backend/host/navigation/threat feed (null without a raw backend or when disabled). */
+  readonly reflexRuntime: ReflexRuntimeServices | null;
+  /** Convenience alias of `reflexRuntime.engine` (null when no reflex runtime exists). */
+  readonly reflexEngine: ReflexEngine | null;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -636,6 +656,33 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     ? overrides.inventory
     : options.inventory ?? null;
 
+  /* 8b. Reflex survival runtime: default on whenever a raw backend exists. */
+  const reflexOptions = typeof options.reflex === 'object' ? options.reflex : undefined;
+  let reflexRuntime: ReflexRuntimeServices | null = null;
+  if (rawBackend !== null && options.reflex !== false && reflexOptions?.enabled !== false) {
+    const threatSource = reflexOptions?.threatSource ?? protocolPerceptionBridge;
+    const reflexWait = reflexOptions?.wait ?? options.sleep;
+    try {
+      reflexRuntime = createReflexRuntimeServices({
+        ...reflexOptions,
+        backend: rawBackend,
+        ...(backendAdapter !== null ? { adapter: backendAdapter } : {}),
+        host,
+        navigation,
+        clock,
+        ids: platform.ids,
+        ...(logger !== undefined ? { logger } : {}),
+        identity,
+        ...(threatSource !== null ? { threatSource } : {}),
+        ...(reflexWait !== undefined ? { wait: reflexWait } : {}),
+      });
+    } catch (error: unknown) {
+      logWarning(logger, 'session-runtime: reflex runtime creation failed', {
+        error: errorMessage(error),
+      });
+    }
+  }
+
   /* 9. Tool bindings. The deferred invoker breaks the preset<->runtime cycle. */
   const runtimeInvoker: { current: PresetToolInvoker | null } = { current: null };
   const deferredInvoker: PresetToolInvoker = {
@@ -706,6 +753,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     context: contextBroker,
     passive: passiveRuntime,
     protocolPerception: protocolPerceptionBridge,
+    reflex: reflexRuntime,
     presetRegistry,
     atlas: atlasRepository,
     memoryContextProviders,
@@ -737,6 +785,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         protocolPerceptionBridge?.stop();
       } catch (error: unknown) {
         logWarning(logger, 'session-runtime: protocol perception stop failed', {
+          error: errorMessage(error),
+        });
+      }
+      try {
+        reflexRuntime?.stop();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: reflex runtime stop failed', {
           error: errorMessage(error),
         });
       }
@@ -773,6 +828,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           error: errorMessage(error),
         });
       }
+      try {
+        reflexRuntime?.dispose();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: reflex runtime dispose failed', {
+          error: errorMessage(error),
+        });
+      }
     })();
     return disposePromise;
   };
@@ -799,8 +861,18 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         });
       }
     }
+    let reflexStarted = false;
+    if (reflexRuntime !== null) {
+      try {
+        reflexStarted = reflexRuntime.start();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: reflex runtime start failed', {
+          error: errorMessage(error),
+        });
+      }
+    }
     // A successful (re)start re-arms stop() so a later stop/dispose cancels it again.
-    if (passiveStarted || protocolStarted) stopPromise = null;
+    if (passiveStarted || protocolStarted || reflexStarted) stopPromise = null;
     return passiveRuntime !== null ? passiveStarted : protocolStarted;
   };
 
@@ -844,6 +916,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     mapService,
     passiveRuntime,
     protocolPerceptionBridge,
+    reflexRuntime,
+    reflexEngine: reflexRuntime?.engine ?? null,
     contextBroker,
     toolRegistry: bound.registry,
     toolRuntime: bound.runtime,

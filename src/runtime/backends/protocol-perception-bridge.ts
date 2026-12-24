@@ -563,6 +563,7 @@ export class ProtocolPerceptionBridge {
   readonly #reader: ProtocolPerceptionWorldReader | null;
   readonly #stats: MutableStats = emptyStats();
   readonly #notifiedThreatIds = new Set<string>();
+  readonly #threatListeners = new Set<(threat: ThreatSignal) => void>();
 
   #defaultContext: ActionContext | null = null;
   #latestSnapshot: ProtocolSelfSnapshot | null = null;
@@ -647,6 +648,18 @@ export class ProtocolPerceptionBridge {
     );
   }
 
+  /**
+   * Subscribes to newly observed protocol threats (same dedupe/refresh rules
+   * as `onThreat`: only a new threat key fires). Returns an unsubscribe
+   * function; listener failures are isolated and recorded in stats.
+   */
+  subscribeThreats(listener: (threat: ThreatSignal) => void): () => void {
+    this.#threatListeners.add(listener);
+    return (): void => {
+      this.#threatListeners.delete(listener);
+    };
+  }
+
   /* ---------------------------------------------------------------------- */
   /* Lifecycle                                                              */
   /* ---------------------------------------------------------------------- */
@@ -719,6 +732,7 @@ export class ProtocolPerceptionBridge {
     this.#disposed = true;
     this.stop();
     this.#latestSnapshot = null;
+    this.#threatListeners.clear();
   }
 
   /* ---------------------------------------------------------------------- */
@@ -1003,12 +1017,21 @@ export class ProtocolPerceptionBridge {
 
   #notifyThreat(threat: ThreatSignal): void {
     const callback = this.#onThreat;
-    if (callback === undefined) return;
-    try {
-      callback(threat);
-      this.#stats.threatCallbacks += 1;
-    } catch (error: unknown) {
-      this.#recordError(`onThreat callback failed: ${unknownErrorMessage(error)}`);
+    if (callback !== undefined) {
+      try {
+        callback(threat);
+        this.#stats.threatCallbacks += 1;
+      } catch (error: unknown) {
+        this.#recordError(`onThreat callback failed: ${unknownErrorMessage(error)}`);
+      }
+    }
+    for (const listener of [...this.#threatListeners]) {
+      try {
+        listener(threat);
+        this.#stats.threatCallbacks += 1;
+      } catch (error: unknown) {
+        this.#recordError(`threat listener failed: ${unknownErrorMessage(error)}`);
+      }
     }
   }
 
