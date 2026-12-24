@@ -63,7 +63,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 启动后打开 `http://127.0.0.1:8767/ui/`：可切换作用域、平移/缩放、开关图层（terrain / coverage / places / hotspots / threats / live-entities / routes）、点击热点查看归属/证据/时间线/关联记忆，并手动刷新或请求重扫。页面只读消费 `/api/map/*`，列出服务端真实返回的数据而不伪造地图内容。
 
 - 地图缓存（`atlas_cells`、`atlas_hotspots`、`atlas_coverage`、`container_item_index` 等）**永不到期**：`observedAt` 等时间只是元数据，记录只能被新观测覆写或被显式删除；实时威胁/实体层保留内存 TTL，不写入持久缓存。
-- 当前限制：`atlas_cells` 中的地形单元（terrain 投影）尚未并入 `MapService`；页面尚无 SSE 自动更新；没有真实游戏会话时地图为空态。
+- 当前限制：`atlas_cells` 的 terrain / `atlas_coverage` 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`），但仍需真实写入端数据；页面尚无 SSE 自动更新；没有真实游戏会话时地图为空态。
 
 ---
 
@@ -107,7 +107,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 - **legacy 仍在链路中**：低层 Mineflayer/HeadlessMC 后端实现（`src/legacy/backends/{mineflayer,headlessmc}.js` 及其内部依赖）仍由 `SessionManager` 的后端工厂过渡构造；连接配置/探测/路由/适配器/缓存/后端注册表已迁入 `src/runtime/session/`。`src/legacy/**` 整体尚未删除，旧测试仍引用 legacy 路径。
 - **协议感知/反射未接通**：真实协议的方块/实体/状态事件尚未主动喂入 `WorldModel` 与 `reflex`；当前被动感知主要依赖适配器 mod（`compat-mod` `/context/v1/*`）输入。`reflex` 与 `idle` 模块已迁移，但尚未自动挂到新的会话。
 - **进阶工具后端适配器**：`src/runtime/backends/acquisition-runtime-adapter.ts` 已把 `mc_craft`、`mc_smelt`、`mc_search` 的 live 容器扫描与 `mc_get` 的 `getExecutor` 接到 raw backend（有 raw 后端时由 `SessionRuntime` 默认装配）；仍待真实游戏联调。未实现可选 `InventoryService` 组合、同步 `MemoryPort`、`smelt` 的 `collectDrops`、工作站放置注入与 LOS 重试；这些能力缺失时会返回明确错误/降级。
-- **地图**：Atlas `cells` 的 terrain 投影尚未并入 `MapService`；实时层（玩家/实体/威胁）未持久化。
+- **地图**：Atlas `cells` 的 terrain 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`），仍需真实写入端数据；实时层（玩家/实体/威胁）未持久化。
 - **CLI/脚本**：仅支持 HTTP `serve` CLI；`mcp:stdio`、`cli`、`doctor` 仍为 legacy 脚本，待迁移。
 - **验证边界**：DSH 插件重写与共享地图页尚无真实 DSH/游戏联调；`npm run verify` 与单元/集成测试状态见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

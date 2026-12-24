@@ -13,9 +13,9 @@
  * and shared. `dispose()` stops session timers/tasks only; it never closes the
  * process core, its database/pool or the memory module.
  *
- * The factory is async only so persisted atlas hotspots can be preloaded before
- * the map service is built. Terrain rasters (`AtlasCellRecord`) are deliberately
- * not projected: no block-coordinate protocol is assumed here.
+ * The factory is async so persisted atlas hotspots and terrain/coverage raster
+ * summaries (`atlas_cells` / `atlas_coverage`) can be preloaded before the map
+ * service is built (projection: `runtime/adapters/atlas-map-source.ts`).
  */
 import type {
   ActionContext,
@@ -34,7 +34,6 @@ import type {
 } from '../modules/automation/index.ts';
 import type { MemoryModule } from '../modules/memory/index.ts';
 import {
-  atlasHotspotToMapHotspot,
   createContextBroker,
   createMapService,
   createPassivePerception,
@@ -44,9 +43,11 @@ import {
   type AtlasRepository,
   type ContextBroker,
   type ContextProvider,
+  type MapCoverageInput,
   type MapDataSource,
   type MapHotspot,
   type MapService,
+  type MapTerrainInput,
   type NormalizedActionEvent,
   type NormalizedSnapshot,
   type OwnershipEvidence,
@@ -67,12 +68,24 @@ import {
   type SearchService,
 } from '../modules/acquisition/index.ts';
 import type { NavigationToolService } from '../runtime/tools/index.ts';
-import type { SessionBackendAdapter, BackendSleep, ContainerSnapshotReader, RawGameBackend } from '../runtime/backends/index.ts';
+import type {
+  ProtocolPerceptionBridge,
+  ProtocolPerceptionScheduler,
+  ProtocolPerceptionTickResult,
+  ProtocolSelfSnapshot,
+  SessionBackendAdapter,
+  BackendSleep,
+  ContainerSnapshotReader,
+  RawGameBackend,
+} from '../runtime/backends/index.ts';
 import {
   createAcquisitionRuntimeServices,
+  createProtocolContextProviders,
+  createProtocolPerceptionBridge,
   createSessionBackendAdapter,
   resolveBackend,
 } from '../runtime/backends/index.ts';
+import { loadAtlasMapData, type AtlasMapData } from '../runtime/adapters/atlas-map-source.ts';
 import {
   createMemoryContextProviders,
   type MemoryContextSource,
@@ -151,6 +164,27 @@ export interface SessionPassiveOptions {
   readonly onTick?: (result: PassiveTickResult) => void;
 }
 
+/** Optional protocol perception bridge controls accepted by the session composition root. */
+export interface SessionProtocolPerceptionOptions {
+  /** Defaults to true: a bridge is created whenever a raw backend exists. */
+  readonly enabled?: boolean;
+  readonly scheduler?: ProtocolPerceptionScheduler;
+  readonly stateIntervalMs?: number;
+  readonly sampleIntervalMs?: number;
+  readonly blockRadius?: number;
+  readonly sampleRadius?: number;
+  readonly blockVerticalBelow?: number;
+  readonly blockVerticalAbove?: number;
+  readonly maxBlockSamples?: number;
+  readonly hostileRange?: number;
+  readonly threatTtlMs?: number;
+  readonly stateFreshnessMs?: number;
+  readonly includeBlocks?: boolean;
+  readonly includeEntities?: boolean;
+  readonly onThreat?: (threat: ThreatSignal) => void;
+  readonly onSnapshot?: (snapshot: ProtocolSelfSnapshot) => void;
+}
+
 /** Optional service overrides; takes precedence over top-level convenience options. */
 export interface SessionServiceOverrides {
   readonly host?: SessionToolHost | null;
@@ -203,6 +237,8 @@ export interface SessionRuntimeOptions {
   /** Injectable sleep primitive for the adapter and navigation (tests/virtual clocks). */
   readonly sleep?: BackendSleep;
   readonly passive?: SessionPassiveOptions;
+  /** Protocol state/block/entity polling bridge; default enabled when a backend exists. */
+  readonly protocolPerception?: SessionProtocolPerceptionOptions | false;
   /** Service override bag; takes precedence over top-level convenience fields. */
   readonly services?: SessionServiceOverrides;
 }
@@ -228,6 +264,7 @@ export interface SessionRuntimeServices {
   readonly inventory: InventoryToolService | null;
   readonly context: ContextBroker;
   readonly passive: PassivePerceptionRuntime | null;
+  readonly protocolPerception: ProtocolPerceptionBridge | null;
   readonly presetRegistry: PresetRegistry | null;
   readonly atlas: AtlasRepository | null;
   readonly memoryContextProviders: readonly ContextProvider[];
@@ -247,6 +284,8 @@ export interface SessionRuntime {
   readonly worldModel: WorldModel;
   readonly mapService: MapService;
   readonly passiveRuntime: PassivePerceptionRuntime | null;
+  /** Protocol state/block/entity -> WorldModel bridge (null without a raw backend). */
+  readonly protocolPerceptionBridge: ProtocolPerceptionBridge | null;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -262,6 +301,8 @@ export interface SessionRuntime {
   getToolProfiles(): ToolProfileMap;
   /** Start passive polling when a scheduler + adapter/threat source exist. */
   start(): boolean;
+  /** Run one manual protocol perception tick (null without a raw backend bridge). */
+  refreshPerception(ctx?: ActionContext): Promise<ProtocolPerceptionTickResult | null>;
   /** Stop passive polling, navigation tasks and adapter waits (idempotent). */
   stop(): Promise<void>;
   /** Idempotent teardown; never closes the process core, DB/pool or memory module. */
@@ -320,30 +361,33 @@ function buildPlayerIdentityConfig(
   };
 }
 
-async function loadPersistedAtlasHotspots(
+async function loadPersistedAtlasMapData(
   atlas: AtlasRepository | null,
   scopeKey: string,
   logger: LoggerPort | undefined,
-): Promise<readonly MapHotspot[]> {
-  if (atlas === null) return [];
+): Promise<AtlasMapData | null> {
+  if (atlas === null) return null;
   try {
-    const records = await atlas.listHotspots(scopeKey);
-    return records.map((record) => atlasHotspotToMapHotspot(record));
+    return await loadAtlasMapData(atlas, scopeKey);
   } catch (error: unknown) {
     logWarning(
       logger,
-      'session-runtime: failed to preload persisted atlas hotspots; continuing with the live world model only',
+      'session-runtime: failed to preload persisted atlas map data; continuing with the live world model only',
       { scopeKey, error: errorMessage(error) },
     );
-    return [];
+    return null;
   }
 }
 
 function createSessionMapSource(
   world: WorldModel,
   persistedHotspots: readonly MapHotspot[],
+  atlasTerrain?: MapTerrainInput,
+  atlasCoverage?: MapCoverageInput,
 ): MapDataSource {
-  if (persistedHotspots.length === 0) return world;
+  if (persistedHotspots.length === 0 && atlasTerrain === undefined && atlasCoverage === undefined) {
+    return world;
+  }
   return {
     places: (): readonly PerceivedPlace[] => world.places(),
     hotspots: (nowMs: number): readonly MapHotspot[] => [
@@ -352,6 +396,8 @@ function createSessionMapSource(
     ],
     threats: (nowMs: number): readonly ThreatSignal[] => world.threats(nowMs),
     getPlace: (id: string): PerceivedPlace | undefined => world.getPlace(id),
+    ...(atlasTerrain !== undefined ? { terrain: (): MapTerrainInput => atlasTerrain } : {}),
+    ...(atlasCoverage !== undefined ? { coverage: (): MapCoverageInput => atlasCoverage } : {}),
   };
 }
 
@@ -406,10 +452,16 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   /* 2. Session world model + map service (live world + persisted atlas hotspots). */
   const worldModel = new WorldModel({ clock });
   const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
-  const persistedHotspots = await loadPersistedAtlasHotspots(atlasRepository, scopeKey, logger);
+  const persistedAtlasMap = await loadPersistedAtlasMapData(atlasRepository, scopeKey, logger);
+  const persistedHotspots = persistedAtlasMap?.hotspots ?? [];
   const mapService = createMapService({
     clock,
-    source: createSessionMapSource(worldModel, persistedHotspots),
+    source: createSessionMapSource(
+      worldModel,
+      persistedHotspots,
+      persistedAtlasMap?.terrain,
+      persistedAtlasMap?.coverage,
+    ),
     scope: perceptionScope,
   });
 
@@ -438,6 +490,26 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       : core.presetRegistry ?? null;
   const owner: SessionOwnerRef | undefined = options.ownerConfig ?? options.owner;
   const presetOwner = nonEmptyText(options.presetOwner) ?? nonEmptyText(owner?.name);
+
+  /* 3b. Protocol perception bridge: protocol state/blocks/entities -> WorldModel. */
+  const protocolPerceptionOptions = typeof options.protocolPerception === 'object'
+    ? options.protocolPerception
+    : undefined;
+  const protocolPerceptionBridge: ProtocolPerceptionBridge | null =
+    backendAdapter !== null
+    && options.protocolPerception !== false
+    && protocolPerceptionOptions?.enabled !== false
+      ? createProtocolPerceptionBridge({
+        ...protocolPerceptionOptions,
+        adapter: backendAdapter,
+        world: worldModel,
+        clock,
+        identity,
+        scope: perceptionScope,
+        ...(logger !== undefined ? { logger } : {}),
+        ...(owner !== undefined ? { owner } : {}),
+      })
+      : null;
 
   /* 4. Passive perception runtime (safe without adapter: ticks stay unavailable). */
   let passiveRuntime: PassivePerceptionRuntime | null = null;
@@ -483,13 +555,19 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     })
     : [];
   const extraContextProviders = overrides.contextProviders ?? [];
+  const protocolContextProviders: readonly ContextProvider[] = protocolPerceptionBridge === null
+    ? []
+    : createProtocolContextProviders(protocolPerceptionBridge).filter(
+      (provider) => !extraContextProviders.some((existing) => existing.id === provider.id),
+    );
+  const allContextProviders = [...extraContextProviders, ...protocolContextProviders];
   const contextBroker: ContextBroker = createContextBroker({
     clock,
     ...(logger !== undefined ? { logger } : {}),
     world: worldModel,
     ...(passiveRuntime !== null ? { snapshots: passiveRuntime } : {}),
     ...(memoryContextProviders.length > 0 ? { memoryHints: memoryContextProviders } : {}),
-    ...(extraContextProviders.length > 0 ? { providers: extraContextProviders } : {}),
+    ...(allContextProviders.length > 0 ? { providers: allContextProviders } : {}),
   });
 
   /* 6. Search service: persistent atlas index + optional live scanner/chests/get. */
@@ -627,6 +705,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     inventory,
     context: contextBroker,
     passive: passiveRuntime,
+    protocolPerception: protocolPerceptionBridge,
     presetRegistry,
     atlas: atlasRepository,
     memoryContextProviders,
@@ -654,6 +733,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           error: errorMessage(error),
         });
       }
+      try {
+        protocolPerceptionBridge?.stop();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: protocol perception stop failed', {
+          error: errorMessage(error),
+        });
+      }
       if (navigation?.stop !== undefined) {
         try {
           await navigation.stop(undefined, 'session runtime stopped');
@@ -678,17 +764,44 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   const dispose = (): Promise<void> => {
     disposed = true;
-    disposePromise ??= stop();
+    disposePromise ??= (async (): Promise<void> => {
+      await stop();
+      try {
+        protocolPerceptionBridge?.dispose();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: protocol perception dispose failed', {
+          error: errorMessage(error),
+        });
+      }
+    })();
     return disposePromise;
   };
 
   const start = (): boolean => {
     if (disposed) return false;
-    if (passiveRuntime === null) return false;
-    const started = passiveRuntime.start();
+    let passiveStarted = false;
+    if (passiveRuntime !== null) {
+      try {
+        passiveStarted = passiveRuntime.start();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: passive runtime start failed', {
+          error: errorMessage(error),
+        });
+      }
+    }
+    let protocolStarted = false;
+    if (protocolPerceptionBridge !== null) {
+      try {
+        protocolStarted = protocolPerceptionBridge.start({ identity });
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: protocol perception start failed', {
+          error: errorMessage(error),
+        });
+      }
+    }
     // A successful (re)start re-arms stop() so a later stop/dispose cancels it again.
-    if (started) stopPromise = null;
-    return started;
+    if (passiveStarted || protocolStarted) stopPromise = null;
+    return passiveRuntime !== null ? passiveStarted : protocolStarted;
   };
 
   const invoke = async (
@@ -715,6 +828,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     return await bound.runtime.invoke(name, rawArgs, callContext);
   };
 
+  const refreshPerception = async (
+    ctx?: ActionContext,
+  ): Promise<ProtocolPerceptionTickResult | null> => {
+    if (disposed || protocolPerceptionBridge === null) return null;
+    return await protocolPerceptionBridge.tick(ctx);
+  };
+
   return {
     identity,
     scopeKey,
@@ -723,6 +843,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     worldModel,
     mapService,
     passiveRuntime,
+    protocolPerceptionBridge,
     contextBroker,
     toolRegistry: bound.registry,
     toolRuntime: bound.runtime,
@@ -736,6 +857,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     listProfiles: (): ToolProfileMap => profiles,
     getToolProfiles: (): ToolProfileMap => profiles,
     start,
+    refreshPerception,
     stop,
     dispose,
   };

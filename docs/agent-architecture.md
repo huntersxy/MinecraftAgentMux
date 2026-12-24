@@ -17,7 +17,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆开：模�
 - **`perception` 模块**：LOD 语义聚类（L0 区域/地标 → L1 特征 → L2 方块与状态）、`WorldModel`、`ThreatBoard`、`PassivePerceptionRuntime`、`ContextBroker`、`MapService`、容器扫描端口与 `AtlasRepository` 端口。领域知识来自 `knowledge` 模块（方块标签/注册表），不针对具体方块或模组写死。
 - **输入**：适配器 mod 的 `/context/v1/*` 玩家快照/事件/方块归属经 `AdapterContextPort` 归一化；无 mod 时不获取、不猜测、不轮询。协议可见状态与事件接入 `WorldModel` 的工作尚未完成（当前限制）。
 - **`ContextBroker`**：按受众（chat / worker / plugin / reflex）裁剪 `ContextPacket`（来源、置信度、新鲜度、预算、裁剪信息）；已接入记忆上下文提供者（`MemoryContextProvider`）。
-- **持久 2D 地图**：`MapService` 输出结构化 `MapScene`，`src/runtime/render/map-png.ts` 渲染 PNG；`/api/map/*` 与 `mc_observe` 的 `scene/features/hotspots/inspect/legend/map_image` 共享同一数据源；`src/web/` 是新地图控制台。地图缓存（`atlas_cells`、`atlas_hotspots` 等）只能覆写或显式删除，**永不按时间过期**；实时威胁/实体 TTL 只留在内存层。Atlas cells 的 terrain 投影尚未并入 `MapService`。
+- **持久 2D 地图**：`MapService` 输出结构化 `MapScene`，`src/runtime/render/map-png.ts` 渲染 PNG；`/api/map/*` 与 `mc_observe` 的 `scene/features/hotspots/inspect/legend/map_image` 共享同一数据源；`src/web/` 是新地图控制台。地图缓存（`atlas_cells`、`atlas_hotspots` 等）只能覆写或显式删除，**永不按时间过期**；实时威胁/实体 TTL 只留在内存层。Atlas cells 的 terrain 投影已由 `runtime/adapters/atlas-map-source.ts` 接入 `MapService`（仍需真实写入端数据）。
 
 ## 3. 确定性执行与工具面
 

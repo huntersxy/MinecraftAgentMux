@@ -32,9 +32,12 @@ import type { MapImageResult } from '../../runtime/render/map-png.ts';
  * Minimal read-only atlas surface used by the HTTP layer. A full
  * `AtlasRepository` (e.g. `PostgresAtlasRepository`) satisfies it, while unit
  * tests and read-only consumers can implement just `listHotspots` (and
- * optionally `ping`).
+ * optionally `listCells` / `listCoverage` / `ping`). When the cell readers
+ * are present, atlas-backed scenes also carry the terrain and coverage
+ * layers (see `runtime/adapters/atlas-map-source.ts`).
  */
-export type MapAtlasReader = Pick<AtlasRepository, 'listHotspots'> & Partial<Pick<AtlasRepository, 'ping'>>;
+export type MapAtlasReader = Pick<AtlasRepository, 'listHotspots'>
+  & Partial<Pick<AtlasRepository, 'listCells' | 'listCoverage' | 'ping'>>;
 
 /** One scope entry accepted from `listScopes`, session/scope resolvers or a string key. */
 export interface MapScopeDescriptor {

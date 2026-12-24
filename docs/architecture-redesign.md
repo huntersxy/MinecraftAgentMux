@@ -119,8 +119,8 @@ src/
 - ✅ `perception` 的 LOD 聚类、`WorldModel`、`ThreatBoard`、`PassivePerceptionRuntime`、`ContextBroker`、`MapService`；`main.ts` 在 adapter context 存在时为被动感知注入 unref 调度器。
 - ✅ 感知记忆 sink（`perception-memory-sink.ts`）与记忆上下文提供者（`memory-context-provider.ts`）适配器已实现；`MemoryHub`/`RagEngine`/PG 仓库已实现。
 - ✅ `MapService` + `src/runtime/render/map-png.ts` + atlas PG 仓库 + `/api/map/*` + `src/web/` 地图控制台；`mc_observe` 提供 `scene/features/blocks/hotspots/inspect/legend/map_image`。
-- ⚠️ 真实协议事件/状态尚未主动喂入 `WorldModel`/`reflex`；被动感知当前主要以适配器 mod 为输入。
-- ⚠️ `atlas_cells` 的 terrain 投影尚未并入 `MapService`；WebUI 无 SSE 实时更新。
+- ⚠️ 协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`，`SessionRuntime` 有 raw backend 时默认启用）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`；仍无协议事件 push，`reflex` 未接，被动感知富上下文主要依赖适配器 mod。
+- ⚠️ `atlas_cells` 的 terrain 投影已接入 `MapService`（`runtime/adapters/atlas-map-source.ts`，仍需真实写入端数据）；WebUI 无 SSE 实时更新。
 - ⚠️ `reflex`/`idle` 模块尚未自动挂到新 session；`WorldModel → reflex` 的自动抢占链路未接通。
 
 ## 8. DSH 插件重写（Chat + Worker）
@@ -145,7 +145,7 @@ src/
 
 1. **真实后端适配器**：`acquisition-runtime-adapter` 已接通 `getExecutor`（`mc_get`）、live 容器读取器（`mc_search`）、`mc_craft`/`mc_smelt` 会话服务；下一步做真实 Minecraft 后端联调，并补齐可选 `InventoryService`/`MemoryPort`/工作站放置/`collectDrops`/LOS 重试。
 2. **协议感知与 reflex 接入**：把协议方块/实体/状态事件规范化为 `WorldSignal` 喂入 `WorldModel`；实现自动被动循环的协议输入；把 `Permitted` 的威胁信号接到 `reflex` 引擎并挂载到 `SessionRuntime`；评估 `idle` 自动挂载与 Controller 生命周期。
-3. **地图收尾**：把 `atlas_cells` terrain 投影并入 `MapService`，补地图 SSE/刷新端到端验证。
+3. **地图收尾**：`atlas_cells` terrain 投影已接入 `MapService`；补地图 SSE/刷新端到端验证。
 4. **legacy 清理**：`SessionManager` 的 config/probe/router/adapters/cache/backend-registry 已迁到 `src/runtime/session/`；剩余低层 `MineflayerBackend`/`HeadlessMcBackend`（及其内部依赖）待迁出；迁移旧测试与旧脚本（`mcp:stdio`、`cli`、`doctor`、`test:nav`）到新入口或正式移除；删除 `src/legacy/**`。
 5. **DSH 联调**：用真实 DSH 宿主 + 真实 Minecraft 会话验证 Chat/Worker 双流、指令邮箱、报告、地图 iframe；把插件运行管理器从旧入口切到 `src/index.ts`。
 6. **文档与辅助 README 同步**：`src/web/README.md`（“服务端尚未挂载”已过时）、`integrations/README.md`（插件仍标“重写中”）、`integrations/dsh-companion-plugin/README.md` 的运行入口说明；旧配置脚本的显式迁移说明。

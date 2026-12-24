@@ -32,10 +32,13 @@ import type {
   AtlasHotspotRecord,
   AtlasHotspotStatus,
   InspectHotspotOptions,
+  MapCoverageInput,
   MapHotspot,
   MapService,
+  MapTerrainInput,
 } from '../../modules/perception/index.ts';
 import { renderMapImage } from '../../runtime/render/map-png.ts';
+import { loadAtlasMapLayers } from '../../runtime/adapters/atlas-map-source.ts';
 import {
   MapApiArgumentError,
   canonicalScopeFromKey,
@@ -218,10 +221,27 @@ async function buildAtlasBackedService(
       });
     }
   }
+  let terrain: MapTerrainInput | undefined;
+  let coverage: MapCoverageInput | undefined;
+  try {
+    const layers = await loadAtlasMapLayers(atlas, scopeKey);
+    terrain = layers.terrain;
+    coverage = layers.coverage;
+  } catch (error) {
+    services.logger?.error('http map api atlas cell query failed', {
+      scopeKey,
+      error: describeError(error),
+    });
+    throw new MapApiUnavailableError('Map data is temporarily unavailable');
+  }
   const scope = canonicalScopeFromKey(scopeKey);
   const service = createMapService({
     clock: services.clock,
-    source: { hotspots: (): readonly MapHotspot[] => hotspots },
+    source: {
+      hotspots: (): readonly MapHotspot[] => hotspots,
+      ...(terrain !== undefined ? { terrain: (): MapTerrainInput => terrain } : {}),
+      ...(coverage !== undefined ? { coverage: (): MapCoverageInput => coverage } : {}),
+    },
     ...(scope !== undefined ? { scope } : {}),
     ...(services.mapConfig !== undefined ? { config: services.mapConfig } : {}),
   });

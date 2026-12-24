@@ -146,5 +146,5 @@ target:
 2. **领域入口清单**：机制与自定义类别注入已实现，但仓库内置仅 `fishing`；`mc_building`/`mc_mining`/`mc_farming` 等尚未作为内置类别落地（需要时按同一 manifest 机制新增，无需加 `if` 分支）。
 3. **预设 manifest/语法/限制**：最终 schema 在 `src/modules/automation/preset-types.ts`，声明式 `when/repeat/delayMs/onError`、模板引用、组步骤与沙箱白名单/超时/步数上限已实现并有单测；自定义预设版本/启用/导入导出已实现。
 4. **工具 profile 与 DSH 预载**：现有实现按声明 audience 生成 chat/worker/plugin/admin profile；Worker 不调用 `mc_chat`/`mc_connect`/`mc_disconnect`；DSH Worker 预载 18 个静态工具并按需加载领域入口。是否进一步按任务裁剪 profile 留待真实联调数据决定。
-5. **地图/WebUI**：`/api/map/*` 与 `src/web/` 已实现；`atlas_cells` terrain 投影并入 `MapService`、SSE 自动更新与真实地图联调待做。
+5. **地图/WebUI**：`/api/map/*` 与 `src/web/` 已实现；`atlas_cells` terrain 投影已接入 `MapService`；SSE 自动更新与真实地图联调待做。
 6. **兼容边界**：MCP 工具面已确定不保留旧业务工具；新 HTTP/层 API 与旧 `/api/companion/*` 不同，插件与服务端同仓切换；旧 `MC_AGENT_TOOLSETS`、`mcp:stdio`、`cli`、`doctor` 属 legacy 脚本/约定，待迁移或移除。
