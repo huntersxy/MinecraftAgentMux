@@ -120,6 +120,11 @@ export interface MapApiServices {
   readonly atlas?: MapAtlasReader;
   /** Prebuilt scope-bound service or per-request factory. */
   readonly mapService?: MapService | MapServiceFactory;
+  /**
+   * Dynamic resolver evaluated per request (e.g. the active session runtime's
+   * live map service); wins over `mapService` when it returns a service.
+   */
+  readonly getMapService?: () => MapService | undefined;
   readonly clock: ClockPort;
   readonly logger?: LoggerPort;
   readonly session?: MapApiSession;

@@ -7,6 +7,7 @@
  *   GET  /api/session/status          optional session control status
  *   POST /api/session/connect         optional session connect callback
  *   POST /api/session/disconnect      optional session disconnect callback
+ *   POST /api/shutdown                optional `shutdown` hook (responds before invoking)
  *   POST /api/tool                    `{ tool|name, args }` -> `ToolRuntime.invoke`
  *   *    /api/map/*                   forwarded to `createMapApiHandler(map)`
  *   *    /api/layers/*                forwarded to `createLayerApiHandler(layer)`
@@ -127,6 +128,11 @@ export interface AppServerServices {
   readonly toolRuntime: Pick<ToolRuntime, 'invoke'>;
   /** Registry used for `tools/list` (aliases/JSON Schema export). Optional. */
   readonly toolRegistry?: ToolRegistry;
+  /**
+   * Dynamic registry resolver evaluated for every MCP request; wins over
+   * `toolRegistry` when it returns a registry (e.g. the active session's).
+   */
+  readonly getToolRegistry?: () => ToolRegistry | undefined;
   /** Explicit MCP tool descriptors when no registry is available. */
   readonly mcpTools?: readonly McpToolDescriptor[];
   readonly map?: MapApiServices;
@@ -143,6 +149,11 @@ export interface AppServerServices {
   readonly resolveCaller?: AppCallerResolver;
   /** Optional version reported by `/healthz` and MCP `serverInfo`. */
   readonly version?: string;
+  /**
+   * Optional host shutdown hook. `POST /api/shutdown` answers `{ ok: true }`
+   * first and invokes the hook asynchronously so the response can be flushed.
+   */
+  readonly shutdown?: () => Awaitable<unknown>;
 }
 
 export interface AppServerOptions {
@@ -769,6 +780,23 @@ async function handleSessionRequest(
   return jsonResponse(200, { ok: true, result: result ?? null });
 }
 
+function handleShutdownRequest(services: AppServerServices): Response {
+  const shutdown = services.shutdown;
+  if (shutdown === undefined) {
+    return errorResponse(501, 'NOT_IMPLEMENTED', 'Shutdown is not supported');
+  }
+  // Let the small 200 response reach the socket before the host starts closing
+  // the HTTP server and its sockets.
+  setTimeout((): void => {
+    void Promise.resolve()
+      .then(shutdown)
+      .catch((error: unknown) => {
+        logSafely(services, 'warn', 'shutdown callback failed', { error: describeError(error) });
+      });
+  }, 10);
+  return jsonResponse(200, { ok: true });
+}
+
 async function handleToolRequest(
   services: AppServerServices,
   request: Request,
@@ -1005,7 +1033,13 @@ function listMcpRegistrations(
       annotations: { ...descriptor.annotations },
     }));
   }
-  const registry = services.toolRegistry;
+  let registry: ToolRegistry | undefined;
+  try {
+    registry = services.getToolRegistry?.() ?? services.toolRegistry;
+  } catch (error) {
+    logSafely(services, 'error', 'mcp tool registry resolution failed', { error: describeError(error) });
+    return [];
+  }
   if (registry === undefined) return [];
   let definitions: readonly AnyToolDefinition[];
   try {
@@ -1330,6 +1364,10 @@ async function routeAppRequest(
     case '/api/session/disconnect': {
       if (method !== 'POST') return methodNotAllowed(['POST']);
       return await handleSessionRequest(services, 'disconnect', request);
+    }
+    case '/api/shutdown': {
+      if (method !== 'POST') return methodNotAllowed(['POST']);
+      return handleShutdownRequest(services);
     }
     case '/mcp':
       return jsonRpcErrorResponse(405, -32000, 'Method not allowed: use POST', { allow: 'POST' });

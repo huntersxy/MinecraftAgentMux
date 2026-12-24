@@ -46,7 +46,7 @@ if (existing?.pid) {
 }
 
 const fd = openSync(logFile, 'w');
-const child = spawn(process.execPath, ['src/legacy/index.js', 'serve', '--port', String(port), '--host', host], {
+const child = spawn(process.execPath, ['src/index.ts', 'serve', '--port', String(port), '--host', host], {
   cwd: ROOT,
   env: { ...process.env, MC_AGENT_PORT: String(port) },
   detached: true,

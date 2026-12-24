@@ -232,7 +232,7 @@ async function resolveScopedMapService(
   scopeKey: string,
   services: MapApiServices,
 ): Promise<ResolvedScopedService> {
-  const configured = services.mapService;
+  const configured = services.getMapService?.() ?? services.mapService;
   if (typeof configured === 'function') {
     const built = await configured({
       scopeKey,
@@ -480,7 +480,7 @@ async function handleInspect(
 async function handleHealth(services: MapApiServices): Promise<Response> {
   const atlas = services.atlas;
   if (atlas === undefined) {
-    if (services.mapService === undefined) {
+    if ((services.getMapService?.() ?? services.mapService) === undefined) {
       throw new MapApiUnavailableError('Map data source is not configured');
     }
     const body: MapApiHealthResponse = { ok: true, status: 'ok', atlas: 'not_configured' };

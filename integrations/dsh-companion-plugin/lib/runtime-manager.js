@@ -32,13 +32,13 @@ import { gunzipSync } from 'node:zlib';
 
 export const API_PREFIX = '/api/mc-companion';
 /**
- * Current runtime entry (legacy app server). Kept as the default until the
- * main agent switches the managed entry; `FUTURE_RUNTIME_ENTRY` is reserved
- * for the new `src/index.ts` composition root and is intentionally not
- * launched yet so existing runtime-manager behaviour stays stable.
+ * Current runtime entry: the new TypeScript application composition root
+ * (`src/index.ts serve --host <host> --port <port>`). `FUTURE_RUNTIME_ENTRY`
+ * is kept as a backwards-compatible alias for hosts that imported it while
+ * the managed entry was being switched.
  */
-export const RUNTIME_ENTRY = 'src/legacy/index.js';
-export const FUTURE_RUNTIME_ENTRY = 'src/index.ts';
+export const RUNTIME_ENTRY = 'src/index.ts';
+export const FUTURE_RUNTIME_ENTRY = RUNTIME_ENTRY;
 export const DEFAULT_SOURCE_BRANCH = 'master';
 export const DEFAULT_SOURCE_BASE = 'https://codeload.github.com/huntersxy/MinecraftAgentMux/tar.gz/refs/heads/';
 export const MAX_SOURCE_BYTES = 80 * 1024 * 1024;
@@ -645,7 +645,7 @@ export class RuntimeManager {
 
   _extractSource(buffer, stagingDir) {
     const result = extractTarGz(buffer, stagingDir);
-    if (!isAgentDir(stagingDir)) throw new Error('源码归档中缺少 minecraft-agent-mux 的 package.json 或 src/legacy/index.js');
+    if (!isAgentDir(stagingDir)) throw new Error('源码归档中缺少 minecraft-agent-mux 的 package.json 或 src/index.ts');
     const manifest = readPackageManifest(stagingDir);
     return { ...result, version: manifest?.version || '0.0.0' };
   }
