@@ -745,6 +745,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     const userOnEvent = gameEventsOptions?.onEvent;
     const handleRuntimeEvent = async (event: GameEventEnvelope): Promise<void> => {
       try {
+        if (protocolPerceptionBridge !== null) {
+          protocolPerceptionBridge.ingestGameEvent(event);
+        }
         if (event.type === 'under_attack') {
           if (idleRuntime !== null) await idleRuntime.controller.notifyUnderAttack(event.data);
           else if (reflexRuntime !== null) await reflexRuntime.engine.noteUnderAttack(event.data);

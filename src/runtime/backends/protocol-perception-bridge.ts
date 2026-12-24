@@ -29,6 +29,7 @@ import type {
   WorldSignalScope,
 } from '../../modules/perception/index.ts';
 import type { BackendStateSnapshot, BlockSampleQuery } from './session-backend-adapter.ts';
+import type { GameEventEnvelope } from './game-event-bridge.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Constants and public contracts                                             */
@@ -658,6 +659,79 @@ export class ProtocolPerceptionBridge {
     return (): void => {
       this.#threatListeners.delete(listener);
     };
+  }
+
+  /**
+   * Pushes a raw game event (from the game-event bridge) into the WorldModel as
+   * an immediate `protocol-observed` signal instead of waiting for the next
+   * state poll. `under_attack` with a hostile attacker also records a threat.
+   * Returns whether any signal/threat was applied. Unknown event types are
+   * ignored (the regular polling loop still owns state/block observations).
+   */
+  ingestGameEvent(event: GameEventEnvelope): boolean {
+    if (this.#disposed) return false;
+    const scope = this.#scope ?? this.#defaultContext?.identity ?? null;
+    if (scope === null) return false;
+    const kindByType: Readonly<Record<string, string>> = {
+      under_attack: 'player-damaged',
+      death: 'player-death',
+      respawn: 'player-respawn',
+      health_low: 'health-low',
+      chat: 'chat',
+      disconnected: 'disconnected',
+    };
+    const kind = kindByType[event.type];
+    if (kind === undefined) return false;
+    const at = this.#clock.nowMs();
+    const data = isRecord(event.data) ? event.data : {};
+    const signal: WorldSignal = {
+      id: `protocol-event:${event.type}:${at}`,
+      kind,
+      source: 'protocol-observed',
+      at,
+      confidence: event.type === 'chat' ? 0.8 : 0.9,
+      freshnessMs: this.#stateFreshnessMs,
+      scope,
+      payload: { ...data, eventType: event.type },
+    };
+    let applied = this.#world.applySignal(signal);
+    if (event.type === 'under_attack') {
+      const attacker = isRecord(data['attacker']) ? data['attacker'] : null;
+      if (attacker !== null) {
+        const name = entityNameOf(attacker);
+        if (name !== null && isHostileEntityName(name)) {
+          const position = entityPositionOf(attacker);
+          const distance = entityDistance(attacker, position, this.#lastKnownPosition);
+          const threat: ThreatSignal = {
+            id: `protocol-event:threat:${name}`,
+            kind: 'hostile-entity',
+            priority: 'high',
+            target: { name, category: 'hostile' },
+            ...(position !== null ? { position } : {}),
+            ...(distance !== null ? { distance } : {}),
+            relativeTo: 'self',
+            confidence: 0.9,
+            observedAt: at,
+            expiresAt: at + this.#threatTtlMs,
+            source: 'protocol-observed',
+            scope,
+            detail: {
+              event: 'under_attack',
+              ...(typeof data['damage'] === 'number' ? { damage: data['damage'] } : {}),
+            },
+          };
+          if (this.#world.observeThreat(threat)) {
+            applied = true;
+            const key = threat.id ?? name;
+            if (!this.#notifiedThreatIds.has(key)) {
+              this.#notifiedThreatIds.add(key);
+              this.#notifyThreat(threat);
+            }
+          }
+        }
+      }
+    }
+    return applied;
   }
 
   /* ---------------------------------------------------------------------- */

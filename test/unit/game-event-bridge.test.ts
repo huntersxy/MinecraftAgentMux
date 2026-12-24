@@ -163,6 +163,11 @@ void test('SessionRuntime attaches the game event bridge by default and forwards
     await tick();
     await tick();
     assert.deepEqual(events.map((event) => event.type), ['chat', 'under_attack', 'disconnected']);
+    // Game events are also pushed immediately into the protocol perception WorldModel.
+    const now = nodePlatform.clock.nowMs();
+    assert.ok(runtime.worldModel.signals(now).some((signal) => signal.kind === 'player-damaged'));
+    assert.ok(runtime.worldModel.signals(now).some((signal) => signal.kind === 'chat'));
+    assert.ok(runtime.worldModel.threats(now).some((threat) => threat.kind === 'hostile-entity' && threat.target.name === 'zombie'));
 
     await runtime.stop();
     assert.equal(bridge.isRunning(), false);
