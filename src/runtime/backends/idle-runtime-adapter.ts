@@ -168,6 +168,8 @@ export interface CreateIdleRuntimeOptions {
   readonly readContainer?: ContainerSnapshotReader | null;
   /** Canonical scope key passed to the container reader (defaults from identity). */
   readonly scopeKey?: string;
+  /** Optional smelt service (e.g. acquisition SmeltService) enabling collect_furnace. */
+  readonly smelt?: IdleFurnaceCollector | null;
   /** Worker-facing replan opportunity callback. */
   readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
   /** Random source override (deterministic tests). */
@@ -189,6 +191,51 @@ export interface IdleRuntimeSnapshot {
   readonly activeTimers: number;
   readonly lastError: string | null;
   readonly summary: IdleSummary;
+}
+
+/** Narrow structural view of a smelting service used by the idle furnace port. */
+export interface IdleFurnaceCollector {
+  smelt(args: unknown, ctx: ActionContext): unknown;
+}
+
+/**
+ * Builds the idle `furnaces` port from an injected smelting service. The
+ * service performs navigation/opening/collection/verification; this adapter
+ * only maps the idle request to `{ action: 'collect', x, y, z }` and normalizes
+ * the structured result. Returns null when no service is available.
+ */
+export function createIdleFurnacesPort(options: {
+  readonly smelt: IdleFurnaceCollector | null | undefined;
+  readonly identity: SessionIdentity;
+}): IdleFurnacePort | null {
+  const smelt = options.smelt ?? null;
+  if (smelt === null) return null;
+  const actionCtx: ActionContext = { identity: options.identity };
+  return {
+    collect: async (request): Promise<unknown> => {
+      try {
+        const result: unknown = await smelt.smelt(
+          { action: 'collect', x: request.x, y: request.y, z: request.z },
+          actionCtx,
+        );
+        const record = isRecord(result) ? result : {};
+        if (record['ok'] === true) {
+          return {
+            ok: true,
+            collected: isRecord(record['collected']) ? record['collected'] : {},
+            ...(record['pos'] !== undefined ? { pos: record['pos'] } : {}),
+            ...(record['action'] !== undefined ? { action: record['action'] } : {}),
+          };
+        }
+        return {
+          ok: false,
+          reason: typeof record['reason'] === 'string' ? record['reason'] : 'FURNACE_COLLECT_FAILED',
+        };
+      } catch (error: unknown) {
+        return unsupported('FURNACE_COLLECT_FAILED', { error: reasonOf(error) });
+      }
+    },
+  };
 }
 
 export interface IdleRuntimeServices {
@@ -938,7 +985,8 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
       })
     : null;
   const containersPort = resolveOptional(overrides.containers, defaultContainers ?? unsupportedContainers);
-  const furnacesPort = resolveOptional(overrides.furnaces, unsupportedFurnaces);
+  const defaultFurnaces = createIdleFurnacesPort({ smelt: options.smelt ?? null, identity });
+  const furnacesPort = resolveOptional(overrides.furnaces, defaultFurnaces ?? unsupportedFurnaces);
   const restPort = resolveOptional(overrides.rest, unsupportedRest);
   const scriptsPort = resolveOptional(overrides.scripts, unsupportedScripts);
   const customToolsPort: IdleCustomToolPort | null = overrides.tools ?? null;

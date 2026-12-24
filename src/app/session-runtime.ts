@@ -753,6 +753,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         memory,
         readContainer: acquisitionRuntime?.readContainer ?? null,
         scopeKey,
+        smelt,
       });
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: idle runtime creation failed', {

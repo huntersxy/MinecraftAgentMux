@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createIdleContainersPort, createIdleRuntimeServices } from '../../src/runtime/backends/index.ts';
+import { createIdleContainersPort, createIdleFurnacesPort, createIdleRuntimeServices } from '../../src/runtime/backends/index.ts';
 import type {
   IdleNavigationServiceLike,
   IdleRuntimeTimerScheduler,
@@ -86,6 +86,43 @@ void test('idle containers port scans raw container blocks and inspects through 
   assert.equal((failed as { ok: boolean }).ok, false);
   assert.equal((failed as { reason: string }).reason, 'CONTAINER_INSPECT_FAILED');
   assert.equal(createIdleContainersPort({ backend: {}, identity: IDENTITY, readContainer: () => Promise.resolve(null) }), null);
+});
+
+void test('idle furnaces port maps collect_furnace requests to the smelt service and normalizes results', async () => {
+  const calls: { args: unknown; ctx: unknown }[] = [];
+  const port = createIdleFurnacesPort({
+    identity: IDENTITY,
+    smelt: {
+      smelt: (args, ctx) => {
+        calls.push({ args, ctx });
+        return Promise.resolve({ ok: true, action: 'collect', collected: { iron_ingot: 3 }, pos: { x: 4, y: 65, z: 6 } });
+      },
+    },
+  });
+  assert.ok(port !== null);
+  const result = await port.collect({ x: 4, y: 65, z: 6 });
+  const record = result as { ok: boolean; collected: Record<string, number>; pos: { x: number; y: number; z: number } };
+  assert.equal(record.ok, true);
+  assert.deepEqual(record.collected, { iron_ingot: 3 });
+  assert.deepEqual(record.pos, { x: 4, y: 65, z: 6 });
+  assert.deepEqual(calls[0]?.args, { action: 'collect', x: 4, y: 65, z: 6 });
+
+  const failing = createIdleFurnacesPort({
+    identity: IDENTITY,
+    smelt: { smelt: () => Promise.resolve({ ok: false, reason: 'NO_FURNACE' }) },
+  });
+  assert.ok(failing !== null);
+  const failed = await failing.collect({ x: 1, y: 64, z: 1 });
+  assert.deepEqual(failed, { ok: false, reason: 'NO_FURNACE' });
+  const throwing = createIdleFurnacesPort({
+    identity: IDENTITY,
+    smelt: { smelt: () => Promise.reject(new Error('boom')) },
+  });
+  assert.ok(throwing !== null);
+  const thrown = await throwing.collect({ x: 1, y: 64, z: 1 });
+  assert.equal((thrown as { ok: boolean }).ok, false);
+  assert.equal((thrown as { reason: string }).reason, 'FURNACE_COLLECT_FAILED');
+  assert.equal(createIdleFurnacesPort({ identity: IDENTITY, smelt: null }), null);
 });
 
 const clock: ClockPort = {
