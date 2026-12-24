@@ -1,82 +1,86 @@
-# 系统架构与自动路由
+# 系统架构（新分层实现）
 
-[返回首页](../README.md) · [项目流程图](flowchart.md) · [配置与排错](configuration.md) · [开发指南](../CONTRIBUTING.md)
+[返回首页](../README.md) · [代理层与记忆/陪伴设计](agent-architecture.md) · [工具契约](tools.md) · [重构状态与 TODO](architecture-redesign.md) · [开发指南](../CONTRIBUTING.md)
 
-## 1. 请求与会话流转
+> 本文描述**当前已实现**的 TypeScript 分层架构。旧的 `McAgent` / `mc_assist` / 47 工具时代的内容已归档到 [src/legacy/](../src/legacy/README.md)，仅作过渡依赖与历史参考。仍有未完成项，集中列在文末。
+
+## 1. 分层总览
 
 ```text
-CLI / WebUI ── HTTP /api/*（或进程内调用）─┐
-MCP 客户端  ── HTTP /mcp 或 stdio ────────┴─ McAgent（单活动会话中枢）
-                                             ├─ 读取配置与磁盘路由缓存
-                                             ├─ Ping → 登录探测 → 适配器匹配 → 路由决策
-                                             └─ 建立活动后端连接
-                                                ├─ Mineflayer（原版协议端 / 服务端适配协议端）
-                                                └─ HeadlessMC + AgentBridgeServer（真实客户端）
+src/index.ts（启动包装）
+  └─ src/app/main.ts  startApplication / runCli
+       ├─ ProcessCore           进程级：DB + migrations、memory、presetRegistry、atlasRepository、adapterContext
+       ├─ CompanionRuntime      进程级：layers 状态/指令/报告/上下文/SSE 中继
+       ├─ SessionManager        连接/复用/切换/断开；当前会话 current() 动态解析
+       │    └─ SessionRuntime   会话级：host、navigation、search、world、map、context、passive、tool runtime
+       └─ AppServer             HTTP：REST + MCP Streamable HTTP POST /mcp + /api/map/* + /api/layers/* + /api/presets* + /ui/
 ```
 
-- [src/legacy/index.js](../src/legacy/index.js) 负责 CLI 解析与 HTTP 委托。[src/legacy/mcp/server.js](../src/legacy/mcp/server.js) 提供 MCP Streamable HTTP / stdio、WebUI 静态资源与本地 REST API。[src/legacy/mcp/tools.js](../src/legacy/mcp/tools.js) 负责按工具集向 SDK 注册工具、包装响应和附带待处理指令。
-- [工具注册表](../src/legacy/tools/registry.js) 汇总按领域拆分的内置工具定义。MCP 注册、HTTP 与 CLI 入参校验、[工具监控](../src/legacy/core/tool-monitor.js)共用同一份清单。每个定义可声明后端方法、所需能力、技能方法与占用角色控制权的条件。内部任务和自定义工具仍按各自的规则校验。
-- [McAgent](../src/legacy/core/agent.js) 统一管理探测、连接、动作分发、导航、技能、记忆、陪伴总线与断开。同一 HTTP 服务内的多个 MCP 会话共享同一个活动游戏连接。
-- `mode` 表示路由选型结果，`backend` 表示底层执行引擎：例如 `adapted:minecraftagentmux-compat` 仍运行在 [Mineflayer](../src/legacy/backends/mineflayer.js) 上，只有 `headlessmc` 会通过 [HeadlessMC 后端](../src/legacy/backends/headlessmc.js) 启动游戏客户端 JVM。
+- **`src/modules/**`**：12 个纯领域模块——`knowledge`、`memory`、`inventory`、`perception`、`navigation`、`building`、`acquisition`、`combat`、`reflex`、`idle`、`companion`、`automation`。全部严格 TypeScript、完全依赖注入；只经各自 `index.ts` 对外，禁止引用 `agent`/`McAgent`、`node:*`、动态 import、`require()`、显式 `any` 与旧 `core`；模块间只允许 import 对方 `index.ts` 且无环。
+- **`src/ports/`**：`ActionContext`、`SessionIdentity`、`EnvPort`、`ClockPort`、`LoggerPort`、`AdapterContextPort` 等窄端口；模块自身的端口（如 `memory/repository.ts`、`perception/atlas-repository.ts`）由组合根注入实现。
+- **`src/runtime/`**：端口实现与基础设施——`storage/`（PostgreSQL 仓库/迁移/连接池）、`platform/`、`adapters/`（compat-mod context 协议、memory sink/context provider）、`render/map-png.ts`、`tools/`（绑定、profiles、observe、domain entry）、`backends/`、`sandbox/`、`session/`。
+- **`src/tools/{core,definitions}/`**：声明式工具契约（Zod、annotations、requirements、audiences、toolsets、执行策略）与注册表/运行时。
+- **`src/interfaces/http/`**：`app-server.ts`、`map-api.ts`、`layer-api.ts`、`layer-stream.ts` 等 HTTP/SSE 与 MCP 入口。
+- **`src/web/`**：新 2D 地图控制台静态页面与可复用模块。
+- **`src/app/`**：唯一组合根；`main.ts`、`database.ts`、`runtime-core.ts`、`session-manager.ts`、`session-runtime.ts`、`companion-runtime.ts`。
 
-### 高阶技能如何协作
+架构规则由 [scripts/check-architecture.ts](../scripts/check-architecture.ts) 与 ESLint 自动校验；最近一次基线为 12/12 模块通过。
 
-每个 `McAgent` 持有一个 [AgentSkills](../src/legacy/core/skills/shortcuts.js)。工具注册表的 `skillMethod` 仍对应这个类的方法。它持有箱子记忆、路标和建造器，每次调用时从当前会话获取后端。技能之间通过同一个实例协作，例如战斗调用 `skills.inventory()` 换装，建造调用 `skills.world()` 放置方块。
+## 2. 启动、关闭与运行方式
 
-| 要修改的行为 | [src/legacy/core/skills/](../src/legacy/core/skills/) 中的实现 |
-| --- | --- |
-| 合成、递归获取 | `craft.js`、`obtain.js` 分别调用原有规划器，通过 `craft-context.js` 共用材料、容器和工作站信息 |
-| 容器存取、背包、烧炼 | `container.js`、`inventory.js`、`smelt.js`。合成和烧炼通过 `workstation.js` 复用或放置工作站 |
-| 世界观察与交互 | `world.js` 的 `WORLD_ACTIONS` 分派各动作。`combat.js` 负责战斗，`placement.js` 负责放置 |
-| 建造与路标 | `builder.js` 执行蓝图，`waypoint.js` 校验存档身份与落脚点 |
-| 跨技能辅助逻辑 | `block-approach.js` 处理交互距离、站位和视线重试，`skill-data.js` 处理方块列表与物品计数 |
+- 新入口：`node src/index.ts serve [--host H] [--port P] [--web-root DIR] [--quiet]`，等价于 `npm start` / `npm run mcp:http`；解析器在 [src/app/main.ts](../src/app/main.ts)。只支持 HTTP serve CLI；`mcp:stdio`、`cli`、`doctor` 仍走旧 `src/legacy/index.js`（待迁移）。
+- 默认监听 `127.0.0.1:8767`（`MC_AGENT_HOST` / `MC_AGENT_PORT` 可覆盖），无鉴权，请保持本机信任边界。
+- `ProcessCore` 在启动时打开 PostgreSQL 并应用 `migrations/postgres/*.sql`；连接/迁移失败会让新入口**失败退出**。数据库 URL 取 `MC_AGENT_DATABASE_URL`，回退 `DATABASE_URL`，再回退 `postgresql://postgres@127.0.0.1:55432/mcagent`。
+- `startApplication` 顺序：`process core` → `companion runtime` → `session manager` → 动态 HTTP 服务 → `createServer + listen` → companion `start()` → 可选 `autoConnect`。
+- 优雅关闭（幂等、每步隔离失败）：**app server → companion runtime → session manager → process core**。`POST /api/shutdown` 先应答再延迟关闭；SIGINT/SIGTERM 注册/清理在组合根。
 
----
+## 3. 会话生命周期与连接路由
 
-## 2. 自动路由决策（`mode: "auto"`）
+- **`SessionManager`**（`src/app/session-manager.ts`）持有单个活动游戏会话：串行化连接/断开，同服同账号同模式的在线会话幂等复用（`reused: true`），切换目标时先路由/探测再断开旧会话，最终创建 `SessionRuntime` 并在进入世界后启动它。
+- 连接路由使用 `src/runtime/session/**` 的新 TypeScript 实现（config/probe/router/adapters/cache/backend-registry/connector）；仅 `MineflayerBackend`/`HeadlessMcBackend` 低层客户端构造仍过渡引用 `src/legacy/backends/{mineflayer,headlessmc}.js`。`SessionManager` 不 import 旧 `McAgent`/`agent.js`。`mode` 是路由结果（`mineflayer`、`adapted:<id>`、`headlessmc`），`backend` 是实际执行引擎；自动探测、登录探测、路由缓存（`run/state/server-cache.json`，TTL 6 小时）与失败重探语义保持一致。
+- **`SessionRuntime`**（`src/app/session-runtime.ts`）按连接装配：`SessionIdentity`/作用域、`SessionBackendAdapter` 与 `SessionToolHost`、`WorldModel`、`MapService`（预载当前作用域持久热点）、`PassivePerceptionRuntime`、`ContextBroker`、`SearchService`（atlas 持久索引 + 可选 live scanner/getExecutor）、`NavigationService`、`CraftToolService`/`SmeltToolService`（可选注入）、`bindToolRuntime` 生成的工具运行时与 profiles；断开/切换时 `stop()` 停被动循环与导航任务，`dispose()` 销毁运行时。
+- **动态解析**：HTTP 服务只创建一次；每次请求通过 `manager.current()` 取当前会话的 tool runtime、map service、context broker 与 identity，因此连接/断开/重连不需要重建 HTTP 服务。
+- 作用域：`SessionIdentity` 派生 `serverKey|dimension[|worldId]` 类作用域，用于记忆、地图、预设隔离；跨服务器/存档不混用。
+- 进程/会话/调用三层：进程级（DB、memory、knowledge、preset registry）构造注入；会话级每连接一份；取消信号/超时/trace/identity 按次经 `ActionContext` 传入。
 
-[probe.js](../src/legacy/core/probe.js) 先执行 Server List Ping，提取版本、协议号、MOTD、`isModded` 与 Forge/NeoForge 信息；在 `loginProbe: true`（默认）下再进行短暂协议登录探测（离线探测名取用户名前 14 字符加 `_p`，Microsoft 认证使用随机离线探测名），记录登录阶段与断开原因后立即退出。`joined` 与 `login-only` 均视为协议登录探测成功。
+## 4. 工具运行时
 
-[router.js](../src/legacy/core/router.js) 根据探测证据输出最终 `decision`（含 `mode`、`reason`、`evidence`、`warning`）：
+- 静态工具面 21 个：**基础 15**（`status,connect,disconnect,chat,wait,stop,look,move,use,attack,dig,click,screen,observe,inventory`）+ **进阶 6**（`search,get,craft,smelt,goto,follow`），声明在 `src/tools/definitions/{base,advanced}.ts`；另有按预设类别动态生成的领域入口 `mc_<category>`（内置 `mc_fishing`）。
+- `src/tools/core/` 提供 `defineTool`、`ToolRegistry`、`ToolRuntime`（Zod 校验、audience 门禁、execution 策略、结构化错误与遥测钩子）。`bindToolRuntime`（`src/runtime/tools/bind-tools.ts`）把每个工具绑定到注入的 host/服务，缺失依赖时注册仍然存在、调用返回 `CAPABILITY_UNAVAILABLE`，不会静默成功。
+- **audience profiles** 由声明元数据导出（`src/tools/definitions/profiles.ts`）：`chat`（status/observe/chat/wait 等只读与沟通）、`worker`（全部基础+进阶，硬禁止 `chat/connect/disconnect`）、`plugin`（只读检查子集）、`admin`（全量）。领域入口对 `chat/plugin` 以只读方式调用 `domainEntry`，写动作返回 `PRESET_READ_ONLY`。
+- **领域入口与预设**：`mc_<category>` 由 `src/runtime/tools/domain-tools.ts` 生成，转发到 `PresetRegistry.domainEntry`。无参/`action:"skill"` 返回 skill 手册；`{preset,args?,config?}` 执行；`list/get/validate/save/delete/enable/disable/export/import` 管理。内置预设（`mc_fishing_default`、`mc_fishing_patience`）随仓库，只读；自定义预设校验通过即生效并按作用域存 PostgreSQL（声明式步骤或受限沙箱脚本）。调用工具的循环由 `deferredInvoker` 在绑定后打破。
+- `mc_observe` 在 `src/runtime/tools/observe-tools.ts` 单独实现：`state`（委托 host）、`scene/features/blocks/hotspots/inspect/legend/map_image`（读取 `WorldModel`/`MapService`/Atlas 仓库，`map_image` 返回 MCP 图片内容块 + 文本元数据）。
+- 旧 47 个业务工具、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool`、`mc_memory` 等**不在新工具面**；旧实现仅存于 `src/legacy/`。
 
-| 探测条件 | 自动路由结果 |
-| --- | --- |
-| Ping 失败 | 返回 `SERVER_UNREACHABLE` |
-| 协议登录成功且命中适配器 | `adapted:<id>`（优先显式标记） |
-| 协议登录成功且无适配器命中 | `mineflayer` |
-| 服务器拒绝离线认证 | 离线模式返回 `MODE_NOT_AVAILABLE`；显式配置 Microsoft 认证时尝试协议端 |
-| 白名单拒绝探测账号 | 保留匹配的协议适配器，提示实际连接需使用获准账号 |
-| 模组服因必需通道/数据映射/协议拒绝登录 | 回退至 `headlessmc` |
-| 非模组服版本不兼容或其他协议登录失败 | 回退至 `headlessmc` |
+## 5. 感知、上下文与持久地图
 
-关闭登录探测（`loginProbe: false`）时，支持的原版服默认选择 `mineflayer`，带显式适配标记的服选择对应 `adapted:<id>`，无适配依据的模组服或不支持的协议版本建议 `headlessmc`。仅靠 Ping 做出的建议会附带提示，且不会覆盖已验证缓存。若通过 `MC_AGENT_HEADLESSMC_ENABLED=false` 禁用了 HeadlessMC，需要真实客户端的路由会返回 `MODE_NOT_AVAILABLE`。
+- `perception` 模块提供：LOD 语义聚类（区域/地标 → 特征 → 方块）、`WorldModel`、`ThreatBoard`、`ContextBroker`、`PassivePerceptionRuntime`、`MapService`、`createLiveContainerScannerPort`、`AtlasRepository` 端口；PNG 渲染在 `src/runtime/render/map-png.ts`，PostgreSQL atlas 仓库在 `src/runtime/storage/postgres-atlas-repository.ts`。
+- `CompatContextAdapter`（`src/runtime/adapters/compat-context*.ts`）实现 `AdapterContextPort`，消费 compat-mod 的 `/context/v1/{capabilities,players,events}`（配置项 `contextEnabled`、`contextExposeInventory`、`contextAllowPlayers`、`contextEventBufferSize` 位于 `compat-mod` 的 `[compat]` 段；无 mod/无桥/关闭时视为不可用并降级，不轮询不猜测）。`main.ts` 仅在存在 adapter context 时为被动感知注入 unref 调度器并启动。
+- 记忆联动适配器已实现：`src/runtime/adapters/perception-memory-sink.ts` 与 `memory-context-provider.ts`，把显著感知变化写入记忆并把记忆先验作为 `ContextProvider` 提供给 `ContextBroker`。
+- `ContextBroker` 按受众（chat/worker/plugin/reflex）构建 `ContextPacket`；`/api/context/pack?audience=...` 和 `/api/layers/stream` 帧内 `context` 使用它。
+- 地图：`MapService` 产出 `MapScene`，`/api/map/*` 提供 `scopes/scene|snapshot/image/hotspots/hotspots/:id/inspect/legend/health/refresh`，`src/web/` 页面消费。持久缓存表（`atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index` 等，见 `002_atlas_schema.sql`）**只能被新观测 upsert 覆写或被显式删除/世界重置移除，绝不按时间过期**；`004_map_cache_no_expiry.sql` 已移除旧的 `expires_at` 列与索引。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 只是新鲜度元数据；实时威胁/实体层可保留内存 TTL，不进入持久缓存。
+- **当前限制**：真实协议事件/状态尚未主动喂入 `WorldModel`/`reflex`，被动感知目前主要以适配器 mod 输入为主；Atlas cells 的 terrain 投影尚未并入 `MapService`；`reflex`、`idle` 未自动挂载到新会话。
 
----
+## 6. 记忆、RAG 与 PostgreSQL
 
-## 3. 协议适配器与兼容边界
+- `modules/memory` 经 `MemoryRepository` 端口访问存储，内含 `MemoryHub`、`WorldMemory`、`ExperienceMemory`、`IncidentMemory`、`ChestMemory`、`RagEngine`、`learning`/`episodes`/`skill-outcomes` 等；不 import `pg`、SQL 或文件系统。
+- 检索：BM25 + 中英文分词 + 可选远程 OpenAI 兼容 embedding + RRF + 空间/时效加权；向量缓存存于 `memory_rag_vectors.vector double precision[]`，由确定性 Node 代码计算余弦（pgvector 暂缓）。embedding 配置环境变量为 `MC_AGENT_EMBEDDING_MODE/URL/MODEL/API_KEY/TIMEOUT_MS`（延迟、远程失败降级本地词法召回由 `RagEngine` 处理）。
+- 迁移：`001_memory_schema`（世界/经历/经验/事故/危险点/候选/箱子/RAG 向量/元数据）、`002_atlas_schema`、`003_preset_schema`、`004_map_cache_no_expiry`；运行器 `src/runtime/storage/postgres.ts` 可重复执行，记录在 `mca_schema_migrations`。
+- 旧 `run/state/task-episodes.json` 等 JSON 存储属于 legacy 路径，不是新入口的持久化方案。
 
-[适配器注册表](../src/legacy/core/adapters.js) 识别 MOTD 或版本名中的 `[minecraftagentmux:adapter=<id>]`（兼容旧前缀 `[mc-agent:adapter=<id>]` 与旧 ID `mcagent-compat`）。未知 ID 会落到通用协议配置，不会凭空获得额外能力。
+## 7. 双层陪伴与 DSH 接入
 
-| 适配器 ID | 识别方式与能力 |
-| --- | --- |
-| `minecraftagentmux-compat` | 由 [compat-mod](../compat-mod/README.md) 附加标记，放宽握手校验，提供 `/mcagent` 命令、标准箱子菜单与动态模组注册表 HTTP 桥 |
-| `azalea-bridge` | 显式标记（或本地代理测试标记） |
-| `neoforge-bot-compat` | 显式标记，或模组服接受普通协议登录时的泛化签名 |
-| `youer` | 识别 Youer、Mohist、Arclight 等混合端 |
-| `paper-recipe-compat` | 匹配 Paper 家族 1.20.6，规避不兼容的配方数据包 |
+- `CompanionRuntime`（`src/app/companion-runtime.ts`）为进程级，管理分层状态、指令邮箱（非破坏性 `POST /api/layers/directives`）、ack、Worker 报告、上下文包构建、SSE 流（`/api/layers/stream?audience=chat|worker|plugin`，heartbeat 15s）与 worker 生命周期信号；`layer-api.ts` 暴露 `/api/layers/status`、`/api/layers/directives[/ack]`、`/api/layers/reports`、`/api/layers/worker/stop`、`/api/context/pack`、`/api/presets[/:category/:name]`。
+- **Chat + Worker 不变量**：Chat 是唯一面向玩家发言的层（`mc_chat`）；Worker 为任务级一次性子代理，不调用 `mc_chat`、`mc_connect`、`mc_disconnect`；指令写入不自动强杀当前任务，只有主人明确要求才 `stop`；意外掉线只通知 Chat，不自动重连。
+- DSH 插件（`integrations/dsh-companion-plugin/`）已按新控制面重写：原生控制工具 `mc_layers`（start/status/directive/posture/stop_worker/stop/context），Worker 汇报/回执用插件原生 `mc_worker_report` / `mc_worker_ack`；页面是分层控制台并嵌入共享地图 `iframe`（`/ui/index.html?embed=1`）；不再调用 `mc_companion`/`mc_assist` 或旧 `/api/companion/*`。聊天绑定/身份校验在插件本地完成，服务端 `GET /api/layers/status` 的 chat 字段可能为空（无绑定写路由）。
+- **当前限制**：重写后的插件与页面尚无真实 DSH 宿主 + 真实游戏会话的联调；插件运行管理器仍可能通过旧入口启动服务（以插件 README 为准）。详见 [dsh-layered-integration.md](dsh-layered-integration.md)。
 
-### 协议兼容层与动态模组注册表
+## 8. 未完成项与已知缺口
 
-- [mineflayer-compat.js](../src/legacy/core/mineflayer-compat.js) 针对 1.21.1 修正配方序列化器编号（仅采用完整解析的数据包），并允许特定适配器按需跳过不兼容的 `declare_recipes` 帧，回退至本地或模组注册表配方。可通过 `mc_state.syncedRecipeCount` 确认同步配方数。
-- 配合 `compat-mod` v0.4.0 时，协议端连入后自动拉取服务端导出的模组方块（含 stateId/碰撞箱/硬度/挖掘等级）、物品（含食物/护甲/工具属性）、实体与配方，按 SHA-256 缓存于 `cache/registries/` 并热注入运行时；同时服务端对 `ConnectionType.OTHER` 的 PLAY 连接启用独立 `VanillaCompatPacketEncoder`（隔离 `BandwidthOptimizer` 等第三方 `PacketEncoder` 改写器）并在编码期净化非原版数据组件、扩展稀有度、实体数据序列化器、粒子与配方。
-- 边界说明：`compat-mod` 对所有 `ConnectionType.OTHER` 连接放宽部分 NeoForge 检查，被跳过的客户端专有网络通道、自定义渲染与原生模组 GUI 不会同步给协议端；若场景强依赖客户端专有交互或原生模组界面，请切换 `headlessmc`。
+1. **真实后端适配器**：`mc_get` 的 `getExecutor`、live 容器读取器、`mc_craft`/`mc_smelt` 的真实后端适配器尚未在入口默认接通，调用可能返回 `GET_PORT_UNAVAILABLE` / `CAPABILITY_UNAVAILABLE`；`mc_search` 的持久索引/仓库可用，但真实扫描与取物仍缺。
+2. **协议感知与 reflex 接通**：协议方块/实体/事件尚未进入 `WorldModel`；`reflex` 与 `idle` 模块未自动挂到 `SessionRuntime`。
+3. **地图**：Atlas cells 的 terrain 投影尚未并入 `MapService`；页面无 SSE 实时更新。
+4. **legacy 清理**：`SessionManager` 仅过渡依赖 legacy 低层客户端后端构造器；`src/legacy/**`、旧测试、`mcp:stdio`/`cli`/`doctor` 旧脚本待迁移删除。
+5. **联调**：DSH 插件重写版无真实宿主/游戏联调记录。
 
----
-
-## 4. 路由缓存、重试与并发模型
-
-- **磁盘缓存**：`auto` 模式的新探测按 `host:port` 写入 [server-cache.js](../src/legacy/core/cache.js)（默认 `run/state/server-cache.json`，有效期 6 小时）。缓存键不包含用户名与模组版本。
-- **读写策略**：`mc_probe` 默认重新探测（传 `useCache: true` 才读缓存）；`mc_connect` 默认优先读缓存（传 `forceProbe: true` 或 `useCache: false` 强制重探）。
-- **失败自动失效重试**：按缓存连接失败时，系统会自动清理失败连接、使对应缓存失效并重新探测一次（重试仍遵守 `loginProbe: false`）。服务端更换模组或版本后建议显式传 `forceProbe: true` 或执行 `mc_cache({ action: "clear" })`。
-- **会话串行与幂等复用**：同一进程内的连接/断开操作串行执行。若重复连接同一服务器、账号与模式且玩家仍在世界中，会幂等复用当前会话并返回 `reused: true`；路由阶段发现新目标不可用时保留原会话，实际开始切换后才断开旧会话。
-- **排错字段**：查看返回体中的 `fromCache`、`decision.probeDigest` 与 `processModel`，可快速区分命中缓存、现场探测与实际后端进程。
+> 上述缺口意味着新入口可以启动并提供工具/地图/层 API，但部分进阶工具与被动感知链路尚未达到“真实游戏后端全量可用”。以 [architecture-redesign.md](architecture-redesign.md) 的完成度表与 `npm run verify` / `npm test` 结果为准。

@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
+> **历史/legacy 文档**：本页记录重构前的设计对齐（`mc_assist`、旧 47 工具、旧技能与旧存储路径），不是当前工具面或当前实现的契约。当前分层与工具面见 [architecture.md](architecture.md) 与 [tools.md](tools.md)；相关设计动机保留在 [architecture-redesign.md](architecture-redesign.md)。
+
 本项目在保持 **Mineflayer 协议端 + 服务端 Compat 适配 + HeadlessMC 真实客户端** 三后端统一架构的基础上，吸收了社区优秀代理工程的结构化能力设计。
 
 ## 参考项目

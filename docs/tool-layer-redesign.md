@@ -1,8 +1,16 @@
 # 工具层重设计草案：通用原语、领域入口与可编程预设
 
-> 状态：工具层核心决策已确认（2026-12-24），待确定具体原语/领域清单与预设 schema。
+> 状态：**核心设计已落地为新工具面**（21 个静态工具 + 动态领域入口 + 双形态预设，契约见 [tools.md](tools.md)），**真实后端适配与领域类别扩展未完**。本文保留设计决策与取舍记录；实际契约以 `src/tools/definitions/` 与 [tools.md](tools.md) 为准。
 > 总体架构见 [architecture-redesign.md](architecture-redesign.md)；感知/上下文/地图见
 > [perception-context-atlas-design.md](perception-context-atlas-design.md)。
+
+**实现对照（与下文草案的差异）**
+
+- ✅ 基础 15 个与进阶 6 个名称已冻结并实现声明与绑定：`mc_status/connect/disconnect/chat/wait/stop/look/move/use/attack/dig/click/screen/observe/inventory`；`mc_search/get/craft/smelt/goto/follow`。
+- ✅ 领域入口动态生成与预设系统已实现：内置类别仅 `fishing`（`mc_fishing`，内置 `mc_fishing_default`、`mc_fishing_patience`）；`domainEntry` 实际支持 `skill/execute/save/list/get/validate/delete/enable/disable/export/import`（`help/doc/manual/describe` → `skill`，`run` → `execute`）；声明式与 JS 沙箱双形态；自定义预设校验通过即生效并存 PostgreSQL；chat/plugin 只读。
+- ✅ 工具运行时（Zod、audience、execution 元数据、profiles 自动导出、错误归一化）与 `bindToolRuntime` 显式绑定已实现；`mc_map` 未成为独立工具，地图/读图能力并入 `mc_observe`。
+- ✅ DSH 双层集成：插件已按新面重写（原生 `mc_layers`/`mc_worker_report`/`mc_worker_ack`），但无真实 DSH + 游戏联调。
+- ⚠️ 与下文“进阶工具可自动完成”的完整语义相比，当前缺口：`mc_get` 的 `getExecutor`、live 容器扫描、`mc_craft`/`mc_smelt` 真实后端适配器未在入口默认接通，可能返回 `GET_PORT_UNAVAILABLE`/`CAPABILITY_UNAVAILABLE`；`mc_search` 仅持久索引可用。`mc_build`/`mc_mine`/`mc_store`/`mc_travel` 等未成为新工具（分别归领域/预设或未实现）。工具集裁剪不再是旧 `MC_AGENT_TOOLSETS`，而是按声明 audience 生成 chat/worker/plugin/admin profile。
 
 ## 1. 目标
 
@@ -132,11 +140,11 @@ target:
 - `mc_map` 等图片工具需要 MCP 多内容块（`image/png` + 文本图例/热点索引/坐标变换），区别于普通 JSON 工具结果；
 - `toolsets` 从定义元数据生成，不再手工维护清单；`mc_assist` 属于旧高层入口，不保留，由「通用原语 + 领域入口 + 返回的 skill 文档」替代。
 
-## 6. 待讨论问题
+## 6. 决策落点与剩余问题
 
-1. 基础工具的精确参数/返回结构，以及 `mc_search` / `mc_get` / `mc_craft` / `mc_smelt` / `mc_goto` / `mc_follow` 的精确入参、结果结构与唯一编号规则。
-2. 领域入口（编排工具）的最终清单与边界（如 `mc_navigation`、`mc_storage`、`mc_survival` 是否单列；`mc_trading` 等）。
-3. 预设 manifest 的最终 schema、声明式流程语法、沙箱脚本 API/资源限制、版本与迁移规则。
-4. 新工具集如何划分（默认/按 DSH 角色/只读等），以及重写后的 DSH 插件页面/Worker 提示与预载策略。
-5. 地图/WebUI 的界面细节与 `/api/map/*` 精确返回结构。
-6. 旧 HTTP API / CLI / 环境变量的兼容边界（MCP 工具面已确定不保留旧业务工具；`mc_craft` 等新进阶工具不承诺与旧工具兼容）。
+1. **基础/进阶精确契约**：已落在 `src/tools/definitions/base.ts`、`advanced.ts` 并以 [tools.md](tools.md) 为文档；`mc_search` 结果 id、`mc_get` 取物执行与 `mc_craft`/`mc_smelt` 真实后端适配器仍有接线缺口。
+2. **领域入口清单**：机制与自定义类别注入已实现，但仓库内置仅 `fishing`；`mc_building`/`mc_mining`/`mc_farming` 等尚未作为内置类别落地（需要时按同一 manifest 机制新增，无需加 `if` 分支）。
+3. **预设 manifest/语法/限制**：最终 schema 在 `src/modules/automation/preset-types.ts`，声明式 `when/repeat/delayMs/onError`、模板引用、组步骤与沙箱白名单/超时/步数上限已实现并有单测；自定义预设版本/启用/导入导出已实现。
+4. **工具 profile 与 DSH 预载**：现有实现按声明 audience 生成 chat/worker/plugin/admin profile；Worker 不调用 `mc_chat`/`mc_connect`/`mc_disconnect`；DSH Worker 预载 18 个静态工具并按需加载领域入口。是否进一步按任务裁剪 profile 留待真实联调数据决定。
+5. **地图/WebUI**：`/api/map/*` 与 `src/web/` 已实现；`atlas_cells` terrain 投影并入 `MapService`、SSE 自动更新与真实地图联调待做。
+6. **兼容边界**：MCP 工具面已确定不保留旧业务工具；新 HTTP/层 API 与旧 `/api/companion/*` 不同，插件与服务端同仓切换；旧 `MC_AGENT_TOOLSETS`、`mcp:stdio`、`cli`、`doctor` 属 legacy 脚本/约定，待迁移或移除。

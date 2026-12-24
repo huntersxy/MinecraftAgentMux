@@ -1,5 +1,7 @@
 # 兼容模组的 Lua 查询脚本
 
+> **历史/legacy 文档**：`mc_lua` 工具的调用面不再属于当前 21 工具 + 领域入口的新工具面（legacy `src/legacy/mcp/` 中仍保留该工具实现，供旧脚本参考）。compat-mod 的 `/lua` 服务端能力与配置仍存在；如需在新架构恢复查询脚本入口，应经 `automation`/`runtime` 重新设计契约，而不是直接恢复旧工具名。本文仅作历史说明。
+
 `mc_lua` 让 Agent 在本机 NeoForge 服务器上组合查询、调试和热替换脚本。脚本可以找到没电的机器、筛选背包材料、核对配方和读取模组教程。实际操作继续使用 `mc_inventory`、`mc_container`、`mc_mine` 等已有工具。
 
 `mc_lua` 支持本机和远程 NeoForge 服务器，不需要令牌。兼容模组会在 Server List Ping 的 MOTD 附加 `[minecraftagentmux:adapter=minecraftagentmux-compat]` 与 `[minecraftagentmux:bridge=<实际端口>]`；客户端连接探测时自动读取服务器配置的 HTTP 桥端口，并复用它访问 `/registry/*` 与 `/lua`，无需在 `config/servers.json` 里手写端口。`/lua` 只接受配置玩家名与服务器游戏端口匹配的请求；服务端必须启用桥并以防火墙或可信内网保护，`/health` 的 `registry.luaEnabled` 应为 `true`。桥未启用或端口未知时返回 `UNSUPPORTED_BY_MODE`，请改用 `mc_script` 或 `mc_world`。

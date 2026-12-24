@@ -2,13 +2,18 @@
 
 [返回首页](../README.md) · [MCP 工具参考](tools.md) · [系统架构与路由](architecture.md) · [HeadlessMC 客户端](headlessmc.md)
 
+> **历史/legacy 文档**：本页大部分内容（旧 CLI 委托、`MC_AGENT_TOOLSETS`、JSON 记忆与旧工具行为）描述 `src/legacy/` 入口，仅供迁移期查阅。新入口的启动方式为 `npm run db:start && npm start`（`node src/index.ts serve`，默认 `127.0.0.1:8767`），数据库由 `MC_AGENT_DATABASE_URL` 配置（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`，连接失败即退出）；当前工具面见 [tools.md](tools.md)，新环境变量（`MC_AGENT_HOST/PORT/OWNER/DATABASE_URL/EMBEDDING_*` 等）以 [README](../README.md) 与 [architecture.md](architecture.md) 为准。`npm run doctor`、`npm run mcp:stdio`、`npm run cli` 仍走旧入口，待迁移。
+
 ## 1. HTTP 服务与 CLI 委托
 
-在仓库根目录前台启动：
+在仓库根目录前台启动（新架构需先启动 PostgreSQL；以下 `src/legacy/index.js serve` 命令属于旧入口）：
 
 ```sh
+# 新入口（推荐）
+npm run db:start
 npm start
-# 或指定端口
+
+# 旧入口（legacy，待迁移）
 node src/legacy/index.js serve --port 8877
 ```
 
@@ -150,7 +155,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 
 ## 4. 环境变量一览
 
-程序不自动加载 `.env`，请在启动终端或 MCP 客户端环境中配置（完整实现见 [src/legacy/config.js](../src/legacy/config.js)）：
+程序不自动加载 `.env`，请在启动终端或 MCP 客户端环境中配置（新实现见 [src/runtime/session/config.ts](../src/runtime/session/config.ts)；旧脚本仍使用 legacy 配置）：
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |

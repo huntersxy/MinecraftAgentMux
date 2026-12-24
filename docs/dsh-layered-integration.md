@@ -1,9 +1,18 @@
 # DSH 双层入口与 MinecraftAgentMux 融合设计（Chat + Worker）
 
-> 状态：已确认方向（2026-12-24）。所有新系统（被动感知、世界模型、PostgreSQL、进阶工具、预设）都是为
-> DSH 插件这类入口服务的；DSH 插件按新架构重写，但**必须保留 Chat 层 + Worker 层双层结构**。
+> 状态：**已实现并落盘，尚无真实 DSH 宿主 + 真实游戏会话联调**。服务端层 API（`/api/layers/*`、`/api/context/pack`、`/api/presets*`、`/api/map/*`）与 `integrations/dsh-companion-plugin/` 重写已完成单元/模拟验证；真实协议感知与 reflex 自动联动仍未接通（见 [architecture-redesign.md](architecture-redesign.md) 第 7、10 节）。
 > 相关文档：[perception-context-atlas-design.md](perception-context-atlas-design.md)、
-> [tool-layer-redesign.md](tool-layer-redesign.md)、[architecture-redesign.md](architecture-redesign.md)。
+> [tool-layer-redesign.md](tool-layer-redesign.md)、[architecture-redesign.md](architecture-redesign.md)、[插件 README](../integrations/dsh-companion-plugin/README.md)。
+
+**实际落点摘要（与下文设计措辞的差异）**
+
+- 新工具面为 **21 个静态工具（15 基础 + 6 进阶）+ 动态领域入口 `mc_<category>`**（内置 `mc_fishing` 与两个内置预设）；旧 `mc_companion`/`mc_assist`/旧 47 业务工具不在服务端工具面。
+- 服务端层接口：`GET /api/layers/status`、`POST/GET /api/layers/directives`、`POST /api/layers/directives/ack`、`POST /api/layers/reports`、`POST /api/layers/worker/stop`、`GET /api/layers/stream?audience=chat|worker|plugin`、`GET /api/context/pack?audience=...`、`GET /api/presets`、`GET /api/presets/:category/:name`、`POST /api/presets`；旧 `/api/companion/*` 不再由新服务提供。
+- 插件控制面：DSH 原生工具 **`mc_layers`**（`start`/`bind`、`status`、`directive`、`posture`、`stop_worker`、`stop`、`context`）；Worker 原生汇报/回执 **`mc_worker_report`** / **`mc_worker_ack`**（不是游戏工具名）。
+- 绑定与身份：服务端 `CompanionController.attachChat` 没有 HTTP 路由，`/api/layers/status` 的 `chat` 字段可能为空/旧值；Chat 绑定与 `DirectiveOrigin` 校验在插件本地完成，`posture` 写入降级为本地偏好。服务端姿态只读。
+- Worker：DSH 预设 `mc-companion-worker`，任务首个唤醒 `startActivation` 启动，后续 `steer` 复用；完成/强停/TTL/卸载时销毁。预载 18 个静态工具（基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect` + 进阶 6），领域入口经 `/mcp` `tools/list` 动态发现并按需加载；硬禁止 `mc_chat`、`mc_connect`、`mc_disconnect` 与旧工具名。
+- 插件页面已重写为分层控制台（运行时、layer KPI、上下文、指令、报告、预设、地图）并嵌入共享地图 `iframe`（`/ui/index.html?embed=1`，经 owner 只读代理 `/ui/*` 与 `/api/map/*`）。
+- **限制**：`runtime-manager.js` 已切换到新入口 `src/index.ts serve`（`FUTURE_RUNTIME_ENTRY` 为兼容别名）；无真实 DSH + 真实游戏联调；真实协议事件未接 WorldModel/reflex、部分进阶工具后端适配器未接通，会影响真实陪伴任务的可执行范围。
 
 ## 1. 不可改变的双层不变量
 
@@ -81,7 +90,7 @@ ContextBroker 按 `ContextAudience` 组装 `ContextPacket`，带来源、置信�
 
 ## 5. 重写后的 DSH 插件控制面（不保留 `mc_companion`）
 
-服务端新增/整理一组**层间控制与上下文 HTTP/SSE 接口**（具体路径重写时定稿，原则如下）：
+服务端已提供以下**层间控制与上下文 HTTP/SSE 接口**（实现位于 [src/interfaces/http/layer-api.ts](../src/interfaces/http/layer-api.ts)、[layer-stream.ts](../src/interfaces/http/layer-stream.ts)）：
 
 - **上下文/事件流**：按受众的 SSE（`chat` / `worker` / `plugin`），每个事件可附带对应 `ContextPacket`；
   支持 `Last-Event-ID` 重连补发，作用域/会话切换时重建。
@@ -107,11 +116,10 @@ ContextBroker 按 `ContextAudience` 组装 `ContextPacket`，带来源、置信�
 - **预设**：内置预设随仓库，AI 写的自定义预设校验通过即生效并存 PostgreSQL；Worker 在任务中可调用领域入口
   （如 `mc_fishing`）读 skill/运行预设/保存新变体；Chat 可通过指令建议或直接调用领域入口读取手册（只读）。
 
-## 7. 重写实施顺序（待落盘）
+## 7. 实施状态（原顺序已落盘）
 
-1. 服务端 layer 控制接口与上下文 SSE/`ContextPacket` 广播（替换旧 companion router 的 audience 语义，保留旧语义表）。
-2. 新工具运行时/预设系统上线，按 Chat/Worker/插件页生成工具 profile 与预加载清单。
-3. 重写 `integrations/dsh-companion-plugin`：Chat 绑定/流/上下文注入、Worker 启动/steer/报告/销毁、页面；
-   不再引用 `mc_companion` MCP 工具与旧 `mc_assist`。
-4. 页面接入共享地图/热点/上下文/预设组件；更新插件测试、README 与架构文档。
-5. 保留旧 companion HTTP 接口的兼容期或一次性切换由后续决定（插件与服务端同仓发布，倾向直接切换）。
+1. ✅ 服务端 layer 控制接口与 `/api/context/pack`、`/api/layers/stream` SSE（`Last-Event-ID`，heartbeat 15s）已实现；旧 `/api/companion/*` 不再暴露。
+2. ✅ 新工具运行时/预设系统与 profile 生成已上线；DSH Worker 预载清单与动态领域入口发现已实现。
+3. ✅ `integrations/dsh-companion-plugin` 已重写：Chat 绑定/双流/上下文注入、Worker 启动/steer/报告/销毁、分层控制台页面；不再引用 `mc_companion` MCP 工具与旧 `mc_assist`。
+4. ✅ 页面已接入共享地图 `iframe`、上下文、指令、报告、预设摘要；插件相关单测/静态检查存在，架构文档已更新。
+5. ⚠️ 联调未完成：真实 DSH 宿主 + 真实 Minecraft 会话的端到端验证（Chat/Worker 唤醒、Directive 邮箱、报告回收、共享地图、托管启动）；插件运行管理器已切到 `src/index.ts serve`，待真实环境验证。服务端真实协议事件/reflex 与部分进阶工具后端适配器缺口见 [architecture-redesign.md](architecture-redesign.md) 第 10 节。

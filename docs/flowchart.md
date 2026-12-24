@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [系统架构与路由](architecture.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
+> **历史/legacy 图（旧入口与旧工具面）**：本页及 [flowchart.svg](flowchart.svg) 绘制的是重构前 `McAgent` + 47 工具的链路（`mc_companion`/`mc_assist`/旧队列/旧记忆存储等），不代表当前实现。当前分层与请求流见 [architecture.md](architecture.md) 与 [agent-architecture.md](agent-architecture.md)；新工具面见 [tools.md](tools.md)。
+
 本页用 Mermaid 流程图梳理 MinecraftAgentMux 当前实现的关键链路。图中节点标注了核心模块或源码位置，便于从图反查代码；文档中的实线表示调用或数据流，虚线表示事件、上下文或异步反馈。
 
 > GitHub、GitLab 与多数 Markdown 预览器可直接渲染 Mermaid。已渲染的总览 SVG 见 [flowchart.svg](flowchart.svg)。

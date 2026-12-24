@@ -1,209 +1,151 @@
-# MCP 工具参考
+# MCP 工具契约（新工具面）
 
-无头客户端可请求 `GET /api/tools/mc_mine?compact=1`，只取参数名、类型、枚举和必填项。完整 JSON Schema 通过 `GET /api/tools/mc_mine` 或 `GET /api/tools?name=mine` 读取。无查询参数的 `GET /api/tools` 仍返回工具运行统计。
+[返回首页](../README.md) · [系统架构](architecture.md) · [工具层重设计](tool-layer-redesign.md) · [重构状态](architecture-redesign.md) · [配置](configuration.md)
 
-机器配方保留 `processing:true` 和 `station` 供检索，不能当作普通合成网格执行。`PROCESSING_REQUIRED` 表示需要查询该模组的加工流程。配方标签有多个合法材料时，规划器会回退不可行的材料选择。
+> 当前工具面：**21 个静态工具**（基础 15 + 进阶 6）+ 动态领域入口 `mc_<category>` + 预设资源。旧 47 个业务 `mc_*`、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool` 等已不属于当前契约（旧实现存档在 [src/legacy/](../src/legacy/README.md)）。声明式契约以 [src/tools/definitions/base.ts](../src/tools/definitions/base.ts)、[advanced.ts](../src/tools/definitions/advanced.ts) 为准；运行时可通过 MCP `tools/list` 查看实际注册列表。
 
-[返回首页](../README.md) · [配置与排错](configuration.md) · [导航与矿井](navigation.md) · [四层代理架构](agent-architecture.md)
+## 0. 调用方式、校验与结果
 
-旧版工具名和参数 Schema 按领域归档在 [src/legacy/tools/](../src/legacy/tools/)，由[注册表](../src/legacy/tools/registry.js)汇总；新版工具层的声明式契约见 [tool-layer-redesign.md](tool-layer-redesign.md)。运行时可通过 MCP `tools/list` 查看当前 `MC_AGENT_TOOLSETS` 生效的完整列表。下表中 `?` 表示可选参数。
-
-MCP、CLI（`node src/legacy/index.js tool <name> '<json>'`）与本地 HTTP（`POST /api/tool`）共用同一套工具名与参数（CLI 和 HTTP 也接受省略 `mc_` 前缀的短名）。HTTP 将结果放在 `result`，MCP 返回 `structuredContent`，CLI 直接输出 JSON。连接后请通过 `mc_status.capabilities` 确认当前后端支持的能力。
-
-### 参数校验与兼容性
-
-- MCP 由 SDK 校验。CLI 和 HTTP 在执行内置工具前检查已声明字段的类型、范围和必填项，保留额外字段供后端扩展使用。`/api/probe`、`/api/connect`、`/api/disconnect` 也使用对应工具的校验规则。
-- 例如 `{"tool":"mc_goto","args":{"waitMs":-1}}` 会返回 HTTP 400，`error.code` 为 `INVALID_ARGS`，`error.details.issues[0].path` 为 `["waitMs"]`。需要后台执行请传数字 `0`。CLI 会输出同样的字段错误并以非零状态退出。
-- CLI 和 HTTP 保留 `get_state`、`raw` 等别名。省略 `action` 时，`waypoint`、`container`、`inventory`、`smelt`、`queue`、`events` 仍分别默认执行 `list`、`scan`、`summary`、`plan`、`status`、`poll`。这些工具通过 MCP 调用时仍需明确传入 `action`。
-- `MC_AGENT_TOOLSETS=readonly` 与 `all,readonly` 都只注册标有 `readOnlyHint` 的 MCP 工具。`build,readonly` 则从建造工具集中筛选。这个配置只影响 MCP 工具列表，HTTP 和 CLI 仍可调用完整工具集。
+- 传输：MCP Streamable HTTP（stateless）`POST http://127.0.0.1:8767/mcp`；HTTP `POST /api/tool`（`{ "tool": "mc_status", "args": {} }`，接受 `mc_` 前缀或短名）；服务内部经 `ToolRuntime.invoke`。未连接时除 `mc_status`（及生命周期工具）外返回 `NOT_CONNECTED`，先调 `mc_connect`。
+- 入参由 Zod 校验；参数错误为 `INVALID_ARGS`（`details.issues` 列出路径）。结果统一含可读 `content`（MCP）与 `structuredContent`/HTTP `result` 结构化体；`mc_observe(map_image)` 额外带 `image/png` 内容块。
+- 能力缺失时返回结构化错误而非静默成功：`CAPABILITY_UNAVAILABLE`（依赖服务/端口未注入）、`UNSUPPORTED_BY_MODE`（后端不支持）、`GET_PORT_UNAVAILABLE`（取物执行器未接通）、`AUDIENCE_FORBIDDEN`（profile 不允许）等。
+- 不要把 `mc_wait`/`mc_observe` 当长任务轮询器；长时动作留意取消/超时/`mc_stop`。`background:true` 的 `mc_goto`/`mc_follow` 立即返回 `taskId`，用 `mc_stop({taskId})` 取消。
+- 调用者身份/取消/超时通过 `ToolCallContext` 的 `audience`、`caller`、`session`、`signal`、`deadlineMs`、`traceId` 传递；`mc_connect`/`mc_disconnect` 直接由 `SessionManager` 执行。
 
 ---
 
-## 快速上手流程
+## 1. 基础工具（15，通用原语）
 
-日常推荐使用 `MC_AGENT_TOOLSETS=assistant`，多数场景只需 `mc_assist`：
-
-| 入口 | 示例参数 | 作用 |
+| 工具 | 主要参数 | 行为与边界 |
 | --- | --- | --- |
-| `mc_assist` | `{"command":"observe","args":{"radius":4}}` | 单次返回规划用场景观测 |
-| `mc_assist` | `{"command":"collect","args":{"item":"furnace","count":1}}` | 递归规划并执行资源获取 |
-| `mc_assist` | `{"command":"task","args":{"action":"start","goal":"obtain 1 iron_pickaxe"}}` | 创建可恢复目标并监督后台队列 |
-
-标准连接与观测顺序：
-
-1. `mc_status {}` — 检查是否已在线；若已 `connected && inWorld`，无需重连。
-2. `mc_probe {"hostPort":"127.0.0.1:25565"}` — 可选，查看路由决策 `decision.mode` 与依据。
-3. `mc_connect {"hostPort":"127.0.0.1:25565","username":"AgentBot"}` — 连接或幂等复用会话（`reused: true`）；传 `reconnect: true` 强制重连。
-4. `mc_state {}` / `mc_observe {"blockRadius":12,"chatLimit":5}` — 确认进入世界并观测周边。
-5. 仅在明确要求退出游戏时调用 `mc_disconnect {}`（**回合或任务结束不要断开**）。
+| `mc_status` | `{}` | 会话/连接/能力/运行任务状态；断线时也可调用 |
+| `mc_connect` | `host`/`port` 或 `hostPort`；`username?`、`mode?`（auto/mineflayer/adapted:* /headlessmc）、`version?`、`auth?`（offline/microsoft）、`reconnect?`、`forceProbe?`、`timeoutMs?` | 连接或幂等复用在线会话；不得在任务结束时随意断开 |
+| `mc_disconnect` | `keepClient?` | 退出会话（仅主人明确要求时）；`headlessmc` 可保留客户端进程 |
+| `mc_chat` | `message?` 或 `messageBase64?`、`force?` | 发送聊天或 `/命令`；Chat 层专属，Worker 硬禁止 |
+| `mc_wait` | `ms?` 或 `ticks?`（二选一；1 tick=50ms，20 ticks=1s） | 等待并返回最新状态；不用于等待后台任务 |
+| `mc_stop` | `taskId?`、`reason?` | 取消指定任务或全部运行中动作；幂等且安全 |
+| `mc_look` | `yaw`/`pitch` 或 `target:{kind:"position",x,y,z}` / `{kind:"entity", entityId?|player?|type?}`（互斥） | 只转动视角，不移动；角度 yaw=0 朝南、90 朝西 |
+| `mc_move` | `forward?`、`back?`、`strafe?`、`jump?`、`sneak?`、`sprint?`、`durationMs?`（50–60000）、`ticks?` | 开环局部移动：不寻路、不绕障、不保证到达；用 `mc_goto`/`mc_follow` 做导航 |
+| `mc_use` | `target?`（省略=当前手持）：`{kind:"held"}`、`{kind:"item", item}`、`{kind:"block", x,y,z, face?}`、`{kind:"entity", entityId?|player?|type?}`；`holdMs?`、`button?`（left/right，默认 right）、`offhand?`、`slot?` | 右键/使用原语：吃什么/开什么由游戏决定，不在工具内写业务语义 |
+| `mc_attack` | `entityId?`/`player?`/`type?`（至少一个）、`radius?`、`holdMs?`、`times?`、`intervalMs?` | 左键攻击指定实体；不选战斗策略、不自动索敌 |
+| `mc_dig` | `target?`：`{kind:"look"}`（默认准星）、`{kind:"block", x,y,z}`、`{kind:"nearest", block, radius?}`；`holdMs?`、`allowDrop?` | 破坏目标方块；不规划矿道/区域挖掘/收集路线 |
+| `mc_click` | `slot?` 或 `elementId?`（原生 GUI）；`button?`（left/right/middle）、`mode?`（click/shift/quick_move/number_key/swap/throw）、`key?`、`count?` | GUI/背包槽位点击，或用 `mc_screen` 返回的 `elementId` 点原生界面 |
+| `mc_screen` | `slots?`、`minimize?`、`includeElements?` | 只读返回当前 GUI/容器类型、标题、槽位与可用元素，供 `mc_click` 使用 |
+| `mc_observe` | 见第 3 节 | 只读感知/世界模型/地图入口（默认 `scene`） |
+| `mc_inventory` | `action`：`summary`（默认）/`list`/`equip`/`eat`/`drop`；`item?`（支持 `best_pickaxe`/`best_sword`/`best_armor`/`food` 等选择器）、`count?`、`slot?`、`destination?`（hand/offhand/head/torso/legs/feet）、`all?`、`holdMs?` | 背包摘要/列表与装备/进食/丢弃；`summary/list` 只读 |
 
 ---
 
-## 1. 会话与路由管理（6 个）
+## 2. 进阶工具（6，确定性语义捷径）
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `mc_status` | 无 | 查询当前会话、能力矩阵（`capabilities`）、适配器、缓存、模组注册表摘要及 HeadlessMC/客户端桥状态 |
-| `mc_probe` | `hostPort` 或 `host`+`port?`, `mode?`, `username?`, `version?`, `auth?`, `loginProbe?`, `useCache?`, `forceProbe?`, `pingTimeoutMs?`, `probeTimeoutMs?` | 探测目标服务器与推荐路由模式；默认短暂登录探测，传 `loginProbe: false` 仅做 Server List Ping |
-| `mc_connect` | 同 `mc_probe`，另有 `reconnect?`, `timeoutMs?`, `spawnWaitMs?`, `keepAliveTimeoutMs?`, `clientMods?` | 按自动路由或指定模式连接服务器；同服同账号同模式在线时幂等复用；`keepAliveTimeoutMs` 默认自动适配服务端心跳间隔（`0` 禁用客户端超时但仍回应心跳） |
-| `mc_disconnect` | `keepClient?` | 断开当前连接；`headlessmc` 模式下传 `keepClient: true` 退出世界但保留客户端进程 |
-| `mc_adapters` | 无 | 列出支持的连接模式与已注册协议适配器 |
-| `mc_cache` | `action: "list" \| "clear"` 或 `clear?` | 查看或清空按服务器持久化保存的路由缓存 |
+| `mc_search` | `item`、`count?`（默认 1）、`near?`{x,y,z}、`radius?`（1–256）、`includeUnloaded?`（默认 true）、`limit?`（1–100） | 合并附近容器实时扫描与持久容器索引，返回带编号的结果（物品、数量、容器类型/坐标、距离、来源、新鲜度）；只读，不取物 |
+| `mc_get` | `id?`（来自 `mc_search` 结果）或 `item?`（至少一个）；`count?`、`from?`（`auto`/`inventory`/`containers` 或 `{kind:"container",x,y,z}`） | 按编号/物品前往容器取出并核对背包；目标移动/不足/受保护时结构化失败并提示重新搜索。**当前限制**：入口未注入 `getExecutor` 时返回 `GET_PORT_UNAVAILABLE` |
+| `mc_craft` | `item`、`count?`、`mode?`（`plan` 默认 / `execute`）、`strategy?`（auto/take_ready/craft_direct/withdraw_and_craft/smelt/cancel）、`inspectChests?`、`searchRadius?`、`allowSubCraft?`、`allowPlaceCraftingTable?` | 规划或执行合成（背包/附近或已索引工作站/配方）；缺料返回缺口与下一步建议。**当前限制**：真实后端 craft 适配器未在入口默认接通时返回 `CAPABILITY_UNAVAILABLE` |
+| `mc_smelt` | `action`：`plan`（默认）/`start`/`status`/`collect`；`input?` 或 `item?`（plan/start 至少一个）、`count?`、`fuel?`、`fuelCount?`、`pos?`、`timeoutMs?` | 熔炉规划/装填开烧/查状态/收成品；缺料或燃料返回结构化缺口。**当前限制**：真实后端 smelt 适配器未接通时返回 `CAPABILITY_UNAVAILABLE` |
+| `mc_goto` | `target`（必填，见下）、`range?`（0–32）、`timeoutMs?`（默认 180000）、`dimension?`、`allowBreak?`（默认 false）、`allowPlace?`（默认 false）、`background?`（默认 false） | 一次性到达并校验；不跨维度；目标 stale/缺失返回结构化失败。`background:true` 返回 `taskId` |
+| `mc_follow` | `target`（见下）、`distance?`（默认 3，1–64）、`range?`（默认 2，0.5–32）、`timeoutMs?`（默认 180000）、`background?` | 持续跟随移动目标直到停止条件/超时/丢失/`mc_stop`，返回终止原因；不要用循环 `mc_goto` 模拟 |
+
+**`mc_goto.target` 形状**
+
+```ts
+type GotoTarget =
+  | { kind: 'position'; x: number; y: number; z: number }
+  | { kind: 'block'; block: string; radius?: number }          // 最近匹配；半径 1..128
+  | { kind: 'entity'; player?: string; entityId?: number; type?: string } // 至少一个选择器
+  | { kind: 'place'; placeId?: string; placeType?: string; label?: string } // 至少一个
+  | { kind: 'waypoint'; name: string };
+```
+
+**`mc_follow.target` 形状**
+
+```ts
+type FollowTarget =
+  | { kind: 'player'; player: string }
+  | { kind: 'entity'; entityId?: number; player?: string; type?: string }; // 至少一个选择器
+```
+
+> 目标语义与设计边界见 [tool-layer-redesign.md](tool-layer-redesign.md) 第 3.2 节；`mc_move` 是动作、`mc_goto` 是到达、`mc_follow` 是持续关系。旧 `mc_path`/`mc_nav_config`/`mc_nav_action`/`mc_waypoint`/`mc_mine`/`mc_container` 等已移除。
 
 ---
 
-## 2. 感知与底层控制（15 个）
+## 3. `mc_observe` 动作
 
-> **角度与时间约定**：朝向沿用游戏坐标系，`yaw = 0°` 朝南、`90°` 朝西，`pitch > 0` 向下看；直接传 `x, y, z` 时无需换算。移动与等待按每刻 50 ms 换算，同时指定 `ms` 与 `ticks` 时优先毫秒。
+只读；不修改世界/任务。过滤参数：`radius?`（1–256）、`center?`{x,y,z}、`bounds?`{min,max}、`level?`（0–4 语义 LOD）、`layers?`（地图图层名数组）、`blockTypes?`、`hotspotTypes?`、`limit?`（1–500）、`includeStale?`、`dimension?`。
 
-| 工具 | 主要参数 | 行为 |
+| `action` | 输入 | 输出 |
 | --- | --- | --- |
-| `mc_state` | 无 | 返回位置、方块坐标、朝向、生命、饱食度、氧气、经验、游戏模式、时间、天气、手持物品、快捷栏与在线玩家 |
-| `mc_observe` | `radius?`/`blockRadius?`, `entityRadius?`, `includeBlocks?`, `includeEntities?`, `includeInventory?`, `chatLimit?`, `includeRender?` | 综合返回状态、周边方块、实体、背包与近期聊天；无客户端桥时 HeadlessMC 回退为界面渲染文本 |
-| `mc_screen` | 无 | 返回当前打开容器/界面的槽位、标题与手持物；真实客户端附带原生 GUI `elements[]` |
-| `mc_screenshot` | `save?`, `name?` | 尝试截取客户端画面（仅 `headlessmc` 尝试；协议端或无头环境返回结构化提示） |
-| `mc_chat` | `message?`, `messageBase64?`, `force?` | 发送聊天或 `/命令`；内置乱码问号拦截，支持 Base64 无损传输中文 |
-| `mc_move` | `forward?`, `strafe?`, `jump?`, `sprint?`, `sneak?`, `ticks?`/`durationMs?`, `yaw?`, `pitch?` | 短时底层键盘式移动 |
-| `mc_look` | `yaw`, `pitch` 或 `x`, `y`, `z` | 转向指定角度或坐标（协议端与带桥客户端均支持） |
-| `mc_interact` | `action`, `x,y,z?`, `face?`, `entityId?`, `slot?`, `item?` | 底层世界交互：`use_item` / `use_block` / `dig_block` / `break_block` / `place_block` / `attack_entity` / `switch_hotbar` / `equip` / `respawn` / `drop_item` |
-| `mc_click` | `slot`, `button?`, `mode?`（或客户端 `elementId`） | 统一容器/背包槽位点击（`left` / `right` / `shift` / `quick_move` / `swap` / `throw`），客户端也可按 `elementId` 点原生 GUI |
-| `mc_wait` | `ms?` 或 `ticks?` | 等待指定时长并返回最新状态（等待聊天/事件请用 `mc_events` 或陪伴总线） |
-| `mc_logs` | `lines?`, `filter?` | 读取近期聊天记录与后端/客户端日志 |
-| `mc_set_text` | 见 Schema | 真实客户端专属：向原生 GUI 输入框写入文本 |
-| `mc_press_key` | 见 Schema | 真实客户端专属：发送原生客户端按键 |
-| `mc_game_command` | 见 Schema | 真实客户端专属：执行 HeadlessMC/客户端级命令 |
-| `mc_backend_raw` | 见 Schema | 底层后端原生调用透传（调试与高级扩展用） |
+| `state` | 无（可带 `dimension`） | 自身/世界状态（委托会话 host） |
+| `scene`（默认） | 查询范围/图层 | `WorldModel` 的 places/threats/features/landmarks + `MapService` 投影场景 +（可用时）host 的实时 `state` 快照 |
+| `features` | `bounds?`、`level?`、`limit?` | LOD 语义特征/地点摘要与投影热点 |
+| `blocks` | `radius?`、`center?`/`bounds?`、`blockTypes?`、`limit?` | 附近方块查询（优先 host 读取；无 host 时回退到感知结果） |
+| `hotspots` | `hotspotTypes?`、`includeStale?`、`limit?` 等 | 实时 `MapService` 热点与 Atlas 持久热点合并（live 优先），带来源/新鲜度元数据；持久记录不会因时间被隐藏 |
+| `inspect` | `placeId`（必填） | 热点/地点详情（含持久 atlas 记录、证据、时间线等可用字段） |
+| `legend` | 查询范围/图层 | 图层/符号图例 |
+| `map_image` | 范围/图层 | PNG 图片块（`image/png`）+ 元数据文本块：legend、热点编号索引、坐标变换/中心/缩放/像素尺寸、截断与范围信息；无 `MapService` 时返回 `CAPABILITY_UNAVAILABLE` |
+
+> `includeStale` 仅是查询过滤命名（是否包含较早观测的记录）；缓存本身**不会因 `observedAt` 过期被删除**。当前 `MapService` 尚未并入 `atlas_cells` 的 terrain 投影。
 
 ---
 
-## 3. 统一导航、挖掘与路标（8 个）
+## 4. 动态领域入口 `mc_<category>`
 
-| 工具 | 主要参数 | 行为 |
+- 入口由 `PresetRegistry` 的类别 manifest 动态生成（当前内置 `fishing` → `mc_fishing`；自定义类别可注入注册表）；每个入口一个 MCP 工具，**预设本身不注册成工具**。
+- 输入为宽松对象（保留未知字段），主要字段：`action?`、`preset?`（字符串 id 或 manifest 对象）、`name?`（id 别名）、`args?`（执行参数，按预设 `paramsSchema` 校验）、`params?`（`args` 别名）、`config?`（类别配置覆盖）、`manifest?`/`definition?`（保存/校验的 manifest）、`document?`/`exportDocument?`（导入文档）、`asName?`、`overwrite?`、`source?`（`ai`/`owner`）、`owner?`、`includeDisabled?`。
+- 路由：无 `preset` 且无 `action`，或 `action` 为 `skill`/`help`/`doc`/`manual`/`describe` → 返回 skill 文档（含默认流程、配置、API 白名单、预设列表、自定义指南）；带 `preset` 且无 `action` 或 `action:"execute"`/`"run"` → 执行；其余见下表。
+- 失败不抛异常，统一返回 `{ok:false, category, action, preset?, error:{code,message,...}}`；常见错误码：`PRESET_NOT_FOUND`、`PRESET_INVALID`、`PRESET_CONFLICT`、`PRESET_READ_ONLY`、`PRESET_DISABLED`、`PRESET_TIMEOUT`、`PRESET_BUDGET_EXCEEDED`、`PRESET_SANDBOX_VIOLATION`、`PRESET_UNSUPPORTED`、`PRESET_EXECUTION_FAILED`。
+
+| `action` | 需要的字段 | 行为 |
 | --- | --- | --- |
-| `mc_goto` | `x,y?,z` / `y` (`goal:"y"`) / `block` / `waypoint` / `target`/`type` / `goal:"invert"`, `range?`, `allowBreak?`, `allowPlace?`, `progressive?`, `waitMs?` | 两端共用 A* 规划、分段移动和危险检查。可按配置清障或使用背包内方块补路，无可行路径返回 `NO_PATH` |
-| `mc_mine` | `block`/`blocks`, `count?`, `countMode?`（默认 `delta`）, `x,y,z?`, `from`/`to?`, `radius?`, `resumeTaskId?`, `legitMine?`, `useHelpers?`, `allowBreak?`, `allowPlace?`, `collect?`, `routeShape?`, `routeWidth?`, `waitMs?` | 按注册表选工具、检查流体和建筑保护、尝试收集掉落。结果区分 `mined`/`collected`/`uncollectedDrops` 与 `route` 摘要；地下矿点自动修建校验过的可复走矿井，绝不隐式垂直下挖；超时可凭 `resumeTaskId` 续挖 |
-| `mc_follow` | `target` 或 `type`, `stopDistance?`, `once?`, `waitMs?` | 持续跟随玩家或实体 |
-| `mc_stop` | `taskId?`, `reason?` | 省略 `taskId` 会停止整个任务链、活动脚本、队列和主动闲置，传入时只取消该导航。已结束的导航任务 ID 不会取消新的导航任务。路线施工按完整台阶保存进度 |
-| `mc_path` | `taskId?`, `probe?` | 查询活动任务进度、路径预览、路线施工级数与最近任务历史 |
-| `mc_nav_config` | `allowBreak?`, `allowPlace?`, `allow1by1towers?`, `allowParkour?`, `allowSprint?`, `canOpenDoors?`, `maxFallHeight?`, `protectBuilds?`, `avoidHazards?`, `avoidHostileMobs?`, `legitMine?`, `autoTool?`, `dangerHealth?`, `routeShape?`, `routeWidth?`, `routeHeadroom?`, `routeSearchRadius?`, `protectRoutes?` | 读取或热更新统一 A* 配置。跑酷、自动开门和垂直垫高开关仅为兼容旧配置保留 |
-| `mc_nav_action` | `action`: `surface` / `explore` / `tunnel` / `staircase_mine` / `route_plan` / `route_build` / `route_resume` / `route_list` / `route_forget` / `farm` / `flee` / `clear_area` / `pause` / `resume`，以及 `allowBreak?`, `allowPlace?`, `replant?`, `shape?`, `width?`, `headroom?`, `direction?`, `depth?`, `toY?`, `routeId?` | 高级导航与结构化矿井管理。`route_plan` 只读返回方案与拒绝原因，`route_build`/`staircase_mine` 施工可复走斜坡或螺旋楼梯，`route_resume`/`route_list`/`route_forget` 管理持久化路线记忆 |
-| `mc_waypoint` | `action`: `set_home` / `home` / `save` / `list` / `get` / `delete` / `goto`, `name?`, `x,y,z?` | 持久化路标管理；绑定服务器 world identity，跨存档拒绝误用旧路点，导航前校验站立空间与地面支撑 |
+| `skill`（默认无 preset） | `includeDisabled?` | 返回类别 skill 文档与 `markdown` |
+| `list` | `includeDisabled?` | 列出本作用域内置（只读）+ 自定义预设（含启用/禁用状态） |
+| `get` | `preset`/`name` | 取单个预设条目（manifest、builtin 标志、作用域） |
+| `validate` | `manifest`（或 `preset` 对象，或 `preset` ID 校验已存条目） | 校验 manifest/已存条目并返回 `validation.issues`；不写入 |
+| `save` | `manifest` 或 `preset` ID + `definition` | 校验并保存自定义预设（新建 version=1，更新 version+1，保留 `createdAt`）；**校验通过即生效**并持久化 PostgreSQL |
+| `delete` | `preset`/`name` | 删除自定义预设；内置返回 `PRESET_CONFLICT` |
+| `enable` / `disable` | `preset`/`name` | 切换自定义预设启用状态；禁用后仍可见但拒绝执行；内置不可改 |
+| `export` | `preset`/`name` | 导出 `{format:"mc-agent-preset", formatVersion:1, preset}` 文档 |
+| `import` | `document`（或 `manifest`/`exportDocument`/对象 `preset`），`asName?`、`overwrite?` | 导入导出文档或裸 manifest；重名内置或已存自定义需 `asName`/`overwrite:true`；内置 ID 永不可覆盖 |
+| `execute` | `preset` + 可选 `args`/`params`/`config` | 在类别执行环境中运行；返回 `execution`、`result`/`steps`/`logs`/`error` |
+
+**只读策略**：`chat` 与 `plugin` audience 调用领域入口时 `readOnly:true`，`execute`/`save`/`delete`/`enable`/`disable`/`import` 返回 `PRESET_READ_ONLY`；`skill`/`list`/`get`/`validate`/`export` 可用。`worker`/`admin` 可写。
 
 ---
 
-## 4. 高阶生存、建造与记忆技能（10 个）
+## 5. 预设：双形态与生效规则
 
-| 工具 | 主要参数 | 行为 |
-| --- | --- | --- |
-| `mc_assist` | `command`: `system` / `observe` / `navigate` / `collect` / `craft` / `storage` / `inventory` / `build` / `interact` / `survive` / `task` / `memory` / `chat` / `screen` / `companion` / `stop`, `args?` | 高层意图总入口，统一分发 16 类领域能力，减少模型工具记忆负担 |
-| `mc_obtain` | `item`, `count?`, `mode?`（`plan` \| `execute`）, `waitMs?`（执行默认 `0`） | 全科技树递归规划与后台执行，自动跳过背包/箱子/周边已有环节 |
-| `mc_craft` | `item`, `count?`（增量，上限 2304）, `mode?`（`plan` \| `execute`）, `strategy?`（`auto`/`take_ready`/`craft_direct`/`withdraw_and_craft`/`smelt`/`cancel`）, `inspectChests?` | 分阶段智能合成：查背包、查箱子记忆、推导子配方与替代材料、按距离尝试多工作台，返回可选策略与准确增量计数 |
-| `mc_smelt` | `action`: `plan` / `start` / `status` / `collect`, `item?`, `input?`, `fuel?`, `count?`, `fuelCount?`, `allowPlaceFurnace?`, `x,y,z?` | 熔炉规划、多炉分量装填开烧、查进度与收成品（默认不自动放新炉） |
-| `mc_recipes` | `item` | 查询当前后端与模组注册表中的合成与烧炼配方 |
-| `mc_container` | `action`: `scan` / `inspect` / `search` / `withdraw` / `deposit`, `item?`, `items?`, `allExcept?`, `x,y,z?`, `radius?` | 扫描与盘点箱子/木桶/潜影盒写入持久化 `ChestMemory`，支持跨箱检索与批量存取 |
-| `mc_inventory` | `action`: `summary` / `equip` / `eat` / `drop` / `collect`, `item?`（支持 `best_armor`/`best_pickaxe`/`best_sword`/`shield`/`food`）, `count?`, `all?` | 背包总览、智能最优装备、自动进食、按精确数量丢弃与拾取附近掉落物 |
-| `mc_world` | `action`: `describe_scene` / `find_blocks` / `blocks_at` / `raycast` / `region_scan` / `inspect_entrance` / `render_structure` / `enter_pen` / `modded_registry` / `find_entities` / `sleep` / `use_block` / `place_block` / `combat_engage` | 场景观测、方块/实体检索、射线检测、区域扫描、结构渲染、穿门核验、模组注册表查询、睡觉、带朝向校验的放置与低血保护战斗 |
-| `mc_build` | `action`: `help` / `presets` / `plan` / `verify` / `prepare_site` / `execute` / `repair`, `preset?`, `origin?`, `blueprint?`/`blocks?`, `strictValidation?`, `allowUnsuitableMaterials?`, `requireMaterials?`, `requireTools?`, `checkSupport?`, `maxBlocks?`, `replaceMismatched?`, `protectionMargin?` | 参数化建筑预设（`starter_shelter`/`animal_pen`/`crop_farm`/`workstation_hub`/`bridge`/`staircase_entrance`）与蓝图建造：`help` 返回支持动作、参数、示例与预设摘要；墙/地板/屋顶/桥面等结构角色默认拒绝泥土、沙、砾石、树叶、雪、冰等松散或易碎材料（需显式 `allowUnsuitableMaterials:true` 才允许）；开工前按剩余蓝图全量核对材料与所需工具，缺口清单原样返回且不动工；已校验方块续建不重复计数，进度分母始终为完整蓝图；只有所有蓝图格逐项校验通过才返回 `status:"complete"`、`ok:true` 并登记建筑保护区，否则 `status:"incomplete"` 并给出按 `wall`/`roof`/`floor`/`door` 等角色分组的 `gaps` 与剩余数量。门按上下两半成对建模/计数，`bed`/`torch` 可用 `false`/`null`/`"air"` 关闭，带门预设不允许通过把 `door` 改为 `air` 绕过材料缺口 |
-| `mc_memory` | `action`: `search` / `rag_search` / `context_pack` / `stats` / `reindex` + `remember` / `recall` / `forget` / `snapshot` / `stations` / `structures` / `is_protected` + `incidents` / `deaths` / `recent` / `candidates` / `risks` / `risk_at` + `remember_experience` / `search_experiences` / `experiences` / `forget_experience` / `experience_stats`，配合 `domains?`、`query?`、`position?`、`task?`、`summary?`、`lessons?`、`tags?`、`tools?`、`outcome?`、`id?` | **统一 RAG 记忆中枢（`MemoryHub`）**：融合世界记忆、任务经验、受伤死亡危险与箱子记忆四大库，底层由共享混合 RAG 引擎（BM25 + 中英双语分词 + 可选远程向量 Embedding + RRF + 空间/时效加权）驱动，支持单次 `search` / `context_pack` 跨库召回并输出可直接注入的 `contextBlock` |
-
-### 模组清单、教程和辅助采集
-
-先用 `mc_memory` 查询当前服务器的模组信息。`mc_world` 的 `modded_registry` 加 `kind:"mods"` 也会返回这份清单。以下为独立的 HTTP 工具请求。
-
-```json
-{"tool":"mc_memory","args":{"action":"mods","limit":30,"offset":0}}
-```
-
-`mods` 列出探测结果，`reports` 是玩家或手动补充的记录，`helpers` 是与采集相关的提示。`complete:true` 表示服务端完成了加载器枚举。来源 `loader` 表示模组实际加载，`namespace` 仅代表注册内容的命名空间，`ping` 可能只是部分信息。安装情况不能证明当前开关、绑定或权限。`mc_status.serverMods` 和 `mc_companion brief` 会给出简要信息。
-
-**读教程。** 例如想知道 AE2 充能器没有电网时怎么用，可以这样查。
-
-```json
-{"tool":"mc_world","args":{"action":"mod_guide","mod":"ae2","query":"充能器 手摇供电"}}
-```
-
-`source:"book"` 是模组随附书页，`source:"reference"` 是有出处的攻略摘要。继续阅读时，传入上一次的 `page`（结果中的 `path` 或 `url`）和 `offset`（结果中的 `nextOffset`）。`online:true` 会尝试读取最相关的预设 HTTPS 参考文章，正文在 `onlineText` 中。未匹配、超时或离线时保留本地结果。`versionMismatch` 标记跨版本参考。精简工具集可使用 `mc_assist` 的 `observe` 命令，在 `args` 中传入同样的参数。
-
-**记录服务器规则。** 游戏聊天和玩家指令中的明确陈述会被提取为服务器级提示，提问和猜测会被过滤。普通玩家说法仅供参考。无法自动识别的模组，也可以明确记录名称和用法。下例仅适用于已经核实需要潜行的服务器。
-
-```json
-{"tool":"mc_memory","args":{"action":"remember_mod","mod":"本服的伐木助手","capability":"tree_felling","trigger":"sneak","enabled":true}}
-```
-
-- `capability` 可省略，已接入的批量采集能力为 `tree_felling` 和 `vein_mining`。`trigger` 支持 `unknown`、`automatic`、`sneak`、`standing`、`key`。可用 `note` 记录补充信息。`enabled:false` 表示停用。`forget_mod` 需要提供 `mod`，只清除当前服务器的提示。
-- 手动记录、配置的主人、指令、普通玩家按此顺序优先。自动潜行仅使用主人或手动确认的规则。专用客户端热键只提示，不会直接执行聊天或网页中的按键、命令和脚本。
-- `mc_mine` 对批量按名称采集进行检查。只有工具合适、同类连通方块已知且数量不超过剩余需求时才尝试主动触发。单点、区域、精确开采和施工禁用辅助触发。`useHelpers:false` 关闭本次 AI 辅助，服务器自身的自动连锁仍可能生效。
-- 返回的 `result.helper` 给出来源、触发方式、是否主动潜行及实际观察到的额外破块数。连续两次未观察到额外破块会在本次任务中回退。`collected` 单独报告背包净增量。请以服务端实际配方、现场方块和背包结果为准。
-
-### 记忆的查询与删除
-
-`mc_assist` 的 memory 命令和 `mc_memory` 共用 MemoryHub。`search`、`rag_search` 和 `context_pack` 默认只检索当前服务器、存档及维度。`search_experiences` 仅返回可复用经验。`experiences` 的 `history` 从独立经历库关联返回最近最多 20 条仍保留的记录。
-
-**查看机器人为什么换了策略。** 以下是 3 个独立的 `POST /api/tool` 请求。最后一个请求只做规划。
-
-```json
-{"tool":"mc_memory","args":{"action":"episodes","tool":"craft","target":"stick","limit":10}}
-```
-
-```json
-{"tool":"mc_memory","args":{"action":"strategy_stats","tool":"craft","target":"stick"}}
-```
-
-```json
-{"tool":"mc_craft","args":{"mode":"plan","item":"stick","count":4}}
-```
-
-- `episodes` 按时间倒序列出单次经历。可通过 `taskId` 追踪导航任务、队列或目标，也可按 `experienceId`、`tool`、`target`、`strategy`、`outcome` 筛选。`scored` 表示实际执行是否参与评分。
-- `strategy_stats` 返回各策略的尝试数、成功数、失败数、部分完成数、累计成功率 `successRate` 和近期排序分数 `score`。可按 `tool`、`target`、`strategy` 筛选。工具名使用短名。
-- 自动方案的 `strategyDecision` 记录原先选择 `baseline`、最终选择 `selected`、是否改变 `changed` 和候选依据 `evidence`。矿道方案中可在 `route.strategyDecision` 查看。具体规则见[代理架构](agent-architecture.md)。
-
-| 操作 | 需要的参数 | 影响范围 |
-| --- | --- | --- |
-| forget | 非空 key | 当前范围内的一条世界事实 |
-| forget_experience | 非空 id | 当前范围内的一条经验 |
-| clear_world | confirm=true，可选非空 category | 当前范围内的世界记忆，包含建筑保护和路线，谨慎使用 |
-| clear_experiences | confirm=true | 当前范围内的经验与策略分数，保留独立经历，不会根据旧经历自动恢复分数 |
-| clear_episodes | confirm=true | 当前范围内的单次经历，保留经验摘要、累计次数和策略分数 |
-
-删除单条经验会移除该摘要及其分数，已保存的独立经历仍可在经历库查询。省略删除目标不会清空数据。批量清理不接受 allScopes=true。跨范围读取必须显式使用 allScopes=true，空间距离只对当前范围计算。reindex 默认只处理当前范围，过期世界事实和失效危险点不再参与检索。
-
+- **内置预设**：随仓库源码版本化（`src/modules/automation/builtin-presets.ts`），只读、不写数据库。当前内置：`mc_fishing_default`（默认钓鱼流程：status → 装备鱼竿 → 找水域 → 3 次 cast/wait/reel）、`mc_fishing_patience`（更长等待/更耐心的变体）。类别 `fishing` 的配置含 `rod`、`waterSearchRadius`、`autoEquipRod`。
+- **自定义预设**：ID 形如 `mc_<category>_<suffix>`（例如 `mc_fishing_1`），带 `category`、`description`、`paramsSchema`、`configDefaults`、`implementation`、`requirements`、`source`（`ai`/`owner`）与归属/版本/启用状态。按 `SessionIdentity` 派生的作用域持久化到 PostgreSQL（`003_preset_schema`），不能占用内置 ID。
+- **声明式实现**：`{ kind:"declarative", steps:[...] }`。普通步骤 `{id, tool, args?, when?, repeat?, delayMs?, onError?}`；组步骤 `{kind:"group", id, steps:[...], when?, repeat?, delayMs?, onError?}`（整组重复）。参数模板：`$params.x`、`$config.x`、`$prev`、`$prev.path`、`$steps.<id>.path`、数组数字下标、`$$` 转义；`when` 支持布尔/模板表达式（如 `"$config.autoEquipRod"`、`"!$prev.ok"`）；默认失败即停，`onError:"continue"` 继续，取消/预算耗尽始终终止；每次尝试记入 `steps`。上限 `maxSteps:128`、`repeat≤100`、`delayMs≤600000`。
+- **沙箱脚本实现**：`{ kind:"sandbox", language:"javascript", apiVersion:1, source:"async function (mc, params, ctx, config) { ... }", timeoutMs?, maxSteps? }`。只能调用类别 skill 文档 API 白名单中的 `mc.<tool>(...)`/`mc.call("mc_x", ...)` 与 `mc.log`；无 `require`/`import`/`process`/`fs`/网络/定时器；超时、步数与取消受限（失败码 `PRESET_TIMEOUT`/`PRESET_BUDGET_EXCEEDED`/`PRESET_SANDBOX_VIOLATION`）。执行依赖会话工具运行时的 `deferredInvoker` 与沙箱端口，由组合根注入。
+- **生效与持久化**：`validate` 只校验不改状态；`save`/`import` 在完整校验通过后写入即启用；更新版本号递增；禁用不删除；删除/导出的作用域与读取一致。内置预设永不落库、不可覆盖/禁用/删除。预设可经 HTTP `/api/presets`、`/api/presets/:category/:name` 与领域入口两条路径访问。
+- **未完成/注意**：预设执行质量取决于所调用基础/进阶工具的后端适配器是否接通（如 `mc_get`/`mc_craft` 的缺口会影响 `mc_fishing` 的取物收集步骤）；skill 文档中的 API 表是白名单与调用示例，不代表每个工具当前都已连接真实后端。
 
 ---
 
-## 5. 异步编排、陪伴总线、事件、闲置与可编程接口（7 个）
+## 6. 工具 profile（由定义元数据生成）
 
-| 工具 | 主要参数 | 行为 |
+生成逻辑在 [src/tools/definitions/profiles.ts](../src/tools/definitions/profiles.ts) 与 [src/runtime/tools/profiles.ts](../src/runtime/tools/profiles.ts)；`getToolProfile(audience, definitions)` 按 `audiences` + `AUDIENCE_HARD_BLOCK` 导出，领域入口对 `chat/worker/plugin/admin` 可见但由处理器施加只读限制。
+
+| audience | 默认 profile（近似） | 说明 |
 | --- | --- | --- |
-| `mc_companion` | `action`: `status` / `brief` / `enable` / `disable` / `configure` / `send_directive` / `directives` / `ack_directive` / `report` / `reports` / `dispatch` / `update` / `wakeups` / `ack` / `subscribe` / `unsubscribe` / `subscriptions` / `guide`, `audience?`, `text?`, `mode?`, `urgency?`, `owner?`, `posture?`, `inactivityWakeupMs?`, `operation?`, `announce?` | 非阻塞双层（Chat + Worker）陪伴编排与消息总线：游戏内聊天直达 `chat`，`send_directive` 非破坏性写入指令邮箱并随路附带 `_pendingDirectives`，Worker 自主决定软改或强停并用 `report` 回报；管理模型可控闲置生命周期 |
-| `mc_queue` | `action`: `enqueue` / `append` / `prepend` / `insert` / `replace_pending` / `status` / `pause` / `resume` / `cancel` / `clear` / `wait`, `steps`, `waitMs?` | 可热编辑后台动作队列：运行中可修改后续步骤而不打断当前步，支持 `parallel[]` 与 `lookahead[]` 边跑边规划 |
-| `mc_sequence` | `steps[]`, `background?`, `waitMs?`, `dryRun?`, `dangerHealth?` | 多步流水线，支持 `$prev.*` / `$steps.<id>.*` 插值、条件分支 `when`、并行与低血自动熔断 |
-| `mc_events` | `action`: `poll` / `wait` / `subscribe_webhook` / `unsubscribe_webhook` / `list_webhooks`, `sinceId?`, `types?`, `filter?` | 底层实时事件总线（聊天/死亡/残血/队列状态），支持轮询、SSE 与 Webhook（陪伴场景请优先使用 `mc_companion`） |
-| `mc_idle` | `enabled?`, `action`: `set_plan`/`save_plan`/`list_plans`/`load_plan`/`delete_plan`/`plan_context`/`behaviors`/`reflexes`/`enable`/`disable`/`toggle`/`pause`/`resume`/`stop`/`status`/`presets`/`set_home`, `plan?`, `persist?`, `planName?`, `reflexes?`, `preset?`, `homeWaypoint?`, `preferSurface?`, `idleDelayMs?`, `radius?`, `activities?`, `gatherBlocks?` | 双层闲置自主引擎：Layer A 常驻保命反射（进食/重生/危险撤离/遇袭自卫，关闲置仍生效，可经 `action="reflexes"` 独立配置）；Layer B 执行 Worker 动态设计的 `IdlePlan`（`plan_context` 查当前进度与已保存方案、`set_plan` 提交按权重/冷却组合的行为积木如 `gather_nearby`/`tend_farm`/`collect_furnace`/`inspect_chest`/`explore`/`auto_sleep`/`script`/`custom_tool`），支持 AI 临时编写沙盒 JS 行为并设 `persist: true` / `saveAs` 持久化落盘至 `custom-tools.json` 与 `idle-plans.json`，跨重启复用；达标/背包满时触发 `idle_replan_needed` 回调 Worker 重设计 |
-| [`mc_lua`](lua.md) | `action`, `name?`, `code?`, `params?`, `query?` | 本机 NeoForge 兼容模组的 Lua 查询脚本。支持 discover、check、run、load、list、get、unload、stop、search、history、verify、rollback、forget |
-| `mc_script` | `code`, `params?`, `timeoutMs?`, `maxCalls?` | 沙盒化异步 JS 环境，通过统一 `mc.*` SDK（及 `mc.runCustom`）编写任意自定义逻辑，支持 `mc_stop` 中止 |
-| `mc_custom_tool` | `action`: `list` / `get` / `register` / `update` / `enable` / `disable` / `delete` / `validate` / `run` / `export` / `import`, `name`, `kind`, `code`/`steps`, `paramsSchema`, `defaultArgs`, `params` | 持久化自定义工具全生命周期管理，可通过 `custom:<name>` 在 HTTP/WebUI/脚本中复用 |
+| `chat` | `mc_status`、`mc_observe`、`mc_chat`、`mc_wait` + 领域入口（只读） | 只读/沟通；`AUDIENCE_HARD_BLOCK` 默认排除 `connect`/`disconnect`（插件在主人明确要求后可显式授权）；`mc_connect`/`mc_disconnect` 的声明 audiences 为 chat/admin，故可被显式加载 |
+| `worker` | 基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect`（12）+ 进阶 6 + 领域入口（共 18 静态 + 领域） | 逻辑上允许全部基础+进阶，但 profile 硬阻断聊天与生命周期；Worker 实际加载与 DSH 预载见插件 README |
+| `plugin` | `mc_status`、`mc_observe`、`mc_screen`、`mc_wait` + 领域入口（只读） | 插件页/只读检查 |
+| `admin` | 全部 21 + 领域入口 | 完整调试与管理 |
+
+> `mc_connect`/`mc_disconnect` 的声明 audiences 包含 `chat`，但默认 chat profile 因硬阻断不包含它们；运行时权限检查仍以定义 audiences 为准，便于插件在主人明确要求时按需加载。
 
 ---
 
-## WebUI 与 3D 体素视图数据说明
+## 7. 已知限制（与工具相关的真实状态）
 
-`GET /api/world/view?radius=9` 返回压缩体素数组 `[x, y, z, paletteIndex]`、`palette`、实体、活动路径、路标与记忆危险点；`voxelStates` 返回表面可见方块的相对坐标、名称、`stateId` 与可读属性，用于空间与朝向审计。
+1. `mc_get`：`getExecutor` 尚未在入口默认注入；持久索引/结果存在时，实际取物仍可能返回 `GET_PORT_UNAVAILABLE` 或 `CAPABILITY_UNAVAILABLE`。
+2. `mc_search`：持久容器索引（Atlas/PostgreSQL）已可用，但 live 容器读取器（`ContainerSnapshotReader`/`liveScanner`）在默认后端未接通时只查索引，真实扫描与取物仍缺。
+3. `mc_craft`/`mc_smelt`：模块规划与执行服务已有单测，但真实后端适配器未在入口默认注入；调用可能返回 `CAPABILITY_UNAVAILABLE`。
+4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；基础动作的具体能力以 `mc_status.capabilities` 为准。
+5. 被动感知/地图：协议事件未喂入 `WorldModel`，`atlas_cells` terrain 投影未并入 `MapService`；无真实会话或适配器 mod 时地图/热点可能为空。
+6. `src/web/README.md` 中“服务端尚未挂载”的描述已过时：`app-server` 已挂载 `/ui/`（`npm start` 后打开 `http://127.0.0.1:8767/ui/`）。
 
-### 长途勘察与精确落脚
-
-`mc_nav_action` 使用 `action:"explore"` 并传入 `blocks` 时，先搜索当前角色已接收的区块，未发现目标才分段步行。每段沿途复查，看到任一目标就停，不挖掘、不垫方块，规划下坡时每步最多降低一格。普通 `mc_goto` 也可通过 `reversible:true` 启用该高度限制。无 `blocks` 时保留原有的定向移动。
-
-```json
-{"action":"explore","direction":"south","distance":96,"blocks":["ae2:mysterious_cube","ae2:sky_stone_block"],"radius":160,"waitMs":0}
-```
-
-- `found` 列出命中坐标。命中只说明看到了目标，不保证可达或工具满足采集要求。
-- `scans` 记录探测位置、实际半径及可用的区块覆盖数据。Mineflayer 的 `mc_world find_blocks` 半径最大 160 格，HeadlessMC 仍限制 64 格。`coverage.complete=false` 时只能判断已加载区域。不会要求服务器生成额外区块。
-- `direction` 支持 16 方位（与 `mc.player.compass()` 返回值一致，如 `northwest`、`north-northwest`），也可直接传 `yaw` 角度；`allowNight:true` 可在夜间继续勘察。省略 `direction`/`yaw` 时默认依据 `WorldMemory` 已勘察的 32×32 网格自动选择未探索方向（`avoidVisited:true`），并返回 `heading`、`mode`（`foot`/`boat`）与 `suggestedNextDirections`。乘船状态下执行 `explore` 会自动走水上/冰面划船巡航扫描。
-- 遇到夜间、低食物、危险或无法安全前进时停下。根据 `reason` 决定扎营或换方向；返回 `NOT_FOUND` 只表示本段未发现。
-- 向窄门或工作台移动可用 `mc_goto` 参数 `goal:"block", center:true, allowBreak:false, allowPlace:false`。到达后将水平两轴与方格中心的偏差分别限制在 0.15 格内，无法确认则给出 `CENTER_NOT_REACHED`。
-
-### 载具与乘船渡海
-
-- `mc_interact` 新增通用载具动作：`action:"mount"`（骑乘指定 `entityId`/`type` 或附近最近的船/竹筏/矿车/坐骑）与 `action:"dismount"`（离开当前载具）；`mc_state` 返回 `vehicle` 字段。乘船时水上移动不因水体接触误报 `DANGER_DROWNING`（仍保留低氧、岩浆与低血量保护）。
-- `mc_world` 新增 `action:"boat_deploy"`（背包无船且 `autoCraft !== false` 时按现有木料自动合成对应木船/竹筏，寻找附近开阔水面或冰面放船并自动上船）与 `action:"boat_recover"`（靠岸下船、收回船实体并核对背包船数量增加）。
+旧工具表不再维护；历史实现见 [src/legacy/tools/](../src/legacy/tools/) 与 [docs/architecture-redesign.md](architecture-redesign.md)。

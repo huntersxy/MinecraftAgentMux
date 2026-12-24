@@ -1,7 +1,12 @@
 # 被动感知、上下文注入与持久 2D 地图设计
 
-> 状态：设计已定稿，待随 `perception` 模块落地（2026-12-24）。本文档记录讨论中确定的设计，
-> 防止实现迁移时遗漏；总体架构与迁移状态见 [architecture-redesign.md](architecture-redesign.md)。
+> 状态：**设计已定稿，主体代码已落地；协议事件接入与部分地图投影未完成**。本文保留设计契约，已实现差异集中在第 9 节；总体架构与迁移状态见 [architecture-redesign.md](architecture-redesign.md)。
+
+**当前实现快照（与下文设计的差异）**
+
+- ✅ 已实现：`perception` 严格 TS 模块（`lod`、`world-model`、`threat-board`、`context-broker`、`passive-runtime`、`map-service`、`atlas-repository` 端口等）；`AdapterContextPort` 与 compat-mod `/context/v1/*` 归一化适配器；记忆感知 sink / memory context provider；PostgreSQL atlas 仓库与 `002_atlas_schema`、`004_map_cache_no_expiry`；`MapService` + `runtime/render/map-png.ts` + `/api/map/*` + `src/web/` 2D 控制台 + DSH 插件页 iframe；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image` 动作。
+- ⚠️ 未完成/有差异：真实协议事件与状态尚未主动喂入 `WorldModel`/`reflex`，被动感知目前主要以适配器 mod 为输入（无 mod 时无富上下文）；`reflex` 未自动订阅/抢占；`atlas_cells` 的 terrain 投影尚未并入 `MapService`；`container_item_index`/`liveScanner`/`getExecutor` 的真实后端适配器未在入口默认接通；页面无 SSE 自动更新。
+- 命名差异：设计中的独立 `mc_map` 工具**未作为独立工具落地**，其“读图 + 热点/详情/图例”能力并入 `mc_observe`（`map_image`/`hotspots`/`inspect`/`legend`）；`/api/companion/*` 已被 `/api/layers/*` + `/api/context/pack` 取代。
 
 ## 1. 目标
 
@@ -196,7 +201,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - DSH 插件页面复用同一套 `/api/map/*` 与前端地图模块（类似现在复用 `/ui/voxel-viewer.js` 的做法），不维护第二份地图逻辑；插件控制台展示当前作用域地图与热点，支持跳转/查看详情；
 - DSH 插件通过现有的 owner 鉴权同源代理访问这些端点。
 
-### 7.4 AI 读图与热点查询工具（`mc_map`，建议独立工具）
+### 7.4 AI 读图与热点查询（设计原为独立 `mc_map`，**实际并入 `mc_observe` 动作**）
 
 | action | 说明 |
 | --- | --- |
@@ -207,7 +212,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 | `legend` | 返回图层、颜色、符号说明 |
 
 - 读图链路：模型先看概览图发现「家东北边有新农田」→ `inspect` 该热点 → 再决定 `goto` / `observe`；编号、图例和坐标变换必须随图返回，模型无需靠猜像素。
-- 无视觉能力的模型仍可只取 `hotspots` / `inspect` 结构化结果；`mc_assist` 可增加 `map` 领域指令；`mc_map` 纳入 companion/chat/worker 相关工具集（Worker 可按需预载）。
+- 无视觉能力的模型仍可只取 `hotspots` / `inspect` 结构化结果；实际通过 `mc_observe` 的 `hotspots`/`inspect`/`legend` 等动作完成（旧 `mc_assist` 不保留）。
 - 可选：相关上下文包附带小尺寸概览图或热点摘要，但不得让每轮对话都无故携带大图。
 
 ## 8. 模块归属与接口草案
@@ -219,22 +224,25 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - `knowledge`：方块标签/分类/模组注册表提供聚类与地点识别规则；
 - `runtime` / `backends` / `ports`：适配器上下文端口实现（compat-mod 桥）、事件标准化、图像渲染适配器、PostgreSQL 仓库实现；
 - `interfaces` + `web`：`/api/map/*`、MCP `mc_map` 注册与 PNG 返回、WebUI 地图页/复用组件；
-- `tools`：`mc_map`（及可能的 `mc_perceive`）入参/返回契约与 annotations；同步 `mc_assist`。
+- `tools`：读图/热点/详情/图例并入 `mc_observe` 动作契约与 annotations（独立 `mc_map`、`mc_assist` 未落地且已从新工具面移除）。
 
 核心类型草案（名称实现时统一）：`WorldSignal`、`WorldSnapshot`、`PerceivedPlace`、`PerceivedFeature`、`PerceivedBlock`、`OwnershipEvidence`、`ThreatSignal`、`OwnerContext`、`AdapterCapabilities`、`ContextPacket`、`MapScene`、`MapHotspot`、`MapLayer`。
 
-## 9. 实施清单（避免遗忘）
+## 9. 实施清单与完成度
 
-- [ ] `ports/`：`AdapterContextPort`、上下文/地图相关端口与能力声明；适配器发现（SLP/配置）与无 mod 降级。
-- [ ] `compat-mod`：版本化能力声明、玩家快照、增量事件（含方块放置/破坏归属）、可配置隐私范围；机器人端适配器消费者与契约测试；桥不可达/无能力时不轮询。
-- [ ] `perception`：常驻被动感知循环（会话级生命周期）、事件标准化、`WorldModel`、分层聚类/懒细化、地点/归属/威胁板、与记忆双向联动；零 `agent`/Node 内置模块/显式 any，全注入严格 TS。
-- [ ] `perception` 缓存与索引：未加载区块快照缓存、容器索引持久化与倒排索引、空间/作用域索引、持久缓存不过期（仅覆写/显式删除）与新鲜度元数据/置信度语义，支撑 `mc_search` / `mc_get` / `mc_craft` 与地图。
-- [ ] `reflex` 联动：订阅威胁与主人/家相关事件，抢占/中断与告警去抖（与 combat 边界清晰）。
-- [ ] `ContextBroker` + DSH 插件集成：ContextPacket 按 audience 裁剪、SSE/上下文端点、Worker 唤醒附带、Chat 摘要；保持 Directive Mailbox/Chat 唯一发言人设不变。
-- [ ] PostgreSQL 新迁移（atlas_hotspots/atlas_cells/atlas_coverage 等）与仓库实现、作用域持久化与重启恢复。
-- [ ] `MapService` + 渲染适配器（PNG）+ `/api/map/*` + WebUI 2D 地图页 + DSH 插件页复用。
-- [ ] `mc_map`（image/hotspots/inspect/refresh/legend）工具契约、MCP 图片返回、工具集与 `mc_assist`、单元测试/契约测试。
-- [ ] 更新 README/architecture 文档，记录已知限制（未加载区域不可见、无 mod 无主人富上下文、实时层不入持久热点等）。
+| 项目 | 状态 | 说明 |
+| --- | --- | --- |
+| `ports/` 的 `AdapterContextPort`、上下文/地图端口与能力声明、无 mod 降级 | ✅ 实现 | `src/ports/context.ts`、`src/runtime/adapters/compat-context*.ts`；无 mod/无桥/关闭时不轮询不猜测 |
+| compat-mod 玩家快照、增量事件、方块归属、隐私配置 | ✅ 实现 | `/context/v1/{capabilities,players,events}`；`contextEnabled`、`contextExposeInventory`、`contextAllowPlayers`、`contextEventBufferSize`（`[compat]`） |
+| `perception` 常驻被动循环、`WorldModel`、LOD 聚类、地点/威胁板、注入严格 TS | ✅ 模块已实现；⚠️ 协议输入未接 | `passive-runtime`/`world-model`/`lod`/`threat-board`；`main.ts` 仅在 adapter context 存在时注入 unref 调度器；真实协议事件/状态尚未喂入 |
+| 记忆双向联动（感知 → 记忆、记忆先验 → 感知/上下文） | ✅ 适配器已实现 | `runtime/adapters/perception-memory-sink.ts`、`memory-context-provider.ts`；覆盖受 mod 输入限制 |
+| 持久缓存与索引：atlas 表、容器倒排、作用域隔离、不过期语义 | ✅ 结构/仓库已实现；⚠️ 真实写入适配未齐 | `002_atlas_schema`、`004_map_cache_no_expiry`、`postgres-atlas-repository.ts`；`mc_search` 索引可用，但 live scanner/`getExecutor` 未默认接通 |
+| `reflex` 订阅威胁、抢占去抖 | ⚠️ 模块已迁移，未接入新会话 | `modules/reflex` 存在且通过架构守卫；`SessionRuntime` 尚未自动挂载，协议威胁未驱动 |
+| `ContextBroker` + `/api/context/pack` + `/api/layers/*` SSE + DSH 插件集成 | ✅ API 与插件重写已落盘；⚠️ 无真实联调 | 新端点见 `layer-api.ts`；插件用 `mc_layers`/`mc_worker_report`/`mc_worker_ack`；尚未在真实 DSH + 真实游戏会话验证 |
+| PostgreSQL atlas 迁移与重启恢复 | ✅ 迁移/仓库完成；⚠️ 地形投影未并入 | 热点持久化与预载已接；`atlas_cells` terrain 投影尚未并入 `MapService` |
+| `MapService` + PNG + `/api/map/*` + 2D 地图页 + DSH iframe | ✅ 已实现 | `runtime/render/map-png.ts`、`interfaces/http/map-api.ts`、`src/web/`、插件页面 `iframe`；页面无 SSE 自动更新 |
+| AI 读图/热点/图例/详情 | ✅ 并入 `mc_observe` | 无独立 `mc_map`/`mc_assist`；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image`（PNG 多内容块） |
+| 文档记录已知限制 | ✅ 本次更新 | README、architecture、architecture-redesign 与本文档均列明当前限制 |
 
 ## 10. 已知限制与非目标
 

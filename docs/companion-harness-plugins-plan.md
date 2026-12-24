@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
+> **历史/legacy 计划文档**：本文的“服务端标准协议契约（已内置）”描述旧的 `/api/companion/*`、`mc_companion`、`_pendingDirectives` 随路附带、`MC_AGENT_TOOLSETS` 与 `mc_assist` 等旧工具面，**已不是当前实现**。现行 Chat + Worker 双层集成以 [dsh-layered-integration.md](dsh-layered-integration.md) 与 [integrations/dsh-companion-plugin/README.md](../integrations/dsh-companion-plugin/README.md) 为准（`/api/layers/*`、`/api/context/pack`、原生 `mc_layers`/`mc_worker_report`/`mc_worker_ack`、共享地图 iframe）。
+
 > **定位说明**：本文档定义面向主流 Agent Harness（DeepSeek Harness / DSH、OpenCode、Antigravity、Claude Code、Codex CLI / App、OpenClaw / Orca、VS Code / Cursor / Windsurf / Cline 等）的**统一双层陪伴架构（Chat 层 + Worker 层）**。
 > - **服务端底座（Phase 0，已内置于本仓库）**：注意力路由（`audience: chat | worker | both`）、非破坏性 Directive Mailbox、MCP 随路附带 `_pendingDirectives`、`worker_report` 汇报通道、角色隔离 SSE/Webhook、极简简报、聚焦工具集与双角色 MCP Prompts。
 > - **共享 SDK 与首批宿主插件（Phase 1）**：`@mc-agent/companion-bridge` 与 DeepSeek Harness 插件 `@mc-agent/dsh-companion` 已实现并纳入本仓库；其余 Harness 插件按统一契约演进。**所有插件的 Worker 模型均由宿主 Harness 提供，不额外引入第三方 API Key。**
