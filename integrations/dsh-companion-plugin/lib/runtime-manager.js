@@ -9,7 +9,8 @@
  *   and started with DSH's own Node/Electron runtime, so DSH users only need
  *   to install this plugin.
  * - Exposes owner-authenticated HTTP endpoints under `/api/mc-companion/*`
- *   for the DSH page (status/start/stop/update/settings + same-origin proxy).
+ *   for the DSH page (status/start/stop/update/settings + same-origin proxy
+ *   to the new layer/context/preset/map APIs and the embedded map page).
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,6 +31,14 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 export const API_PREFIX = '/api/mc-companion';
+/**
+ * Current runtime entry (legacy app server). Kept as the default until the
+ * main agent switches the managed entry; `FUTURE_RUNTIME_ENTRY` is reserved
+ * for the new `src/index.ts` composition root and is intentionally not
+ * launched yet so existing runtime-manager behaviour stays stable.
+ */
+export const RUNTIME_ENTRY = 'src/legacy/index.js';
+export const FUTURE_RUNTIME_ENTRY = 'src/index.ts';
 export const DEFAULT_SOURCE_BRANCH = 'master';
 export const DEFAULT_SOURCE_BASE = 'https://codeload.github.com/huntersxy/MinecraftAgentMux/tar.gz/refs/heads/';
 export const MAX_SOURCE_BYTES = 80 * 1024 * 1024;
@@ -129,7 +138,7 @@ function isAgentDir(dir) {
   const manifest = readPackageManifest(dir);
   return Boolean(manifest
     && manifest.name === 'minecraft-agent-mux'
-    && existsSync(path.join(dir, 'src', 'legacy', 'index.js')));
+    && existsSync(path.join(dir, ...RUNTIME_ENTRY.split('/'))));
 }
 
 function hasDependencies(dir) {
@@ -735,7 +744,7 @@ export class RuntimeManager {
     const { exe, electronLike } = this._resolveNodeExecutable();
     const host = this.url.hostname || '127.0.0.1';
     const port = String(this.url.port || (this.url.protocol === 'https:' ? '443' : '80'));
-    const args = [path.join(dir, 'src', 'legacy', 'index.js'), 'serve', '--host', host, '--port', port];
+    const args = [path.join(dir, ...RUNTIME_ENTRY.split('/')), 'serve', '--host', host, '--port', port];
     const env = {
       ...process.env,
       ...(electronLike ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
@@ -1228,9 +1237,13 @@ export class RuntimeManager {
         sendJson(res, 400, { ok: false, error: { code: 'BAD_PROXY_TARGET', message: '代理目标必须与 baseUrl 同源' } });
         return;
       }
-      const viewerAsset = (method === 'GET' || method === 'HEAD') && targetPath === '/ui/voxel-viewer.js';
-      if (!targetPath.startsWith('/api/') && targetPath !== '/healthz' && !viewerAsset) {
-        sendJson(res, 400, { ok: false, error: { code: 'BAD_PROXY_TARGET', message: '只允许代理 /api/*、/healthz 与 WebUI 的 /ui/voxel-viewer.js' } });
+      // Static UI assets are read-only GET/HEAD; the embedded map page is
+      // loaded from /ui/index.html?embed=1 and resolves its own JS/CSS
+      // relative to /ui/ through this same proxy. Never allow writes there.
+      const uiAsset = (method === 'GET' || method === 'HEAD')
+        && (targetPath === '/ui' || targetPath === '/ui/' || targetPath.startsWith('/ui/'));
+      if (!targetPath.startsWith('/api/') && targetPath !== '/healthz' && !uiAsset) {
+        sendJson(res, 400, { ok: false, error: { code: 'BAD_PROXY_TARGET', message: '只允许代理 /api/*、/healthz，以及只读的 WebUI /ui/* 静态资源（地图页/查看器）' } });
         return;
       }
       if (targetPath === '/api/shutdown' || targetPath.startsWith('/api/shutdown/')) {

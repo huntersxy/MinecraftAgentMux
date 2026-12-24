@@ -233,6 +233,17 @@ test('RuntimeManager owner API serves status and proxies requests with owner aut
     const viewerPost = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/ui/voxel-viewer.js`, { method: 'POST', body: '{}' });
     assert.equal(viewerPost.status, 400);
 
+    // The embedded map page and its static assets are proxied read-only.
+    const mapPage = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/ui/index.html?embed=1`);
+    assert.equal(mapPage.status, 200);
+    assert.equal((await mapPage.json()).result.path, '/ui/index.html?embed=1');
+    const mapAsset = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/ui/map-viewer.js`);
+    assert.equal(mapAsset.status, 200);
+    const mapPost = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/ui/index.html`, { method: 'POST', body: '{}' });
+    assert.equal(mapPost.status, 400);
+    const nonUiAsset = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/secret.txt`);
+    assert.equal(nonUiAsset.status, 400);
+
     const forbiddenRes = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/status`, { headers: { 'x-test-owner': '0' } });
     assert.equal(forbiddenRes.status, 403);
     const blockedProxy = await fetch(`http://127.0.0.1:${apiPort}/api/mc-companion/proxy/api/shutdown`, { method: 'POST', body: '{}' });

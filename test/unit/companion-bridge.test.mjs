@@ -9,10 +9,15 @@ import {
   buildCompanionUrl,
 } from '../../integrations/companion-bridge/src/index.js';
 
-test('DSH plugin vendors the shared companion bridge verbatim', () => {
-  const shared = readFileSync(new URL('../../integrations/companion-bridge/src/index.js', import.meta.url), 'utf8');
-  const vendored = readFileSync(new URL('../../integrations/dsh-companion-plugin/lib/companion-bridge.js', import.meta.url), 'utf8');
-  assert.equal(vendored, shared);
+test('DSH plugin no longer vendors or imports the legacy companion bridge', () => {
+  const pluginLib = readFileSync(new URL('../../integrations/dsh-companion-plugin/lib/runtime.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(pluginLib, /companion-bridge/, 'runtime must use the new layer client');
+  assert.match(pluginLib, /\.\/layer-client\.js/);
+  assert.throws(
+    () => readFileSync(new URL('../../integrations/dsh-companion-plugin/lib/companion-bridge.js', import.meta.url)),
+    /ENOENT/,
+    'the old embedded bridge SDK must not ship with the rewritten plugin',
+  );
 });
 
 function listen(server) {

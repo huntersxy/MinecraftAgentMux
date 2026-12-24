@@ -3,16 +3,25 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
-test('DSH companion client registers sidebar tab, main page and settings section', () => {
+test('DSH companion client registers sidebar tab, main page and settings section and only uses the layer APIs', () => {
   let definition = null;
   const context = vm.createContext({
     window: { __ModuleLoader__: { load(input) { definition = input; } } },
   });
   const source = readFileSync(new URL('../../integrations/dsh-companion-plugin/client.js', import.meta.url), 'utf8');
-  assert.match(source, /proxy\/ui\/voxel-viewer\.js/, 'the plugin page must reuse the standalone WebUI WebGL viewer');
-  assert.doesNotMatch(source, /function drawWorld\(/, 'the old 2D canvas simulation must not remain');
-  assert.match(source, /extensions\.memoryHub/, 'the plugin sidebar must surface unified MemoryHub statistics');
-  assert.match(source, /custom\.memoryRagValue/, 'the plugin sidebar must show RAG/embedding activity');
+
+  // The page consumes the new layer/context/preset/map APIs through the owner proxy.
+  assert.match(source, /\/api\/layers\/status/);
+  assert.match(source, /\/api\/context\/pack\?audience=plugin/);
+  assert.match(source, /\/api\/layers\/directives\?audience=plugin/);
+  assert.match(source, /\/api\/presets/);
+  assert.match(source, /\/api\/map\/health/);
+  assert.match(source, /\/api\/map\/scene/);
+  assert.match(source, /\/proxy\/ui\/index\.html\?embed=1/, 'the map tab embeds the shared map page');
+  assert.doesNotMatch(source, /\/api\/companion\//, 'no legacy companion API calls');
+  assert.doesNotMatch(source, /mc_companion|mc_assist|mc_lua|mc_script|mc_memory|mc_idle/, 'no legacy tool names in the page');
+  assert.doesNotMatch(source, /\/api\/dashboard|\/api\/events\?|\/api\/world\/view|\/api\/custom-tools/, 'no legacy WebUI endpoints');
+
   vm.runInContext(source, context, { filename: 'client.js' });
   assert.ok(definition);
   assert.equal(definition.id, '@mc-agent/dsh-companion');
@@ -47,14 +56,15 @@ test('DSH companion client registers sidebar tab, main page and settings section
         assert.equal(ns, 'mcCompanion');
         assert.ok(dicts.en['page.title']);
         assert.ok(dicts.zh['page.title']);
+        assert.ok(dicts.en['layer.title']);
+        assert.ok(dicts.zh['context.title']);
         return () => {};
       },
       bind() { return (key) => key; },
     },
     slots: {
       inject(slot, callback) {
-        const result = callback();
-        return typeof result === 'function' ? result : () => {};
+        return callback();
       },
       register(options, component) {
         registrations.push({ options, component });

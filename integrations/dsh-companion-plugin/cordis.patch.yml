@@ -1,6 +1,8 @@
 # Minecraft companion plugin row + MinecraftAgentMux MCP connector.
-# The MCP connector loads Minecraft tools on demand; the Host plugin owns the
-# dual Chat/Worker SSE bridge, commands, and per-agent prompt sections.
+# The MCP connector loads the new Minecraft tool surface on demand (base 15 +
+# advanced 6 + dynamic domain entries); the Host plugin owns the native
+# `mc_layers` control tool, the Chat/Worker `/api/layers/stream` SSE bridge,
+# audience ContextPacket injection, and per-agent prompt sections.
 - insert:
     - id: preset-mc-companion-worker
       name: '@deepseek-ai/dsh-agent-preset'

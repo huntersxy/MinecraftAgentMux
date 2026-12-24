@@ -1,4 +1,11 @@
-/** Host half of the Minecraft Companion DeepSeek Harness plugin. */
+/**
+ * Host half of the Minecraft Companion DeepSeek Harness plugin.
+ *
+ * Registers the native `mc_layers` control tool plus the Worker-only
+ * `mc_worker_report` / `mc_worker_ack` tools, consumes the new
+ * `/api/layers/stream` Chat/Worker SSE streams, and owns the runtime manager
+ * for MinecraftAgentMux. It no longer calls removed companion MCP tools.
+ */
 import { CompanionRuntime } from './lib/runtime.js';
 import { RuntimeManager } from './lib/runtime-manager.js';
 
