@@ -31,6 +31,10 @@
 | 领域入口粒度 | 每个领域暴露一个入口（`mc_fishing`、`mc_building`、`mc_combat`、`mc_mining`、`mc_farming`、`mc_cooking`、`mc_trading` 等，约 8–12 个），不采用单一 `mc_skill` |
 | 预设实现形态 | 声明式流程 + 沙箱脚本双形态：固定套路用声明式，AI 自定义高可编程预设用受限沙箱脚本；运行/保存前可 validate/dry-run |
 | 自定义预设持久化 | AI/主人自定义预设（如 `mc_fishing_1`）持久化到 PostgreSQL，按作用域/用户区分，带版本历史、启用/禁用、删除、导出/导入；内置预设跟仓库走 |
+| **基础工具首批清单** | `mc_status`、`mc_connect`、`mc_disconnect`、`mc_chat`、`mc_wait`、`mc_stop`、`mc_look`、`mc_move`、`mc_use`、`mc_attack`、`mc_dig`、`mc_click`、`mc_screen`、`mc_observe`、`mc_inventory`（约 15 个；其它目的由进阶工具/领域入口承担） |
+| **进阶工具首批清单** | `mc_search`、`mc_get`、`mc_craft`、`mc_smelt`、`mc_goto`、`mc_follow`；建筑、采矿、仓储等不单列进阶工具，归领域入口或预设 |
+| **自定义预设生效方式** | 校验通过即生效（`validate` / dry-run 可先跑）；沙箱受限 API、超时/步数/取消限制；主人可禁用/删除 |
+| **DSH 插件重写** | 按新架构重写 DSH 插件（含页面、Chat/Worker 接入）：不再保留 `mc_companion` 等旧工具；陪伴控制、上下文注入与页面统一走新的 HTTP/SSE + `ContextPacket` + 新工具面 |
 
 ## 3. 基础工具：通用原语（候选清单，尚未定稿）
 
@@ -130,10 +134,9 @@ target:
 
 ## 6. 待讨论问题
 
-1. 基础工具（通用原语）的具体清单、命名与参数契约（候选见第 3 节，尚未定稿）。
-2. 进阶工具的最终清单与边界：`mc_search` / `mc_get` / `mc_craft` 的精确命名、入参、结果结构与唯一编号规则；`mc_smelt` / `mc_build` / `mc_mine` / `mc_goto` / `mc_store` 等是列为进阶工具还是编排/预设。
-3. 环境感知系统为进阶工具提供的持久索引与缓存契约（未加载区块缓存、容器物品倒排索引、过期/置信度、实时补扫规则）——见 [perception-context-atlas-design.md](perception-context-atlas-design.md) 第 6.4 节与本文 3.1 节。
-4. 领域入口（编排工具）的最终清单与边界（如 `mc_navigation`、`mc_storage`、`mc_survival` 是否单列；`mc_trading` 等）。
-5. 预设 manifest 的最终 schema、沙箱脚本 API/资源限制、版本与迁移规则。
-6. 新工具集如何划分（默认/按 DSH 角色/只读等）；由于旧工具不保留，DSH 插件的 Worker 白名单、工具预载、persona 引导与网页控制台需同步切换到新工具面。
-7. 连接、会话管理、停止、事件订阅等基础原语是否沿用旧名（如 `mc_status`/`mc_connect`/`mc_stop`/`mc_chat`）仍建议沿用为基础设施工具，但业务工具（`mc_craft`/`mc_mine`/`mc_build`/`mc_obtain`/`mc_companion` 等）不再保留旧名；注意 `mc_craft` 在进阶工具中重新定义为新的确定性合成捷径，与旧工具不承诺兼容。
+1. 基础工具的精确参数/返回结构，以及 `mc_search` / `mc_get` / `mc_craft` / `mc_smelt` / `mc_goto` / `mc_follow` 的精确入参、结果结构与唯一编号规则。
+2. 领域入口（编排工具）的最终清单与边界（如 `mc_navigation`、`mc_storage`、`mc_survival` 是否单列；`mc_trading` 等）。
+3. 预设 manifest 的最终 schema、声明式流程语法、沙箱脚本 API/资源限制、版本与迁移规则。
+4. 新工具集如何划分（默认/按 DSH 角色/只读等），以及重写后的 DSH 插件页面/Worker 提示与预载策略。
+5. 地图/WebUI 的界面细节与 `/api/map/*` 精确返回结构。
+6. 旧 HTTP API / CLI / 环境变量的兼容边界（MCP 工具面已确定不保留旧业务工具；`mc_craft` 等新进阶工具不承诺与旧工具兼容）。

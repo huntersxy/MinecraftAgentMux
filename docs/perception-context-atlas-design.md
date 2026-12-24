@@ -99,6 +99,8 @@
 - **reflex 内部**：只取危机信号，不经过对话层；
 - **DSH 插件**：消费现有 `/api/companion/stream?audience=chat|worker` 或新增上下文端点的类型化上下文；插件不反向依赖服务端内部实现。Chat/Worker 仍保持 Directive Mailbox 等既有语义不变。
 
+> 决定（2026-12-24）：DSH 插件按新架构**整体重写**，不保留 `mc_companion` 等旧工具；陪伴控制/指令、上下文注入、页面与 Worker 接入统一迁移到新的 HTTP/SSE + `ContextPacket` + 新工具面。下方旧端点描述仅作为数据形态参考，最终路径随插件重写确定。
+
 可考虑的新端点（具体命名实现时统一）：`/api/context/pack?audience=...`、`/api/context/stream`，或在现有 companion SSE 事件中附带 `context_pack`。坚持事件驱动，不要求模型反复轮询 `mc_observe`。
 
 ## 5. 配套适配器 mod：统一能力扩展通道
