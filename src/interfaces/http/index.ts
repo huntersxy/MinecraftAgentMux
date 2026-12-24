@@ -2,6 +2,7 @@
  * Public API of the HTTP interface layer.
  */
 export { createMapApiHandler, handleMapRequest } from './map-api.ts';
+export * from './layer-api.ts';
 export type {
   MapApiErrorResponse,
   MapApiHealthResponse,
