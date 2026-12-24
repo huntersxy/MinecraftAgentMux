@@ -1,0 +1,720 @@
+/**
+ * Session-level composition root for the redesigned runtime.
+ *
+ * A session runtime owns everything that lives for one game connection:
+ *  - the raw-backend adapter and its tool host/navigation/world bridge;
+ *  - the in-memory `WorldModel`, `MapService` (live world + preloaded atlas
+ *    hotspots), `SearchService`, `PassivePerceptionRuntime` and `ContextBroker`;
+ *  - the bound `ToolRuntime` (base 21 tools + dynamic domain entries) with a
+ *    deferred `PresetToolInvoker` that resolves to that runtime after binding.
+ *
+ * Process-wide collaborators (`ProcessCore`: DB/pool, memory, atlas/preset
+ * repositories, preset registry/sandbox, compat adapter context) are injected
+ * and shared. `dispose()` stops session timers/tasks only; it never closes the
+ * process core, its database/pool or the memory module.
+ *
+ * The factory is async only so persisted atlas hotspots can be preloaded before
+ * the map service is built. Terrain rasters (`AtlasCellRecord`) are deliberately
+ * not projected: no block-coordinate protocol is assumed here.
+ */
+import type {
+  ActionContext,
+  AdapterContextPort,
+  AdapterPlayerRef,
+  LoggerPort,
+  PlatformPorts,
+  SessionIdentity,
+} from '../ports/index.ts';
+import { AgentError } from '../shared/errors.ts';
+import type {
+  PresetExecutionDeps,
+  PresetRegistry,
+  PresetSandboxPort,
+  PresetToolInvoker,
+} from '../modules/automation/index.ts';
+import type { MemoryModule } from '../modules/memory/index.ts';
+import {
+  atlasHotspotToMapHotspot,
+  createContextBroker,
+  createMapService,
+  createPassivePerception,
+  normalizePerceptionScope,
+  perceptionScopeKey,
+  WorldModel,
+  type AtlasRepository,
+  type ContextBroker,
+  type ContextProvider,
+  type MapDataSource,
+  type MapHotspot,
+  type MapService,
+  type NormalizedActionEvent,
+  type NormalizedSnapshot,
+  type OwnershipEvidence,
+  type PassivePerceptionRuntime,
+  type PassiveSchedulerPort,
+  type PassiveThreatSource,
+  type PassiveTickResult,
+  type PerceivedPlace,
+  type PlayerIdentityConfig,
+  type ThreatSignal,
+  type WorldSignalScope,
+} from '../modules/perception/index.ts';
+import {
+  createSearchService,
+  type GetItemExecutionPort,
+  type LiveContainerScannerPort,
+  type MemoryChestPort,
+  type SearchService,
+} from '../modules/acquisition/index.ts';
+import type { NavigationToolService } from '../runtime/tools/index.ts';
+import type { SessionBackendAdapter, BackendSleep, ContainerSnapshotReader, RawGameBackend } from '../runtime/backends/index.ts';
+import {
+  createLiveContainerScannerPort,
+  createSessionBackendAdapter,
+  resolveBackend,
+} from '../runtime/backends/index.ts';
+import {
+  createMemoryContextProviders,
+  type MemoryContextSource,
+} from '../runtime/adapters/memory-context-provider.ts';
+import { createPerceptionMemorySink } from '../runtime/adapters/perception-memory-sink.ts';
+import {
+  bindToolRuntime,
+  createRuntimePresetToolInvoker,
+  type BindToolRuntimeOptions,
+  type CraftToolService,
+  type InventoryToolService,
+  type SessionToolHost,
+  type SmeltToolService,
+  type ToolProfileMap,
+} from '../runtime/tools/index.ts';
+import { TOOL_ERROR_CODES } from '../tools/core/index.ts';
+import type {
+  ToolAudience,
+  ToolCallContext,
+  ToolCallResult,
+  ToolCaller,
+  ToolRegistry,
+  ToolRuntime,
+} from '../tools/core/index.ts';
+
+/* -------------------------------------------------------------------------- */
+/* Process/session dependency contracts                                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Narrow process-core view needed by a session. A full `ProcessCore` is
+ * structurally assignable; tests may pass only these fields.
+ */
+export interface SessionCoreDeps {
+  readonly platform: PlatformPorts;
+  readonly memory?: MemoryModule | null;
+  readonly atlasRepository?: AtlasRepository | null;
+  readonly presetRegistry?: PresetRegistry | null;
+  readonly presetSandbox?: PresetSandboxPort;
+  readonly adapterContext?: AdapterContextPort | null;
+}
+
+/** Owner player identity used by context snapshots and passive normalization. */
+export interface SessionOwnerRef {
+  readonly name?: string;
+  readonly uuid?: string;
+}
+
+/**
+ * Narrow navigation surface consumed by the session runtime. A real
+ * `NavigationService` satisfies it; tests may inject only `goto`/`follow`
+ * (optionally `stop`).
+ */
+export interface SessionNavigationOverride extends NavigationToolService {
+  stop?(taskId?: string, cancelReason?: string): unknown;
+}
+
+/** Optional preset execution services (a real `AcquisitionService` satisfies this). */
+export type SessionAcquisitionToolService = CraftToolService & SmeltToolService;
+
+/** Passive perception options accepted by the session composition root. */
+export interface SessionPassiveOptions {
+  /** Defaults to true: create the runtime (it never polls without an adapter/source). */
+  readonly enabled?: boolean;
+  readonly scheduler?: PassiveSchedulerPort;
+  readonly intervalMs?: number;
+  readonly snapshotTargets?: readonly AdapterPlayerRef[];
+  readonly threatSource?: PassiveThreatSource;
+  readonly onOwnershipEvidence?: (evidence: OwnershipEvidence, placeIds: readonly string[]) => void;
+  readonly resolvePlaceIds?: (
+    evidence: OwnershipEvidence,
+    places: readonly PerceivedPlace[],
+  ) => readonly string[];
+  readonly onEvent?: (event: NormalizedActionEvent) => void;
+  readonly onSnapshot?: (snapshot: NormalizedSnapshot) => void;
+  readonly onTick?: (result: PassiveTickResult) => void;
+}
+
+/** Optional service overrides; takes precedence over top-level convenience options. */
+export interface SessionServiceOverrides {
+  readonly host?: SessionToolHost | null;
+  readonly navigation?: SessionNavigationOverride | null;
+  readonly search?: SearchService | null;
+  readonly acquisition?: SessionAcquisitionToolService | null;
+  readonly craft?: CraftToolService | null;
+  readonly smelt?: SmeltToolService | null;
+  readonly inventory?: InventoryToolService | null;
+  readonly presetRegistry?: PresetRegistry | null;
+  /** Optional container snapshot reader enabling live container scans. */
+  readonly containerReader?: ContainerSnapshotReader;
+  readonly liveScanner?: LiveContainerScannerPort | null;
+  readonly memoryChests?: MemoryChestPort | null;
+  readonly getExecutor?: GetItemExecutionPort | null;
+  /** Memory RAG source for context hints; `null` disables memory hints. */
+  readonly memoryContext?: MemoryContextSource | null;
+  readonly contextProviders?: readonly ContextProvider[];
+}
+
+export interface SessionRuntimeOptions {
+  /** Process-wide collaborators (a `ProcessCore` or a narrow fake). */
+  readonly core: SessionCoreDeps;
+  /** Connected raw game backend (Mineflayer/HeadlessMC/fake); omit for headless tests. */
+  readonly backend?: unknown;
+  /** Session identity used for scope, ActionContext and tool calls. */
+  readonly identity: SessionIdentity;
+  readonly owner?: SessionOwnerRef;
+  /** Alias of `owner`; wins when both are provided. */
+  readonly ownerConfig?: SessionOwnerRef;
+  /** Optional perception scope override for map scenes and passive signals (defaults to identity). */
+  readonly scope?: WorldSignalScope;
+  /** Companion/self player name for passive normalization. */
+  readonly username?: string;
+  /** Injected navigation service (overrides the adapter-backed navigation). */
+  readonly navigation?: SessionNavigationOverride | null;
+  /** Injected search service (overrides the atlas/live-scanner-backed service). */
+  readonly searchService?: SearchService | null;
+  readonly acquisition?: SessionAcquisitionToolService | null;
+  readonly craft?: CraftToolService | null;
+  readonly smelt?: SmeltToolService | null;
+  readonly inventory?: InventoryToolService | null;
+  /** Override/disable the preset registry (defaults to `core.presetRegistry`). */
+  readonly presetRegistry?: PresetRegistry | null;
+  /** Preset execution overrides (sandbox/budgets/invoker). */
+  readonly presetExecution?: PresetExecutionDeps;
+  /** Owner label recorded for saved presets (defaults to `owner.name`). */
+  readonly presetOwner?: string;
+  readonly logger?: LoggerPort;
+  /** Injectable sleep primitive for the adapter and navigation (tests/virtual clocks). */
+  readonly sleep?: BackendSleep;
+  readonly passive?: SessionPassiveOptions;
+  /** Service override bag; takes precedence over top-level convenience fields. */
+  readonly services?: SessionServiceOverrides;
+}
+
+/** Per-call options accepted by `invokeTool`/`invoke`. */
+export interface SessionToolCallOptions {
+  /** Defaults to `caller.audience`, then to `worker`. */
+  readonly audience?: ToolAudience;
+  readonly caller?: ToolCaller;
+  readonly traceId?: string;
+  readonly deadlineMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** Resolved session-scoped services exposed for entry points and tests. */
+export interface SessionRuntimeServices {
+  readonly host: SessionToolHost | null;
+  readonly navigation: SessionNavigationOverride | null;
+  readonly search: SearchService | null;
+  readonly acquisition: SessionAcquisitionToolService | null;
+  readonly craft: CraftToolService | null;
+  readonly smelt: SmeltToolService | null;
+  readonly inventory: InventoryToolService | null;
+  readonly context: ContextBroker;
+  readonly passive: PassivePerceptionRuntime | null;
+  readonly presetRegistry: PresetRegistry | null;
+  readonly atlas: AtlasRepository | null;
+  readonly memoryContextProviders: readonly ContextProvider[];
+  readonly liveScanner: LiveContainerScannerPort | null;
+  readonly world: WorldModel;
+  readonly map: MapService;
+}
+
+/** One connection-scoped runtime assembled by {@link createSessionRuntime}. */
+export interface SessionRuntime {
+  readonly identity: SessionIdentity;
+  /** Canonical scope key from the identity (`serverKey|dimension[|worldId]`). */
+  readonly scopeKey: string;
+  readonly backend: RawGameBackend | null;
+  readonly backendAdapter: SessionBackendAdapter | null;
+  readonly worldModel: WorldModel;
+  readonly mapService: MapService;
+  readonly passiveRuntime: PassivePerceptionRuntime | null;
+  readonly contextBroker: ContextBroker;
+  readonly toolRegistry: ToolRegistry;
+  readonly toolRuntime: ToolRuntime;
+  readonly services: SessionRuntimeServices;
+  readonly profiles: ToolProfileMap;
+  /** True after `dispose()` has been called. */
+  readonly disposed: boolean;
+  /** Invoke one tool through the `ToolRuntime` (audience defaults to worker). */
+  invokeTool(name: string, rawArgs?: unknown, callCtx?: SessionToolCallOptions): Promise<ToolCallResult>;
+  /** Alias of `invokeTool`. */
+  invoke(name: string, rawArgs?: unknown, callCtx?: SessionToolCallOptions): Promise<ToolCallResult>;
+  listProfiles(): ToolProfileMap;
+  getToolProfiles(): ToolProfileMap;
+  /** Start passive polling when a scheduler + adapter/threat source exist. */
+  start(): boolean;
+  /** Stop passive polling, navigation tasks and adapter waits (idempotent). */
+  stop(): Promise<void>;
+  /** Idempotent teardown; never closes the process core, DB/pool or memory module. */
+  dispose(): Promise<void>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Helpers                                                                    */
+/* -------------------------------------------------------------------------- */
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return typeof error === 'string' ? error : 'unknown error';
+}
+
+function logWarning(logger: LoggerPort | undefined, message: string, extra?: unknown): void {
+  try {
+    logger?.warn(message, extra);
+  } catch {
+    // Logging must never break session lifecycle.
+  }
+}
+
+function logDebug(logger: LoggerPort | undefined, message: string, extra?: unknown): void {
+  try {
+    logger?.debug(message, extra);
+  } catch {
+    // Logging must never break session lifecycle.
+  }
+}
+
+function nonEmptyText(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function buildPlayerIdentityConfig(
+  username: string | undefined,
+  owner: SessionOwnerRef | undefined,
+): PlayerIdentityConfig | undefined {
+  const selfName = nonEmptyText(username);
+  const ownerName = nonEmptyText(owner?.name);
+  const ownerUuid = nonEmptyText(owner?.uuid);
+  const self: AdapterPlayerRef | undefined = selfName !== undefined ? { name: selfName } : undefined;
+  const ownerRef: AdapterPlayerRef | undefined = ownerName !== undefined || ownerUuid !== undefined
+    ? {
+      ...(ownerName !== undefined ? { name: ownerName } : {}),
+      ...(ownerUuid !== undefined ? { uuid: ownerUuid } : {}),
+    }
+    : undefined;
+  if (self === undefined && ownerRef === undefined) return undefined;
+  return {
+    ...(self !== undefined ? { self } : {}),
+    ...(ownerRef !== undefined ? { owner: ownerRef } : {}),
+  };
+}
+
+async function loadPersistedAtlasHotspots(
+  atlas: AtlasRepository | null,
+  scopeKey: string,
+  logger: LoggerPort | undefined,
+): Promise<readonly MapHotspot[]> {
+  if (atlas === null) return [];
+  try {
+    const records = await atlas.listHotspots(scopeKey);
+    return records.map((record) => atlasHotspotToMapHotspot(record));
+  } catch (error: unknown) {
+    logWarning(
+      logger,
+      'session-runtime: failed to preload persisted atlas hotspots; continuing with the live world model only',
+      { scopeKey, error: errorMessage(error) },
+    );
+    return [];
+  }
+}
+
+function createSessionMapSource(
+  world: WorldModel,
+  persistedHotspots: readonly MapHotspot[],
+): MapDataSource {
+  if (persistedHotspots.length === 0) return world;
+  return {
+    places: (): readonly PerceivedPlace[] => world.places(),
+    hotspots: (nowMs: number): readonly MapHotspot[] => [
+      ...world.hotspots(nowMs),
+      ...persistedHotspots,
+    ],
+    threats: (nowMs: number): readonly ThreatSignal[] => world.threats(nowMs),
+    getPlace: (id: string): PerceivedPlace | undefined => world.getPlace(id),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Factory                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Assembles one session runtime for an already-connected raw backend (or none
+ * for headless/tests). Does not connect/disconnect the game backend and does
+ * not start passive polling until `start()` is called.
+ */
+export async function createSessionRuntime(options: SessionRuntimeOptions): Promise<SessionRuntime> {
+  const { core, identity } = options;
+  const platform: PlatformPorts = core.platform;
+  const clock = platform.clock;
+  const logger = options.logger;
+  const overrides = options.services ?? {};
+
+  // Canonical scope key, normalized exactly like perception/memory/atlas use.
+  const normalizedScope = normalizePerceptionScope(identity);
+  const scopeKey = perceptionScopeKey(normalizedScope);
+  const perceptionScope: WorldSignalScope = options.scope ?? identity;
+
+  /* 1. Raw backend guard + adapter (never imports legacy, never owns lifecycle). */
+  let rawBackend: RawGameBackend | null = null;
+  let backendAdapter: SessionBackendAdapter | null = null;
+  if (options.backend !== undefined && options.backend !== null) {
+    rawBackend = resolveBackend(options.backend);
+    backendAdapter = createSessionBackendAdapter({
+      backend: rawBackend,
+      clock,
+      ids: platform.ids,
+      identity,
+      ...(logger !== undefined ? { logger } : {}),
+      ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+    });
+  }
+
+  /* 2. Session world model + map service (live world + persisted atlas hotspots). */
+  const worldModel = new WorldModel({ clock });
+  const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
+  const persistedHotspots = await loadPersistedAtlasHotspots(atlasRepository, scopeKey, logger);
+  const mapService = createMapService({
+    clock,
+    source: createSessionMapSource(worldModel, persistedHotspots),
+    scope: perceptionScope,
+  });
+
+  /* 3. Process-level collaborators resolved through the narrow core view. */
+  const memory: MemoryModule | null = core.memory ?? null;
+  const adapterContext: AdapterContextPort | null = core.adapterContext ?? null;
+  const presetRegistry: PresetRegistry | null = overrides.presetRegistry !== undefined
+    ? overrides.presetRegistry
+    : options.presetRegistry !== undefined
+      ? options.presetRegistry
+      : core.presetRegistry ?? null;
+  const owner: SessionOwnerRef | undefined = options.ownerConfig ?? options.owner;
+  const presetOwner = nonEmptyText(options.presetOwner) ?? nonEmptyText(owner?.name);
+
+  /* 4. Passive perception runtime (safe without adapter: ticks stay unavailable). */
+  let passiveRuntime: PassivePerceptionRuntime | null = null;
+  if (options.passive?.enabled !== false) {
+    const passive = options.passive ?? {};
+    const playerIdentity = buildPlayerIdentityConfig(options.username, owner);
+    const memorySink = memory !== null
+      ? createPerceptionMemorySink({
+        memory,
+        ...(logger !== undefined ? { logger } : {}),
+      })
+      : undefined;
+    passiveRuntime = createPassivePerception({
+      world: worldModel,
+      clock,
+      ...(adapterContext !== null ? { adapter: adapterContext } : {}),
+      ...(logger !== undefined ? { logger } : {}),
+      scope: perceptionScope,
+      ...(playerIdentity !== undefined ? { identity: playerIdentity } : {}),
+      ...(memorySink !== undefined ? { memory: memorySink } : {}),
+      ...(passive.scheduler !== undefined ? { scheduler: passive.scheduler } : {}),
+      ...(passive.intervalMs !== undefined ? { intervalMs: passive.intervalMs } : {}),
+      ...(passive.snapshotTargets !== undefined ? { snapshotTargets: passive.snapshotTargets } : {}),
+      ...(passive.threatSource !== undefined ? { threatSource: passive.threatSource } : {}),
+      ...(passive.onOwnershipEvidence !== undefined
+        ? { onOwnershipEvidence: passive.onOwnershipEvidence }
+        : {}),
+      ...(passive.resolvePlaceIds !== undefined ? { resolvePlaceIds: passive.resolvePlaceIds } : {}),
+      ...(passive.onEvent !== undefined ? { onEvent: passive.onEvent } : {}),
+      ...(passive.onSnapshot !== undefined ? { onSnapshot: passive.onSnapshot } : {}),
+      ...(passive.onTick !== undefined ? { onTick: passive.onTick } : {}),
+    });
+  }
+
+  /* 5. Context broker: built-in perception providers + memory hints (+ overrides). */
+  const memoryContextSource: MemoryContextSource | null = overrides.memoryContext !== undefined
+    ? overrides.memoryContext
+    : (memory?.hub ?? null);
+  const memoryContextProviders: readonly ContextProvider[] = memoryContextSource !== null
+    ? createMemoryContextProviders({
+      memory: memoryContextSource,
+      ...(logger !== undefined ? { logger } : {}),
+    })
+    : [];
+  const extraContextProviders = overrides.contextProviders ?? [];
+  const contextBroker: ContextBroker = createContextBroker({
+    clock,
+    ...(logger !== undefined ? { logger } : {}),
+    world: worldModel,
+    ...(passiveRuntime !== null ? { snapshots: passiveRuntime } : {}),
+    ...(memoryContextProviders.length > 0 ? { memoryHints: memoryContextProviders } : {}),
+    ...(extraContextProviders.length > 0 ? { providers: extraContextProviders } : {}),
+  });
+
+  /* 6. Search service: persistent atlas index + optional live scanner/chests/get. */
+  let liveScanner: LiveContainerScannerPort | null = null;
+  if (overrides.liveScanner !== undefined) {
+    liveScanner = overrides.liveScanner;
+  } else if (rawBackend !== null) {
+    const candidate = createLiveContainerScannerPort(rawBackend, clock, {
+      ...(overrides.containerReader !== undefined
+        ? { readContainer: overrides.containerReader }
+        : {}),
+      ...(logger !== undefined ? { logger } : {}),
+    });
+    if (candidate.available) {
+      liveScanner = candidate;
+    } else {
+      logDebug(logger, 'session-runtime: live container scanner unavailable; search uses persistent index only', {
+        reason: candidate.reason ?? 'unknown',
+      });
+    }
+  }
+  let searchService: SearchService | null;
+  if (overrides.search !== undefined) {
+    searchService = overrides.search;
+  } else if (options.searchService !== undefined) {
+    searchService = options.searchService;
+  } else {
+    searchService = createSearchService({
+      clock,
+      ids: platform.ids,
+      ...(logger !== undefined ? { logger } : {}),
+      ...(atlasRepository !== null ? { index: atlasRepository } : {}),
+      ...(liveScanner !== null ? { liveScanner } : {}),
+      ...(overrides.memoryChests !== undefined && overrides.memoryChests !== null
+        ? { memoryChests: overrides.memoryChests }
+        : {}),
+      ...(overrides.getExecutor !== undefined && overrides.getExecutor !== null
+        ? { getExecutor: overrides.getExecutor }
+        : {}),
+    });
+  }
+
+  /* 7. Navigation: override or adapter-backed real NavigationService. */
+  let navigation: SessionNavigationOverride | null;
+  if (overrides.navigation !== undefined) {
+    navigation = overrides.navigation;
+  } else if (options.navigation !== undefined) {
+    navigation = options.navigation;
+  } else if (backendAdapter !== null) {
+    navigation = backendAdapter.createNavigationService();
+  } else {
+    navigation = null;
+  }
+
+  /* 8. Host and optional acquisition-style services. */
+  const host: SessionToolHost | null = overrides.host !== undefined
+    ? overrides.host
+    : backendAdapter?.host ?? null;
+  const acquisition: SessionAcquisitionToolService | null = overrides.acquisition !== undefined
+    ? overrides.acquisition
+    : options.acquisition ?? null;
+  const craft: CraftToolService | null = overrides.craft !== undefined
+    ? overrides.craft
+    : options.craft !== undefined
+      ? options.craft
+      : acquisition;
+  const smelt: SmeltToolService | null = overrides.smelt !== undefined
+    ? overrides.smelt
+    : options.smelt !== undefined
+      ? options.smelt
+      : acquisition;
+  const inventory: InventoryToolService | null = overrides.inventory !== undefined
+    ? overrides.inventory
+    : options.inventory ?? null;
+
+  /* 9. Tool bindings. The deferred invoker breaks the preset<->runtime cycle. */
+  const runtimeInvoker: { current: PresetToolInvoker | null } = { current: null };
+  const deferredInvoker: PresetToolInvoker = {
+    async invoke(
+      toolName: string,
+      args: Readonly<Record<string, unknown>>,
+      ctx: ActionContext,
+    ): Promise<unknown> {
+      const invoker = runtimeInvoker.current;
+      if (invoker === null) {
+        throw new AgentError(
+          TOOL_ERROR_CODES.CAPABILITY_UNAVAILABLE,
+          `Preset tool runtime is not bound yet (tool: ${toolName})`,
+          { tool: toolName, reason: 'PRESET_RUNTIME_NOT_BOUND' },
+        );
+      }
+      return await invoker.invoke(toolName, args, ctx);
+    },
+  };
+  const presetExecutionBase = options.presetExecution;
+  // A ProcessCore-built registry already carries its configured execution
+  // sandbox (possibly a custom one); do not override it. Only fall back to the
+  // core sandbox when the registry was injected separately.
+  const registryFromCore = overrides.presetRegistry === undefined
+    && options.presetRegistry === undefined
+    && core.presetRegistry !== undefined
+    && core.presetRegistry !== null;
+  const fallbackSandbox = registryFromCore ? undefined : core.presetSandbox;
+  const sandboxForExecution = presetExecutionBase?.sandbox ?? fallbackSandbox;
+  const presetExecution: PresetExecutionDeps | undefined = presetRegistry !== null
+    ? {
+      ...(presetExecutionBase ?? {}),
+      ...(sandboxForExecution !== undefined ? { sandbox: sandboxForExecution } : {}),
+      invoker: presetExecutionBase?.invoker ?? deferredInvoker,
+    }
+    : undefined;
+  const bindOptions: BindToolRuntimeOptions = {
+    host,
+    navigation,
+    search: searchService,
+    craft,
+    smelt,
+    inventory,
+    observe: {
+      world: worldModel,
+      mapService,
+      ...(atlasRepository !== null ? { atlas: atlasRepository } : {}),
+      clock,
+    },
+    presetRegistry,
+    ...(presetExecution !== undefined ? { presetExecution } : {}),
+    ...(presetOwner !== undefined ? { presetOwner } : {}),
+    ...(logger !== undefined ? { logger } : {}),
+  };
+  const bound = bindToolRuntime(bindOptions);
+  runtimeInvoker.current = createRuntimePresetToolInvoker(bound.runtime);
+  const profiles: ToolProfileMap = bound.profiles;
+
+  /* 10. Resolved service bundle + lifecycle closures. */
+  const services: SessionRuntimeServices = {
+    host,
+    navigation,
+    search: searchService,
+    acquisition,
+    craft,
+    smelt,
+    inventory,
+    context: contextBroker,
+    passive: passiveRuntime,
+    presetRegistry,
+    atlas: atlasRepository,
+    memoryContextProviders,
+    liveScanner,
+    world: worldModel,
+    map: mapService,
+  };
+
+  const hostsToStop: SessionToolHost[] = [];
+  if (host !== null) hostsToStop.push(host);
+  if (backendAdapter !== null && backendAdapter.host !== host) hostsToStop.push(backendAdapter.host);
+
+  let disposed = false;
+  let stopPromise: Promise<void> | null = null;
+  let disposePromise: Promise<void> | null = null;
+
+  const stop = (): Promise<void> => {
+    if (stopPromise !== null) return stopPromise;
+    stopPromise = (async (): Promise<void> => {
+      try {
+        passiveRuntime?.stop();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: passive runtime stop failed', {
+          error: errorMessage(error),
+        });
+      }
+      if (navigation?.stop !== undefined) {
+        try {
+          await navigation.stop(undefined, 'session runtime stopped');
+        } catch (error: unknown) {
+          logWarning(logger, 'session-runtime: navigation stop failed', {
+            error: errorMessage(error),
+          });
+        }
+      }
+      for (const target of hostsToStop) {
+        try {
+          await target.stop({ reason: 'session runtime stopped' }, { identity });
+        } catch (error: unknown) {
+          logWarning(logger, 'session-runtime: host stop failed', {
+            error: errorMessage(error),
+          });
+        }
+      }
+    })();
+    return stopPromise;
+  };
+
+  const dispose = (): Promise<void> => {
+    disposed = true;
+    disposePromise ??= stop();
+    return disposePromise;
+  };
+
+  const start = (): boolean => {
+    if (disposed) return false;
+    if (passiveRuntime === null) return false;
+    const started = passiveRuntime.start();
+    // A successful (re)start re-arms stop() so a later stop/dispose cancels it again.
+    if (started) stopPromise = null;
+    return started;
+  };
+
+  const invoke = async (
+    name: string,
+    rawArgs: unknown = {},
+    callCtx: SessionToolCallOptions = {},
+  ): Promise<ToolCallResult> => {
+    if (disposed) {
+      throw new AgentError(
+        TOOL_ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        `Session runtime has been disposed (tool: ${name})`,
+        { tool: name, reason: 'SESSION_RUNTIME_DISPOSED' },
+      );
+    }
+    const audience: ToolAudience = callCtx.audience ?? callCtx.caller?.audience ?? 'worker';
+    const callContext: ToolCallContext = {
+      audience,
+      session: identity,
+      ...(callCtx.caller !== undefined ? { caller: callCtx.caller } : {}),
+      ...(callCtx.traceId !== undefined ? { traceId: callCtx.traceId } : {}),
+      ...(callCtx.deadlineMs !== undefined ? { deadlineMs: callCtx.deadlineMs } : {}),
+      ...(callCtx.signal !== undefined ? { signal: callCtx.signal } : {}),
+    };
+    return await bound.runtime.invoke(name, rawArgs, callContext);
+  };
+
+  return {
+    identity,
+    scopeKey,
+    backend: rawBackend,
+    backendAdapter,
+    worldModel,
+    mapService,
+    passiveRuntime,
+    contextBroker,
+    toolRegistry: bound.registry,
+    toolRuntime: bound.runtime,
+    services,
+    profiles,
+    get disposed(): boolean {
+      return disposed;
+    },
+    invokeTool: invoke,
+    invoke,
+    listProfiles: (): ToolProfileMap => profiles,
+    getToolProfiles: (): ToolProfileMap => profiles,
+    start,
+    stop,
+    dispose,
+  };
+}
