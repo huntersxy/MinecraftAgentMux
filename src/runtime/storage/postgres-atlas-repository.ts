@@ -12,10 +12,13 @@
  *    ORDER BY clauses and placeholder numbers are composed into SQL text.
  *  - Timestamps returned by `pg` are `Date` instances; they are normalized to
  *    ISO-8601 strings. Records cross this boundary with ISO strings.
- *  - Filters combine equality columns (type/status/affiliation/layer/zoom/item/
- *    container type/source), inclusive x/z bbox tests, expiry
- *    (`expires_at IS NULL OR expires_at > now`) and limit. Every WHERE clause
- *    starts from the caller's canonical `scope_key`.
+ *  - Persistent map-cache rows never expire by time: there is no `expires_at`
+ *    column and no TTL filter. Rows change only through upsert on the primary
+ *    key or explicit deletes. `updated_at`, `last_seen`, `explored_at` and
+ *    `last_verified_at` are returned/ordered as freshness metadata, never used
+ *    to hide rows. Filters combine equality columns (type/status/affiliation/
+ *    layer/zoom/item/container type/source), inclusive x/z bbox tests and
+ *    limit. Every WHERE clause starts from the caller's canonical `scope_key`.
  */
 import {
   type Affiliation,
@@ -41,9 +44,9 @@ import type { SqlQueryable } from './postgres.ts';
 /* -------------------------------------------------------------------------- */
 
 const HOTSPOT_COLUMNS = `scope_key, id, type, subtype, label, affiliation, owner_ref, bounds, centroid,
-  confidence, source, status, evidence, memory_ref, metadata, first_seen, last_seen, expires_at, updated_at`;
+  confidence, source, status, evidence, memory_ref, metadata, first_seen, last_seen, updated_at`;
 
-const CELL_COLUMNS = `scope_key, layer, zoom, cell_x, cell_y, cell_z, payload, updated_at, expires_at`;
+const CELL_COLUMNS = `scope_key, layer, zoom, cell_x, cell_y, cell_z, payload, updated_at`;
 
 const COVERAGE_COLUMNS = 'scope_key, region_x, region_z, explored_at, source';
 
@@ -209,7 +212,6 @@ interface HotspotRow {
   metadata: unknown;
   first_seen: Date | string | null;
   last_seen: Date | string | null;
-  expires_at: Date | string | null;
   updated_at: Date | string | null;
 }
 
@@ -222,7 +224,6 @@ interface CellRow {
   cell_z: number | null;
   payload: unknown;
   updated_at: Date | string | null;
-  expires_at: Date | string | null;
 }
 
 interface CoverageRow {
@@ -257,7 +258,6 @@ function mapHotspot(row: HotspotRow): AtlasHotspotRecord {
   const centroid = vec3From(row.centroid);
   const source = row.source ?? undefined;
   const memoryRef = row.memory_ref ?? undefined;
-  const expiresAt = isoOrNull(row.expires_at);
   return {
     scopeKey: row.scope_key,
     id: row.id,
@@ -277,12 +277,10 @@ function mapHotspot(row: HotspotRow): AtlasHotspotRecord {
     ...(centroid !== undefined ? { centroid } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(memoryRef !== undefined ? { memoryRef } : {}),
-    ...(expiresAt !== null ? { expiresAt } : {}),
   };
 }
 
 function mapCell(row: CellRow): AtlasCellRecord {
-  const expiresAt = isoOrNull(row.expires_at);
   return {
     scopeKey: row.scope_key,
     layer: row.layer,
@@ -292,7 +290,6 @@ function mapCell(row: CellRow): AtlasCellRecord {
     cellZ: integerOf(row.cell_z),
     payload: readObject(row.payload),
     updatedAt: isoOrNull(row.updated_at) ?? '',
-    ...(expiresAt !== null ? { expiresAt } : {}),
   };
 }
 
@@ -339,11 +336,11 @@ export class PostgresAtlasRepository implements AtlasRepository {
       `INSERT INTO atlas_hotspots (
          scope_key, id, type, subtype, label, affiliation, owner_ref, bounds, centroid,
          confidence, source, status, evidence, memory_ref, metadata,
-         first_seen, last_seen, expires_at, updated_at
+         first_seen, last_seen, updated_at
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb,
          $10, $11, $12, $13::jsonb, $14, $15::jsonb,
-         $16::timestamptz, $17::timestamptz, $18::timestamptz, $19::timestamptz
+         $16::timestamptz, $17::timestamptz, $18::timestamptz
        )
        ON CONFLICT (scope_key, id) DO UPDATE SET
          type = EXCLUDED.type,
@@ -361,7 +358,6 @@ export class PostgresAtlasRepository implements AtlasRepository {
          metadata = EXCLUDED.metadata,
          first_seen = EXCLUDED.first_seen,
          last_seen = EXCLUDED.last_seen,
-         expires_at = EXCLUDED.expires_at,
          updated_at = EXCLUDED.updated_at`,
       [
         record.scopeKey,
@@ -381,7 +377,6 @@ export class PostgresAtlasRepository implements AtlasRepository {
         toJsonParam(record.metadata),
         record.firstSeen,
         record.lastSeen,
-        record.expiresAt ?? null,
         record.updatedAt,
       ],
     );
@@ -418,10 +413,6 @@ export class PostgresAtlasRepository implements AtlasRepository {
     if (filter.type !== undefined) conditions.push(`type = ${bind(filter.type)}`);
     if (filter.status !== undefined) conditions.push(`status = ${bind(filter.status)}`);
     if (filter.affiliation !== undefined) conditions.push(`affiliation = ${bind(filter.affiliation)}`);
-    if (filter.includeExpired !== true) {
-      const nowIso = filter.nowIso ?? new Date().toISOString();
-      conditions.push(`(expires_at IS NULL OR expires_at > ${bind(nowIso)}::timestamptz)`);
-    }
     if (filter.bbox !== undefined) {
       const { min, max } = filter.bbox;
       if (![min.x, max.x, min.z, max.z].every((value) => Number.isFinite(value))) return [];
@@ -460,28 +451,19 @@ export class PostgresAtlasRepository implements AtlasRepository {
     return result.rowCount ?? 0;
   }
 
-  async pruneExpiredHotspots(nowIso: string): Promise<number> {
-    const result = await this.pool.query(
-      'DELETE FROM atlas_hotspots WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz',
-      [nowIso],
-    );
-    return result.rowCount ?? 0;
-  }
-
   /* ----------------------------------- Cells ---------------------------------- */
 
   async upsertCells(records: readonly AtlasCellRecord[]): Promise<void> {
     for (const record of records) {
       await this.pool.query(
         `INSERT INTO atlas_cells (
-           scope_key, layer, zoom, cell_x, cell_y, cell_z, payload, updated_at, expires_at
+           scope_key, layer, zoom, cell_x, cell_y, cell_z, payload, updated_at
          ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7::jsonb, $8::timestamptz, $9::timestamptz
+           $1, $2, $3, $4, $5, $6, $7::jsonb, $8::timestamptz
          )
          ON CONFLICT (scope_key, layer, zoom, cell_x, cell_y, cell_z) DO UPDATE SET
            payload = EXCLUDED.payload,
-           updated_at = EXCLUDED.updated_at,
-           expires_at = EXCLUDED.expires_at`,
+           updated_at = EXCLUDED.updated_at`,
         [
           record.scopeKey,
           record.layer,
@@ -491,7 +473,6 @@ export class PostgresAtlasRepository implements AtlasRepository {
           record.cellZ,
           toJsonParam(record.payload),
           record.updatedAt,
-          record.expiresAt ?? null,
         ],
       );
     }
@@ -512,10 +493,6 @@ export class PostgresAtlasRepository implements AtlasRepository {
 
     if (filter.layer !== undefined) conditions.push(`layer = ${bind(filter.layer)}`);
     if (filter.zoom !== undefined) conditions.push(`zoom = ${bind(filter.zoom)}`);
-    if (filter.includeExpired !== true) {
-      const nowIso = filter.nowIso ?? new Date().toISOString();
-      conditions.push(`(expires_at IS NULL OR expires_at > ${bind(nowIso)}::timestamptz)`);
-    }
     if (filter.bbox !== undefined) {
       const { min, max } = filter.bbox;
       if (![min.x, max.x, min.z, max.z].every((value) => Number.isFinite(value))) return [];
@@ -534,14 +511,6 @@ export class PostgresAtlasRepository implements AtlasRepository {
     if (limit !== null) sql += ` LIMIT ${bind(limit)}`;
     const result = await this.pool.query<CellRow>(sql, values);
     return result.rows.map(mapCell);
-  }
-
-  async deleteExpiredCells(nowIso: string): Promise<number> {
-    const result = await this.pool.query(
-      'DELETE FROM atlas_cells WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz',
-      [nowIso],
-    );
-    return result.rowCount ?? 0;
   }
 
   /* --------------------------------- Coverage --------------------------------- */

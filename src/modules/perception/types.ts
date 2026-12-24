@@ -297,6 +297,7 @@ export interface MapHotspot {
   readonly confidence: number;
   readonly source?: string;
   readonly observedAt?: number;
+  /** Realtime-only deadline (threats/live entities); persistent map-cache hotspots never set it. */
   readonly expiresAt?: number;
   readonly placeId?: string;
   readonly memoryRef?: string;

@@ -65,8 +65,6 @@ export interface MapClock {
 export const MAP_MAX_HOTSPOTS = 10_000;
 
 export interface MapProjectionConfig {
-  /** Hotspots whose `observedAt` is older than `now - staleAfterMs` become `stale`. */
-  readonly staleAfterMs: number;
   /** Radius used by `scene({ center, radius })` when radius is omitted/invalid. */
   readonly defaultViewRadius: number;
   /** Extra world blocks added around auto-derived bounds. */
@@ -84,7 +82,6 @@ export interface MapProjectionConfig {
 }
 
 export const DEFAULT_MAP_PROJECTION_CONFIG: MapProjectionConfig = {
-  staleAfterMs: 5 * 60_000,
   defaultViewRadius: DEFAULT_MAP_VIEW_RADIUS,
   defaultPadding: 2,
   maxHotspots: 256,
@@ -194,9 +191,13 @@ export interface MapDataSource {
   getPlace?(id: string): PerceivedPlace | undefined;
 }
 
-export type MapHotspotStatus = 'active' | 'stale' | 'live';
+/**
+ * Projection status: persistent map-cache hotspots are always `active`
+ * regardless of observation age; only realtime live entities are `live`.
+ */
+export type MapHotspotStatus = 'active' | 'live';
 
-/** Hotspot enriched with canonical layer bucket, world center and freshness status. */
+/** Hotspot enriched with canonical layer bucket, world center and lifecycle status. */
 export interface AtlasHotspot extends MapHotspot {
   readonly layerId: MapHotspotLayerBucket;
   readonly center: Vec2;
@@ -413,7 +414,6 @@ function sanitizeConfig(input: Partial<MapProjectionConfig> | undefined): MapPro
   const defaults = DEFAULT_MAP_PROJECTION_CONFIG;
   if (input === undefined) return defaults;
   return {
-    staleAfterMs: nonNegativeFinite(input.staleAfterMs, defaults.staleAfterMs),
     defaultViewRadius: positiveFinite(input.defaultViewRadius, defaults.defaultViewRadius),
     defaultPadding: nonNegativeFinite(input.defaultPadding, defaults.defaultPadding),
     maxHotspots: clampInteger(input.maxHotspots, defaults.maxHotspots, 0, MAP_MAX_HOTSPOTS),
@@ -570,13 +570,23 @@ function entityToHotspot(entity: MapLiveEntity): MapHotspot | null {
 interface ProjectedHotspotInput {
   readonly raw: MapHotspot;
   readonly nowMs: number;
-  readonly staleAfterMs: number;
+}
+
+/** Threats and live entities are realtime layers; every other bucket is persistent map cache. */
+function isRealtimeHotspotLayer(layerId: MapHotspotLayerBucket): boolean {
+  return layerId === 'threats' || layerId === 'live-entities';
 }
 
 function projectHotspot(input: ProjectedHotspotInput): AtlasHotspot | null {
-  const { raw, nowMs, staleAfterMs } = input;
+  const { raw, nowMs } = input;
   if (raw.id.trim() === '') return null;
-  const expiresAt = finiteOrUndefined(raw.expiresAt);
+  const layerId = layerBucketOfHotspot(raw);
+  // Persistent map-cache hotspots never expire by time: ignore any legacy
+  // expiry field and never derive status from `observedAt` age. Realtime
+  // threat/live-entity layers keep their own expiry semantics.
+  const expiresAt = isRealtimeHotspotLayer(layerId)
+    ? finiteOrUndefined(raw.expiresAt)
+    : undefined;
   if (expiresAt !== undefined && nowMs >= expiresAt) return null;
 
   const bounds = raw.bounds === undefined ? null : normalizeBounds3D(raw.bounds);
@@ -601,13 +611,8 @@ function projectHotspot(input: ProjectedHotspotInput): AtlasHotspot | null {
     };
   }
 
-  const layerId = layerBucketOfHotspot(raw);
   const observedAt = finiteOrUndefined(raw.observedAt);
-  const status: MapHotspotStatus = observedAt !== undefined && nowMs - observedAt > staleAfterMs
-    ? 'stale'
-    : layerId === 'live-entities'
-      ? 'live'
-      : 'active';
+  const status: MapHotspotStatus = layerId === 'live-entities' ? 'live' : 'active';
   const priority = finiteOrUndefined(raw.priority);
   const confidence = clamp01(raw.confidence);
   const metadata = raw.metadata === undefined ? undefined : { ...raw.metadata };
@@ -1491,7 +1496,6 @@ export class MapService {
       const hotspot = projectHotspot({
         raw,
         nowMs,
-        staleAfterMs: this.#config.staleAfterMs,
       });
       if (hotspot === null) {
         skipped += 1;

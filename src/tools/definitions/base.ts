@@ -402,7 +402,7 @@ export const observeTool = defineTool({
     blockTypes: z.array(z.string().min(1)).optional().describe('Block names to filter in blocks queries'),
     hotspotTypes: z.array(z.string().min(1)).optional().describe('Hotspot types to filter in hotspots queries'),
     limit: z.number().int().min(1).max(500).optional().describe('Maximum entries to return'),
-    includeStale: z.boolean().optional().describe('Include stale/expired atlas records, marked as stale'),
+      includeStale: z.boolean().optional().describe('Include previously observed atlas records even when not recently seen; map cache never expires by time'),
     dimension: z.string().min(1).optional().describe('Dimension scope to query; defaults to the current dimension'),
   }).superRefine((value, ctx) => {
     if (value.action === 'inspect' && value.placeId === undefined) {

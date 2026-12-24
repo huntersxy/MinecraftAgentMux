@@ -91,29 +91,27 @@ void test('atlas repository binds hotspot list filters as SQL parameters', async
     affiliation: 'owner',
     // Intentionally reversed corners: the repository orders them before binding.
     bbox: { min: { x: 10, y: 0, z: -5 }, max: { x: 0, y: 255, z: 5 } },
-    nowIso: '2026-06-01T00:00:00.000Z',
     limit: 25,
   });
   const call = calls[0];
   assert.ok(call);
   assert.deepEqual(call.values, [
-    'srv|overworld', 'place', 'active', 'owner', '2026-06-01T00:00:00.000Z',
-    0, 10, -5, 5, 25,
+    'srv|overworld', 'place', 'active', 'owner', 0, 10, -5, 5, 25,
   ]);
   assert.match(call.text, /scope_key = \$1/);
   assert.match(call.text, /type = \$2/);
   assert.match(call.text, /status = \$3/);
   assert.match(call.text, /affiliation = \$4/);
-  assert.match(call.text, /expires_at > \$5::timestamptz/);
+  assert.doesNotMatch(call.text, /expires_at/);
   assert.match(call.text, /ORDER BY updated_at DESC, id ASC/);
-  assert.match(call.text, /LIMIT \$10/);
+  assert.match(call.text, /LIMIT \$9/);
 
-  await repo.listHotspots('srv|overworld', { includeExpired: true, nowIso: 'ignored-when-included' });
-  const expiredCall = calls[1];
-  assert.ok(expiredCall);
-  assert.deepEqual(expiredCall.values, ['srv|overworld']);
-  assert.match(expiredCall.text, /WHERE scope_key = \$1\s+ORDER BY updated_at DESC, id ASC/);
-  assert.doesNotMatch(expiredCall.text, /LIMIT/);
+  await repo.listHotspots('srv|overworld');
+  const unfilteredCall = calls[1];
+  assert.ok(unfilteredCall);
+  assert.deepEqual(unfilteredCall.values, ['srv|overworld']);
+  assert.match(unfilteredCall.text, /WHERE scope_key = \$1\s+ORDER BY updated_at DESC, id ASC/);
+  assert.doesNotMatch(unfilteredCall.text, /LIMIT|expires_at/);
 
   // A non-finite bbox can never match and must not reach SQL.
   assert.deepEqual(
@@ -148,7 +146,8 @@ void test('atlas repository maps rows from string-encoded jsonb and Date timesta
           metadata: JSON.stringify({ door: 'west' }),
           first_seen: '2026-06-01T00:00:01.000Z',
           last_seen: new Date('2026-06-01T00:00:04.000Z'),
-          expires_at: null,
+          // Legacy column value, if present in a fake row, must be ignored.
+          expires_at: new Date('2020-01-01T00:00:00.000Z'),
           updated_at: updatedAt,
         }],
       };
@@ -220,7 +219,6 @@ void test('atlas repository maps rows from string-encoded jsonb and Date timesta
     cellZ: 0,
     payload: { kind: 'grass', height: 64 },
     updatedAt: '2026-06-01T00:00:05.000Z',
-    expiresAt: '2027-01-01T00:00:00.000Z',
   }]);
   assert.deepEqual(await repo.getCoverage('srv|overworld', -1, 2), {
     scopeKey: 'srv|overworld',
@@ -281,7 +279,6 @@ void test('atlas conversion helpers bridge epoch ms, ISO strings and MapHotspot'
   };
   const record = atlasHotspotFromPlace(place, 'srv|overworld', {
     source: 'world-model',
-    expiresAt: '2099-01-01T00:00:00.000Z',
     metadata: { origin: 'test' },
   });
   assert.deepEqual(record, {
@@ -312,7 +309,6 @@ void test('atlas conversion helpers bridge epoch ms, ISO strings and MapHotspot'
     metadata: { doors: 2, featureIds: ['f-1'], origin: 'test' },
     firstSeen: atlasIsoFromEpochMs(place.firstSeenAt),
     lastSeen: atlasIsoFromEpochMs(place.lastSeenAt),
-    expiresAt: '2099-01-01T00:00:00.000Z',
     updatedAt: atlasIsoFromEpochMs(place.lastSeenAt),
   });
 
@@ -328,7 +324,8 @@ void test('atlas conversion helpers bridge epoch ms, ISO strings and MapHotspot'
   assert.equal(mapHotspot.placeId, 'place-home');
   assert.equal(mapHotspot.memoryRef, 'mem-home');
   assert.equal(mapHotspot.observedAt, place.lastSeenAt);
-  assert.equal(mapHotspot.expiresAt, Date.parse('2099-01-01T00:00:00.000Z'));
+  assert.equal('expiresAt' in mapHotspot, false);
+  assert.equal('expiresAt' in record, false);
   assert.deepEqual(mapHotspot.bounds, place.bounds);
   assert.deepEqual(mapHotspot.position, place.centroid);
   const metadata = mapHotspot.metadata;
@@ -370,12 +367,24 @@ async function withIntegrationRepo(run: (ctx: IntegrationContext) => Promise<voi
   const pool = createPostgresPool({ connectionString: integrationUrl, max: 2 });
   try {
     await applyPostgresMigrations(pool);
-    // A second run must record nothing new and 002 must be tracked.
+    // A second run must record nothing new; 002 and 004 must be tracked.
     assert.deepEqual(await applyPostgresMigrations(pool), []);
     const migrations = await pool.query<{ name: string }>(
-      "SELECT name FROM mca_schema_migrations WHERE name = '002_atlas_schema.sql'",
+      `SELECT name FROM mca_schema_migrations
+       WHERE name IN ('002_atlas_schema.sql', '004_map_cache_no_expiry.sql')
+       ORDER BY name`,
     );
-    assert.equal(migrations.rows.length, 1);
+    assert.deepEqual(migrations.rows.map((row) => row.name), [
+      '002_atlas_schema.sql',
+      '004_map_cache_no_expiry.sql',
+    ]);
+    const legacyColumns = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.columns
+       WHERE table_schema = current_schema()
+         AND table_name IN ('atlas_hotspots', 'atlas_cells')
+         AND column_name = 'expires_at'`,
+    );
+    assert.deepEqual(legacyColumns.rows, []);
     await run({ pool, repo: createPostgresAtlasRepository(pool), suffix: randomUUID().slice(0, 8) });
   } finally {
     await pool.end();
@@ -390,7 +399,7 @@ async function cleanupScopes(pool: SqlQueryable, scopeKeys: readonly string[]): 
 }
 
 void test(
-  'postgres atlas repository persists hotspot scopes, filters, expiry and pruning',
+  'postgres atlas repository persists hotspot scopes, filters and overwrites without time expiry',
   integrationOptions,
   async () => {
     await withIntegrationRepo(async ({ pool, repo, suffix }) => {
@@ -405,7 +414,7 @@ void test(
         const farmId = `farm-${suffix}`;
         const threatId = `threat-${suffix}`;
         const markerId = `marker-${suffix}`;
-        const expiredId = `expired-${suffix}`;
+        const oldId = `old-${suffix}`;
         const home: AtlasHotspotRecord = {
           scopeKey: keyA,
           id: homeId,
@@ -450,12 +459,12 @@ void test(
           centroid: { x: 100, y: 64, z: 100 },
           confidence: 0.6,
           source: 'protocol-observed',
+          // Explicit producer-set status, never derived from elapsed time.
           status: 'stale',
           evidence: [],
           metadata: { kind: 'hostile-entity' },
           firstSeen: '2026-06-01T00:00:01.000Z',
           lastSeen: '2026-06-01T00:00:02.000Z',
-          expiresAt: '2099-01-01T00:00:00.000Z',
           updatedAt: '2026-06-01T00:00:04.000Z',
         };
         const marker: AtlasHotspotRecord = {
@@ -473,19 +482,18 @@ void test(
           lastSeen: '2026-06-01T00:00:02.000Z',
           updatedAt: '2026-06-01T00:00:05.000Z',
         };
-        const expired: AtlasHotspotRecord = {
+        const oldHazard: AtlasHotspotRecord = {
           scopeKey: keyA,
-          id: expiredId,
+          id: oldId,
           type: 'hazard',
           label: 'Old hazard',
-          centroid: { x: 1, y: 64, z: 1 },
+          centroid: { x: -100, y: 64, z: -100 },
           confidence: 0.4,
           status: 'active',
           evidence: [],
           metadata: {},
           firstSeen: '2000-01-01T00:00:00.000Z',
           lastSeen: '2000-01-01T00:00:00.000Z',
-          expiresAt: '2000-01-02T00:00:00.000Z',
           updatedAt: '2026-06-01T00:00:07.000Z',
         };
         const otherScopeHome: AtlasHotspotRecord = {
@@ -495,17 +503,22 @@ void test(
           updatedAt: '2026-06-01T00:00:03.000Z',
         };
 
-        await repo.upsertHotspots([home, farm, threat, marker, expired, otherScopeHome]);
+        await repo.upsertHotspots([home, farm, threat, marker, oldHazard, otherScopeHome]);
         assert.deepEqual(await repo.getHotspot(keyA, homeId), home);
-        assert.deepEqual(await repo.getHotspot(keyA, expiredId), expired);
+        assert.deepEqual(await repo.getHotspot(keyA, oldId), oldHazard);
         assert.deepEqual(await repo.getHotspot(keyB, homeId), otherScopeHome);
         assert.equal(await repo.getHotspot(keyA, `missing-${suffix}`), null);
 
-        let listed = await repo.listHotspots(keyA, { nowIso: '2026-06-02T00:00:00.000Z' });
-        assert.deepEqual(listed.map((entry) => entry.id), [farmId, homeId, markerId, threatId]);
-        assert.deepEqual(listed[0], farm);
-        assert.deepEqual(listed[1], home);
-        assert.deepEqual(listed[3], threat);
+        // No time argument exists: rows observed decades ago stay listed.
+        let listed = await repo.listHotspots(keyA);
+        assert.deepEqual(
+          listed.map((entry) => entry.id),
+          [oldId, farmId, homeId, markerId, threatId],
+        );
+        assert.deepEqual(listed[0], oldHazard);
+        assert.deepEqual(listed[1], farm);
+        assert.deepEqual(listed[2], home);
+        assert.deepEqual(listed[4], threat);
 
         assert.deepEqual(
           (await repo.listHotspots(keyA, { type: 'place' })).map((entry) => entry.id),
@@ -528,12 +541,8 @@ void test(
           [homeId],
         );
         assert.deepEqual(
-          (await repo.listHotspots(keyA, { includeExpired: true })).map((entry) => entry.id),
-          [expiredId, farmId, homeId, markerId, threatId],
-        );
-        assert.deepEqual(
           (await repo.listHotspots(keyA, { limit: 2 })).map((entry) => entry.id),
-          [farmId, homeId],
+          [oldId, farmId],
         );
 
         const broadView = { min: { x: -2, y: 0, z: -2 }, max: { x: 15, y: 255, z: 12 } };
@@ -558,14 +567,20 @@ void test(
           ...home,
           label: 'Main Home',
           confidence: 0.95,
-          expiresAt: '2099-02-01T00:00:00.000Z',
+          metadata: { door: 'north', revised: true },
+          lastSeen: '2026-06-01T00:00:07.000Z',
           updatedAt: '2026-06-01T00:00:08.000Z',
         };
         await repo.upsertHotspot(revisedHome);
         assert.deepEqual(await repo.getHotspot(keyA, homeId), revisedHome);
-        listed = await repo.listHotspots(keyA, { nowIso: '2026-06-02T00:00:00.000Z' });
-        assert.deepEqual(listed.map((entry) => entry.id), [homeId, farmId, markerId, threatId]);
-        assert.equal(listed.length, 4);
+        listed = await repo.listHotspots(keyA);
+        assert.deepEqual(
+          listed.map((entry) => entry.id),
+          [homeId, oldId, farmId, markerId, threatId],
+        );
+        assert.equal(listed.length, 5);
+        // Unrelated old rows are untouched by an upsert of another key.
+        assert.deepEqual(await repo.getHotspot(keyA, oldId), oldHazard);
 
         assert.equal(await repo.deleteHotspots(keyA, []), 0);
         assert.equal(await repo.deleteHotspots(keyA, [markerId, `missing-${suffix}`]), 1);
@@ -576,12 +591,9 @@ void test(
         assert.equal(await repo.deleteHotspots(keyA, [homeId]), 1);
         assert.equal(await repo.getHotspot(keyA, homeId), null);
         assert.deepEqual(await repo.getHotspot(keyB, homeId), otherScopeHome);
-
-        const pruned = await repo.pruneExpiredHotspots('2000-01-03T00:00:00.000Z');
-        assert.ok(pruned >= 1);
-        assert.equal(await repo.getHotspot(keyA, expiredId), null);
-        listed = await repo.listHotspots(keyA, { includeExpired: true, nowIso: '2026-06-02T00:00:00.000Z' });
-        assert.deepEqual(listed.map((entry) => entry.id), [farmId, threatId]);
+        // Only explicit deletes removed rows; old observations are still valid.
+        listed = await repo.listHotspots(keyA);
+        assert.deepEqual(listed.map((entry) => entry.id), [oldId, farmId, threatId]);
       } finally {
         await cleanupScopes(pool, [keyA, keyB]);
       }
@@ -590,7 +602,7 @@ void test(
 );
 
 void test(
-  'postgres atlas repository persists cell layers, filters and expires stale cells',
+  'postgres atlas repository persists cell layers, filters and overwrites without time expiry',
   integrationOptions,
   async () => {
     await withIntegrationRepo(async ({ pool, repo, suffix }) => {
@@ -612,7 +624,6 @@ void test(
             stale: false,
           },
           updatedAt: '2026-06-01T00:00:03.000Z',
-          expiresAt: '2099-01-01T00:00:00.000Z',
         };
         const terrainB: AtlasCellRecord = {
           scopeKey: key,
@@ -634,16 +645,15 @@ void test(
           payload: { label: 'farmland', confidence: 0.8 },
           updatedAt: '2026-06-01T00:00:01.000Z',
         };
-        const expired: AtlasCellRecord = {
+        const oldCell: AtlasCellRecord = {
           scopeKey: key,
           layer: 'terrain',
           zoom: 1,
-          cellX: 1,
+          cellX: 100,
           cellY: 0,
-          cellZ: 1,
+          cellZ: 100,
           payload: { kind: 'old' },
           updatedAt: '2026-06-01T00:00:04.000Z',
-          expiresAt: '2000-01-01T00:00:00.000Z',
         };
         const other: AtlasCellRecord = {
           ...terrainB,
@@ -651,15 +661,12 @@ void test(
           payload: { kind: 'other-scope' },
         };
 
-        await repo.upsertCells([terrainA, terrainB, semantic, expired, other]);
-        assert.deepEqual(
-          await repo.listCells(key, { nowIso: '2026-06-02T00:00:00.000Z' }),
-          [terrainA, terrainB, semantic],
-        );
+        await repo.upsertCells([terrainA, terrainB, semantic, oldCell, other]);
+        assert.deepEqual(await repo.listCells(key), [oldCell, terrainA, terrainB, semantic]);
         assert.deepEqual(await repo.listCells(otherKey), [other]);
         assert.deepEqual(
-          await repo.listCells(key, { layer: 'terrain', nowIso: '2026-06-02T00:00:00.000Z' }),
-          [terrainA, terrainB],
+          await repo.listCells(key, { layer: 'terrain' }),
+          [oldCell, terrainA, terrainB],
         );
         assert.deepEqual(await repo.listCells(key, { zoom: 2 }), [semantic]);
         const nearOrigin = { min: { x: 0, y: 0, z: 0 }, max: { x: 6, y: 0, z: 6 } };
@@ -672,14 +679,12 @@ void test(
         assert.deepEqual(await repo.listCells(key, { bbox: farCell }), [terrainB]);
         assert.deepEqual(
           (await repo.listCells(key, { layer: 'terrain' })).map((cell) => cell.cellY),
-          [0, 64],
+          [0, 0, 64],
         );
         assert.deepEqual(
           (await repo.listCells(key, { limit: 2 })).map((cell) => cell.cellX),
-          [0, 10],
+          [100, 0],
         );
-        const withExpired = await repo.listCells(key, { includeExpired: true, nowIso: '2026-06-02T00:00:00.000Z' });
-        assert.deepEqual(withExpired.map((cell) => cell.cellX), [1, 0, 10, 5]);
 
         const revised: AtlasCellRecord = {
           ...terrainA,
@@ -688,17 +693,12 @@ void test(
         };
         await repo.upsertCells([revised]);
         assert.deepEqual(
-          await repo.listCells(key, { layer: 'terrain', nowIso: '2026-06-02T00:00:00.000Z' }),
-          [revised, terrainB],
+          await repo.listCells(key, { layer: 'terrain' }),
+          [revised, oldCell, terrainB],
         );
         assert.deepEqual(await repo.listCells(key, { layer: 'semantic' }), [semantic]);
-
-        const removed = await repo.deleteExpiredCells('2000-01-02T00:00:00.000Z');
-        assert.ok(removed >= 1);
-        assert.deepEqual(
-          await repo.listCells(key, { includeExpired: true, nowIso: '2026-06-02T00:00:00.000Z' }),
-          [revised, terrainB, semantic],
-        );
+        // Overwriting one key leaves every other cached cell intact.
+        assert.deepEqual(await repo.listCells(key), [revised, oldCell, terrainB, semantic]);
       } finally {
         await cleanupScopes(pool, [key, otherKey]);
       }

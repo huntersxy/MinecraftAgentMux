@@ -11,14 +11,19 @@
  *   same layout as the memory module's `scopeKey`). Reads/deletes take the same
  *   key as their first argument; the repository never guesses a scope.
  * - Time: every timestamp field on an atlas record (`firstSeen`, `lastSeen`,
- *   `expiresAt`, `updatedAt`, `exploredAt`, `lastVerifiedAt`) is an ISO-8601
- *   UTC string (`Date#toISOString()`). Perception's in-memory records use epoch
+ *   `updatedAt`, `exploredAt`, `lastVerifiedAt`) is an ISO-8601 UTC string
+ *   (`Date#toISOString()`). Perception's in-memory records use epoch
  *   milliseconds; `atlasIsoFromEpochMs` / `atlasEpochMsFromIso` are the single
  *   conversion boundary. Opaque JSON members (`evidence`, `metadata`, cell
  *   `payload`) keep whatever convention their producer wrote.
- * - Freshness: list methods hide rows whose `expiresAt <= now` by default;
- *   pass `includeExpired: true` to include them or `nowIso` to pin the clock.
- *   `get*` methods always return the stored row, expired or not.
+ * - Lifecycle: persistent map-cache rows (`atlas_hotspots`, `atlas_cells`,
+ *   `atlas_coverage`, `container_item_index`) never expire by time. Rows stay
+ *   valid until a newer observation overwrites the same primary key (upsert)
+ *   or an explicit delete/world-reset path removes them. Observation times
+ *   (`firstSeen`, `lastSeen`, `updatedAt`, `exploredAt`, `lastVerifiedAt`) are
+ *   freshness metadata only: list/get methods never filter or hide rows based
+ *   on elapsed time. Realtime threats/entities live outside these tables and
+ *   keep their own TTL semantics.
  * - Ordering: hotspots by `updatedAt DESC, id ASC`; cells by `updatedAt DESC`
  *   then `layer, zoom, cellX, cellY, cellZ ASC`; coverage by `exploredAt DESC`
  *   then `regionX, regionZ ASC`; container items by `lastVerifiedAt DESC` then
@@ -43,7 +48,10 @@ import type {
 /** One JSON-serializable evidence entry attached to a persisted hotspot. */
 export type AtlasEvidence = Readonly<Record<string, unknown>> | string;
 
-/** Persisted hotspot lifecycle state (`active` is the default for new rows). */
+/**
+ * Persisted hotspot lifecycle state set explicitly by producers (`active` is
+ * the default for new rows); it is never derived from elapsed time.
+ */
 export type AtlasHotspotStatus = 'active' | 'stale' | 'archived' | 'resolved';
 
 /**
@@ -77,7 +85,6 @@ export interface AtlasHotspotRecord {
   readonly metadata: Readonly<Record<string, unknown>>;
   readonly firstSeen: string;
   readonly lastSeen: string;
-  readonly expiresAt?: string;
   readonly updatedAt: string;
 }
 
@@ -85,10 +92,6 @@ export interface AtlasHotspotFilter {
   readonly type?: MapHotspotType;
   readonly status?: AtlasHotspotStatus;
   readonly affiliation?: Affiliation;
-  /** Include expired rows (default `false`). */
-  readonly includeExpired?: boolean;
-  /** Reference time for expiry checks (ISO). Defaults to the repository clock. */
-  readonly nowIso?: string;
   /**
    * x/z view bounds; intersects `bounds` when present, otherwise tests the
    * centroid. Touching edges count as overlap.
@@ -112,7 +115,6 @@ export interface AtlasCellRecord {
   readonly cellZ: number;
   readonly payload: Readonly<Record<string, unknown>>;
   readonly updatedAt: string;
-  readonly expiresAt?: string;
 }
 
 export interface AtlasCellFilter {
@@ -123,9 +125,6 @@ export interface AtlasCellFilter {
    * and `cell_z` within `[min.z, max.z]`; the y axis is not filtered.
    */
   readonly bbox?: Bounds3D;
-  /** Include expired rows (default `false`). */
-  readonly includeExpired?: boolean;
-  readonly nowIso?: string;
   readonly limit?: number;
 }
 
@@ -158,7 +157,8 @@ export interface AtlasCoverageFilter {
  * Inverted container -> item index row backing container search. The primary
  * key is `(scopeKey, itemId, containerPosKey)`. `containerPosKey` should use
  * `containerPositionKey(containerPos)` so it lines up with `memory_chests`
- * (`scope_key, pos_key`).
+ * (`scope_key, pos_key`). `lastVerifiedAt` is freshness metadata only:
+ * searches never hide or delete rows because it is old.
  */
 export interface ContainerItemIndexRecord {
   readonly scopeKey: string;
@@ -195,14 +195,10 @@ export interface AtlasRepository {
   getHotspot(scopeKey: string, id: string): Promise<AtlasHotspotRecord | null>;
   listHotspots(scopeKey: string, filter?: AtlasHotspotFilter): Promise<AtlasHotspotRecord[]>;
   deleteHotspots(scopeKey: string, ids: readonly string[]): Promise<number>;
-  /** Deletes every expired hotspot in every scope; returns the deleted count. */
-  pruneExpiredHotspots(nowIso: string): Promise<number>;
 
   /* ----------------------------------- Cells ---------------------------------- */
   upsertCells(records: readonly AtlasCellRecord[]): Promise<void>;
   listCells(scopeKey: string, filter?: AtlasCellFilter): Promise<AtlasCellRecord[]>;
-  /** Deletes every expired cell in every scope; returns the deleted count. */
-  deleteExpiredCells(nowIso: string): Promise<number>;
 
   /* --------------------------------- Coverage --------------------------------- */
   upsertCoverage(records: readonly AtlasCoverageRecord[]): Promise<void>;
@@ -249,8 +245,6 @@ export interface AtlasHotspotFromPlaceOptions {
   readonly type?: MapHotspotType;
   readonly status?: AtlasHotspotStatus;
   readonly source?: string;
-  /** ISO expiry for decaying hotspots; omit for long-lived places. */
-  readonly expiresAt?: string;
   /** ISO update time; defaults to the later of the place's first/last seen time. */
   readonly updatedAt?: string;
   /** Extra metadata merged over `place.attributes` and `featureIds`. */
@@ -290,7 +284,6 @@ export function atlasHotspotFromPlace(
     metadata,
     firstSeen: atlasIsoFromEpochMs(place.firstSeenAt),
     lastSeen: atlasIsoFromEpochMs(place.lastSeenAt),
-    ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
     updatedAt: options.updatedAt ?? atlasIsoFromEpochMs(updatedMs),
   };
 }
@@ -298,8 +291,8 @@ export function atlasHotspotFromPlace(
 /**
  * Rehydrates a persisted hotspot as a `MapHotspot` for `MapService` scenes or
  * `MapScene` overlays. ISO fields become epoch ms (`observedAt` from
- * `lastSeen`, `expiresAt` from the ISO deadline); bounds/centroid are copied.
- * The returned `metadata` carries `ownerRef`, `firstSeen`, non-empty
+ * `lastSeen`); bounds/centroid are copied. Persistent hotspots carry no expiry
+ * deadline. The returned `metadata` carries `ownerRef`, `firstSeen`, non-empty
  * `evidence` and a non-`active` `status` when present.
  */
 export function atlasHotspotToMapHotspot(record: AtlasHotspotRecord): MapHotspot {
@@ -317,7 +310,6 @@ export function atlasHotspotToMapHotspot(record: AtlasHotspotRecord): MapHotspot
         ? 'realtime'
         : 'overlay';
   const observedAt = atlasEpochMsFromIso(record.lastSeen);
-  const expiresAt = atlasEpochMsFromIso(record.expiresAt);
   return {
     id: record.id,
     type: record.type,
@@ -330,7 +322,6 @@ export function atlasHotspotToMapHotspot(record: AtlasHotspotRecord): MapHotspot
     ...(record.centroid !== undefined ? { position: copyVec3(record.centroid) } : {}),
     ...(record.source !== undefined ? { source: record.source } : {}),
     ...(observedAt !== undefined ? { observedAt } : {}),
-    ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(record.type === 'place' ? { placeId: record.id } : {}),
     ...(record.memoryRef !== undefined ? { memoryRef: record.memoryRef } : {}),
     metadata,

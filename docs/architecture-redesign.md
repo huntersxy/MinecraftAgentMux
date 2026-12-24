@@ -178,8 +178,11 @@ export function createNavigationModule(deps: {
   `node:*` 或文件系统；PostgreSQL 实现位于 `src/runtime/storage/`，组合根注入。
 - 向量能力：当前向量存 `double precision[]`，余弦/BM25/RRF 在应用层 `RagEngine` 完成；
   pgvector 暂缓，待 embedding 常态启用或单作用域记忆规模达到数千条以上时再接入，届时只下推稠密向量候选召回。
-- 地图持久层：World Atlas 的热点/地形栅格/覆盖范围按作用域持久化到 PostgreSQL，拟新增
-  `atlas_hotspots`、`atlas_cells`、`atlas_coverage` 等迁移（见详细设计文档第 6 节）。
+- 地图持久层：World Atlas 的热点/地形栅格/覆盖范围/容器物品索引按作用域持久化到 PostgreSQL，
+  `atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index`（见详细设计文档第 6 节）。
+  持久地图缓存不设 `expires_at`、不按时间过期或清理，只能由新观测覆写（upsert）或显式删除/世界重置移除；
+  `lastSeen`/`updatedAt`/`lastVerifiedAt` 仅作新鲜度元数据，实时威胁 TTL 留在实时层。
+  `004_map_cache_no_expiry.sql` 移除旧的 `expires_at` 列与过期索引。
 
 ## 6.2 感知、上下文与地图
 

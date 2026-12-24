@@ -11,7 +11,6 @@ import {
   worldToPixel,
 } from '../../src/modules/perception/map-layout.ts';
 import {
-  DEFAULT_MAP_PROJECTION_CONFIG,
   createMapService,
   type AtlasMapScene,
   type MapClock,
@@ -39,7 +38,7 @@ import type {
 } from '../../src/modules/perception/types.ts';
 
 const NOW = 10_000;
-const STALE_OBSERVED_AT = NOW - 600_000;
+const OLD_OBSERVED_AT = NOW - 600_000;
 const scope: WorldSignalScope = { serverKey: 'test-server', dimension: 'overworld', worldId: 'world-1' };
 const FULL_VIEW: MapSceneRequest = { center: { x: 12, z: 10 }, radius: 24, width: 512, height: 512 };
 const PNG_SIGNATURE_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -56,13 +55,13 @@ const ownerEntity: MapLiveEntity = {
   source: 'protocol-observed',
 };
 
-const staleEntity: MapLiveEntity = {
+const oldEntity: MapLiveEntity = {
   id: 'mob-1',
   kind: 'hostile',
   label: 'Skeleton',
   position: { x: 6, y: 64, z: 5 },
   confidence: 0.7,
-  observedAt: STALE_OBSERVED_AT,
+  observedAt: OLD_OBSERVED_AT,
   source: 'protocol-observed',
 };
 
@@ -219,7 +218,7 @@ function createFixture(): { state: ClockState; model: WorldModel; service: MapSe
 function fullScene(service: MapService, extra: Partial<MapSceneRequest> = {}): AtlasMapScene {
   const request: MapSceneRequest = {
     ...FULL_VIEW,
-    entities: [ownerEntity, staleEntity],
+    entities: [ownerEntity, oldEntity],
     features: [treeFeature],
     terrain: terrainInput,
     coverage: coverageInput,
@@ -231,7 +230,7 @@ function fullScene(service: MapService, extra: Partial<MapSceneRequest> = {}): A
 void test('MapService projects WorldModel places/threats into a complete render-ready scene', () => {
   const { service } = createFixture();
   assert.deepEqual(service.scope, scope);
-  assert.equal(service.config.staleAfterMs, DEFAULT_MAP_PROJECTION_CONFIG.staleAfterMs);
+  assert.equal('staleAfterMs' in service.config, false);
 
   const scene = fullScene(service);
   assert.equal(scene.generatedAt, NOW);
@@ -267,7 +266,7 @@ void test('MapService projects WorldModel places/threats into a complete render-
   );
   assert.deepEqual(
     scene.hotspots.map((hotspot) => hotspot.status),
-    ['active', 'active', 'active', 'active', 'stale', 'live'],
+    ['active', 'active', 'active', 'active', 'live', 'live'],
   );
   const home = at(scene.hotspots, 1);
   assert.equal(home.type, 'place');
@@ -582,7 +581,7 @@ void test('layer allowlists filter hotspots, terrain, coverage and legend', () =
     ...FULL_VIEW,
     width: 256,
     height: 256,
-    entities: [ownerEntity, staleEntity],
+    entities: [ownerEntity, oldEntity],
     features: [treeFeature],
     terrain: terrainInput,
     coverage: coverageInput,
@@ -638,7 +637,7 @@ void test('layer allowlists filter hotspots, terrain, coverage and legend', () =
   // maxHotspots caps numbered hotspots in canonical order and marks truncation.
   const capped = service.scene({
     ...FULL_VIEW,
-    entities: [ownerEntity, staleEntity],
+    entities: [ownerEntity, oldEntity],
     features: [treeFeature],
     layers: ['places', 'hotspots', 'threats', 'live-entities'],
     maxHotspots: 2,
@@ -657,11 +656,11 @@ void test('projection is deterministic across input order and priority breaks ti
   const { service } = createFixture();
   const request: MapSceneRequest = {
     ...FULL_VIEW,
-    entities: [staleEntity, ownerEntity],
+    entities: [oldEntity, ownerEntity],
     features: [treeFeature],
   };
   const sceneA = service.scene(request);
-  const sceneB = service.scene({ ...request, entities: [ownerEntity, staleEntity] });
+  const sceneB = service.scene({ ...request, entities: [ownerEntity, oldEntity] });
   assert.deepEqual(sceneA, sceneB);
   assert.deepEqual(sceneA.hotspots.map((hotspot) => hotspot.marker), [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(
@@ -724,7 +723,7 @@ void test('hotspots(filter) and inspectHotspot expose evidence, timeline, memory
   assert.deepEqual(service.hotspots({ minConfidence: 0.92 }).map((hotspot) => hotspot.id), ['place:home']);
   assert.deepEqual(service.hotspots({ text: 'WHEAT' }).map((hotspot) => hotspot.id), ['place:farm']);
   assert.deepEqual(service.hotspots({ ids: ['place:home'] }).map((hotspot) => hotspot.id), ['place:home']);
-  assert.equal(service.hotspots({ statuses: ['stale'] }).length, 0);
+  assert.equal(service.hotspots({ statuses: ['live'] }).length, 0);
   assert.equal(service.hotspots({ statuses: ['active'] }).length, 3);
   assert.deepEqual(
     service.hotspots({ bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 10, y: 100, z: 10 } } })
@@ -813,10 +812,13 @@ void test('live entities, world-model sources and generic sources project consis
   const clock = makeClock(state);
   const liveService = createMapService({
     clock,
-    source: { entities: () => [ownerEntity, staleEntity] },
+    source: { entities: () => [ownerEntity, oldEntity] },
   });
   assert.deepEqual(liveService.hotspots().map((hotspot) => hotspot.id), ['live:mob-1', 'live:owner-1']);
-  assert.deepEqual(liveService.hotspots({ statuses: ['stale'] }).map((hotspot) => hotspot.id), ['live:mob-1']);
+  assert.deepEqual(
+    liveService.hotspots({ statuses: ['live'] }).map((hotspot) => hotspot.id),
+    ['live:mob-1', 'live:owner-1'],
+  );
   const owner = liveService.inspectHotspot('live:owner-1');
   assert.ok(owner !== null);
   assert.equal(owner.status, 'live');
@@ -831,12 +833,12 @@ void test('live entities, world-model sources and generic sources project consis
   assert.deepEqual(owner.timeline.map((entry) => entry.kind), ['observed']);
   const mob = liveService.inspectHotspot('live:mob-1');
   assert.ok(mob !== null);
-  assert.equal(mob.status, 'stale');
+  assert.equal(mob.status, 'live');
 
   const liveScene = liveService.scene({ center: { x: 4, z: 4 }, radius: 10, width: 256, height: 256 });
   assert.deepEqual(liveScene.layers.map((layer) => layer.id), ['live-entities']);
   assert.equal(at(liveScene.layers).kind, 'realtime');
-  assert.deepEqual(liveScene.hotspots.map((hotspot) => hotspot.status), ['stale', 'live']);
+  assert.deepEqual(liveScene.hotspots.map((hotspot) => hotspot.status), ['live', 'live']);
   assert.deepEqual(liveScene.legend.map((entry) => entry.id), [
     'live-entities:entity:hostile',
     'live-entities:entity:owner',
@@ -848,14 +850,14 @@ void test('live entities, world-model sources and generic sources project consis
     places: () => model.places(),
     threats: (nowMs) => model.threats(nowMs),
     features: () => [treeFeature],
-    entities: () => [ownerEntity, staleEntity],
+    entities: () => [ownerEntity, oldEntity],
   };
   const decomposed = createMapService({ clock: makeClock({ now: NOW }), source: decomposedSource });
   const decomposedScene = decomposed.scene(FULL_VIEW);
   const worldScene = createFixture().service.scene({
     ...FULL_VIEW,
     features: [treeFeature],
-    entities: [ownerEntity, staleEntity],
+    entities: [ownerEntity, oldEntity],
   });
   assert.deepEqual(
     decomposedScene.hotspots.map((hotspot) => hotspot.id),
@@ -885,7 +887,7 @@ void test('live entities, world-model sources and generic sources project consis
   assert.equal(overridden.terrain, undefined);
 });
 
-void test('hotspots, entities and terrain cells expire or are skipped deterministically', () => {
+void test('realtime signals expire while persistent hotspots ignore age and legacy expiry fields', () => {
   const state: ClockState = { now: NOW };
   const clock = makeClock(state);
   const model = new WorldModel({ clock });
@@ -921,14 +923,22 @@ void test('hotspots, entities and terrain cells expire or are skipped determinis
       { id: 'ok', label: 'Visible', position: { x: 0, y: 64, z: 0 } },
     ],
     hotspots: [
-      { id: 'custom:expired', type: 'marker', label: 'Old', layer: 'overlay', position: { x: 0, y: 64, z: 0 }, expiresAt: NOW + 500, confidence: 0.5 },
+      { id: 'custom:persistent', type: 'marker', label: 'Old', layer: 'overlay', position: { x: 0, y: 64, z: 0 }, expiresAt: NOW + 500, confidence: 0.5 },
       { id: 'custom:nogeometry', type: 'marker', label: 'Nowhere', layer: 'overlay', confidence: 0.5 },
     ],
   });
-  assert.deepEqual(withExtras.hotspots.map((hotspot) => hotspot.id), ['live:ok']);
-  // skipped: invalid entity, expired entity, expired custom, geometry-less custom.
-  assert.equal(withExtras.metadata['skippedHotspots'], 4);
-  assert.equal(withExtras.metadata['markerCount'], 1);
+  assert.deepEqual(
+    withExtras.hotspots.map((hotspot) => hotspot.id),
+    ['custom:persistent', 'live:ok'],
+  );
+  const persistent = at(withExtras.hotspots);
+  assert.equal(persistent.status, 'active');
+  assert.equal('expiresAt' in persistent, false);
+  const live = at(withExtras.hotspots, 1);
+  assert.equal(live.status, 'live');
+  // skipped: invalid entity, expired live entity, geometry-less custom hotspot.
+  assert.equal(withExtras.metadata['skippedHotspots'], 3);
+  assert.equal(withExtras.metadata['markerCount'], 2);
 
   // Duplicate hotspot ids keep the first occurrence; empty ids are skipped.
   const duplicate = service.scene({
@@ -944,6 +954,59 @@ void test('hotspots, entities and terrain cells expire or are skipped determinis
   });
   assert.deepEqual(duplicate.hotspots.map((hotspot) => hotspot.label), ['First']);
   assert.equal(duplicate.metadata['skippedHotspots'], 2);
+});
+
+void test('persistent hotspots with old observedAt stay rendered and overwrites replace them', () => {
+  const state: ClockState = { now: NOW };
+  const clock = makeClock(state);
+  let hotspots: MapHotspot[] = [{
+    id: 'place:old-home',
+    type: 'place',
+    subtype: 'home',
+    label: 'Old Home',
+    layer: 'places',
+    position: { x: 2, y: 64, z: 3 },
+    confidence: 0.9,
+    observedAt: Date.parse('2001-01-01T00:00:00.000Z'),
+    metadata: { revision: 1 },
+  }];
+  const service = createMapService({ clock, source: { hotspots: () => hotspots } });
+  const first = service.scene({ center: { x: 2, z: 3 }, radius: 16, width: 256, height: 256 });
+  assert.deepEqual(first.hotspots.map((hotspot) => hotspot.id), ['place:old-home']);
+  const old = at(first.hotspots);
+  assert.equal(old.status, 'active');
+  assert.equal(old.observedAt, Date.parse('2001-01-01T00:00:00.000Z'));
+  assert.equal('expiresAt' in old, false);
+  assert.equal(service.inspectHotspot('place:old-home')?.status, 'active');
+
+  // Advancing the clock by years neither drops nor invalidates persistent data.
+  state.now = Date.parse('2099-01-01T00:00:00.000Z');
+  const later = service.scene({ center: { x: 2, z: 3 }, radius: 16, width: 256, height: 256 });
+  assert.deepEqual(later.hotspots.map((hotspot) => hotspot.id), ['place:old-home']);
+  assert.equal(at(later.hotspots).status, 'active');
+  assert.deepEqual(service.hotspots().map((hotspot) => hotspot.id), ['place:old-home']);
+
+  // A newer observation overwrites the same id (label/confidence/observedAt/metadata).
+  const revisedObservedAt = Date.parse('2099-01-01T00:00:00.000Z');
+  hotspots = [{
+    id: 'place:old-home',
+    type: 'place',
+    subtype: 'home',
+    label: 'Renamed Home',
+    layer: 'places',
+    position: { x: 2, y: 64, z: 3 },
+    confidence: 0.99,
+    observedAt: revisedObservedAt,
+    metadata: { revision: 2 },
+  }];
+  const revised = service.scene({ center: { x: 2, z: 3 }, radius: 16, width: 256, height: 256 });
+  assert.equal(revised.hotspots.length, 1);
+  const updated = at(revised.hotspots);
+  assert.equal(updated.label, 'Renamed Home');
+  assert.equal(updated.confidence, 0.99);
+  assert.equal(updated.observedAt, revisedObservedAt);
+  assert.deepEqual(updated.metadata, { revision: 2 });
+  assert.equal('expiresAt' in updated, false);
 });
 
 void test('terrain color resolution, invalid cells and coverage rendering inputs are handled', () => {
@@ -1165,7 +1228,7 @@ void test('PNG output has a valid signature, IHDR, CRC-checked chunks and determ
   assert.equal(parsePng(small.png).height, 256);
   const placesScene = service.scene({
     ...FULL_VIEW,
-    entities: [ownerEntity, staleEntity],
+    entities: [ownerEntity, oldEntity],
     features: [treeFeature],
     terrain: terrainInput,
     coverage: coverageInput,
@@ -1451,7 +1514,7 @@ void test('scenes are deterministic for the same data and clock', () => {
   const pngA = renderMapPng(sceneA);
   const pngB = renderMapPng(sceneB);
   assert.ok(pngA.png.equals(pngB.png));
-  // Advancing the clock only affects freshness/expiry, not generatedAt determinism.
+  // Advancing the clock changes generatedAt (and realtime expiry), never persistent cache validity.
   first.state.now = NOW + 10;
   const later = first.service.scene(request);
   assert.equal(later.generatedAt, NOW + 10);

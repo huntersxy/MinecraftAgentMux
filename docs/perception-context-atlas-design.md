@@ -131,7 +131,8 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 
 - 地图、热点、归属、经历全部按 `SessionIdentity` 派生作用域（`serverKey | dimension [| worldId]`）保存；**不换服务器且存档/维度未变即跨重启保留**，换服或新存档自动隔离。
 - 世界模型在内存里维护实时视图 + 缓存；显著变化异步写入 PostgreSQL，重启时从库恢复地图与热点，再叠加实时层。
-- 动态实体（自己/主人/其他玩家/敌对实体实时位置）属于实时层，不固化成永久热点；由热点派生的近期刷怪区域属于可衰减热点。
+- 动态实体（自己/主人/其他玩家/敌对实体实时位置）与当前活动威胁属于实时层，可保留 TTL/新鲜度语义，不固化成永久热点，也不写入持久地图缓存表。
+- 持久地图缓存（`atlas_cells`、`atlas_hotspots`、`atlas_coverage`、`container_item_index`）写入后一直有效：不设 `expires_at`，不按时间过期/衰减/清理；只能由同一作用域/主键的新观测覆写（upsert），或由显式删除/世界重置路径移除。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 仅作新鲜度元数据展示。
 
 ### 6.2 已有表与待新增表
 
@@ -139,7 +140,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 
 地图/上下文建议新增迁移（`002_*`，名称实现时可调整）：
 
-- `atlas_hotspots`：`id`、`scope_key`、`type`、`subtype`、`label`、`affiliation`、`owner_ref`、`bounds jsonb`/中心点、`confidence`、`source`、`evidence jsonb`、`first_seen`、`last_seen`、`expires_at`（可衰减热点）、`memory_ref`、`metadata jsonb`；按 `(scope_key, type)`、更新时间与包围盒索引；
+- `atlas_hotspots`：`id`、`scope_key`、`type`、`subtype`、`label`、`affiliation`、`owner_ref`、`bounds jsonb`/中心点、`confidence`、`source`、`evidence jsonb`、`first_seen`、`last_seen`、`memory_ref`、`metadata jsonb`；按 `(scope_key, type)`、更新时间与包围盒索引；不保存 `expires_at`，热点仅由新观测覆写或显式删除（`004_map_cache_no_expiry.sql` 移除旧列与索引），`first_seen`/`last_seen`/`updated_at` 仅作新鲜度元数据；
 - `atlas_terrain` / `atlas_cells`：按作用域、缩放级别、瓦片/区域保存低分辨率地形或语义栅格（`payload` 可压缩存储），用于持久概览；高分辨率方块细节按需从世界模型懒加载/重算；
 - `atlas_coverage`：已探索范围/扫描时间，支撑迷雾与「哪些区域还没感知」；
 - 归属事实（谁放置/种植/建造）可作为热点 `evidence`/独立归因表保存；owner 原始快照含隐私，短 TTL 缓存或只持久化派生事实，不默认长期存完整背包。
@@ -156,20 +157,20 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 
 **加载状态与缓存语义**
 
-- 每个区块/列必须有明确状态：`loaded`（实时可读）、`unloaded-cached`（曾观测过、当前未加载，保留最后已知快照并标记陈旧）、`unknown`（从未观测）；**绝不能把未加载区块当成空气/空箱子**。
+- 每个区块/列必须有明确状态：`loaded`（实时可读）、`unloaded-cached`（曾观测过、当前未加载，保留最后已知快照并标注当前未加载与观测时间，不是过期删除）、`unknown`（从未观测）；**绝不能把未加载区块当成空气/空箱子**。
 - 区块卸载时保留最后已知的低分辨率地形与方块/容器快照到会话内存 LRU + PostgreSQL（按作用域/维度/区块坐标/观测时间/世界版本）。重新进入区块时先显示缓存，再用实时方块事件/差分更新并经 `updatedAt`、来源、置信度标注。
-- 缓存有观测版本/时间与过期策略：容器内容以 `lastInspectedAt` 为准，世界方块变化通过增量方块事件与区块重载差分失效；陈旧数据仍可用于规划，但必须显式标注 `stale`，`mc_get` 等动作到达后先复核。
+- 观测版本/时间只作新鲜度元数据：持久地图缓存没有 TTL/过期策略，不因 `observedAt`、`lastSeen`、`updatedAt` 或 `lastVerifiedAt` 老化而删除、隐藏或判定失效。新观测通过同一主键覆写旧值（容器内容以最近一次扫描/核验的 `lastVerifiedAt` 与计数覆写；世界方块变化通过增量方块事件、区块重载差分或新观测覆写）；`mc_get` 等动作到达后仍先复核。较早观测或未加载数据仍可用于规划，UI/AI 可依据观测时间标注新鲜度，但「当前未加载」与「过期失效」是两回事。
 
 **持久化与索引（PostgreSQL）**
 
 - 现有 `memory_chests` 已保存建立过索引的容器内容（`items/counts/total_items/last_inspected_at`，按 `scope_key + pos_key`）。在其上增加/派生**容器物品倒排索引**（候选表 `container_item_index`：`scope_key, item_id, container_pos_key, count, last_verified_at, source, confidence`，或对 `counts` JSONB 建 GIN 索引 + 查询函数），使 `mc_search(item)` 不必全表扫描 JSONB；索引在容器扫描、取放、实时观察方块/容器界面时更新。
-- 容器记录需带容器类型（箱子/熔炉/桶/潜影盒等，来自方块注册表/知识分类，不写死单个模组）、维度、坐标、最后核验时间与来源；未加载容器的记录保留为 `indexed/stale` 候选，不删除。
-- 拟新增感知缓存表（名称实现时定）：`atlas_cells`/`chunk_snapshots` 保存区块低分辨率地形/方块摘要（可按压缩 JSONB），`container_item_index` 保存物品倒排，`atlas_hotspots`/`atlas_coverage` 保存热点与探索覆盖；所有表按 `scope_key` 隔离，重启可恢复。
+- 容器记录需带容器类型（箱子/熔炉/桶/潜影盒等，来自方块注册表/知识分类，不写死单个模组）、维度、坐标、最后核验时间（`lastVerifiedAt`，仅新鲜度元数据）与来源；未加载或较早核验的记录保留在索引中，不因时间被删除或从查询中隐藏（调用方可按新鲜度展示或显式筛选，但缓存本身不过期）。
+- 拟新增感知缓存表（名称实现时定）：`atlas_cells`/`chunk_snapshots` 保存区块低分辨率地形/方块摘要（可按压缩 JSONB），`container_item_index` 保存物品倒排，`atlas_hotspots`/`atlas_coverage` 保存热点与探索覆盖；所有表按 `scope_key` 隔离，重启可恢复，且均无 `expires_at`、不做时间清理，只由新观测覆写或显式删除/世界重置更新。
 - 空间索引：按作用域 + 坐标/区块查询附近容器、工作站、热点；地图的 2D 栅格与热点查询共享同一份缓存与覆盖信息，不重复扫描。
 
 **`mc_search` / `mc_get` / `mc_craft` 的语义流程**
 
-1. `mc_search({ item, count?, near?, radius?, includeUnloaded? })`：先查持久容器索引（全历史索引），再对附近已加载的箱子/熔炉/容器实时扫描并更新索引；合并去重、按距离与新鲜度排序，输出带唯一编号（会话内可用于 `mc_get`）的结果列表，每项含位置/维度、容器类型、数量、来源与 `live/indexed/stale` 状态。
+1. `mc_search({ item, count?, near?, radius?, includeUnloaded? })`：先查持久容器索引（全历史索引），再对附近已加载的箱子/熔炉/容器实时扫描并更新索引；合并去重、按距离与新鲜度排序，输出带唯一编号（会话内可用于 `mc_get`）的结果列表，每项含位置/维度、容器类型、数量、来源与 `live/indexed/stale` 新鲜度标注（仅展示，不代表缓存被过期删除）。
 2. `mc_get({ id | item, count? })`：按唯一编号定位目标，自动寻路、接近/必要时加载区块、打开容器、取出所需数量、回读背包校验；若到达后发现目标已减少/移动/容器受保护，返回明确的失败码与更新后的候选列表（可重新搜索），绝不静默拿错或破坏建筑。
 3. `mc_craft({ item, count?, ... })`：结合背包/已索引容器/附近工作站与配方规划，自动取料、寻路到最近可用工作台/工作站（或按策略先收集材料）、合成并回读背包校验；缺料时返回缺口与建议动作，不在缺少材料时假装成功。
 4. 这些进阶工具把感知索引、寻路、容器操作、合成规划确定性串联；AI 也可用基础工具手动完成同样的步骤，或在编排预设脚本中把进阶工具当函数调用。
@@ -185,7 +186,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 
 - 持久层：地形/已探索区域、地点（家、农田、建筑、工作台群、箱子群、矿道、村庄、主人/自己常待地点）、危险点、刷怪/威胁热点、路线/勘测扇区；
 - 实时层：自己、主人、其他玩家、敌对/被动实体位置与朝向、当前任务路径；
-- 热点分类与衰减策略：村庄/建筑等结构化地点长期保留；临时刷怪/威胁热点按时间衰减；死亡/危险点按 IncidentMemory 既有语义。
+- 持久缓存与实时层分离：所有持久热点（村庄/建筑/农田/危险点/刷怪区域等）统一长期保留、不按时间衰减，观测时间仅作元数据；新观测覆写同一热点或显式删除。实时威胁的 `expiresAt`/TTL 只在实时层（`ThreatSignal`/`WorldModel`/运行期投影）生效，不写入 `atlas_hotspots`/`atlas_cells`。
 - 支持「先集合再个体」：远缩放显示 L0/L1 区域和特征，放大懒加载 L2 方块与实体点。
 
 ### 7.3 WebUI 与 DSH 插件页
@@ -227,7 +228,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - [ ] `ports/`：`AdapterContextPort`、上下文/地图相关端口与能力声明；适配器发现（SLP/配置）与无 mod 降级。
 - [ ] `compat-mod`：版本化能力声明、玩家快照、增量事件（含方块放置/破坏归属）、可配置隐私范围；机器人端适配器消费者与契约测试；桥不可达/无能力时不轮询。
 - [ ] `perception`：常驻被动感知循环（会话级生命周期）、事件标准化、`WorldModel`、分层聚类/懒细化、地点/归属/威胁板、与记忆双向联动；零 `agent`/Node 内置模块/显式 any，全注入严格 TS。
-- [ ] `perception` 缓存与索引：未加载区块快照缓存、容器索引持久化与倒排索引、空间/作用域索引、过期/置信度语义，支撑 `mc_search` / `mc_get` / `mc_craft` 与地图。
+- [ ] `perception` 缓存与索引：未加载区块快照缓存、容器索引持久化与倒排索引、空间/作用域索引、持久缓存不过期（仅覆写/显式删除）与新鲜度元数据/置信度语义，支撑 `mc_search` / `mc_get` / `mc_craft` 与地图。
 - [ ] `reflex` 联动：订阅威胁与主人/家相关事件，抢占/中断与告警去抖（与 combat 边界清晰）。
 - [ ] `ContextBroker` + DSH 插件集成：ContextPacket 按 audience 裁剪、SSE/上下文端点、Worker 唤醒附带、Chat 摘要；保持 Directive Mailbox/Chat 唯一发言人设不变。
 - [ ] PostgreSQL 新迁移（atlas_hotspots/atlas_cells/atlas_coverage 等）与仓库实现、作用域持久化与重启恢复。
