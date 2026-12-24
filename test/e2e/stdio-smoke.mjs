@@ -1,5 +1,5 @@
 /**
- * stdio transport smoke test: spawn `node src/index.js mcp --stdio` through the
+ * stdio transport smoke test: spawn `node src/legacy/index.js mcp --stdio` through the
  * official MCP SDK StdioClientTransport, discover tools, probe + connect to the
  * local vanilla server with Mineflayer, read state, chat, disconnect.
  */
@@ -7,14 +7,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Recorder, waitForLog, ROOT, testEnv } from './lib.mjs';
 import path from 'node:path';
-import { sleep } from '../../src/core/util.js';
+import { sleep } from '../../src/legacy/core/util.js';
 
 const rec = new Recorder('e2e-stdio-smoke');
 const serverLog = path.join(ROOT, 'run', 'logs', 'vanilla-server.log');
 const TARGET = '127.0.0.1:25570';
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['src/index.js', 'mcp', '--stdio'],
+  args: ['src/legacy/index.js', 'mcp', '--stdio'],
   cwd: ROOT,
   env: testEnv,
   stderr: 'pipe',

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { loadConfig } from '../../src/config.js';
-import { McAgent } from '../../src/core/agent.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
 import {
   classifyHostile,
   computeFleeOrigin,
@@ -13,7 +13,7 @@ import {
   filterReachableHostiles,
   sampleBarrierPositions,
   weaponCooldownMs,
-} from '../../src/core/combat-tactics.js';
+} from '../../src/legacy/core/combat-tactics.js';
 
 test('combat-tactics: mob classification, weapon cooldowns, and readiness scoring', () => {
   assert.equal(classifyHostile('creeper').archetype, 'explosive');

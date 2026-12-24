@@ -5,15 +5,15 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import { once } from 'node:events';
-import { loadConfig } from '../../src/config.js';
-import { McAgent } from '../../src/core/agent.js';
-import { applyModdedRegistry, serverModInfo } from '../../src/core/modded-registry.js';
-import { ModGuides } from '../../src/core/mods/guides.js';
-import { ServerMods, parseModFacts } from '../../src/core/mods/server-mods.js';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
-import { validateToolArgs } from '../../src/tools/registry.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { applyModdedRegistry, serverModInfo } from '../../src/legacy/core/modded-registry.js';
+import { ModGuides } from '../../src/legacy/core/mods/guides.js';
+import { ServerMods, parseModFacts } from '../../src/legacy/core/mods/server-mods.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
+import { validateToolArgs } from '../../src/legacy/tools/registry.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { HeadlessMcBackend } from '../../src/legacy/backends/headlessmc.js';
 import { formatWorkerUpdate } from '../../integrations/dsh-companion-plugin/lib/runtime.js';
 
 function fixture(t, snapshot = {}) {
@@ -278,8 +278,8 @@ test('v3 snapshot crosses the HTTP adapter boundary and both clients see the sam
 });
 
 test('machine recipes stay discoverable but never become grid crafts; grid variants are reported once', async () => {
-  const { buildAcquirePlan } = await import('../../src/core/skills/craft-planner.js');
-  const { buildObtainPlan } = await import('../../src/core/skills/obtain-planner.js');
+  const { buildAcquirePlan } = await import('../../src/legacy/core/skills/craft-planner.js');
+  const { buildObtainPlan } = await import('../../src/legacy/core/skills/obtain-planner.js');
   const bot = { registry: {} };
   const input = 'demo:input', item = 'demo:output', part = 'demo:part';
   applyModdedRegistry(bot, {
@@ -309,7 +309,7 @@ test('machine recipes stay discoverable but never become grid crafts; grid varia
 });
 
 test('a failed first tag choice rolls back inventory, chest stock and steps before trying another material', async () => {
-  const { buildObtainPlan } = await import('../../src/core/skills/obtain-planner.js');
+  const { buildObtainPlan } = await import('../../src/legacy/core/skills/obtain-planner.js');
   const materials = (...rows) => ({ crafting: [{ resultCount: 1, ingredients: rows.map(choices => ({ choices, count: 1 })) }] });
   const recipes = {
     'demo:goal': materials(['demo:expensive', 'demo:available']),

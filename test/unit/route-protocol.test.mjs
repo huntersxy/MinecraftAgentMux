@@ -4,12 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Vec3 from 'vec3';
-import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
-import { createNavConfig } from '../../src/core/nav-config.js';
-import { WorldMemory } from '../../src/core/world-memory.js';
-import { DEFAULT_GUARD } from '../../src/core/nav-guard.js';
-import { NavTaskStore } from '../../src/core/nav-store.js';
-import { validateRoutePlan } from '../../src/core/route-planner.js';
+import { MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
+import { createNavConfig } from '../../src/legacy/core/nav-config.js';
+import { WorldMemory } from '../../src/legacy/core/world-memory.js';
+import { DEFAULT_GUARD } from '../../src/legacy/core/nav-guard.js';
+import { NavTaskStore } from '../../src/legacy/core/nav-store.js';
+import { validateRoutePlan } from '../../src/legacy/core/route-planner.js';
 
 function createNavigator(bot, config = {}) {
   const nav = Object.create(MineflayerNavigator.prototype);

@@ -161,7 +161,7 @@ export function normalizeChatArgs(args: ChatArgsInput = {}): NormalizedChatArgs 
         CODES.INVALID_ARGS,
         `Refused to send likely encoding-corrupted chat message (${garbled.reason}): "${message.slice(0, 80)}". ` +
           'On Windows PowerShell 5.1, pass UTF-8 bytes ([System.Text.Encoding]::UTF8.GetBytes($json) with Content-Type: application/json; charset=utf-8), ' +
-          'or pass messageBase64 (UTF-8 base64), or use MCP JSON-RPC / `node src/index.js tool chat ...`. Pass force=true if the question marks were intentional.',
+          'or pass messageBase64 (UTF-8 base64), or use MCP JSON-RPC / `node src/legacy/index.js tool chat ...`. Pass force=true if the question marks were intentional.',
         { garbled, preview: message.slice(0, 80) },
       );
     }

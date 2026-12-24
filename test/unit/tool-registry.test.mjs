@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
-import { McAgent } from '../../src/core/agent.js';
-import { AgentSkills } from '../../src/core/skills/shortcuts.js';
-import { BUILTIN_TOOLS } from '../../src/core/tool-monitor.js';
-import { registerTools } from '../../src/mcp/tools.js';
-import { TOOL_DEFINITIONS, findTool, validateToolArgs } from '../../src/tools/registry.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { HeadlessMcBackend } from '../../src/legacy/backends/headlessmc.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { AgentSkills } from '../../src/legacy/core/skills/shortcuts.js';
+import { BUILTIN_TOOLS } from '../../src/legacy/core/tool-monitor.js';
+import { registerTools } from '../../src/legacy/mcp/tools.js';
+import { TOOL_DEFINITIONS, findTool, validateToolArgs } from '../../src/legacy/tools/registry.js';
 
 const logger = { info() {}, error() {} };
 

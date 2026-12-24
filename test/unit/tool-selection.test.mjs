@@ -4,10 +4,10 @@ import { EventEmitter } from 'node:events';
 import minecraftData from 'minecraft-data';
 import Vec3 from 'vec3';
 
-import { planDigTool } from '../../src/core/tool-selection.js';
-import { digBlock } from '../../src/core/unified-mining.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
+import { planDigTool } from '../../src/legacy/core/tool-selection.js';
+import { digBlock } from '../../src/legacy/core/unified-mining.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
 
 const data = minecraftData('1.21.1');
 

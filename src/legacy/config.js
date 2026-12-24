@@ -7,7 +7,7 @@ import { embeddingConfig } from './core/memory/embedding-config.js';
 import { NAV_ENGINE } from './core/nav-config.js';
 import { formatHostPort } from './core/util.js';
 
-export const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+export const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
 function readJson(file) {
   try {

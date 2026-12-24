@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
-import { WorldMemory } from '../../src/core/world-memory.js';
-import { validateRoutePlan } from '../../src/core/route-planner.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
+import { WorldMemory } from '../../src/legacy/core/world-memory.js';
+import { validateRoutePlan } from '../../src/legacy/core/route-planner.js';
 
 function world() {
   const blocks = new Map();

@@ -14,9 +14,9 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import Vec3 from 'vec3';
 
-import { AgentSkills } from '../../src/core/skills/shortcuts.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { blockKey } from '../../src/core/mining.js';
+import { AgentSkills } from '../../src/legacy/core/skills/shortcuts.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { blockKey } from '../../src/legacy/core/mining.js';
 
 function tempDir(name) {
   return mkdtempSync(path.join(os.tmpdir(), `mc-agent-${name}-`));

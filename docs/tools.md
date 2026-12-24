@@ -6,9 +6,9 @@
 
 [返回首页](../README.md) · [配置与排错](configuration.md) · [导航与矿井](navigation.md) · [四层代理架构](agent-architecture.md)
 
-工具名和参数 Schema 按领域存放在 [src/tools/](../src/tools/)，由[注册表](../src/tools/registry.js)汇总。运行时可通过 MCP `tools/list` 查看当前 `MC_AGENT_TOOLSETS` 生效的完整列表。下表中 `?` 表示可选参数。
+旧版工具名和参数 Schema 按领域归档在 [src/legacy/tools/](../src/legacy/tools/)，由[注册表](../src/legacy/tools/registry.js)汇总；新版工具层的声明式契约见 [tool-layer-redesign.md](tool-layer-redesign.md)。运行时可通过 MCP `tools/list` 查看当前 `MC_AGENT_TOOLSETS` 生效的完整列表。下表中 `?` 表示可选参数。
 
-MCP、CLI（`node src/index.js tool <name> '<json>'`）与本地 HTTP（`POST /api/tool`）共用同一套工具名与参数（CLI 和 HTTP 也接受省略 `mc_` 前缀的短名）。HTTP 将结果放在 `result`，MCP 返回 `structuredContent`，CLI 直接输出 JSON。连接后请通过 `mc_status.capabilities` 确认当前后端支持的能力。
+MCP、CLI（`node src/legacy/index.js tool <name> '<json>'`）与本地 HTTP（`POST /api/tool`）共用同一套工具名与参数（CLI 和 HTTP 也接受省略 `mc_` 前缀的短名）。HTTP 将结果放在 `result`，MCP 返回 `structuredContent`，CLI 直接输出 JSON。连接后请通过 `mc_status.capabilities` 确认当前后端支持的能力。
 
 ### 参数校验与兼容性
 

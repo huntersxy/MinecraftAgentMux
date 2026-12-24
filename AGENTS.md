@@ -28,12 +28,12 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/index.js`, `src/config.js` | CLI 入口、HTTP 委托、环境变量与配置路径解析 |
-| `src/mcp/` | MCP Streamable HTTP / stdio 服务、REST API 与工具 Schema（`tools.js`, `server.js`） |
-| `src/core/` | `McAgent` 会话调度、路由、探测、适配器、缓存、导航防护、事件总线、记忆与目标管理 |
-| `src/core/skills/` | 高阶生存技能（`obtain-planner`, `craft-planner`, `builder`, `build-presets`, `chest-memory`, `queue`, `pipeline`, `shortcuts`, `transfer`） |
-| `src/backends/` | `mineflayer`、协议导航（`mineflayer-nav`）与 `headlessmc` 后端实现 |
-| `src/web/` | 内置 WebUI 实时控制台与 3D 方块视口 |
+| `src/legacy/index.js`, `src/legacy/config.js` | CLI 入口、HTTP 委托、环境变量与配置路径解析 |
+| `src/legacy/mcp/` | MCP Streamable HTTP / stdio 服务、REST API 与工具 Schema（`tools.js`, `server.js`） |
+| `src/legacy/core/` | `McAgent` 会话调度、路由、探测、适配器、缓存、导航防护、事件总线、记忆与目标管理 |
+| `src/legacy/core/skills/` | 高阶生存技能（`obtain-planner`, `craft-planner`, `builder`, `build-presets`, `chest-memory`, `queue`, `pipeline`, `shortcuts`, `transfer`） |
+| `src/legacy/backends/` | `mineflayer`、协议导航（`mineflayer-nav`）与 `headlessmc` 后端实现 |
+| `src/legacy/web/` | 内置 WebUI 实时控制台与 3D 方块视口 |
 | `compat-mod/` | NeoForge 1.21.1 服务端动态注册表兼容模组（Java / Gradle） |
 | `client-mods/baritone-bridge/` | 真实客户端 Baritone 桥接模组 |
 | `test/unit/`, `test/e2e/` | 无游戏服单元测试与端到端测试 |
@@ -50,12 +50,12 @@
   - 修复问题或新增能力时，应优先定位根因并抽象共性规律（例如通过数据驱动、注册表/标签属性、统一能力探测、状态机/策略规则或通用算法），使一次改动能够**惠及同一类场景与后续新增的同类内容（含原版与各类 Mod）**。
   - 仅在协议/底层库本身存在明确不可泛化的硬性差异时，才允许极少数有清晰注释说明原因的例外处理。
 - **按职责边界修改**：
-  - 新增或修改 MCP 工具时，从 `src/mcp/tools.js` 的入参与返回契约入手，同步检查 `src/core/agent.js`（`McAgent.dispatch`）、`src/core/assistant.js`（如涉及高层助手）、各后端能力声明与降级报错，并更新 `docs/tools.md` 与单元测试。
-  - 修改协议适配器或自动路由时，检查 `src/core/adapters.js` 与 `src/core/router.js`，覆盖成功、拒绝与手动指定模式。
+  - 新增或修改 MCP 工具时，从 `src/legacy/mcp/tools.js` 的入参与返回契约入手，同步检查 `src/legacy/core/agent.js`（`McAgent.dispatch`）、`src/legacy/core/assistant.js`（如涉及高层助手）、各后端能力声明与降级报错，并更新 `docs/tools.md` 与单元测试。
+  - 修改协议适配器或自动路由时，检查 `src/legacy/core/adapters.js` 与 `src/legacy/core/router.js`，覆盖成功、拒绝与手动指定模式。
 - **保持向后兼容**：注意保留 `mc-agent` 命令别名、`MC_AGENT_*` 环境变量、`/mcagent` 命令、已有客户端 profile 名称与模组 ID，不要在未确认前破坏旧配置或日志解析。
 - **Windows / PowerShell 注意事项**：
   - 本地服配置 `server-ip=127.0.0.1` 时使用 `127.0.0.1:25565`，避免 `localhost` 解析到 IPv6 `::1`。
-  - PowerShell 5.1 调用 `/api/tool` 发送中文时需显式使用 UTF-8 字节流（`[System.Text.Encoding]::UTF8.GetBytes(...)` + `charset=utf-8`），或直接通过 MCP / `node src/index.js tool` 调用。
+  - PowerShell 5.1 调用 `/api/tool` 发送中文时需显式使用 UTF-8 字节流（`[System.Text.Encoding]::UTF8.GetBytes(...)` + `charset=utf-8`），或直接通过 MCP / `node src/legacy/index.js tool` 调用。
 
 ---
 

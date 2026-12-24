@@ -4,8 +4,8 @@ import {
   assessStructuralMaterial,
   generateBuildPreset,
   validateBlueprint,
-} from '../../src/core/skills/build-presets.js';
-import { StructureBuilder } from '../../src/core/skills/builder.js';
+} from '../../src/legacy/core/skills/build-presets.js';
+import { StructureBuilder } from '../../src/legacy/core/skills/builder.js';
 
 const ORIGIN = { x: -275, y: 62, z: -22 };
 const SHELTER = Object.freeze({

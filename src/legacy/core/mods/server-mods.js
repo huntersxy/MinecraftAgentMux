@@ -1,11 +1,11 @@
 // Compatibility wrapper for the legacy `new ServerMods(agent)` construction.
 // The injected core owns all behaviour; this wrapper only supplies the Node
 // platform ports and derives the current scope/version from the legacy object.
-import { ServerMods as CoreServerMods } from '../../modules/knowledge/mods/server-mods.ts';
-import { nodePlatform } from '../../runtime/platform/node.ts';
+import { ServerMods as CoreServerMods } from '../../../modules/knowledge/mods/server-mods.ts';
+import { nodePlatform } from '../../../runtime/platform/node.ts';
 import { scopeFromAgent } from '../memory/scope.js';
 
-export { parseModFacts } from '../../modules/knowledge/mods/server-mods.ts';
+export { parseModFacts } from '../../../modules/knowledge/mods/server-mods.ts';
 
 function nodePorts() {
   return {

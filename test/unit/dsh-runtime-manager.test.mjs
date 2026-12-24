@@ -66,7 +66,7 @@ test('extractTarGz strips the archive root and rejects traversal entries', () =>
     const archive = makeTarGz([
       { name: 'MinecraftAgentMux-master/', type: '5' },
       { name: 'MinecraftAgentMux-master/package.json', content: '{"name":"minecraft-agent-mux","version":"1.2.3"}' },
-      { name: 'MinecraftAgentMux-master/src/index.js', content: 'console.log("ok")' },
+      { name: 'MinecraftAgentMux-master/src/legacy/index.js', content: 'console.log("ok")' },
       { name: 'MinecraftAgentMux-master/src/nested/data.txt', content: 'nested' },
     ]);
     const result = extractTarGz(archive, dest);
@@ -107,13 +107,13 @@ test('RuntimeManager starts and stops a managed MinecraftAgentMux process', asyn
   const oldHome = process.env.DSH_HOME;
   process.env.DSH_HOME = home;
   const project = path.join(home, 'mc-companion', 'runtime');
-  mkdirSync(path.join(project, 'src'), { recursive: true });
+  mkdirSync(path.join(project, 'src', 'legacy'), { recursive: true });
   for (const dep of ['mineflayer', path.join('@modelcontextprotocol', 'sdk'), 'minecraft-data']) {
     mkdirSync(path.join(project, 'node_modules', dep), { recursive: true });
     writeFileSync(path.join(project, 'node_modules', dep, 'package.json'), '{"name":"stub"}');
   }
   writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'minecraft-agent-mux', version: '0.0.1-test' }));
-  writeFileSync(path.join(project, 'src', 'index.js'), [
+  writeFileSync(path.join(project, 'src', 'legacy', 'index.js'), [
     "import http from 'node:http';",
     "const portArg = process.argv.indexOf('--port');",
     "const port = Number(portArg >= 0 ? process.argv[portArg + 1] : process.env.MC_AGENT_PORT);",

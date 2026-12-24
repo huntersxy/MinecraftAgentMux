@@ -11,7 +11,7 @@
  */
 import path from 'node:path';
 import { Recorder, checkServerBaseline, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, tail, ROOT } from './lib.mjs';
-import { sleep } from '../../src/core/util.js';
+import { sleep } from '../../src/legacy/core/util.js';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8767);
 const rec = new Recorder('e2e-adapted');

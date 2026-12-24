@@ -90,7 +90,7 @@ config:
 
 - 若 `baseUrl` 已有健康运行的 MinecraftAgentMux 实例，自动采用 **external** 模式，绝不干涉其启停或更新。
 - 源码链接安装（`useLocalCheckout: true`）直接使用本地仓库并以 DSH 自带 Node/Electron 运行时启动。
-- 否则从配置源（默认 GitHub `master` tarball）下载至 `$DSH_HOME/mc-companion/runtime`，自动安装生产依赖并启动 `src/index.js serve`；支持 `sourceSha256` 校验、阶段化原子替换更新、内容哈希比对与定时自更新（`runtime.autoUpdate` / `updateIntervalHours`）。所有管理接口位于 `/api/mc-companion/*` 且仅限 owner 访问。
+- 否则从配置源（默认 GitHub `master` tarball）下载至 `$DSH_HOME/mc-companion/runtime`，自动安装生产依赖并启动 `src/legacy/index.js serve`；支持 `sourceSha256` 校验、阶段化原子替换更新、内容哈希比对与定时自更新（`runtime.autoUpdate` / `updateIntervalHours`）。所有管理接口位于 `/api/mc-companion/*` 且仅限 owner 访问。
 
 ---
 

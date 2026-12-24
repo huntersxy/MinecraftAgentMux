@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { loadConfig } from '../../src/config.js';
-import { McAgent } from '../../src/core/agent.js';
-import { Logger } from '../../src/core/logger.js';
-import { runHttpServer } from '../../src/mcp/server.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { Logger } from '../../src/legacy/core/logger.js';
+import { runHttpServer } from '../../src/legacy/mcp/server.js';
 
 function createTempAgent() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-custom-'));

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { HeadlessMcBackend } from '../../src/legacy/backends/headlessmc.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
 
 const key = ({ x, y, z }) => [x, y, z].join(',');
 const pos = (x, y = 64, z = 0) => ({ x, y, z });

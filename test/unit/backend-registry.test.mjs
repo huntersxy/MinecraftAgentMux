@@ -8,8 +8,8 @@ import {
   DEFAULT_BACKEND_TRAITS,
   createDefaultBackendRegistry,
   getBackendTraits,
-} from '../../src/core/backend-registry.js';
-import { McAgent } from '../../src/core/agent.js';
+} from '../../src/legacy/core/backend-registry.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
 
 function tempConfig(dir) {
   return {

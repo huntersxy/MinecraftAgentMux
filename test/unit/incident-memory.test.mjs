@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { IncidentMemory } from '../../src/core/incident-memory.js';
-import { McAgent } from '../../src/core/agent.js';
-import { loadConfig } from '../../src/config.js';
+import { IncidentMemory } from '../../src/legacy/core/incident-memory.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { loadConfig } from '../../src/legacy/config.js';
 
 test('incident memory learns a generic environmental hazard from a death message', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-incidents-'));

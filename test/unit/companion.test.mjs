@@ -6,13 +6,13 @@ import path from 'node:path';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
-import { CompanionController, parseChatMessage } from '../../src/core/companion.js';
-import { ExperienceMemory } from '../../src/core/experience-memory.js';
-import { EventHub } from '../../src/core/event-hub.js';
-import { dispatchAssistant } from '../../src/core/assistant.js';
-import { McAgent } from '../../src/core/agent.js';
-import { loadConfig } from '../../src/config.js';
-import { runHttpServer } from '../../src/mcp/server.js';
+import { CompanionController, parseChatMessage } from '../../src/legacy/core/companion.js';
+import { ExperienceMemory } from '../../src/legacy/core/experience-memory.js';
+import { EventHub } from '../../src/legacy/core/event-hub.js';
+import { dispatchAssistant } from '../../src/legacy/core/assistant.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { runHttpServer } from '../../src/legacy/mcp/server.js';
 
 function makeMockAgent({ username = 'AgentBot', connected = true, inWorld = true } = {}) {
   const events = new EventHub();

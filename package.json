@@ -7,17 +7,17 @@
   "engines": {
     "node": ">=22.18"
   },
-  "main": "src/index.js",
+  "main": "src/legacy/index.js",
   "bin": {
-    "minecraft-agent-mux": "src/index.js",
-    "mc-agent": "src/index.js"
+    "minecraft-agent-mux": "src/legacy/index.js",
+    "mc-agent": "src/legacy/index.js"
   },
   "scripts": {
-    "start": "node src/index.js serve",
-    "mcp:http": "node src/index.js serve --port 8767",
-    "mcp:stdio": "node src/index.js mcp --stdio",
-    "cli": "node src/index.js",
-    "doctor": "node src/index.js doctor",
+    "start": "node src/legacy/index.js serve",
+    "mcp:http": "node src/legacy/index.js serve --port 8767",
+    "mcp:stdio": "node src/legacy/index.js mcp --stdio",
+    "cli": "node src/legacy/index.js",
+    "doctor": "node src/legacy/index.js doctor",
     "db:start": "node scripts/local-postgres.mjs start",
     "db:stop": "node scripts/local-postgres.mjs stop",
     "db:status": "node scripts/local-postgres.mjs status",

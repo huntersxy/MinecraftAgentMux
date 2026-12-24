@@ -11,10 +11,10 @@
  * mc_goto / mc_mine / mc_follow / mc_stop / mc_path behave identically in both
  * modes.
  */
-import { AgentError, CODES } from '../core/errors.js';
-import { NavTaskStore, serializeTask } from '../core/nav-store.js';
-import { NAV_REASONS, DEFAULT_GUARD } from '../core/nav-guard.js';
-import { sleep, clampInt } from '../core/util.js';
+import { AgentError, CODES } from './errors.js';
+import { NavTaskStore, serializeTask } from './nav-store.js';
+import { NAV_REASONS, DEFAULT_GUARD } from './nav-guard.js';
+import { sleep, clampInt } from './util.js';
 import { createNavConfig, mergeNavConfig, toBaritoneSetCommands } from './nav-config.js';
 import { isHostileEntityName, normalizeItemName } from './smelting-data.js';
 import { collectedItems, countHeld, miningSpec, resumeMining } from './mining.js';

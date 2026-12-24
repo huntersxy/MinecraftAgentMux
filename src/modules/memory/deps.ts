@@ -4,7 +4,7 @@
  * Everything effectful (persistence, time, ids, hashing, HTTP, env, logger,
  * damage classification, server-mod hints) is injected through these narrow
  * interfaces; the module never imports runtime adapters, Node built-ins or
- * `src/core/**`.
+ * `src/legacy/core/**`.
  */
 import type {
   AsyncContextPort,

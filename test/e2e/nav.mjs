@@ -25,9 +25,9 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import mineflayer from 'mineflayer';
-import { installRecipeDecoder } from '../../src/core/mineflayer-compat.js';
+import { installRecipeDecoder } from '../../src/legacy/core/mineflayer-compat.js';
 import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, tail, LOGS, ROOT } from './lib.mjs';
-import { sleep } from '../../src/core/util.js';
+import { sleep } from '../../src/legacy/core/util.js';
 
 const argv = process.argv.slice(2);
 const PORT = Number(process.env.MC_AGENT_NAV_PORT || (argv.includes('--port') ? argv[argv.indexOf('--port') + 1] : 8795));

@@ -1143,9 +1143,9 @@ interface LegacyBlockSearchModule {
 }
 
 void test('parity: migrated TS output matches legacy JS modules on the same inputs', async () => {
-  const legacyActions = await import('../../src/core/navigation-actions.js') as unknown as LegacyActionsModule;
-  const legacyConfig = await import('../../src/core/nav-config.js') as unknown as LegacyConfigModule;
-  const legacySearch = await import('../../src/backends/block-search.js') as unknown as LegacyBlockSearchModule;
+  const legacyActions = await import('../../src/legacy/core/navigation-actions.js') as unknown as LegacyActionsModule;
+  const legacyConfig = await import('../../src/legacy/core/nav-config.js') as unknown as LegacyConfigModule;
+  const legacySearch = await import('../../src/legacy/backends/block-search.js') as unknown as LegacyBlockSearchModule;
 
   const state: TunnelState = { position: { x: 10.7, y: 64.2, z: -3.9 }, yawDeg: 0 };
   for (const args of [
@@ -1189,7 +1189,7 @@ void test('parity: migrated TS output matches legacy JS modules on the same inpu
 /* ------------------------ legacy A* parity via JSON ---------------------- */
 
 void test('parity: migrated A* returns the same path, cost and failure reason as legacy JS', async () => {
-  const legacyPathfinder = await import('../../src/core/unified-pathfinder.js') as unknown as {
+  const legacyPathfinder = await import('../../src/legacy/core/unified-pathfinder.js') as unknown as {
     planUnifiedPath(options: unknown): {
       ok: boolean;
       reason: string;

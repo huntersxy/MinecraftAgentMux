@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sleep } from '../src/core/util.js';
+import { sleep } from '../src/legacy/core/util.js';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const RUN = path.join(ROOT, 'run');

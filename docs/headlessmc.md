@@ -15,9 +15,9 @@
 3. **体检**：运行 `npm run doctor` 核对路径（仅检查文件存在性，不启动游戏），然后重启 MCP 服务。
 4. **连接测试**：
    ```sh
-   node src/index.js connect 127.0.0.1:25565 --mode headlessmc
-   node src/index.js status
-   node src/index.js disconnect
+   node src/legacy/index.js connect 127.0.0.1:25565 --mode headlessmc
+   node src/legacy/index.js status
+   node src/legacy/index.js disconnect
    ```
 
 检查返回中的 `processModel.gamePid`、`inWorld` 与 `mc_state` 实际玩家名（离线客户端可能以 `Offline` 入服）。`mc_disconnect` 默认关闭客户端；传 `keepClient: true` 可退出世界但保留客户端进程，下次连接同 profile 时返回 `info.reusedClient: true`。更换客户端模组前请先正常停止客户端。

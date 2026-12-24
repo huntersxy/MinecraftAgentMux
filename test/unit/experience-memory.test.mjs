@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 
-import { ExperienceMemory } from '../../src/core/experience-memory.js';
-import { McAgent } from '../../src/core/agent.js';
-import { loadConfig } from '../../src/config.js';
+import { ExperienceMemory } from '../../src/legacy/core/experience-memory.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { loadConfig } from '../../src/legacy/config.js';
 
 const SCOPE = { serverKey: '127.0.0.1:25565', dimension: 'overworld' };
 

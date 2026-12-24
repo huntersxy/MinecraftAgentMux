@@ -17,7 +17,7 @@
   - `mc_obtain`：全依赖树递归规划与后台执行（如从零制作熔炉自动串联砍树→木板→工作台→木镐→圆石→熔炉，自动跳过已有资源）。
   - `mc_craft` / `mc_smelt` / `mc_container` / `mc_inventory`：分阶段合成规划、持久化箱子记忆（`ChestMemory`）、多炉并行装填、一键最优装备与自动进食。
   - `mc_world` / `mc_build`：单次规划级场景观测（`describe_scene`）、参数化建筑预设与蓝图逐块放置回读校验，建后自动登记建筑保护区。
-- **统一 RAG 记忆中枢与生存反射**：`MemoryHub`（`src/core/memory/`）将 `WorldMemory`（基地/工作站/建筑保护区/路线）、`ExperienceMemory`（任务经验与坑点）、`IncidentMemory`（受伤死亡危险自学习）与 `ChestMemory`（容器物资）收拢为一个大模块，由混合 RAG 引擎（BM25 + 中英分词 + 可选远程向量 Embedding + RRF + 空间/时效加权）支持一次跨库召回；配合 `GoalManager` 与夜间/危险撤离反射保障长期稳定运行。
+- **统一 RAG 记忆中枢与生存反射**：`MemoryHub`（`src/legacy/core/memory/`）将 `WorldMemory`（基地/工作站/建筑保护区/路线）、`ExperienceMemory`（任务经验与坑点）、`IncidentMemory`（受伤死亡危险自学习）与 `ChestMemory`（容器物资）收拢为一个大模块，由混合 RAG 引擎（BM25 + 中英分词 + 可选远程向量 Embedding + RRF + 空间/时效加权）支持一次跨库召回；配合 `GoalManager` 与夜间/危险撤离反射保障长期稳定运行。
 - **非阻塞双层陪伴与 Worker 动态闲置（Idle v2）**：`mc_companion` 原生支持 **Chat 层（主对话）+ Worker 层（持续执行子代理）** 分离——游戏内聊天按 `audience="chat"` 直达 Chat 层保持统一陪伴人设；Chat 通过非破坏性 Directive Mailbox（`send_directive`）毫秒级向 Worker 传令，绝不自动强杀运行中任务。`mc_idle` 采用双层设计：Layer A 保命反射（进食/重生/危险撤离/遇袭自卫）默认常驻；Layer B 由 Worker 根据当前发展阶段（`plan_context`）动态设计 `IdlePlan`（如开荒期砍树挖矿、有农田后 `tend_farm` 维护农田 + 收炉 + 挖矿/探索），同时保留 7 套快捷预设。
 - **协议端原生玩内容 Mod**：配合服务端 [MinecraftAgentMux-Compat v0.3.0](compat-mod/README.md) 的动态注册表 HTTP 桥，自动同步全部模组方块、物品、食物、护甲、工具、实体与配方，协议端可直接识别、挖掘、烧炼、合成与穿戴模组内容。
 - **内置 WebUI 控制台与可编程扩展**：`npm start` 自带实时 WebUI（含 3D 方块视口、状态面板、任务队列、实时事件与自定义工具管理），同时提供 `mc_script` 沙盒 JS 与 `mc_custom_tool` 持久化自定义工具管理。
@@ -65,7 +65,7 @@ Windows 也可使用后台启停脚本：
     "mcpServers": {
       "minecraft-agent-mux": {
         "command": "node",
-        "args": ["<绝对路径>/src/index.js", "mcp", "--stdio"]
+        "args": ["<绝对路径>/src/legacy/index.js", "mcp", "--stdio"]
       }
     }
   }
@@ -217,14 +217,14 @@ Windows 也可使用后台启停脚本：
 CLI 常用命令（保持 `npm start` 运行时自动委托至 HTTP 服务）：
 
 ```sh
-node src/index.js status
-node src/index.js connect 127.0.0.1:25565 --username AgentBot
-node src/index.js probe --host 127.0.0.1 --port 25565 --no-login-probe
-node src/index.js goto 150 70 -116
-node src/index.js mine iron_ore --count 12 --radius 40
-node src/index.js tool craft '{"item":"golden_apple","mode":"plan"}'
-node src/index.js tool idle '{"preset":"survival_chill"}'
-node src/index.js disconnect
+node src/legacy/index.js status
+node src/legacy/index.js connect 127.0.0.1:25565 --username AgentBot
+node src/legacy/index.js probe --host 127.0.0.1 --port 25565 --no-login-probe
+node src/legacy/index.js goto 150 70 -116
+node src/legacy/index.js mine iron_ore --count 12 --radius 40
+node src/legacy/index.js tool craft '{"item":"golden_apple","mode":"plan"}'
+node src/legacy/index.js tool idle '{"preset":"survival_chill"}'
+node src/legacy/index.js disconnect
 ```
 
 ---
@@ -232,7 +232,7 @@ node src/index.js disconnect
 ## 常见排错提示
 
 - **Windows 连本地服提示 `Connection refused`**：服务端设置 `server-ip=127.0.0.1` 时，请使用 `127.0.0.1:25565` 而非 `localhost:25565`（避免 IPv6 `::1` 解析差异）。
-- **PowerShell 5.1 调 `/api/tool` 发中文变 `???`**：请传 UTF-8 字节流（`[System.Text.Encoding]::UTF8.GetBytes($json)` + `charset=utf-8`），或直接使用 MCP / `node src/index.js tool`。
+- **PowerShell 5.1 调 `/api/tool` 发中文变 `???`**：请传 UTF-8 字节流（`[System.Text.Encoding]::UTF8.GetBytes($json)` + `charset=utf-8`），或直接使用 MCP / `node src/legacy/index.js tool`。
 - **运行单元测试**：执行 `npm test` 运行纯无服单元测试套件；单测导航运行 `npm run test:nav`。
 
 ---

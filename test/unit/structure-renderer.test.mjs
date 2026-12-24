@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderStructureSvg } from '../../src/core/structure-renderer.js';
+import { renderStructureSvg } from '../../src/legacy/core/structure-renderer.js';
 
 const block = (x, y, z, name, properties = {}) => ({ x, y, z, name, isAir: false, solid: true, properties });
 

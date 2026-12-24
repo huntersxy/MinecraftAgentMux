@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {
   blockKey,
   planUnifiedPath,
-} from '../../src/core/unified-pathfinder.js';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
+} from '../../src/legacy/core/unified-pathfinder.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
 
 function makeWorld({ minX = -6, maxX = 12, minY = 60, maxY = 67, minZ = -6, maxZ = 6, walls = [], hazards = [] } = {}) {
   const wallSet = new Set(walls.map((p) => blockKey(p.x, p.y, p.z)));

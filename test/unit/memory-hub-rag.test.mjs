@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig } from '../../src/config.js';
-import { McAgent } from '../../src/core/agent.js';
-import { MemoryHub } from '../../src/core/memory/index.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { MemoryHub } from '../../src/legacy/core/memory/index.js';
 
 function createMemoryTestAgent() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mc-agent-memhub-'));

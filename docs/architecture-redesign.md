@@ -4,6 +4,11 @@
 > [architecture.md](architecture.md) 与 [agent-architecture.md](agent-architecture.md)。
 > 感知世界模型、适配器 mod 上下文、DSH 上下文注入与持久 2D 地图的详细设计见
 > [perception-context-atlas-design.md](perception-context-atlas-design.md)。
+>
+> 目录现状：旧单体内核（原 `src/core`、`src/mcp`、`src/backends`、`src/web`、旧 `src/tools/*.js`、
+> 旧 `src/config.js`/`src/index.js`）已整体归档到 `src/legacy/`，只作过渡入口与旧测试兼容载体；
+> 新代码在 `src/modules/`、`src/ports/`、`src/runtime/`、`src/tools/{core,definitions}/`、`src/app/`。
+> 切勿在 `src/legacy/` 新增功能；完成新组合根与入口切换后整目录删除。
 
 ## 1. 为什么要重设计
 

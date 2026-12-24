@@ -18,7 +18,7 @@ import path from 'node:path';
 import { writeFileSync } from 'node:fs';
 import mineflayer from 'mineflayer';
 import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, waitFor, readText, tail, ROOT, SCREENSHOTS } from './lib.mjs';
-import { sleep } from '../../src/core/util.js';
+import { sleep } from '../../src/legacy/core/util.js';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8767);
 const TARGET = '127.0.0.1:25574';

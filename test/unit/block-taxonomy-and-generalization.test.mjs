@@ -9,11 +9,11 @@ import {
   isStructureBlockName,
   isUnbreakableBlock,
   stripMinecraftNamespace,
-} from '../../src/core/block-taxonomy.js';
-import { evaluateDanger, isLavaBlockName, isWaterBlockName, updateStuckTracker, createStuckTracker } from '../../src/core/nav-guard.js';
-import { mergeNavConfig, DEFAULT_NAV_CONFIG } from '../../src/core/nav-config.js';
-import { analyzeStandingColumn } from '../../src/core/world-perception.js';
-import { planUnifiedPath } from '../../src/core/unified-pathfinder.js';
+} from '../../src/legacy/core/block-taxonomy.js';
+import { evaluateDanger, isLavaBlockName, isWaterBlockName, updateStuckTracker, createStuckTracker } from '../../src/legacy/core/nav-guard.js';
+import { mergeNavConfig, DEFAULT_NAV_CONFIG } from '../../src/legacy/core/nav-config.js';
+import { analyzeStandingColumn } from '../../src/legacy/core/world-perception.js';
+import { planUnifiedPath } from '../../src/legacy/core/unified-pathfinder.js';
 
 test('block-taxonomy avoids substring false positives and handles namespaces generically', () => {
   assert.equal(stripMinecraftNamespace('minecraft:stone'), 'stone');

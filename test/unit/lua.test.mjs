@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { runLua } from '../../src/core/lua.js';
-import { luaBridgeAvailability } from '../../src/core/lua-availability.js';
-import { registerTools } from '../../src/mcp/tools.js';
-import { McAgent } from '../../src/core/agent.js';
+import { runLua } from '../../src/legacy/core/lua.js';
+import { luaBridgeAvailability } from '../../src/legacy/core/lua-availability.js';
+import { registerTools } from '../../src/legacy/mcp/tools.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
 
 const session = { host: '127.0.0.1', port: 25565, username: 'Bot', backend: 'mineflayer' };
 
@@ -112,7 +112,7 @@ test('MCP exposes Lua debugging to workers, retains error trace and keeps chat/r
 });
 
 test('versioned Lua library survives restart, isolates servers, invalidates on mod changes and backs off', async t => {
-  const { LuaLibrary } = await import('../../src/core/lua-library.js');
+  const { LuaLibrary } = await import('../../src/legacy/core/lua-library.js');
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');

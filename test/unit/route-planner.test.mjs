@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { WorldMemory } from '../../src/core/world-memory.js';
-import { planAccessRoute, validateRoutePlan, routePreserveKeys } from '../../src/core/route-planner.js';
-import { executeRoutePlan } from '../../src/core/route-executor.js';
+import { WorldMemory } from '../../src/legacy/core/world-memory.js';
+import { planAccessRoute, validateRoutePlan, routePreserveKeys } from '../../src/legacy/core/route-planner.js';
+import { executeRoutePlan } from '../../src/legacy/core/route-executor.js';
 
 function flatWorld({ top = 64, floor = 50 } = {}) {
   const blocks = new Map();

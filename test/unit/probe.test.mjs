@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPing, classifyProbeFailure, resolveClientVersion, isMineflayerSupported, lookupVersion, protocolForVersion, versionForProtocol } from '../../src/core/probe.js';
-import { flattenChat, parseHostPort } from '../../src/core/util.js';
+import { classifyPing, classifyProbeFailure, resolveClientVersion, isMineflayerSupported, lookupVersion, protocolForVersion, versionForProtocol } from '../../src/legacy/core/probe.js';
+import { flattenChat, parseHostPort } from '../../src/legacy/core/util.js';
 
 const ping = (raw, extra = {}) => ({ ok: true, host: '127.0.0.1', port: 25565, latencyMs: 10, legacy: false, raw, version: raw.version, players: raw.players || {}, descriptionText: flattenChat(raw.description), ...extra });
 

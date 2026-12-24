@@ -9,7 +9,7 @@
 ```sh
 npm start
 # 或指定端口
-node src/index.js serve --port 8877
+node src/legacy/index.js serve --port 8877
 ```
 
 Windows 也可使用后台脚本（前台与后台二选一，PID 写入 `run/pids/`）：
@@ -22,9 +22,9 @@ Windows 也可使用后台脚本（前台与后台二选一，PID 写入 `run/pi
 修改端口后，MCP 客户端连接 `http://127.0.0.1:8877/mcp`，CLI 通过 `--url` 指向同一服务：
 
 ```sh
-node src/index.js status --url http://127.0.0.1:8877
-node src/index.js probe --host 127.0.0.1 --port 25570 --no-login-probe --url http://127.0.0.1:8877
-node src/index.js connect 127.0.0.1:25570 --username AgentBot --url http://127.0.0.1:8877
+node src/legacy/index.js status --url http://127.0.0.1:8877
+node src/legacy/index.js probe --host 127.0.0.1 --port 25570 --no-login-probe --url http://127.0.0.1:8877
+node src/legacy/index.js connect 127.0.0.1:25570 --username AgentBot --url http://127.0.0.1:8877
 ```
 
 - `--host` / `--port` 指向 Minecraft 游戏服，`--url` 指向本地控制服务。
@@ -42,7 +42,7 @@ node src/index.js connect 127.0.0.1:25570 --username AgentBot --url http://127.0
   "mcpServers": {
     "minecraft-agent-mux": {
       "command": "node",
-      "args": ["C:/path/to/mc-agent/src/index.js", "mcp", "--stdio"]
+      "args": ["C:/path/to/mc-agent/src/legacy/index.js", "mcp", "--stdio"]
     }
   }
 }
@@ -150,7 +150,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 
 ## 4. 环境变量一览
 
-程序不自动加载 `.env`，请在启动终端或 MCP 客户端环境中配置（完整实现见 [src/config.js](../src/config.js)）：
+程序不自动加载 `.env`，请在启动终端或 MCP 客户端环境中配置（完整实现见 [src/legacy/config.js](../src/legacy/config.js)）：
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -195,7 +195,7 @@ stdio 进程拥有独立游戏连接，无需同时运行 `npm start`；但多�
 | --- | --- |
 | `status` 一直显示未连接 | 核对 `/healthz` 端口与 CLI `--url`，确认未混用 stdio、独立 CLI 与 HTTP 进程 |
 | `SERVER_UNREACHABLE` | 检查游戏服地址与端口（切勿填成 MCP 的 8767）；Windows 绑定 `server-ip=127.0.0.1` 时避免用 `localhost` |
-| 服务端更换模组后仍走旧模式 | 传 `forceProbe: true` 重新连接，或运行 `node src/index.js cache --clear` 清空路由缓存 |
+| 服务端更换模组后仍走旧模式 | 传 `forceProbe: true` 重新连接，或运行 `node src/legacy/index.js cache --clear` 清空路由缓存 |
 | `HEADLESSMC_UNAVAILABLE` | 运行 `npm run doctor` 检查 JDK 21 与 `headlessmc-mcp` 路径，参考 [docs/headlessmc.md](headlessmc.md) |
 | `UNSUPPORTED_BY_MODE` | 查看 `mc_status.capabilities` 与 [MCP 工具参考](tools.md)，确认当前后端是否支持该动作 |
 | `NO_SAFE_ROUTE` | 查看返回中的逐方向拒绝原因（如流体、保护区、下落方块或未加载区块），可调整 `routeShape`/`routeSearchRadius` 或先用 `route_plan` 诊断 |

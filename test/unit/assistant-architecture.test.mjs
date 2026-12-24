@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 
-import { WorldMemory } from '../../src/core/world-memory.js';
-import { GoalManager } from '../../src/core/goal-manager.js';
-import { dispatchAssistant } from '../../src/core/assistant.js';
-import { StructureBuilder } from '../../src/core/skills/builder.js';
-import { describeScene } from '../../src/core/scene-observer.js';
+import { WorldMemory } from '../../src/legacy/core/world-memory.js';
+import { GoalManager } from '../../src/legacy/core/goal-manager.js';
+import { dispatchAssistant } from '../../src/legacy/core/assistant.js';
+import { StructureBuilder } from '../../src/legacy/core/skills/builder.js';
+import { describeScene } from '../../src/legacy/core/scene-observer.js';
 
 test('world memory persists scoped facts and expires them', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-memory-'));

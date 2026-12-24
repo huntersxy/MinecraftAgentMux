@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { McAgent } from '../../src/core/agent.js';
-import { loadConfig } from '../../src/config.js';
-import { MemoryHub } from '../../src/core/memory/hub.js';
-import { scopeFromAgent } from '../../src/core/memory/scope.js';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
-import { planAccessRoute } from '../../src/core/route-planner.js';
-import { validateToolArgs } from '../../src/tools/registry.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { MemoryHub } from '../../src/legacy/core/memory/hub.js';
+import { scopeFromAgent } from '../../src/legacy/core/memory/scope.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
+import { planAccessRoute } from '../../src/legacy/core/route-planner.js';
+import { validateToolArgs } from '../../src/legacy/tools/registry.js';
 
 function temp(t) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-learn-'));
@@ -351,7 +351,7 @@ test('failed summary persistence leaves the last published score intact and keep
 
 test('trace keeps nested step and attempt IDs, time only breaks well-supported strategy ties', async t => {
   const { agent, memory } = fixture(t);
-  const { runtimeFor } = await import('../../src/core/task-runtime.js');
+  const { runtimeFor } = await import('../../src/legacy/core/task-runtime.js');
   const runtime = runtimeFor(agent);
   const learning = agent.memoryHub.learning;
   const scope = scopeFromAgent(agent);

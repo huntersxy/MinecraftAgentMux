@@ -8,13 +8,13 @@ import os from 'node:os';
 import path from 'node:path';
 import Vec3 from 'vec3';
 import net from 'node:net';
-import { loadConfig, serverConfigFor } from '../../src/config.js';
-import { McAgent } from '../../src/core/agent.js';
-import { runHttpServer } from '../../src/mcp/server.js';
-import { parseHostPort } from '../../src/core/util.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
-import { ClientBridgeClient } from '../../src/core/client-bridge.js';
+import { loadConfig, serverConfigFor } from '../../src/legacy/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { runHttpServer } from '../../src/legacy/mcp/server.js';
+import { parseHostPort } from '../../src/legacy/core/util.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { HeadlessMcBackend } from '../../src/legacy/backends/headlessmc.js';
+import { ClientBridgeClient } from '../../src/legacy/core/client-bridge.js';
 
 const logger = { info() {}, warn() {}, debug() {}, error() {} };
 
@@ -207,7 +207,7 @@ test('HTTP and CLI route targets, negative coordinates, repeatable flags and MCP
   const cli = async (...args) => {
     const env = { ...process.env, MC_AGENT_HOST: '127.0.0.1', MC_AGENT_PORT: port, MC_AGENT_RUN_DIR: agent.config.runDir,
       MC_AGENT_SERVERS_FILE: agent.config.serversConfigFile };
-    const result = await promisify(execFile)(process.execPath, ['src/index.js', ...args], { cwd: agent.config.root, env, timeout: 20000 });
+    const result = await promisify(execFile)(process.execPath, ['src/legacy/index.js', ...args], { cwd: agent.config.root, env, timeout: 20000 });
     return JSON.parse(result.stdout);
   };
   assert.equal((await (await fetch('http://127.0.0.1:' + port + '/healthz')).json()).ok, true);
@@ -246,7 +246,7 @@ test('HTTP and CLI reject invalid public arguments before touching the session',
   }
   // No service is reachable here. The CLI must still return the same field error.
   await assert.rejects(promisify(execFile)(process.execPath, [
-    'src/index.js', 'tool', 'mc_goto', '{"waitMs":-1}', '--url', 'http://127.0.0.1:1',
+    'src/legacy/index.js', 'tool', 'mc_goto', '{"waitMs":-1}', '--url', 'http://127.0.0.1:1',
   ], { cwd: agent.config.root, timeout: 20000, env: {
     ...process.env, MC_AGENT_RUN_DIR: agent.config.runDir, MC_AGENT_SERVERS_FILE: agent.config.serversConfigFile,
   } }), (err) => {

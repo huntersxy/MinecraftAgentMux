@@ -129,7 +129,7 @@ function isAgentDir(dir) {
   const manifest = readPackageManifest(dir);
   return Boolean(manifest
     && manifest.name === 'minecraft-agent-mux'
-    && existsSync(path.join(dir, 'src', 'index.js')));
+    && existsSync(path.join(dir, 'src', 'legacy', 'index.js')));
 }
 
 function hasDependencies(dir) {
@@ -636,7 +636,7 @@ export class RuntimeManager {
 
   _extractSource(buffer, stagingDir) {
     const result = extractTarGz(buffer, stagingDir);
-    if (!isAgentDir(stagingDir)) throw new Error('源码归档中缺少 minecraft-agent-mux 的 package.json 或 src/index.js');
+    if (!isAgentDir(stagingDir)) throw new Error('源码归档中缺少 minecraft-agent-mux 的 package.json 或 src/legacy/index.js');
     const manifest = readPackageManifest(stagingDir);
     return { ...result, version: manifest?.version || '0.0.0' };
   }
@@ -735,7 +735,7 @@ export class RuntimeManager {
     const { exe, electronLike } = this._resolveNodeExecutable();
     const host = this.url.hostname || '127.0.0.1';
     const port = String(this.url.port || (this.url.protocol === 'https:' ? '443' : '80'));
-    const args = [path.join(dir, 'src', 'index.js'), 'serve', '--host', host, '--port', port];
+    const args = [path.join(dir, 'src', 'legacy', 'index.js'), 'serve', '--host', host, '--port', port];
     const env = {
       ...process.env,
       ...(electronLike ? { ELECTRON_RUN_AS_NODE: '1' } : {}),

@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Vec3 from 'vec3';
 
-import { NavTaskStore } from '../../src/core/nav-store.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
-import { ActionQueue } from '../../src/core/skills/queue.js';
+import { NavTaskStore } from '../../src/legacy/core/nav-store.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
+import { ActionQueue } from '../../src/legacy/core/skills/queue.js';
 
 const quietLogger = { debug() {}, info() {}, warn() {}, error() {} };
 

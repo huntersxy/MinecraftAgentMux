@@ -1,10 +1,10 @@
 /**
  * Unit tests for the Baritone-grade navigation layer:
- *   - src/core/nav-store.js  (task model: taskId / states / waiters / history)
- *   - src/core/nav-guard.js  (danger detection, stuck tracking, damage window)
- *   - src/core/baritone-driver.js (log/receipt parsing + argument validation)
- *   - src/backends/mineflayer-nav.js (goal planning + mine argument validation)
- *   - src/backends/headlessmc.js (capability matrix incl. Baritone mine gating)
+ *   - src/legacy/core/nav-store.js  (task model: taskId / states / waiters / history)
+ *   - src/legacy/core/nav-guard.js  (danger detection, stuck tracking, damage window)
+ *   - src/legacy/core/baritone-driver.js (log/receipt parsing + argument validation)
+ *   - src/legacy/backends/mineflayer-nav.js (goal planning + mine argument validation)
+ *   - src/legacy/backends/headlessmc.js (capability matrix incl. Baritone mine gating)
  *
  * These tests never open a socket or launch a client: every bot/client is a
  * deterministic stub, so they are safe to run next to live servers.
@@ -16,8 +16,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 
-import { NavTaskStore, serializeTask, newTaskId } from '../../src/core/nav-store.js';
-import { miningSpec, resumeMining } from '../../src/core/mining.js';
+import { NavTaskStore, serializeTask, newTaskId } from '../../src/legacy/core/nav-store.js';
+import { miningSpec, resumeMining } from '../../src/legacy/core/mining.js';
 import {
   NAV_REASONS,
   DEFAULT_GUARD,
@@ -30,11 +30,11 @@ import {
   isEmergencyEscapeGoal,
   isLavaBlockName,
   isWaterBlockName,
-} from '../../src/core/nav-guard.js';
-import { parseBaritoneLogLine, HeadlessBaritoneDriver } from '../../src/core/baritone-driver.js';
-import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
-import { HeadlessMcBackend } from '../../src/backends/headlessmc.js';
-import { AgentError } from '../../src/core/errors.js';
+} from '../../src/legacy/core/nav-guard.js';
+import { parseBaritoneLogLine, HeadlessBaritoneDriver } from '../../src/legacy/core/baritone-driver.js';
+import { MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
+import { HeadlessMcBackend } from '../../src/legacy/backends/headlessmc.js';
+import { AgentError } from '../../src/legacy/core/errors.js';
 import Vec3 from 'vec3';
 
 /* ------------------------------- nav-store -------------------------------- */

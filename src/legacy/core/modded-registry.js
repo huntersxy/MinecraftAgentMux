@@ -4,8 +4,8 @@ import {
   fetchModdedRegistry as fetchModdedRegistryCore,
   serverModInfo,
   applyModdedRegistry,
-} from '../modules/knowledge/mods/modded-registry.ts';
-import { nodePlatform } from '../runtime/platform/node.ts';
+} from '../../modules/knowledge/mods/modded-registry.ts';
+import { nodePlatform } from '../../runtime/platform/node.ts';
 
 export { serverModInfo, applyModdedRegistry };
 

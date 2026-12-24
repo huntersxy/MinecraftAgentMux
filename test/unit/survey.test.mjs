@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { surveyLoadedBlocks } from '../../src/backends/block-search.js';
-import { validateToolArgs } from '../../src/tools/registry.js';
+import { surveyLoadedBlocks } from '../../src/legacy/backends/block-search.js';
+import { validateToolArgs } from '../../src/legacy/tools/registry.js';
 import Vec3 from 'vec3';
 
 test('extended surveys report incomplete coverage without loading missing chunks', async () => {
@@ -21,9 +21,9 @@ test('extended surveys report incomplete coverage without loading missing chunks
   assert.ok(r.coverage.requested > 100);
 });
 
-import { COMPASS_DIRECTIONS, chooseUnvisitedHeading, resolveHeadingYaw, survey } from '../../src/core/survey.js';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
-import { WorldMemory } from '../../src/core/world-memory.js';
+import { COMPASS_DIRECTIONS, chooseUnvisitedHeading, resolveHeadingYaw, survey } from '../../src/legacy/core/survey.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
+import { WorldMemory } from '../../src/legacy/core/world-memory.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,7 +95,7 @@ test('survey detours without edits and stops immediately after an actual sightin
 });
 
 test('a partially visible mining face requires the target itself as first ray hit', async () => {
-  const { MineflayerBackend } = await import('../../src/backends/mineflayer.js');
+  const { MineflayerBackend } = await import('../../src/legacy/backends/mineflayer.js');
   const target = new Vec3(-427, 62, 629);
   const me = { _checkLineOfSight() { throw Object.assign(Error('blocked'), { details: { reason: 'LINE_OF_SIGHT_BLOCKED' } }); } };
   const bot = { entity: { position: new Vec3(-426.5,60,630.31) }, world: {
@@ -108,7 +108,7 @@ test('a partially visible mining face requires the target itself as first ray hi
 });
 
 test('a sufficient tool in mainHand is retained for clearance, then upgraded for harvesting', async () => {
-  const { digBlock } = await import('../../src/core/unified-mining.js');
+  const { digBlock } = await import('../../src/legacy/core/unified-mining.js');
   const calls = [];
   const nav = {
     _protected: () => false,
@@ -131,7 +131,7 @@ test('a sufficient tool in mainHand is retained for clearance, then upgraded for
 });
 
 test('drop observations decode item metadata and distinguish adjacent tools from dropped stacks', async () => {
-  const { MineflayerBackend } = await import('../../src/backends/mineflayer.js');
+  const { MineflayerBackend } = await import('../../src/legacy/backends/mineflayer.js');
   const position = new Vec3(1,64,2);
   const raw = { 8: { itemId: 2800, itemCount: 4 } };
   const bot = { entity: { position }, registry: { items: { 2800: { name: 'demo:crystal' } } },

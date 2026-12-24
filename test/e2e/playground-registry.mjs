@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, waitFor, readText, tail, ROOT, SCREENSHOTS } from './lib.mjs';
-import { sleep } from '../../src/core/util.js';
+import { sleep } from '../../src/legacy/core/util.js';
 import { rconExec } from '../../playground/scripts/rcon.mjs';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8791);

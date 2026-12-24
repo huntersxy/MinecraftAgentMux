@@ -12,17 +12,17 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import Vec3 from 'vec3';
 
-import { readBackendState } from '../../src/core/util.js';
-import { McAgent } from '../../src/core/agent.js';
-import { StructureBuilder } from '../../src/core/skills/builder.js';
-import { AgentSkills } from '../../src/core/skills/shortcuts.js';
-import { UnifiedNavigator } from '../../src/core/unified-navigator.js';
-import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { createNavConfig } from '../../src/core/nav-config.js';
-import { DEFAULT_GUARD } from '../../src/core/nav-guard.js';
-import { NavTaskStore } from '../../src/core/nav-store.js';
-import { loadConfig } from '../../src/config.js';
+import { readBackendState } from '../../src/legacy/core/util.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { StructureBuilder } from '../../src/legacy/core/skills/builder.js';
+import { AgentSkills } from '../../src/legacy/core/skills/shortcuts.js';
+import { UnifiedNavigator } from '../../src/legacy/core/unified-navigator.js';
+import { MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { createNavConfig } from '../../src/legacy/core/nav-config.js';
+import { DEFAULT_GUARD } from '../../src/legacy/core/nav-guard.js';
+import { NavTaskStore } from '../../src/legacy/core/nav-store.js';
+import { loadConfig } from '../../src/legacy/config.js';
 
 test('readBackendState supports synchronous and asynchronous backends and swallows failures', async () => {
   const sync = { state: () => ({ health: 20 }) };

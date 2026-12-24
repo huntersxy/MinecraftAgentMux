@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeEntrance, analyzeStandingColumn } from '../../src/core/world-perception.js';
+import { analyzeEntrance, analyzeStandingColumn } from '../../src/legacy/core/world-perception.js';
 
 const block = (x, y, z, name, { isAir = false, solid = false } = {}) => ({ x, y, z, name, isAir, solid });
 

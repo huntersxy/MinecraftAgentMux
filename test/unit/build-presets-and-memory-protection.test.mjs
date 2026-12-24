@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import Vec3 from 'vec3';
-import { WorldMemory } from '../../src/core/world-memory.js';
-import { generateBuildPreset, listBuildPresets, validateBlueprint } from '../../src/core/skills/build-presets.js';
-import { StructureBuilder } from '../../src/core/skills/builder.js';
-import { MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
-import { AgentSkills } from '../../src/core/skills/shortcuts.js';
+import { WorldMemory } from '../../src/legacy/core/world-memory.js';
+import { generateBuildPreset, listBuildPresets, validateBlueprint } from '../../src/legacy/core/skills/build-presets.js';
+import { StructureBuilder } from '../../src/legacy/core/skills/builder.js';
+import { MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
+import { AgentSkills } from '../../src/legacy/core/skills/shortcuts.js';
 
 function withTempFile(name) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mc-agent-build-'));

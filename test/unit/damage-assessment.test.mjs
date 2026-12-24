@@ -5,9 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Vec3 from 'vec3';
-import { McAgent } from '../../src/core/agent.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { loadConfig } from '../../src/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { loadConfig } from '../../src/legacy/config.js';
 
 const position = new Vec3(0, 65, 0);
 const player = { id: 7, type: 'player', name: 'player', username: 'Alex', position: position.offset(1, 0, 0) };

@@ -16,11 +16,11 @@ flowchart TB
         direction LR
         MCP["MCP 客户端<br/>Streamable HTTP /mcp · stdio"]
         HTTP["HTTP 服务与 WebUI<br/>/ui · /api/* · /api/companion/*"]
-        CLI["CLI<br/>node src/index.js"]
+        CLI["CLI<br/>node src/legacy/index.js"]
         HOST["陪伴宿主插件<br/>DSH 插件 · companion-bridge"]
     end
 
-    REG["工具定义与统一校验<br/>src/tools/registry.js · Zod"]
+    REG["工具定义与统一校验<br/>src/legacy/tools/registry.js · Zod"]
     AGENT["McAgent 会话中枢<br/>单一活动会话 · dispatch<br/>ToolMonitor · TaskRuntime"]
 
     subgraph CONTROL["编排与决策"]
@@ -101,7 +101,7 @@ style GAME fill:#fffbeb,stroke:#fde68a,color:#713f12
 
 ## 2. 连接与自动路由流程
 
-对应实现：[src/core/agent.js](../src/core/agent.js) 的 `_route` / `_connect`、[src/core/probe.js](../src/core/probe.js)、[src/core/router.js](../src/core/router.js)、[src/core/adapters.js](../src/core/adapters.js) 与 [src/core/backend-registry.js](../src/core/backend-registry.js)。
+对应实现：[src/legacy/core/agent.js](../src/legacy/core/agent.js) 的 `_route` / `_connect`、[src/legacy/core/probe.js](../src/legacy/core/probe.js)、[src/legacy/core/router.js](../src/legacy/core/router.js)、[src/legacy/core/adapters.js](../src/legacy/core/adapters.js) 与 [src/legacy/core/backend-registry.js](../src/legacy/core/backend-registry.js)。
 
 ```mermaid
 flowchart TD
@@ -143,7 +143,7 @@ flowchart TD
 
 ## 3. 工具调用与异步任务编排
 
-对应实现：[src/mcp/tools.js](../src/mcp/tools.js)、[src/tools/registry.js](../src/tools/registry.js)、[src/core/agent.js](../src/core/agent.js) 的 `dispatch` / `_dispatchInner`、[src/core/task-runtime.js](../src/core/task-runtime.js)、[src/core/skills/queue.js](../src/core/skills/queue.js) 与 [src/core/goal-manager.js](../src/core/goal-manager.js)。
+对应实现：[src/legacy/mcp/tools.js](../src/legacy/mcp/tools.js)、[src/legacy/tools/registry.js](../src/legacy/tools/registry.js)、[src/legacy/core/agent.js](../src/legacy/core/agent.js) 的 `dispatch` / `_dispatchInner`、[src/legacy/core/task-runtime.js](../src/legacy/core/task-runtime.js)、[src/legacy/core/skills/queue.js](../src/legacy/core/skills/queue.js) 与 [src/legacy/core/goal-manager.js](../src/legacy/core/goal-manager.js)。
 
 ```mermaid
 flowchart TD
@@ -191,7 +191,7 @@ flowchart TD
 
 ## 4. 双层陪伴与闲置控制
 
-对应实现：[src/core/companion.js](../src/core/companion.js)、[src/core/companion-events.js](../src/core/companion-events.js)、[src/core/idle/](../src/core/idle/)、[src/mcp/companion-guidance.js](../src/mcp/companion-guidance.js) 以及 [integrations/](../integrations/) 下的桥接 SDK 与 DSH 插件。
+对应实现：[src/legacy/core/companion.js](../src/legacy/core/companion.js)、[src/legacy/core/companion-events.js](../src/legacy/core/companion-events.js)、[src/legacy/core/idle/](../src/legacy/core/idle/)、[src/legacy/mcp/companion-guidance.js](../src/legacy/mcp/companion-guidance.js) 以及 [integrations/](../integrations/) 下的桥接 SDK 与 DSH 插件。
 
 ### 4.1 Chat 层 + Worker 层协作
 
@@ -280,7 +280,7 @@ style IDLE fill:#f8fafc,stroke:#cbd5e1,color:#0f172a
 
 ## 5. 记忆与学习闭环
 
-对应实现：[src/core/memory/](../src/core/memory/)、[src/core/skills/chest-memory.js](../src/core/skills/chest-memory.js)、[src/core/world-memory.js](../src/core/world-memory.js)、[src/core/experience-memory.js](../src/core/experience-memory.js) 与 [src/core/incident-memory.js](../src/core/incident-memory.js)。
+对应实现：[src/legacy/core/memory/](../src/legacy/core/memory/)、[src/legacy/core/skills/chest-memory.js](../src/legacy/core/skills/chest-memory.js)、[src/legacy/core/world-memory.js](../src/legacy/core/world-memory.js)、[src/legacy/core/experience-memory.js](../src/legacy/core/experience-memory.js) 与 [src/legacy/core/incident-memory.js](../src/legacy/core/incident-memory.js)。
 
 ```mermaid
 flowchart LR
@@ -331,7 +331,7 @@ style HUB fill:#fff7ed,stroke:#fed7aa,color:#7c2d12
 
 ## 6. 模组服兼容数据流
 
-对应实现：[compat-mod/](../compat-mod/)、[src/core/modded-registry.js](../src/core/modded-registry.js)、[src/core/mods/](../src/core/mods/)、[src/core/mineflayer-compat.js](../src/core/mineflayer-compat.js) 与 [docs/headlessmc.md](headlessmc.md)。
+对应实现：[compat-mod/](../compat-mod/)、[src/legacy/core/modded-registry.js](../src/legacy/core/modded-registry.js)、[src/legacy/core/mods/](../src/legacy/core/mods/)、[src/legacy/core/mineflayer-compat.js](../src/legacy/core/mineflayer-compat.js) 与 [docs/headlessmc.md](headlessmc.md)。
 
 ```mermaid
 flowchart LR
@@ -389,7 +389,7 @@ style CLIENT fill:#fffbeb,stroke:#fde68a,color:#713f12
 | --- | --- |
 | 入口端点、MCP 注册、工具集裁剪 | 第 1 节总览与 [docs/tools.md](tools.md)、[docs/agent-architecture.md](agent-architecture.md#mcp-工具集) |
 | 探测、适配器、回退或缓存策略 | 第 2 节流程图与 [docs/architecture.md](architecture.md) |
-| `dispatch`、`AgentSkills`、队列、`TaskRuntime` 或停止语义 | 第 3 节流程图与 [src/tools/registry.js](../src/tools/registry.js)、[src/core/task-runtime.js](../src/core/task-runtime.js) |
+| `dispatch`、`AgentSkills`、队列、`TaskRuntime` 或停止语义 | 第 3 节流程图与 [src/legacy/tools/registry.js](../src/legacy/tools/registry.js)、[src/legacy/core/task-runtime.js](../src/legacy/core/task-runtime.js) |
 | 陪伴事件路由、指令邮箱、闲置反射或插件契约 | 第 4 节流程图与 [docs/companion-harness-plugins-plan.md](companion-harness-plugins-plan.md) |
 | 记忆域、RAG、计分口径或持久化字段 | 第 5 节流程图与 [docs/agent-architecture.md](agent-architecture.md) |
 | 服务端兼容模组、注册表桥或客户端桥 | 第 6 节流程图与 [docs/headlessmc.md](headlessmc.md) |

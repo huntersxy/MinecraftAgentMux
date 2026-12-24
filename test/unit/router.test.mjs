@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AdapterRegistry, createDefaultRegistry, genericMarkerAdapter } from '../../src/core/adapters.js';
-import { decideMode, parseRequestedMode, describeDecision } from '../../src/core/router.js';
+import { AdapterRegistry, createDefaultRegistry, genericMarkerAdapter } from '../../src/legacy/core/adapters.js';
+import { decideMode, parseRequestedMode, describeDecision } from '../../src/legacy/core/router.js';
 
 function mkProbe({
   family = 'vanilla',

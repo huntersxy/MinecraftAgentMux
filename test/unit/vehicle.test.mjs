@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Vec3 from 'vec3';
-import { evaluateDanger, isWaterVehicleName } from '../../src/core/nav-guard.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { validateToolArgs } from '../../src/tools/registry.js';
-import { boatDeploy, boatRecover, inferCraftableBoatCandidates } from '../../src/core/skills/vehicle.js';
+import { evaluateDanger, isWaterVehicleName } from '../../src/legacy/core/nav-guard.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { validateToolArgs } from '../../src/legacy/tools/registry.js';
+import { boatDeploy, boatRecover, inferCraftableBoatCandidates } from '../../src/legacy/core/skills/vehicle.js';
 
 test('evaluateDanger allows riding water vehicles over water while keeping low-oxygen protection', () => {
   assert.equal(isWaterVehicleName('spruce_boat'), true);

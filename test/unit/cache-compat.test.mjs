@@ -4,14 +4,14 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ServerCache } from '../../src/core/cache.js';
+import { ServerCache } from '../../src/legacy/core/cache.js';
 import {
   installKeepAliveWatchdog,
   installProtocolDiagnostics,
   installRecipeDecoder,
   installRecipePacketBypass,
   normalizeKeepAliveTimeoutMs,
-} from '../../src/core/mineflayer-compat.js';
+} from '../../src/legacy/core/mineflayer-compat.js';
 import mcProtocol from 'minecraft-protocol';
 import minecraftData from 'minecraft-data';
 

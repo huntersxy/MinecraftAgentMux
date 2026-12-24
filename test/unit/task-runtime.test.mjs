@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ActionQueue } from '../../src/core/skills/queue.js';
-import { runSequence, runScript } from '../../src/core/skills/pipeline.js';
-import { runtimeFor } from '../../src/core/task-runtime.js';
-import { GoalManager } from '../../src/core/goal-manager.js';
-import { McAgent } from '../../src/core/agent.js';
-import { dispatchAssistant } from '../../src/core/assistant.js';
-import { parseGoal } from '../../src/core/goal-input.js';
+import { ActionQueue } from '../../src/legacy/core/skills/queue.js';
+import { runSequence, runScript } from '../../src/legacy/core/skills/pipeline.js';
+import { runtimeFor } from '../../src/legacy/core/task-runtime.js';
+import { GoalManager } from '../../src/legacy/core/goal-manager.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { dispatchAssistant } from '../../src/legacy/core/assistant.js';
+import { parseGoal } from '../../src/legacy/core/goal-input.js';
 import { setImmediate as tick } from 'node:timers/promises';
 
 function fixture(dispatch) {
@@ -160,7 +160,7 @@ test('cancelling a goal detaches only its steps from a shared queue', async () =
 });
 
 test('background navigation cancellation releases locks and cannot resume after global stop', async () => {
-  const { NavigationTasks } = await import('../../src/core/navigation-tasks.js');
+  const { NavigationTasks } = await import('../../src/legacy/core/navigation-tasks.js');
   const agent = fixture(async () => ({}));
   const runtime = runtimeFor(agent);
   const backend = agent.backend = { taskRuntime: runtime };

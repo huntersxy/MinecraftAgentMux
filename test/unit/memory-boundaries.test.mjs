@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig } from '../../src/config.js';
-import { McAgent } from '../../src/core/agent.js';
-import { MemoryHub } from '../../src/core/memory/hub.js';
-import { scopeFromAgent } from '../../src/core/memory/scope.js';
-import { validateToolArgs } from '../../src/tools/registry.js';
+import { loadConfig } from '../../src/legacy/config.js';
+import { McAgent } from '../../src/legacy/core/agent.js';
+import { MemoryHub } from '../../src/legacy/core/memory/hub.js';
+import { scopeFromAgent } from '../../src/legacy/core/memory/scope.js';
+import { validateToolArgs } from '../../src/legacy/tools/registry.js';
 import { CompanionRuntime, formatWorkerUpdate } from '../../integrations/dsh-companion-plugin/lib/runtime.js';
 
 function fixture(t) {

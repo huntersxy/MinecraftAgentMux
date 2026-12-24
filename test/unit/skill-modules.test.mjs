@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AgentSkills } from '../../src/core/skills/shortcuts.js';
-import { WORLD_ACTIONS } from '../../src/core/skills/world.js';
-import { findTool } from '../../src/tools/registry.js';
+import { AgentSkills } from '../../src/legacy/core/skills/shortcuts.js';
+import { WORLD_ACTIONS } from '../../src/legacy/core/skills/world.js';
+import { findTool } from '../../src/legacy/tools/registry.js';
 
 function fixture(t, backend) {
   const stateDir = mkdtempSync(path.join(os.tmpdir(), 'mcagent-skills-'));

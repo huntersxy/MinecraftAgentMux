@@ -9,7 +9,7 @@ import {
   isReplaceableBlock,
   isSoftObstructionBlock,
   isSolidSupportBlock,
-} from '../../src/core/block-taxonomy.js';
+} from '../../src/legacy/core/block-taxonomy.js';
 import {
   doesBlockCollideOnPlacement,
   placementFootprint,
@@ -17,13 +17,13 @@ import {
   playerOverlapsFootprint,
   rankStandCandidates,
   selectPlacementFace,
-} from '../../src/core/placement-geometry.js';
-import { GoalAvoidingBlocks, MineflayerNavigator } from '../../src/backends/mineflayer-nav.js';
-import { MineflayerBackend } from '../../src/backends/mineflayer.js';
-import { planUnifiedPath } from '../../src/core/unified-pathfinder.js';
-import { StructureBuilder } from '../../src/core/skills/builder.js';
-import { AgentSkills } from '../../src/core/skills/shortcuts.js';
-import { analyzeStandingColumn } from '../../src/core/world-perception.js';
+} from '../../src/legacy/core/placement-geometry.js';
+import { GoalAvoidingBlocks, MineflayerNavigator } from '../../src/legacy/backends/mineflayer-nav.js';
+import { MineflayerBackend } from '../../src/legacy/backends/mineflayer.js';
+import { planUnifiedPath } from '../../src/legacy/core/unified-pathfinder.js';
+import { StructureBuilder } from '../../src/legacy/core/skills/builder.js';
+import { AgentSkills } from '../../src/legacy/core/skills/shortcuts.js';
+import { analyzeStandingColumn } from '../../src/legacy/core/world-perception.js';
 import pathfinderPkg from 'mineflayer-pathfinder';
 
 const { goals } = pathfinderPkg;

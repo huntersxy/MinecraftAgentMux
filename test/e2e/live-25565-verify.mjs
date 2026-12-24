@@ -12,7 +12,7 @@
 import path from 'node:path';
 import { Recorder, startMcpServer, createMcpClient, callTool, listProcesses, summarizeProcesses, waitForLog, waitFor, readText, tail, ROOT, SCREENSHOTS } from './lib.mjs';
 import { writeFileSync } from 'node:fs';
-import { sleep } from '../../src/core/util.js';
+import { sleep } from '../../src/legacy/core/util.js';
 
 const PORT = Number(process.env.MC_AGENT_TEST_PORT || 8793);
 const TARGET = '127.0.0.1:25565';
