@@ -495,3 +495,79 @@ export function installKeepAliveWatchdog(
     dispose,
   };
 }
+
+interface CraftingWindowLike {
+  type?: string;
+  slots?: unknown[];
+  emit?: (event: string, ...args: unknown[]) => boolean;
+  once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  listenerCount?: (event: string) => number;
+}
+
+interface CraftingFixBotLike {
+  inventory?: CraftingWindowLike;
+  currentWindow?: CraftingWindowLike | null;
+  clickWindow?: (slot: number, mouseButton: number, mode: number) => Promise<void>;
+  _mcAgentCraftingSlotFixInstalled?: boolean;
+}
+
+/**
+ * Prevents Mineflayer 4.39.1's `clickWindow` from deadlocking for 20s when a
+ * modded 1.21.1 server (NeoForge / ModernFix / FastSuite) skips sending a
+ * redundant `set_slot(0, empty)` packet after a crafting-grid click.
+ */
+export function installCraftingSlotTimeoutFix(
+  botInput: unknown,
+  options: { readonly inputTimeoutMs?: number; readonly outputTimeoutMs?: number } = {},
+): boolean {
+  if (!isRecord(botInput)) return false;
+  const bot = botInput as unknown as CraftingFixBotLike;
+  if (bot._mcAgentCraftingSlotFixInstalled === true) return true;
+  const originalClick = bot.clickWindow;
+  if (typeof originalClick !== 'function') return false;
+  const inputTimeoutMs = typeof options.inputTimeoutMs === 'number' && options.inputTimeoutMs > 0
+    ? Math.floor(options.inputTimeoutMs)
+    : 350;
+  const outputTimeoutMs = typeof options.outputTimeoutMs === 'number' && options.outputTimeoutMs > 0
+    ? Math.floor(options.outputTimeoutMs)
+    : 800;
+
+  bot.clickWindow = async function patchedClickWindow(
+    slot: number,
+    mouseButton: number,
+    mode: number,
+  ): Promise<void> {
+    const win = bot.currentWindow ?? bot.inventory;
+    const isInvCraft = win?.type === 'minecraft:inventory' && slot >= 0 && slot <= 4;
+    const isTableCraft = win?.type === 'minecraft:crafting' && slot >= 0 && slot <= 9;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      win?.off?.('updateSlot:0', clear);
+    };
+    if ((isInvCraft || isTableCraft) && typeof win.emit === 'function') {
+      const delayMs = slot === 0 ? outputTimeoutMs : inputTimeoutMs;
+      win.once?.('updateSlot:0', clear);
+      timer = setTimeout((): void => {
+        timer = null;
+        win.off?.('updateSlot:0', clear);
+        if ((win.listenerCount?.('updateSlot:0') ?? 0) > 0) {
+          const current0 = Array.isArray(win.slots) ? win.slots[0] ?? null : null;
+          win.emit?.('updateSlot:0', current0, current0);
+        }
+      }, delayMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+    try {
+      await originalClick.call(this, slot, mouseButton, mode);
+    } finally {
+      clear();
+    }
+  };
+  bot._mcAgentCraftingSlotFixInstalled = true;
+  return true;
+}

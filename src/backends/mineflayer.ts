@@ -58,6 +58,7 @@ import {
 import { minecraftAngles, movement, slotClick, waitDuration } from './controls.ts';
 import {
   installKeepAliveWatchdog,
+  installCraftingSlotTimeoutFix,
   installModdedBlockCompat,
   installProtocolDiagnostics,
   installRecipeDecoder,
@@ -854,6 +855,7 @@ export class MineflayerBackend extends EventEmitter {
       this.recipeBypass = activeBot._mcAgentRecipeBypass ?? null;
       this._attachPersistentListeners();
       installModdedBlockCompat(activeBot);
+      installCraftingSlotTimeoutFix(activeBot);
       try {
         if (typeof activeBot.waitForChunksToLoad === 'function') {
           await finishWithin(activeBot.waitForChunksToLoad(), 8000);
