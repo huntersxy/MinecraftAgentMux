@@ -219,6 +219,7 @@ interface MineflayerBotLike {
     hardcore?: boolean;
     serverBrand?: string;
     levelType?: string;
+    serverViewDistance?: number;
   };
   time?: { age?: number; timeOfDay?: number; day?: number };
   isRaining?: boolean;
@@ -477,6 +478,8 @@ export class MineflayerBackend extends EventEmitter {
   public keepAliveWatchdog: KeepAliveWatchdogHandle | null = null;
   public moddedRegistry: ModdedRegistryHandle | null = null;
   public worldIdentity: WorldIdentityRecord | null = null;
+  public serverViewDistance: number | null = null;
+  public simulationDistance: number | null = null;
   public registryOptions: UnknownRecord | null = null;
   public taskRuntime: TaskRuntimeLike | null = null;
 
@@ -679,6 +682,21 @@ export class MineflayerBackend extends EventEmitter {
         };
         bot._client.on('login', captureWorldIdentity);
         bot._client.on('respawn', captureWorldIdentity);
+
+        const captureViewDistance = (packet: unknown): void => {
+          const pkt = asRecord(packet);
+          const vd = pkt['viewDistance'];
+          if (typeof vd === 'number' && Number.isFinite(vd) && vd > 0) {
+            this.serverViewDistance = Math.floor(vd);
+          }
+          const sd = pkt['simulationDistance'];
+          if (typeof sd === 'number' && Number.isFinite(sd) && sd > 0) {
+            this.simulationDistance = Math.floor(sd);
+          }
+        };
+        bot._client.on('login', captureViewDistance);
+        bot._client.on('update_view_distance', captureViewDistance);
+        bot._client.on('simulation_distance', captureViewDistance);
 
         if (fetchedModReg?.snapshot) {
           const snapshot = fetchedModReg.snapshot;
@@ -1162,6 +1180,8 @@ export class MineflayerBackend extends EventEmitter {
         hardcore: bot.game?.hardcore ?? null,
         serverBrand: bot.game?.serverBrand ?? null,
         levelType: bot.game?.levelType ?? null,
+        serverViewDistance: this.serverViewDistance ?? bot.game?.serverViewDistance ?? null,
+        simulationDistance: this.simulationDistance ?? null,
       },
       time: {
         age: bot.time?.age ?? null,
@@ -1570,6 +1590,71 @@ export class MineflayerBackend extends EventEmitter {
       slots: c['slots'],
       carried: c['carried'],
       selectedSlot: c['selectedSlot'],
+    };
+  }
+
+  surfaceMap(args: UnknownRecord = {}): UnknownRecord {
+    const { bot, entity } = this._requireInWorld();
+    const serverVdRaw = this.serverViewDistance ?? bot.game?.serverViewDistance ?? null;
+    const serverVd = typeof serverVdRaw === 'number' && Number.isFinite(serverVdRaw) && serverVdRaw > 0
+      ? Math.floor(serverVdRaw)
+      : 8;
+    const serverRadius = Math.max(16, Math.min(256, serverVd * 16));
+    const reqRadius = typeof args['radius'] === 'number' && Number.isFinite(args['radius']) && args['radius'] > 0
+      ? Math.floor(args['radius'])
+      : serverRadius;
+    // Always respect the server's view-distance limit.
+    const radius = Math.max(8, Math.min(reqRadius, serverRadius));
+    const maxColumns = clampInt(args['maxColumns'], 64, 20_000, 12_000);
+    const step = Math.max(1, Math.ceil(Math.sqrt((radius * 2 + 1) * (radius * 2 + 1) / maxColumns)));
+    const ox = Math.floor(entity.position.x);
+    const oy = Math.floor(entity.position.y);
+    const oz = Math.floor(entity.position.z);
+    const yTop = Math.min(319, oy + 40);
+    const yBottom = Math.max(-64, oy - 32);
+    const minX = ox - radius;
+    const maxX = ox + radius;
+    const minZ = oz - radius;
+    const maxZ = oz + radius;
+    const getColumn = bot.world?.getColumn;
+    const cells: { x: number; z: number; kind: string; blockName: string; height: number; observedAt: number }[] = [];
+    const observedAt = Date.now();
+    const columnLoaded = new Map<string, boolean>();
+    for (let x = minX; x <= maxX; x += step) {
+      const cx = Math.floor(x / 16);
+      for (let z = minZ; z <= maxZ; z += step) {
+        const cz = Math.floor(z / 16);
+        if (typeof getColumn === 'function') {
+          const cKey = `${String(cx)},${String(cz)}`;
+          let loaded = columnLoaded.get(cKey);
+          if (loaded === undefined) {
+            const col = getColumn.call(bot.world, cx, cz);
+            loaded = col !== null && col !== undefined;
+            columnLoaded.set(cKey, loaded);
+          }
+          if (!loaded) continue;
+        }
+        for (let y = yTop; y >= yBottom; y -= 1) {
+          const block = bot.blockAt(new Vec3(x, y, z), false);
+          if (!block) continue;
+          const name = block.name;
+          if (!name || isAirBlockName(name)) continue;
+          cells.push({ x, z, kind: name, blockName: name, height: y, observedAt });
+          break;
+        }
+        if (cells.length >= maxColumns) break;
+      }
+      if (cells.length >= maxColumns) break;
+    }
+    return {
+      ok: true,
+      serverViewDistance: serverVd,
+      simulationDistance: this.simulationDistance ?? null,
+      radiusBlocks: radius,
+      cellSize: step,
+      origin: { x: ox, y: oy, z: oz },
+      cellCount: cells.length,
+      cells,
     };
   }
 

@@ -760,12 +760,19 @@ export async function startApplication(
       },
       refresh: {
         refresh: async () => {
-          const bridge = manager?.current()?.runtime.protocolPerceptionBridge;
-          if (bridge === null || bridge === undefined) {
+          const runtime = manager?.current()?.runtime;
+          if (runtime === undefined) {
             return { accepted: false, reason: 'NO_ACTIVE_SESSION', message: 'No active session perception bridge to refresh' };
           }
-          await bridge.refresh();
-          return { accepted: true, message: 'Protocol perception refreshed' };
+          const bridge = runtime.protocolPerceptionBridge;
+          if (bridge !== null) await bridge.refresh();
+          const scanned = runtime.refreshSurfaceMap();
+          return {
+            accepted: true,
+            message: scanned > 0
+              ? `Refreshed surface map (${String(scanned)} cells following server view-distance)`
+              : 'Protocol perception refreshed',
+          };
         },
       },
     };

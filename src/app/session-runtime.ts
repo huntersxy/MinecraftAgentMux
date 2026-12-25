@@ -361,6 +361,8 @@ export interface SessionRuntime {
   readonly idleController: IdleController | null;
   /** Raw backend event bridge for chat/combat/death/disconnect (null without a raw backend or when disabled). */
   readonly gameEvents: GameEventBridge | null;
+  /** Scans loaded chunk surface terrain bounded by the server's view-distance limit. */
+  refreshSurfaceMap(): number;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -575,7 +577,33 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     : null;
   const persistedAtlasMap = await loadPersistedAtlasMapData(atlasRepository, scopeKey, logger);
   const persistedHotspots = persistedAtlasMap?.hotspots ?? [];
+  let liveSurfaceTerrain: MapTerrainInput | undefined;
+  const refreshSurfaceMap = (): number => {
+    if (rawBackend === null) return 0;
+    const fn = (rawBackend as { surfaceMap?: unknown }).surfaceMap;
+    if (typeof fn !== 'function') return 0;
+    try {
+      const raw = (fn as (args?: Record<string, unknown>) => unknown).call(rawBackend, {});
+      if (typeof raw !== 'object' || raw === null) return 0;
+      const record = raw as Record<string, unknown>;
+      const cellsRaw = record['cells'];
+      if (!Array.isArray(cellsRaw) || cellsRaw.length === 0) return 0;
+      const cellSizeRaw = record['cellSize'];
+      const cellSize = typeof cellSizeRaw === 'number' && Number.isFinite(cellSizeRaw) && cellSizeRaw > 0
+        ? cellSizeRaw
+        : 1;
+      liveSurfaceTerrain = {
+        cells: cellsRaw as MapTerrainInput['cells'],
+        cellSize,
+      };
+      return cellsRaw.length;
+    } catch (error: unknown) {
+      logWarning(logger, 'session-runtime: surface map scan failed', { error: errorMessage(error) });
+      return 0;
+    }
+  };
   const sessionTerrain = (): MapTerrainInput | undefined => {
+    if (liveSurfaceTerrain !== undefined) return liveSurfaceTerrain;
     const base = persistedAtlasMap?.terrain;
     const live = atlasTerrainWriter?.terrainSnapshot();
     if (live === undefined) return base;
@@ -1130,6 +1158,11 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         });
       }
     }
+    if (rawBackend !== null) {
+      setTimeout(() => {
+        if (!disposed) refreshSurfaceMap();
+      }, 1500).unref();
+    }
     let reflexStarted = false;
     if (reflexRuntime !== null) {
       try {
@@ -1217,6 +1250,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     idleRuntime,
     idleController: idleRuntime?.controller ?? null,
     gameEvents: gameEventBridge,
+    refreshSurfaceMap,
     contextBroker,
     toolRegistry: bound.registry,
     toolRuntime: bound.runtime,
