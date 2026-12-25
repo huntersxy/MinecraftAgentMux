@@ -651,7 +651,7 @@ void test('base primitives route through SessionToolHost with mapped ActionConte
 
   const status = await bound.runtime.invoke('mc_status', {}, ctx);
   await bound.runtime.invoke('mc_look', { yaw: 45, pitch: -10 }, ctx);
-  await bound.runtime.invoke('mc_move', { forward: 1, durationMs: 100, allowWater: true }, ctx);
+  await bound.runtime.invoke('mc_move', { forward: 1, durationMs: 100, allowWater: true, emergencyEscape: true }, ctx);
   await bound.runtime.invoke('mc_use', {}, ctx);
   await bound.runtime.invoke('mc_attack', { entityId: 7, times: 2 }, ctx);
   await bound.runtime.invoke('mc_dig', {}, ctx);
@@ -689,7 +689,7 @@ void test('base primitives route through SessionToolHost with mapped ActionConte
   const lookCall = host.calls.find((call) => call.method === 'look');
   assert.deepEqual(lookCall?.args, { yaw: 45, pitch: -10 });
   const moveCall = host.calls.find((call) => call.method === 'move');
-  assert.deepEqual(moveCall?.args, { forward: 1, durationMs: 100, allowWater: true });
+  assert.deepEqual(moveCall?.args, { forward: 1, durationMs: 100, allowWater: true, emergencyEscape: true });
   assert.deepEqual(readStructured(status), { ok: true, action: 'status' });
 
   // Worker never gets owner-facing chat tools (runtime audience gate).
