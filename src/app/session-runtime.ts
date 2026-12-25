@@ -26,6 +26,8 @@ import type {
   SessionIdentity,
 } from '../ports/index.ts';
 import { AgentError } from '../shared/errors.ts';
+import type { DroneVoxelSnapshot } from '../runtime/render/drone-png.ts';
+import { DroneReplayRecorder } from '../runtime/render/drone-replay.ts';
 import type {
   PresetExecutionDeps,
   PresetRegistry,
@@ -363,6 +365,10 @@ export interface SessionRuntime {
   readonly gameEvents: GameEventBridge | null;
   /** Scans loaded chunk surface terrain bounded by the server's view-distance limit. */
   refreshSurfaceMap(): number;
+  /** Session-scoped 3D drone replay recorder. */
+  readonly droneRecorder: DroneReplayRecorder;
+  /** Captures a live 3D voxel snapshot from the active backend (null when unavailable). */
+  captureDroneSnapshot(options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string }): DroneVoxelSnapshot | null;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -600,6 +606,31 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: surface map scan failed', { error: errorMessage(error) });
       return 0;
+    }
+  };
+  const droneRecorder = new DroneReplayRecorder({ maxFrames: 120 });
+  let droneTimer: ReturnType<typeof setInterval> | null = null;
+  const captureDroneSnapshot = (options?: {
+    readonly radius?: number;
+    readonly yBelow?: number;
+    readonly yAbove?: number;
+    readonly label?: string;
+  }): DroneVoxelSnapshot | null => {
+    if (rawBackend === null) return null;
+    const fn = (rawBackend as { voxelRegion?: unknown }).voxelRegion;
+    if (typeof fn !== 'function') return null;
+    try {
+      const raw = (fn as (args?: Record<string, unknown>) => unknown).call(rawBackend, {
+        ...(options?.radius !== undefined ? { radius: options.radius } : {}),
+        ...(options?.yBelow !== undefined ? { yBelow: options.yBelow } : {}),
+        ...(options?.yAbove !== undefined ? { yAbove: options.yAbove } : {}),
+      });
+      if (typeof raw !== 'object' || raw === null) return null;
+      const snap = raw as DroneVoxelSnapshot;
+      return options?.label !== undefined ? { ...snap, label: options.label } : snap;
+    } catch (error: unknown) {
+      logWarning(logger, 'session-runtime: drone voxel capture failed', { error: errorMessage(error) });
+      return null;
     }
   };
   const sessionTerrain = (): MapTerrainInput | undefined => {
@@ -1100,6 +1131,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   const dispose = (): Promise<void> => {
     disposed = true;
+    if (droneTimer !== null) {
+      clearInterval(droneTimer);
+      droneTimer = null;
+    }
     disposePromise ??= (async (): Promise<void> => {
       await stop();
       try {
@@ -1162,6 +1197,14 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       setTimeout(() => {
         if (!disposed) refreshSurfaceMap();
       }, 1500).unref();
+      if (droneTimer === null) {
+        droneTimer = setInterval(() => {
+          if (disposed) return;
+          const snap = captureDroneSnapshot({ radius: 12, label: 'AUTO' });
+          if (snap) droneRecorder.recordIfChanged(snap, 4000);
+        }, 4000);
+        droneTimer.unref();
+      }
     }
     let reflexStarted = false;
     if (reflexRuntime !== null) {
@@ -1251,6 +1294,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     idleController: idleRuntime?.controller ?? null,
     gameEvents: gameEventBridge,
     refreshSurfaceMap,
+    droneRecorder,
+    captureDroneSnapshot,
     contextBroker,
     toolRegistry: bound.registry,
     toolRuntime: bound.runtime,

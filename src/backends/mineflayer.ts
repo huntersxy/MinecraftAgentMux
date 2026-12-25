@@ -1660,6 +1660,167 @@ export class MineflayerBackend extends EventEmitter {
     };
   }
 
+  voxelRegion(args: UnknownRecord = {}): UnknownRecord {
+    const { bot, entity } = this._requireInWorld();
+    const ox = Math.floor(typeof args['x'] === 'number' && Number.isFinite(args['x']) ? args['x'] : entity.position.x);
+    const oy = Math.floor(typeof args['y'] === 'number' && Number.isFinite(args['y']) ? args['y'] : entity.position.y);
+    const oz = Math.floor(typeof args['z'] === 'number' && Number.isFinite(args['z']) ? args['z'] : entity.position.z);
+    const radius = clampInt(args['radius'], 4, 24, 14);
+    const yBelow = clampInt(args['yBelow'], 2, 16, 8);
+    const yAbove = clampInt(args['yAbove'], 2, 20, 10);
+    const yMin = Math.max(-64, oy - yBelow);
+    const yMax = Math.min(319, oy + yAbove);
+    const minX = ox - radius;
+    const maxX = ox + radius;
+    const minZ = oz - radius;
+    const maxZ = oz + radius;
+    const sx = maxX - minX + 1;
+    const sy = yMax - yMin + 1;
+    const sz = maxZ - minZ + 1;
+    const total = sx * sy * sz;
+
+    // Cache block names in a flat array so we can cull strictly occluded interior blocks in O(n).
+    const names = new Array<string>(total).fill('');
+    const opaque = new Uint8Array(total);
+    const idxOf = (x: number, y: number, z: number): number =>
+      (y - yMin) * sx * sz + (z - minZ) * sx + (x - minX);
+    const isSeeThrough = (name: string): boolean =>
+      name === ''
+      || isAirBlockName(name)
+      || isWaterBlockName(name)
+      || isLavaBlockName(name)
+      || /leaves|glass|fence|pane|door|trapdoor|torch|lantern|wheat|sapling|grass|fern|flower|sprout|mushroom|sugar_cane|crop|carpet|slab|stairs|bed|chest|table|furnace|sign|banner|vine|lily|seagrass|ladder|rail|button|plate|lever|water/i.test(name);
+
+    const getColumn = bot.world?.getColumn;
+    const colLoaded = new Map<string, boolean>();
+    const isLoaded = (x: number, z: number): boolean => {
+      if (typeof getColumn !== 'function') return true;
+      const cx = Math.floor(x / 16);
+      const cz = Math.floor(z / 16);
+      const key = `${String(cx)},${String(cz)}`;
+      let v = colLoaded.get(key);
+      if (v === undefined) {
+        const col = getColumn.call(bot.world, cx, cz);
+        v = col !== null && col !== undefined;
+        colLoaded.set(key, v);
+      }
+      return v;
+    };
+
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let z = minZ; z <= maxZ; z += 1) {
+        if (!isLoaded(x, z)) continue;
+        for (let y = yMin; y <= yMax; y += 1) {
+          const b = bot.blockAt(new Vec3(x, y, z), false);
+          if (!b?.name || isAirBlockName(b.name)) continue;
+          const idx = idxOf(x, y, z);
+          const clean = normalizeItemName(b.name);
+          names[idx] = clean;
+          opaque[idx] = isSeeThrough(clean) ? 0 : 1;
+        }
+      }
+    }
+
+    // Palette-encode only surface/non-occluded voxels so snapshots stay small & fast.
+    const palette: string[] = [];
+    const paletteIdx = new Map<string, number>();
+    const voxels: [number, number, number, number][] = [];
+    const exposed = (x: number, y: number, z: number): boolean => {
+      if (x === minX || x === maxX || y === yMin || y === yMax || z === minZ || z === maxZ) return true;
+      return opaque[idxOf(x + 1, y, z)] === 0
+        || opaque[idxOf(x - 1, y, z)] === 0
+        || opaque[idxOf(x, y + 1, z)] === 0
+        || opaque[idxOf(x, y - 1, z)] === 0
+        || opaque[idxOf(x, y, z + 1)] === 0
+        || opaque[idxOf(x, y, z - 1)] === 0;
+    };
+    for (let y = yMin; y <= yMax; y += 1) {
+      for (let z = minZ; z <= maxZ; z += 1) {
+        for (let x = minX; x <= maxX; x += 1) {
+          const name = names[idxOf(x, y, z)] ?? '';
+          if (!name) continue;
+          if (!exposed(x, y, z)) continue;
+          let pi = paletteIdx.get(name);
+          if (pi === undefined) {
+            pi = palette.length;
+            palette.push(name);
+            paletteIdx.set(name, pi);
+          }
+          voxels.push([x, y, z, pi]);
+        }
+      }
+    }
+
+    const entities: UnknownRecord[] = [];
+    const allEntities = bot.entities ?? {};
+    const entRadius = radius + 10;
+    for (const key of Object.keys(allEntities)) {
+      const e = allEntities[key] as {
+        id?: number;
+        name?: string;
+        type?: string;
+        username?: string;
+        position?: Vec3Like;
+        yaw?: number;
+      } | undefined;
+      if (!e?.position || e === entity) continue;
+      const dx = e.position.x - ox;
+      const dz = e.position.z - oz;
+      if (Math.abs(dx) > entRadius || Math.abs(dz) > entRadius) continue;
+      const entName = normalizeItemName(e.name ?? e.username ?? e.type ?? 'entity');
+      const entType = (e.type ?? '').toLowerCase();
+      const isHostile = entType === 'hostile' || /zombie|skeleton|creeper|spider|pillager|vindicator|evoker|witch|enderman|phantom|drowned|husk|stray|blaze|ghast|slime|piglin/i.test(entName);
+      const isPlayer = entType === 'player';
+      entities.push({
+        id: typeof e.id === 'number' ? e.id : null,
+        name: e.username ?? entName,
+        type: entType || 'other',
+        x: r3(e.position.x),
+        y: r3(e.position.y),
+        z: r3(e.position.z),
+        yawDeg: typeof e.yaw === 'number' ? r3((-e.yaw * 180) / Math.PI) : 0,
+        isHostile,
+        isPlayer,
+      });
+    }
+
+    const timeOfDay = typeof bot.time?.timeOfDay === 'number' ? Math.floor(bot.time.timeOfDay) : null;
+    const isDay = timeOfDay === null ? null : timeOfDay < 12_500 || timeOfDay > 23_500;
+    const selfState = this.state();
+    const rawDim = selfState['dimension'];
+    const dim = typeof rawDim === 'string' && rawDim !== ''
+      ? rawDim
+      : (bot.game?.dimension ?? 'overworld');
+    return {
+      ok: true,
+      capturedAt: Date.now(),
+      dimension: dim,
+      origin: { x: ox, y: oy, z: oz },
+      radius,
+      yMin,
+      yMax,
+      timeOfDay,
+      isDay,
+      isRaining: Boolean(bot.isRaining),
+      self: {
+        name: bot.username ?? 'AgentBot',
+        x: r3(entity.position.x),
+        y: r3(entity.position.y),
+        z: r3(entity.position.z),
+        yawDeg: typeof entity.yaw === 'number' ? r3((-entity.yaw * 180) / Math.PI) : 0,
+        pitchDeg: typeof entity.pitch === 'number' ? r3((entity.pitch * 180) / Math.PI) : 0,
+        health: typeof bot.health === 'number' ? r3(bot.health) : null,
+        food: typeof bot.food === 'number' ? Math.floor(bot.food) : null,
+        inWater: Boolean(entity.isInWater),
+        heldItem: bot.heldItem?.name ? normalizeItemName(bot.heldItem.name) : null,
+      },
+      entities,
+      palette,
+      voxels,
+      voxelCount: voxels.length,
+    };
+  }
+
   async findBlocks(args: UnknownRecord = {}): Promise<UnknownRecord> {
     const { bot, entity } = this._requireInWorld();
     const raw = args['blocks'] !== undefined ? args['blocks'] : args['block'];

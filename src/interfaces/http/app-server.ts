@@ -67,6 +67,7 @@ import type {
 } from '../../tools/core/types.ts';
 import { createLayerApiHandler } from './layer-api.ts';
 import type { LayerApiServices } from './layer-types.ts';
+import { createDroneApiHandler, type DroneApiServices } from './drone-api.ts';
 import { createMapApiHandler } from './map-api.ts';
 import type { MapApiServices } from './map-types.ts';
 
@@ -137,6 +138,7 @@ export interface AppServerServices {
   readonly mcpTools?: readonly McpToolDescriptor[];
   readonly map?: MapApiServices;
   readonly layer?: LayerApiServices;
+  readonly drone?: DroneApiServices;
   readonly session?: SessionControlPort;
   /** Status payload returned under `result` by `GET /api/status`. */
   readonly status?: () => Awaitable<unknown>;
@@ -846,7 +848,7 @@ async function handleToolRequest(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Static WebUI (`webRoot` only; legacy `src/legacy/web` is never read)       */
+/* Static WebUI (`webRoot` only)                                               */
 /* -------------------------------------------------------------------------- */
 
 function resolveWebRoot(webRoot: string | undefined): string | undefined {
@@ -1285,6 +1287,7 @@ async function handleMcpRequest(
 interface AppHandlerInternals {
   readonly mapHandler: ((request: Request) => Promise<Response>) | undefined;
   readonly layerHandler: ((request: Request) => Promise<Response>) | undefined;
+  readonly droneHandler: ((request: Request) => Promise<Response>) | undefined;
   readonly webRoot: string | undefined;
   readonly startedAt: number;
 }
@@ -1305,14 +1308,14 @@ function isStaticPath(pathname: string): boolean {
 
 async function forwardToSubApi(
   services: AppServerServices,
-  kind: 'map' | 'layer',
+  kind: 'map' | 'layer' | 'drone',
   handler: ((request: Request) => Promise<Response>) | undefined,
   request: Request,
 ): Promise<Response> {
   if (handler === undefined) {
-    return kind === 'map'
-      ? errorResponse(503, 'MAP_UNAVAILABLE', 'Map API is not configured')
-      : errorResponse(503, 'LAYER_UNAVAILABLE', 'Layer API is not configured');
+    if (kind === 'map') return errorResponse(503, 'MAP_UNAVAILABLE', 'Map API is not configured');
+    if (kind === 'drone') return errorResponse(503, 'DRONE_UNAVAILABLE', 'Drone API is not configured');
+    return errorResponse(503, 'LAYER_UNAVAILABLE', 'Layer API is not configured');
   }
   try {
     return await handler(request);
@@ -1378,6 +1381,9 @@ async function routeAppRequest(
 
   if (pathname === '/api/map' || pathname.startsWith('/api/map/')) {
     return await forwardToSubApi(services, 'map', internals.mapHandler, request);
+  }
+  if (pathname === '/api/drone' || pathname.startsWith('/api/drone/')) {
+    return await forwardToSubApi(services, 'drone', internals.droneHandler, request);
   }
   if (isLayerPath(pathname)) {
     return await forwardToSubApi(services, 'layer', internals.layerHandler, request);
@@ -1508,6 +1514,7 @@ export function createAppHandler(services: AppServerServices): AppRequestHandler
   const internals: AppHandlerInternals = {
     mapHandler: services.map !== undefined ? createMapApiHandler(services.map) : undefined,
     layerHandler: services.layer !== undefined ? createLayerApiHandler(services.layer) : undefined,
+    droneHandler: services.drone !== undefined ? createDroneApiHandler(services.drone) : undefined,
     webRoot: resolveWebRoot(services.webRoot),
     startedAt: Date.now(),
   };

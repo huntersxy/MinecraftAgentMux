@@ -56,6 +56,7 @@ import type {
   AppServerServices,
 } from '../interfaces/http/app-server.ts';
 import type { LayerApiServices, LayerContextPackBuilder } from '../interfaces/http/layer-types.ts';
+import type { DroneApiServices } from '../interfaces/http/drone-api.ts';
 import type { MapApiServices } from '../interfaces/http/map-types.ts';
 import { nodePlatform } from '../runtime/platform/node.ts';
 import type { GameEventEnvelope } from '../runtime/backends/index.ts';
@@ -789,12 +790,18 @@ export async function startApplication(
       });
     }
 
+    const droneServices: DroneApiServices = {
+      getRecorder: () => manager?.current()?.runtime.droneRecorder ?? null,
+      captureLive: (captureOptions) => manager?.current()?.runtime.captureDroneSnapshot(captureOptions) ?? null,
+    };
+
     const services: AppServerServices = {
       toolRuntime,
       toolRegistry: staticRegistry,
       getToolRegistry: () => manager?.current()?.runtime.toolRegistry ?? staticRegistry,
       map: mapServices,
       layer: layerServices,
+      drone: droneServices,
       session: sessionManager.bindServerHooks(),
       status: () => sessionManager.status(),
       logger,

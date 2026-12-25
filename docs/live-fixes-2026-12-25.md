@@ -14,6 +14,8 @@
 | `0861108` | feat(tools) | `mc_move` 未声明 `allowWater`，玩家落水后无法通过工具调用主动游出脱困 | 在 `src/tools/definitions/base.ts` 的 `moveTool` 新增可选 `allowWater` 参数并补充单测 | `tool-bindings.test.ts` `16/16` |
 | `cd01ccc` | fix(runtime) | `session-backend-adapter.ts` 的 `host.move` 组装 payload 时漏转发 `allowWater` | 透传 `allowWater` 并补充单测 | `runtime-backend-adapter.test.ts` `14/14` |
 | `825e1a8` | feat(tools) | 低血量（`<= DANGER_HEALTH`）时 `mc_move` 立即中止，缺少脱困/回基地吃食通道 | 在 `moveTool` 与 `host.move` 新增并透传可选 `emergencyEscape` 参数 | `tool-bindings` + `runtime-backend-adapter` `30/30`；实服成功脱困 |
+| `b2b1f21` | fix(mineflayer) | `use_block` 的 `blockAfter` 返回被点击底块而非新放置目标格，导致建造脚本无法校验落点 | 在 `use_block` 响应新增 `adjacentTarget` 与 `adjacentBlockAfter` | `ts-backends.test.ts` `7/7` |
+| 本次提交 | feat(drone) | Agent 缺乏第三人称视觉，建造与排查问题时只能依赖数字计数 | 新增 `MineflayerBackend.voxelRegion()`、零依赖 3D 光栅化渲染器 `drone-png.ts`（四视图/剖切/实体信标/HUD）、历史回放与 `ffmpeg` MP4 导出 `drone-replay.ts`、`/api/drone/*` 接口与 `/ui/drone.html` 面板 | `drone-render.test.ts` + `ts-backends.test.ts` `10/10`；实服生成 3D 四视图 PNG 与 360° MP4 |
 
 ## 实服运行已知现象（待后续优化）
 
