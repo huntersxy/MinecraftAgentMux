@@ -758,6 +758,16 @@ export async function startApplication(
         const active = manager?.current();
         return active === null || active === undefined ? [] : [active.scopeKey];
       },
+      refresh: {
+        refresh: async () => {
+          const bridge = manager?.current()?.runtime.protocolPerceptionBridge;
+          if (bridge === null || bridge === undefined) {
+            return { accepted: false, reason: 'NO_ACTIVE_SESSION', message: 'No active session perception bridge to refresh' };
+          }
+          await bridge.refresh();
+          return { accepted: true, message: 'Protocol perception refreshed' };
+        },
+      },
     };
 
     const resolveCaller: AppCallerResolver = () => {

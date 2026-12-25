@@ -37,6 +37,7 @@
  * counted in the returned `stats`. Scope isolation is enforced by the loaders
  * (records carrying another scopeKey are ignored defensively).
  */
+import { isAirBlockName } from '../../modules/knowledge/index.ts';
 import {
   atlasHotspotToMapHotspot,
   isHexColor,
@@ -223,6 +224,7 @@ function terrainCellOf(
 
   const block = nonEmptyText(item['block']);
   const blockName = nonEmptyText(item['blockName']) ?? block;
+  if (isAirBlockName(blockName ?? kind)) return undefined;
   const color = readColor(item['color']);
   const height = finiteNumber(item['height'])
     ?? finiteNumber(item['elevation'])

@@ -47,6 +47,7 @@ import {
   type MapCoverageInput,
   type MapDataSource,
   type MapHotspot,
+  type MapLiveEntity,
   type MapService,
   type MapTerrainInput,
   type NormalizedActionEvent,
@@ -453,22 +454,61 @@ async function loadPersistedAtlasMapData(
   }
 }
 
+function extractSelfLiveEntity(
+  world: WorldModel,
+  nowMs: number,
+  username: string | undefined,
+): MapLiveEntity | null {
+  const signals = world.signals(nowMs);
+  for (let i = signals.length - 1; i >= 0; i -= 1) {
+    const signal = signals[i];
+    if (signal?.kind !== 'player-state') continue;
+    const payload = signal.payload;
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
+    const posRaw = (payload as Record<string, unknown>)['position'];
+    if (typeof posRaw !== 'object' || posRaw === null || Array.isArray(posRaw)) continue;
+    const pos = posRaw as Record<string, unknown>;
+    const x = pos['x'];
+    const y = pos['y'];
+    const z = pos['z'];
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') continue;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    const label = username !== undefined && username !== '' ? username : 'AgentBot';
+    const yawDeg = (payload as Record<string, unknown>)['yawDeg'];
+    return {
+      id: `self:${label}`,
+      kind: 'self',
+      label,
+      position: { x, y, z },
+      ...(typeof yawDeg === 'number' && Number.isFinite(yawDeg) ? { yawDeg } : {}),
+      confidence: signal.confidence,
+      observedAt: signal.at,
+      source: signal.source,
+    };
+  }
+  return null;
+}
+
 function createSessionMapSource(
   world: WorldModel,
   persistedHotspots: readonly MapHotspot[],
   atlasTerrain?: MapTerrainInput | (() => MapTerrainInput | undefined),
   atlasCoverage?: MapCoverageInput,
+  clock?: { nowMs(): number },
+  selfUsername?: string,
 ): MapDataSource {
-  if (persistedHotspots.length === 0 && atlasTerrain === undefined && atlasCoverage === undefined) {
-    return world;
-  }
+  const nowMs = (): number => clock?.nowMs() ?? Date.now();
   return {
     places: (): readonly PerceivedPlace[] => world.places(),
-    hotspots: (nowMs: number): readonly MapHotspot[] => [
-      ...world.hotspots(nowMs),
+    hotspots: (atMs: number): readonly MapHotspot[] => [
+      ...world.hotspots(atMs),
       ...persistedHotspots,
     ],
-    threats: (nowMs: number): readonly ThreatSignal[] => world.threats(nowMs),
+    threats: (atMs: number): readonly ThreatSignal[] => world.threats(atMs),
+    entities: (): readonly MapLiveEntity[] => {
+      const selfEntity = extractSelfLiveEntity(world, nowMs(), selfUsername);
+      return selfEntity === null ? [] : [selfEntity];
+    },
     getPlace: (id: string): PerceivedPlace | undefined => world.getPlace(id),
     ...(atlasTerrain !== undefined
       ? {
@@ -555,6 +595,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       persistedHotspots,
       sessionTerrain,
       persistedAtlasMap?.coverage,
+      clock,
+      options.username,
     ),
     scope: perceptionScope,
   });

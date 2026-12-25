@@ -59,8 +59,11 @@ void test('atlas terrain writer projects highest block per column into terrain c
   const samples: BlockSample[] = [
     { position: { x: 1.4, y: 64, z: 2.7 }, name: 'grass_block' },
     { position: { x: 1, y: 70, z: 2 }, name: 'oak_leaves' },
+    { position: { x: 1, y: 75, z: 2 }, name: 'air' },
     { position: { x: 2, y: 64, z: 2 }, name: 'stone' },
+    { position: { x: 2, y: 68, z: 2 }, name: 'minecraft:cave_air' },
     { position: { x: 3, y: 64, z: 3 }, name: '' },
+    { position: { x: 4, y: 64, z: 4 }, name: 'void_air' },
   ];
   const count = await writer.recordBlockSamples(samples);
   assert.equal(count, 2);

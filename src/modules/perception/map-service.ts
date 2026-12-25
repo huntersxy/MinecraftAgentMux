@@ -767,34 +767,50 @@ function layerAllowed(allowed: ReadonlySet<MapLayerBucket> | null, bucket: MapLa
   return allowed === null || allowed.has(bucket);
 }
 
-function computeDataExtent(hotspots: readonly AtlasHotspot[]): Bounds3D | null {
+function computeDataExtent(
+  hotspots: readonly AtlasHotspot[],
+  terrain?: MapTerrainLayerData,
+  coverage?: MapCoverageLayerData,
+): Bounds3D | null {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let minZ = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let maxZ = Number.NEGATIVE_INFINITY;
-  let found = false;
+  const expand = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): void => {
+    if (x1 < minX) minX = x1;
+    if (y1 < minY) minY = y1;
+    if (z1 < minZ) minZ = z1;
+    if (x2 > maxX) maxX = x2;
+    if (y2 > maxY) maxY = y2;
+    if (z2 > maxZ) maxZ = z2;
+  };
   for (const hotspot of hotspots) {
-    let box: Bounds3D;
     if (hotspot.bounds !== undefined) {
-      box = hotspot.bounds;
+      expand(
+        hotspot.bounds.min.x, hotspot.bounds.min.y, hotspot.bounds.min.z,
+        hotspot.bounds.max.x, hotspot.bounds.max.y, hotspot.bounds.max.z,
+      );
     } else {
       const y = hotspot.position?.y ?? 0;
-      box = {
-        min: { x: hotspot.center.x, y, z: hotspot.center.z },
-        max: { x: hotspot.center.x, y, z: hotspot.center.z },
-      };
+      expand(hotspot.center.x, y, hotspot.center.z, hotspot.center.x, y, hotspot.center.z);
     }
-    found = true;
-    if (box.min.x < minX) minX = box.min.x;
-    if (box.min.y < minY) minY = box.min.y;
-    if (box.min.z < minZ) minZ = box.min.z;
-    if (box.max.x > maxX) maxX = box.max.x;
-    if (box.max.y > maxY) maxY = box.max.y;
-    if (box.max.z > maxZ) maxZ = box.max.z;
   }
-  if (!found) return null;
+  if (terrain !== undefined) {
+    const size = terrain.cellSize;
+    for (const cell of terrain.cells) {
+      const y = cell.height ?? 0;
+      expand(cell.x, y, cell.z, cell.x + size, y, cell.z + size);
+    }
+  }
+  if (coverage !== undefined) {
+    const size = coverage.cellSize;
+    for (const cell of coverage.cells) {
+      expand(cell.x, 0, cell.z, cell.x + size, 0, cell.z + size);
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
   return {
     min: { x: finiteKey(minX), y: finiteKey(minY), z: finiteKey(minZ) },
     max: { x: finiteKey(maxX), y: finiteKey(maxY), z: finiteKey(maxZ) },
@@ -1187,7 +1203,16 @@ export class MapService {
     const allowed = resolveLayerSelection(request.layers);
 
     const selected = snapshot.hotspots.filter((hotspot) => layerAllowed(allowed, hotspot.layerId));
-    const dataExtent = computeDataExtent(selected);
+    const hasExplicitFraming = normalizeBounds3D(request.bounds) !== null
+      || request.center !== undefined
+      || request.radius !== undefined;
+    const rawTerrainForExtent = !hasExplicitFraming && layerAllowed(allowed, 'terrain')
+      ? this.#resolveTerrain(request, true, { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } })
+      : undefined;
+    const rawCoverageForExtent = !hasExplicitFraming && layerAllowed(allowed, 'coverage')
+      ? this.#resolveCoverage(request, true, { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } })
+      : undefined;
+    const dataExtent = computeDataExtent(selected, rawTerrainForExtent, rawCoverageForExtent);
     const padding = nonNegativeFinite(request.padding, config.defaultPadding);
     const bounds = this.#resolveViewBounds(request, dataExtent, padding);
 

@@ -5,6 +5,7 @@
  * Errors are isolated by callers; this adapter only reports upsert counts.
  */
 import type { AtlasRepository, BlockSample, MapTerrainInput } from '../../modules/perception/index.ts';
+import { isAirBlockName } from '../../modules/knowledge/index.ts';
 import type { ClockPort, LoggerPort } from '../../ports/index.ts';
 import { terrainCellsToAtlasRecords } from './atlas-map-source.ts';
 
@@ -44,7 +45,7 @@ export function createAtlasTerrainWriter(options: AtlasTerrainWriterOptions): At
         const y = Math.floor(sample.position.y);
         if (![x, y, z].every((n) => Number.isFinite(n))) continue;
         const name = typeof sample.name === 'string' && sample.name !== '' ? sample.name : null;
-        if (name === null) continue;
+        if (name === null || isAirBlockName(name)) continue;
         const key = `${String(x)},${String(z)}`;
         const existing = byColumn.get(key);
         if (existing === undefined || y > existing.y) {

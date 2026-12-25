@@ -1007,7 +1007,6 @@ export function createMapViewer(rootEl, options = {}) {
   function renderLayerToggles() {
     const host = els.layerToggles;
     if (host === null) return;
-    host.replaceChildren();
     const scene = state.scene;
     const counts = new Map();
     const presentLayers = new Set();
@@ -1029,17 +1028,45 @@ export function createMapViewer(rootEl, options = {}) {
         }
       }
     }
+    const existing = new Map();
+    for (const label of host.querySelectorAll('label.layer-toggle')) {
+      const input = label.querySelector('input[data-layer]');
+      const layerId = input?.getAttribute('data-layer');
+      if (layerId) existing.set(layerId, { label, input });
+    }
+    if (existing.size !== MAP_LAYER_BUCKETS.length) {
+      host.replaceChildren();
+      existing.clear();
+    }
     for (const bucket of MAP_LAYER_BUCKETS) {
       const hasData = scene !== null && presentLayers.has(bucket);
+      const countText = scene === null ? '' : hasData ? String(counts.get(bucket) ?? 0) : '—';
+      const title = `${bucket} · ${LAYER_LABELS[bucket] ?? bucket}`
+        + (scene !== null && !hasData ? '（当前作用域该图层暂无数据）' : '');
+      const isChecked = !state.disabledLayers.has(bucket);
+      const cached = existing.get(bucket);
+      if (cached !== undefined) {
+        cached.label.className = `layer-toggle${scene !== null && !hasData ? ' is-empty' : ''}`;
+        cached.label.title = title;
+        cached.input.checked = isChecked;
+        let countEl = cached.label.querySelector('.layer-toggle-count');
+        if (countText !== '') {
+          if (countEl === null) {
+            countEl = h('span', { class: 'layer-toggle-count', 'aria-hidden': 'true' });
+            cached.label.append(countEl);
+          }
+          countEl.textContent = countText;
+        } else if (countEl !== null) {
+          countEl.remove();
+        }
+        continue;
+      }
       const checkbox = h('input', {
         type: 'checkbox',
         'data-layer': bucket,
         'aria-label': `切换图层：${LAYER_LABELS[bucket] ?? bucket}`,
       });
-      checkbox.checked = !state.disabledLayers.has(bucket);
-      const countText = scene === null ? '' : hasData ? String(counts.get(bucket) ?? 0) : '—';
-      const title = `${bucket} · ${LAYER_LABELS[bucket] ?? bucket}`
-        + (scene !== null && !hasData ? '（当前作用域该图层暂无数据）' : '');
+      checkbox.checked = isChecked;
       host.append(h('label', {
         class: `layer-toggle${scene !== null && !hasData ? ' is-empty' : ''}`,
         title,
