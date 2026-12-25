@@ -2790,6 +2790,10 @@ export class MineflayerBackend extends EventEmitter {
         }
         const after = bot.blockAt(target);
         const afterProperties = readBlockProperties(after);
+        const adjacentTarget = faceVec
+          ? target.offset(faceVec.x, faceVec.y, faceVec.z)
+          : null;
+        const adjacentAfter = adjacentTarget ? bot.blockAt(adjacentTarget) : null;
         return {
           backend: 'mineflayer',
           action,
@@ -2798,6 +2802,12 @@ export class MineflayerBackend extends EventEmitter {
           block: block.name,
           distance: r3(dist),
           blockAfter: after?.name ?? null,
+          ...(adjacentTarget
+            ? {
+                adjacentTarget: posObj(adjacentTarget),
+                adjacentBlockAfter: adjacentAfter?.name ?? null,
+              }
+            : {}),
           properties: afterProperties,
           ...(isOpenableBlock(block)
             ? { opened: afterProperties?.['open'] === true || afterProperties?.['open'] === 'true' }
