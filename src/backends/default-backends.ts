@@ -1,15 +1,11 @@
 /**
- * Transitional backend seam for the low-level protocol implementations.
+ * Strict TypeScript default protocol backend factories.
  *
- * The new runtime/session stack is fully migrated, but the concrete
- * Mineflayer/HeadlessMC classes still live under `src/legacy/backends/**`
- * (their navigation/block/tool helper closure is large). This module is the
- * ONLY non-legacy file allowed to import those classes, so the eventual
- * migration can replace this seam with strict-TS implementations without
- * touching the session manager or composition roots.
+ * Exposes the migrated `MineflayerBackend` and `HeadlessMcBackend` classes
+ * with zero `src/legacy/**` imports.
  */
-import { MineflayerBackend } from '../legacy/backends/mineflayer.js';
-import { HeadlessMcBackend } from '../legacy/backends/headlessmc.js';
+import { MineflayerBackend } from './mineflayer.ts';
+import { HeadlessMcBackend } from './headlessmc.ts';
 import type {
   LegacyHeadlessMcBackendOptions,
   LegacyMineflayerBackendOptions,
