@@ -572,6 +572,7 @@ export class ProtocolPerceptionBridge {
   #defaultContext: ActionContext | null = null;
   #latestSnapshot: ProtocolSelfSnapshot | null = null;
   #lastKnownPosition: Vec3 | null = null;
+  readonly #observedHostileNames = new Set<string>();
   #running = false;
   #disposed = false;
   #inFlight = false;
@@ -703,7 +704,14 @@ export class ProtocolPerceptionBridge {
       const attacker = isRecord(data['attacker']) ? data['attacker'] : null;
       if (attacker !== null) {
         const name = entityNameOf(attacker);
-        if (name !== null && isHostileEntityName(name)) {
+        const isPlayerAttacker = attacker['player'] === true
+          || (typeof attacker['type'] === 'string' && attacker['type'].toLowerCase() === 'player');
+        if (name !== null && !isPlayerAttacker) {
+          // Dynamically learn any non-player entity that actually harmed the bot (works for all mods).
+          const norm = name.toLowerCase().replace(/^minecraft:/, '');
+          if (norm !== '' && norm !== 'entity' && norm !== 'projectile') {
+            this.#observedHostileNames.add(norm);
+          }
           const position = entityPositionOf(attacker);
           const distance = entityDistance(attacker, position, this.#lastKnownPosition);
           const threat: ThreatSignal = {
@@ -1048,7 +1056,9 @@ export class ProtocolPerceptionBridge {
     for (const row of rows) {
       if (!isRecord(row)) continue;
       const name = entityNameOf(row);
-      if (name === null || !isHostileEntityName(name)) continue;
+      if (name === null) continue;
+      const norm = name.toLowerCase().replace(/^minecraft:/, '');
+      if (!isHostileEntityName(name) && !this.#observedHostileNames.has(norm)) continue;
       const position = entityPositionOf(row);
       const distance = entityDistance(row, position, selfPosition);
       if (distance !== null && distance > this.#hostileRange) continue;

@@ -50,6 +50,9 @@ export interface DroneVoxelSnapshot {
   /** Each entry is `[x, y, z, paletteIndex]`. */
   readonly voxels: readonly (readonly [number, number, number, number])[];
   readonly label?: string;
+  readonly lastDamage?: unknown;
+  readonly lastDeath?: unknown;
+  readonly actionBar?: string | null;
 }
 
 export type DroneRenderMode = 'single' | 'quad';
@@ -744,7 +747,16 @@ export function renderDronePng(
   const timeText = snapshot.timeOfDay === null
     ? '?'
     : `${String(snapshot.timeOfDay)} ${snapshot.isDay === false ? 'NIGHT' : 'DAY'}`;
-  const hud = `${tag} | POS ${String(Math.round(snapshot.self.x))},${String(Math.round(snapshot.self.y))},${String(Math.round(snapshot.self.z))} | HP ${hpText} FD ${foodText} | T ${timeText} | THREAT ${String(hostileCount)}`;
+  const dmgRec = typeof snapshot.lastDamage === 'object' && snapshot.lastDamage !== null
+    ? (snapshot.lastDamage as Record<string, unknown>)
+    : null;
+  const dmgType = typeof dmgRec?.['damageType'] === 'string' ? dmgRec['damageType'] : null;
+  const dmgAttackerObj = typeof dmgRec?.['attacker'] === 'object' && dmgRec['attacker'] !== null
+    ? (dmgRec['attacker'] as Record<string, unknown>)
+    : null;
+  const dmgAttacker = typeof dmgAttackerObj?.['name'] === 'string' ? dmgAttackerObj['name'] : null;
+  const dmgSuffix = dmgAttacker || dmgType ? ` | HIT:${(dmgAttacker ?? dmgType ?? '').slice(0, 14)}` : '';
+  const hud = `${tag} | POS ${String(Math.round(snapshot.self.x))},${String(Math.round(snapshot.self.y))},${String(Math.round(snapshot.self.z))} | HP ${hpText} FD ${foodText} | T ${timeText} | THREAT ${String(hostileCount)}${dmgSuffix}`;
   drawText(fb, 10, 9, hud, { r: 226, g: 232, b: 240 }, 1);
 
   return {

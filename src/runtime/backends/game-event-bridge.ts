@@ -203,7 +203,17 @@ export function createGameEventBridge(options: GameEventBridgeOptions): GameEven
             });
           }
           previousHealth = isDead ? null : health;
-          if (isDead && !dead) dispatch({ type: 'death', at: options.clock.nowIso(), data: { position: stateResult['position'] } });
+          if (isDead && !dead) {
+            dispatch({
+              type: 'death',
+              at: options.clock.nowIso(),
+              data: {
+                position: stateResult['position'],
+                lastDeath: stateResult['lastDeath'] ?? null,
+                lastDamage: stateResult['lastDamage'] ?? null,
+              },
+            });
+          }
           if (!isDead && dead) dispatch({ type: 'respawn', at: options.clock.nowIso(), data: { position: stateResult['position'] } });
           dead = isDead;
           const low = health !== null && health > 0 && health <= 10;

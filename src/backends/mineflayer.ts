@@ -153,6 +153,7 @@ interface MineflayerEntityLike {
   isInLava?: boolean;
   health?: number;
   metadata?: UnknownRecord;
+  effects?: Record<string, { id?: number; amplifier?: number; duration?: number } | undefined>;
   item?: unknown;
   itemStack?: unknown;
   getDroppedItem?: () => MineflayerItemLike | null;
@@ -348,6 +349,40 @@ const CAPABILITIES = Object.freeze({
 const r3 = (n: number): number => Math.round(n * 1000) / 1000;
 const rad = (d: number): number => (d * Math.PI) / 180;
 
+function parseActionBarMetrics(text: string): Record<string, number> {
+  const metrics: Record<string, number> = {};
+  // Generic key/value extraction for mod actionbars (e.g. "Thirst: 12/20", "Temp 36.5", "口渴: 8/20")
+  const pairRe = /([A-Za-z_\u4e00-\u9fa5]{2,20})\s*[:=]\s*(-?\d+(?:\.\d+)?)(?:\s*\/\s*\d+(?:\.\d+)?)?/g;
+  let match: RegExpExecArray | null = pairRe.exec(text);
+  while (match !== null) {
+    const key = (match[1] ?? '').trim().toLowerCase();
+    const val = Number(match[2]);
+    if (key && Number.isFinite(val)) metrics[key] = val;
+    match = pairRe.exec(text);
+  }
+  return metrics;
+}
+
+function readActiveEffects(bot: MineflayerBotLike): UnknownRecord[] {
+  const raw = bot.entity?.effects;
+  if (!raw || typeof raw !== 'object') return [];
+  const regEffects = (bot.registry as unknown as { effects?: Record<string, { name?: string } | undefined> } | null)?.effects;
+  const out: UnknownRecord[] = [];
+  for (const key of Object.keys(raw)) {
+    const eff = raw[key];
+    if (!eff) continue;
+    const id = typeof eff.id === 'number' ? eff.id : Number(key);
+    const name = (Number.isFinite(id) ? regEffects?.[String(id)]?.name : undefined) ?? `effect_${key}`;
+    out.push({
+      id: Number.isFinite(id) ? id : null,
+      name,
+      amplifier: typeof eff.amplifier === 'number' ? eff.amplifier : 0,
+      duration: typeof eff.duration === 'number' ? eff.duration : null,
+    });
+  }
+  return out;
+}
+
 function posObj(p: Vec3Like | null | undefined): { x: number; y: number; z: number } | null {
   if (!p) return null;
   return { x: r3(p.x), y: r3(p.y), z: r3(p.z) };
@@ -486,6 +521,12 @@ export class MineflayerBackend extends EventEmitter {
 
   private _ended = false;
   private _swimSurface: SwimSurfaceMemo | null = null;
+  private _lastDamage: UnknownRecord | null = null;
+  private _lastDeath: UnknownRecord | null = null;
+  private _pendingDeathMessage: { at: number; text: string } | null = null;
+  private _lastActionBar: { at: number; text: string; metrics: Record<string, number> } | null = null;
+  private readonly _observedHostileIds = new Set<number>();
+  private readonly _observedHostileNames = new Set<string>();
 
   constructor(options: MineflayerBackendOptions) {
     super();
@@ -1007,37 +1048,99 @@ export class MineflayerBackend extends EventEmitter {
     });
     bot.on('death', (): void => {
       this.logger.info('mineflayer bot died');
+      const now = Date.now();
       const deathPosition = bot.entity?.position;
       const context = this._collectDamageContext(deathPosition);
+      const recentDmg = this._lastDamage && typeof this._lastDamage['at'] === 'number' && now - this._lastDamage['at'] <= 15_000
+        ? this._lastDamage
+        : null;
+      const deathMsg = this._pendingDeathMessage && now - this._pendingDeathMessage.at <= 5_000
+        ? this._pendingDeathMessage.text
+        : null;
+      this._lastDeath = {
+        at: now,
+        message: deathMsg,
+        damageType: recentDmg?.['damageType'] ?? null,
+        attacker: recentDmg?.['attacker'] ?? null,
+        directEntity: recentDmg?.['directEntity'] ?? null,
+        position: posObj(deathPosition),
+      };
+      this._pendingDeathMessage = null;
       this.emit('gameEvent', {
         type: 'death',
         data: {
           position: posObj(deathPosition),
+          message: deathMsg,
+          damageType: recentDmg?.['damageType'] ?? null,
+          attacker: recentDmg?.['attacker'] ?? null,
+          directEntity: recentDmg?.['directEntity'] ?? null,
           ...context,
         },
       });
     });
 
     let prevHealth: number | null = typeof bot.health === 'number' ? bot.health : null;
-    let source: { at: number; attacker: UnknownRecord | null } | null = null;
+    let source: {
+      at: number;
+      damageType: string | null;
+      attacker: UnknownRecord | null;
+      directEntity: UnknownRecord | null;
+    } | null = null;
+    const summarizeEntity = (e: MineflayerEntityLike | undefined): UnknownRecord | null => {
+      if (!e || e === bot.entity) return null;
+      return {
+        id: e.id,
+        name: e.name ?? e.type ?? null,
+        username: e.username ?? null,
+        type: e.type ?? null,
+        player: Boolean(e.player),
+        position: posObj(e.position),
+      };
+    };
+    const recordObservedHostile = (e: MineflayerEntityLike | undefined): void => {
+      if (!e || e === bot.entity || e.player || (e.type ?? '').toLowerCase() === 'player') return;
+      if (typeof e.id === 'number') {
+        this._observedHostileIds.add(e.id);
+        if (this._observedHostileIds.size > 128) {
+          const first = this._observedHostileIds.values().next().value;
+          if (first !== undefined) this._observedHostileIds.delete(first);
+        }
+      }
+      const normName = normalizeItemName(e.name ?? '');
+      if (normName && normName !== 'entity' && normName !== 'other' && normName !== 'object' && normName !== 'projectile') {
+        this._observedHostileNames.add(normName);
+        if (this._observedHostileNames.size > 128) {
+          const first = this._observedHostileNames.values().next().value;
+          if (first !== undefined) this._observedHostileNames.delete(first);
+        }
+      }
+    };
     bot._client.on('damage_event', (packet: unknown): void => {
       const pkt = asRecord(packet);
       if (pkt['entityId'] !== bot.entity?.id) return;
-      const rawCause = pkt['sourceCauseId'] ?? pkt['sourceDirectId'];
+      const rawCause = pkt['sourceCauseId'];
+      const rawDirect = pkt['sourceDirectId'];
       const cause = typeof rawCause === 'number' && rawCause > 0 ? rawCause : 0;
-      const e = cause > 0 ? bot.entities?.[String(cause - 1)] : undefined;
-      source = {
-        at: Date.now(),
-        attacker: e && e !== bot.entity
-          ? {
-              id: e.id,
-              name: e.name ?? e.type,
-              username: e.username,
-              type: e.type,
-              player: Boolean(e.player),
-              position: posObj(e.position),
-            }
-          : null,
+      const direct = typeof rawDirect === 'number' && rawDirect > 0 ? rawDirect : 0;
+      const causeEnt = cause > 0 ? bot.entities?.[String(cause - 1)] : undefined;
+      const directEnt = direct > 0 ? bot.entities?.[String(direct - 1)] : undefined;
+      recordObservedHostile(causeEnt);
+      recordObservedHostile(directEnt);
+      const rawTypeId = pkt['sourceTypeId'];
+      const regTypes = (bot.registry as unknown as { damageTypes?: Record<string, { name?: string } | undefined> } | null)?.damageTypes;
+      const damageType = typeof rawTypeId === 'number'
+        ? (regTypes?.[String(rawTypeId)]?.name ?? `type_${String(rawTypeId)}`)
+        : (typeof pkt['sourceType'] === 'string' ? pkt['sourceType'] : null);
+      const attacker = summarizeEntity(causeEnt ?? directEnt);
+      const directEntity = directEnt && directEnt !== causeEnt ? summarizeEntity(directEnt) : null;
+      source = { at: Date.now(), damageType, attacker, directEntity };
+      this._lastDamage = {
+        at: source.at,
+        damage: null,
+        damageType,
+        attacker,
+        directEntity,
+        position: posObj(bot.entity?.position),
       };
     });
     bot.on('health', (): void => {
@@ -1045,21 +1148,31 @@ export class MineflayerBackend extends EventEmitter {
       if (typeof hp === 'number' && typeof prevHealth === 'number' && hp < prevHealth && hp > 0) {
         const damage = Math.round((prevHealth - hp) * 10) / 10;
         const selfPos = bot.entity?.position;
-        const attacker = source && Date.now() - source.at <= 1000 ? source.attacker : null;
+        const freshSource = source && Date.now() - source.at <= 1500 ? source : null;
         source = null;
+        this._lastDamage = {
+          at: Date.now(),
+          damage,
+          damageType: freshSource?.damageType ?? null,
+          attacker: freshSource?.attacker ?? null,
+          directEntity: freshSource?.directEntity ?? null,
+          position: posObj(selfPos),
+        };
         this.emit('gameEvent', {
           type: 'under_attack',
           data: {
             damage,
             health: hp,
             food: bot.food,
-            attacker,
+            damageType: freshSource?.damageType ?? null,
+            attacker: freshSource?.attacker ?? null,
+            directEntity: freshSource?.directEntity ?? null,
             position: posObj(selfPos),
             ...this._collectDamageContext(selfPos),
           },
         });
       }
-      if (typeof hp === 'number' && (hp <= 0 || (prevHealth !== null && hp > prevHealth))) {
+      if (typeof hp === 'number' && prevHealth !== null && hp > prevHealth) {
         source = null;
       }
       if (typeof hp === 'number') prevHealth = hp;
@@ -1069,13 +1182,27 @@ export class MineflayerBackend extends EventEmitter {
     });
     bot.on('messagestr', (message: unknown, position: unknown, jsonMsg: unknown, sender: unknown): void => {
       try {
+        const text = typeof message === 'string' ? message : flattenChat(jsonMsg);
+        const posStr = typeof position === 'string' ? position.toLowerCase() : '';
+        if (posStr === 'game_info' || posStr === 'actionbar') {
+          this._lastActionBar = { at: Date.now(), text, metrics: parseActionBarMetrics(text) };
+          return;
+        }
         const entry: ChatLogEntry = {
           at: new Date().toISOString(),
-          text: typeof message === 'string' ? message : flattenChat(jsonMsg),
+          text,
           position: position ?? null,
           sender: typeof sender === 'string' ? sender : null,
         };
         this._pushChat(entry);
+        // Capture system death broadcasts (vanilla or modded, any language) when they mention our username.
+        const myName = bot.username;
+        if (myName && !sender && text.includes(myName) && !/加入了游戏|退出了游戏|joined the game|left the game|传送至/i.test(text)) {
+          this._pendingDeathMessage = { at: Date.now(), text };
+          if (this._lastDeath && typeof this._lastDeath['at'] === 'number' && Date.now() - this._lastDeath['at'] <= 3_000 && !this._lastDeath['message']) {
+            this._lastDeath = { ...this._lastDeath, message: text };
+          }
+        }
         this.emit('gameEvent', { type: 'chat', data: entry });
       } catch {
         /* ignore */
@@ -1197,6 +1324,16 @@ export class MineflayerBackend extends EventEmitter {
       },
       heldItem: itemObj(bot.heldItem),
       quickBarSlot: bot.quickBarSlot ?? null,
+      lastDamage: this._lastDamage,
+      lastDeath: this._lastDeath,
+      observedHostiles: [...this._observedHostileNames],
+      activeEffects: readActiveEffects(bot),
+      actionBar: this._lastActionBar,
+      modVitals: {
+        actionBarMetrics: this._lastActionBar?.metrics ?? {},
+        activeEffects: readActiveEffects(bot),
+        source: this._lastActionBar ? 'actionbar' : 'none',
+      },
       entityCount: Object.keys(bot.entities ?? {}).length,
       playerCount: Object.keys(playersMap).length,
       players: Object.keys(playersMap)
@@ -1769,7 +1906,11 @@ export class MineflayerBackend extends EventEmitter {
       if (Math.abs(dx) > entRadius || Math.abs(dz) > entRadius) continue;
       const entName = normalizeItemName(e.name ?? e.username ?? e.type ?? 'entity');
       const entType = (e.type ?? '').toLowerCase();
-      const isHostile = entType === 'hostile' || /zombie|skeleton|creeper|spider|pillager|vindicator|evoker|witch|enderman|phantom|drowned|husk|stray|blaze|ghast|slime|piglin/i.test(entName);
+      const observedHostile = (typeof e.id === 'number' && this._observedHostileIds.has(e.id))
+        || this._observedHostileNames.has(entName);
+      const isHostile = observedHostile
+        || entType === 'hostile'
+        || /zombie|skeleton|creeper|spider|pillager|vindicator|evoker|witch|enderman|phantom|drowned|husk|stray|blaze|ghast|slime|piglin/i.test(entName);
       const isPlayer = entType === 'player';
       entities.push({
         id: typeof e.id === 'number' ? e.id : null,
@@ -1818,6 +1959,9 @@ export class MineflayerBackend extends EventEmitter {
       palette,
       voxels,
       voxelCount: voxels.length,
+      lastDamage: this._lastDamage,
+      lastDeath: this._lastDeath,
+      actionBar: this._lastActionBar?.text ?? null,
     };
   }
 

@@ -725,6 +725,13 @@ export class ReflexEngine {
       preserveEscape: true,
       preemptTasks: true,
     });
+    // If taking damage while submerged/in water, surface immediately before fighting or fleeing
+    // so the bot never sinks to the riverbed while waiting for oxygen <= 8.
+    const attackState = await this.#readState();
+    const attackNormalized = normalizeReflexState(attackState);
+    if (attackNormalized.inWater && typeof this.#navigation?.move === 'function') {
+      await this.#callMove({ jump: true, allowWater: true, forward: 0, ticks: DROWNING_BUOYANCY_TICKS });
+    }
     const defense = await this.#runSelfDefenseInternal(undefined, { reflexOnly: true }, false);
     if (defense.action !== 'none') return this.#decide(defense);
     const evadeFrom = this.#defense.evadeFrom;
@@ -815,6 +822,24 @@ export class ReflexEngine {
     if (normalized.nonSurvival) return noneDecision('non_survival_mode');
     const drowning = await this.#executeDrowning(state, normalized);
     if (drowning) return drowning;
+    // Also surface when actively under attack in water even if oxygen telemetry is missing/high.
+    if (
+      normalized.inWater
+      && this.#defense.active
+      && this.#config.drowningEscape
+      && typeof this.#navigation?.move === 'function'
+      && !this.#isOnCooldown('auto_oxygen', DROWNING_TRAPPED_RETRY_MS)
+    ) {
+      this.#markActivity('auto_oxygen');
+      await this.#callMove({ jump: true, allowWater: true, forward: 0, ticks: DROWNING_BUOYANCY_TICKS });
+      return {
+        action: 'escape_water',
+        reason: 'under_attack_in_water',
+        priority: REFLEX_DECISION_PRIORITY.drowning,
+        urgency: 'critical',
+        interrupt: { reason: 'Surface while attacked in water', priority: 'critical', preserveEscape: true, preemptTasks: true },
+      };
+    }
     return noneDecision();
   }
 

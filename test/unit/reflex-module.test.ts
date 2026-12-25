@@ -1760,3 +1760,16 @@ void test('engine lifecycle and threat signals: subscription, immediate preempti
   assert.equal(h.calls.combat.length, combatAfterStop);
   h.engine.dispose();
 });
+
+void test('engine surfaces immediately when attacked in water even with high/missing oxygen', async () => {
+  const h = createHarness({ state: makeBaseState({ inWater: true, oxygen: 20, health: 14 }) });
+  h.ref.moveImpl = (): ReflexMoveResult => ({ ok: true, state: { inWater: false, oxygen: 20 } });
+  await h.engine.noteUnderAttack({
+    damage: 4,
+    health: 10,
+    attacker: { id: 777, name: 'modded:ranged_mob', position: { x: 2, y: 65, z: 0 } },
+  });
+  assert.ok(h.calls.move.length >= 1, 'expected buoyancy move while taking damage in water');
+  assert.deepEqual(h.calls.move[0], { jump: true, allowWater: true, forward: 0, ticks: 20 });
+  h.engine.dispose();
+});
