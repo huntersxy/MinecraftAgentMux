@@ -138,6 +138,51 @@ void test('MineflayerBackend disconnected state, describe, and capabilities are 
   );
 });
 
+void test('MineflayerBackend.inventory reads live player slots from bot.currentWindow when a container is open', async () => {
+  const backend = new MineflayerBackend({
+    config: {},
+    logger: createSilentLogger(),
+    mode: 'mineflayer',
+  });
+  const containerSlots = new Array<unknown>(63).fill(null);
+  containerSlots[0] = { slot: 0, name: 'oak_planks', displayName: 'Oak Planks', count: 16 };
+  containerSlots[54] = { slot: 54, name: 'diamond_pickaxe', displayName: 'Diamond Pickaxe', count: 1 };
+  containerSlots[62] = { slot: 62, name: 'iron_ingot', displayName: 'Iron Ingot', count: 16 };
+  const fakeBot = {
+    quickBarSlot: 8,
+    heldItem: null,
+    inventory: {
+      inventoryStart: 9,
+      inventoryEnd: 45,
+      slots: new Array<unknown>(46).fill(null),
+      items: (): unknown[] => [{ slot: 36, name: 'diamond_pickaxe', displayName: 'Diamond Pickaxe', count: 1 }],
+    },
+    currentWindow: {
+      id: 1,
+      type: 'minecraft:generic_9x3',
+      inventoryStart: 27,
+      inventoryEnd: 63,
+      slots: containerSlots,
+    },
+  };
+  Object.assign(backend as unknown as Record<string, unknown>, {
+    bot: fakeBot,
+    connected: true,
+  });
+
+  const snap = await backend.inventory();
+  const counts = snap['counts'] as Record<string, number>;
+  assert.equal(counts['iron_ingot'], 16);
+  assert.equal(counts['diamond_pickaxe'], 1);
+  assert.equal(counts['oak_planks'], undefined);
+  assert.equal(snap['emptySlots'], 34);
+  const mainHand = snap['mainHand'] as { name: string; slot: number; count: number } | null;
+  assert.ok(mainHand);
+  assert.equal(mainHand.name, 'iron_ingot');
+  assert.equal(mainHand.slot, 44);
+  assert.equal(mainHand.count, 16);
+});
+
 void test('HeadlessMcBackend disconnected state, validation, and ClientBridgeClient discovery work cleanly', async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'mc-agent-hmc-ts-'));
   try {

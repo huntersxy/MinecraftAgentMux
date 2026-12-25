@@ -1341,6 +1341,7 @@ async function routeAppRequest(
         ok: true,
         name: 'minecraft-agent-mux',
         phase: 'http-app-server',
+        pid: process.pid,
         ...(services.version !== undefined ? { version: services.version } : {}),
         uptimeMs: Math.max(0, Date.now() - internals.startedAt),
       });

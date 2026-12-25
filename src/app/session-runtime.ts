@@ -696,12 +696,30 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   } else if (options.searchService !== undefined) {
     searchService = options.searchService;
   } else {
+    const resolveOrigin = rawBackend === null
+      ? undefined
+      : async (): Promise<{ x: number; y: number; z: number } | null> => {
+          const stateFn = (rawBackend as { state?: unknown }).state;
+          if (typeof stateFn !== 'function') return null;
+          const st = await Promise.resolve((stateFn as () => unknown).call(rawBackend));
+          if (typeof st !== 'object' || st === null) return null;
+          const pos = (st as Record<string, unknown>)['position'];
+          if (typeof pos !== 'object' || pos === null) return null;
+          const p = pos as Record<string, unknown>;
+          const x = p['x'];
+          const y = p['y'];
+          const z = p['z'];
+          if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return null;
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+          return { x, y, z };
+        };
     searchService = createSearchService({
       clock,
       ids: platform.ids,
       ...(logger !== undefined ? { logger } : {}),
       ...(atlasRepository !== null ? { index: atlasRepository } : {}),
       ...(liveScanner !== null ? { liveScanner } : {}),
+      ...(resolveOrigin !== undefined ? { resolveOrigin } : {}),
       ...(overrides.memoryChests !== undefined && overrides.memoryChests !== null
         ? { memoryChests: overrides.memoryChests }
         : {}),

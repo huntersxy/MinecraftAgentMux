@@ -82,6 +82,8 @@ export interface SearchServiceDeps {
   readonly liveScanner?: LiveContainerScannerPort | undefined;
   readonly memoryChests?: MemoryChestPort | undefined;
   readonly getExecutor?: GetItemExecutionPort | undefined;
+  /** Optional fallback origin (e.g. current player position) when `near`/`center` is omitted. */
+  readonly resolveOrigin?: ((ctx: ActionContext) => Vec3 | null | Promise<Vec3 | null>) | undefined;
   /** Shared registry; when omitted the service creates its own. */
   readonly registry?: SearchResultRegistry | undefined;
   /** Fallback radius when `near`/`center` is given without `radius` (default 32). */
@@ -947,6 +949,7 @@ class DefaultSearchService implements SearchService {
   private readonly liveScanner: LiveContainerScannerPort | undefined;
   private readonly memoryChests: MemoryChestPort | undefined;
   private readonly getExecutor: GetItemExecutionPort | undefined;
+  private readonly resolveOrigin: ((ctx: ActionContext) => Vec3 | null | Promise<Vec3 | null>) | undefined;
   private readonly registry: SearchResultRegistry;
   private readonly defaultRadius: number;
   private readonly defaultLimit: number;
@@ -961,6 +964,7 @@ class DefaultSearchService implements SearchService {
     this.liveScanner = deps.liveScanner;
     this.memoryChests = deps.memoryChests;
     this.getExecutor = deps.getExecutor;
+    this.resolveOrigin = deps.resolveOrigin;
     this.registry = deps.registry
       ?? new SearchResultRegistry(deps.registryCapacity ?? DEFAULT_SEARCH_REGISTRY_CAPACITY);
     this.maxResults = positiveIntOption(deps.maxResults, MAX_SEARCH_LIMIT, 1);
@@ -977,7 +981,23 @@ class DefaultSearchService implements SearchService {
 
   async search(args: unknown, ctx: ActionContext): Promise<SearchResult> {
     this.assertActive(ctx, 'Search');
-    const parsed = this.parseSearchArgs(args, ctx);
+    const rawParsed = this.parseSearchArgs(args, ctx);
+    let parsed = rawParsed;
+    if (parsed.origin === null && this.resolveOrigin !== undefined) {
+      try {
+        const resolved = await this.resolveOrigin(ctx);
+        const valid = resolved !== null ? parseVec3Input(resolved) : null;
+        if (valid !== null) {
+          parsed = {
+            ...parsed,
+            origin: valid,
+            radius: parsed.radius ?? this.defaultRadius,
+          };
+        }
+      } catch (error) {
+        this.logWarn('acquisition.search: resolveOrigin failed', error);
+      }
+    }
     return await this.runSearch(parsed, ctx);
   }
 
@@ -1045,9 +1065,11 @@ class DefaultSearchService implements SearchService {
       }
       origin = parsedOrigin;
     }
-    const radius = origin !== null
+    const radius = record['radius'] !== undefined && record['radius'] !== null
       ? parseOptionalPositiveNumber(record['radius'], this.defaultRadius, 'radius')
-      : undefined;
+      : origin !== null
+        ? this.defaultRadius
+        : undefined;
     const includeUnloaded = parseOptionalBoolean(record['includeUnloaded'], true, 'includeUnloaded');
     const includeIndexed = parseOptionalBoolean(record['includeIndexed'], true, 'includeIndexed');
     const includeLive = parseOptionalBoolean(record['includeLive'], true, 'includeLive');

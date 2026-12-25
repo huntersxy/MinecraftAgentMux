@@ -472,6 +472,7 @@ void test('healthz/status envelopes and Node server lifecycle', async () => {
     assert.equal(healthBody['ok'], true);
     assert.equal(healthBody['name'], 'minecraft-agent-mux');
     assert.equal(healthBody['phase'], 'http-app-server');
+    assert.equal(healthBody['pid'], process.pid);
     assert.equal(healthBody['version'], 'test-1.0.0');
     assert.equal(typeof healthBody['uptimeMs'], 'number');
     assert.ok((healthBody['uptimeMs'] as number) >= 0);

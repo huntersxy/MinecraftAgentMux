@@ -1403,23 +1403,69 @@ export class MineflayerBackend extends EventEmitter {
   } {
     const bot = this._requireBot();
     const rawSlots = bot.inventory?.slots ?? [];
-    const items = (bot.inventory?.items?.() ?? [])
-      .map((it): SerializedItem | null => itemObj(it, bot.registry ?? null))
-      .filter((it): it is SerializedItem => it !== null);
+    const win = bot.currentWindow ?? null;
+    const invStart = typeof win?.inventoryStart === 'number' && Number.isInteger(win.inventoryStart)
+      ? win.inventoryStart
+      : null;
+    const invEnd = typeof win?.inventoryEnd === 'number' && Number.isInteger(win.inventoryEnd)
+      ? win.inventoryEnd
+      : null;
+    const winSlots = Array.isArray(win?.slots) ? win.slots : null;
+    const useOpenWindow = winSlots !== null && invStart !== null && invEnd !== null && invEnd > invStart;
+    const baseInvStart = typeof bot.inventory?.inventoryStart === 'number' && Number.isInteger(bot.inventory.inventoryStart)
+      ? bot.inventory.inventoryStart
+      : 9;
+    const selectedSlot = bot.quickBarSlot ?? null;
+
+    const items: SerializedItem[] = [];
+    let emptySlots = 0;
+    let mainHand: SerializedItem | null = null;
+
+    if (useOpenWindow) {
+      const slotOffset = invStart - baseInvStart;
+      const limit = Math.min(invEnd, winSlots.length);
+      for (let wSlot = invStart; wSlot < limit; wSlot++) {
+        const rawItem = winSlots[wSlot];
+        const playerSlot = wSlot - slotOffset;
+        if (!rawItem) {
+          emptySlots += 1;
+          continue;
+        }
+        const serialized = itemObj(rawItem, bot.registry ?? null);
+        if (!serialized) {
+          emptySlots += 1;
+          continue;
+        }
+        const mapped: SerializedItem = { ...serialized, slot: playerSlot };
+        items.push(mapped);
+        if (selectedSlot !== null && playerSlot === 36 + selectedSlot) {
+          mainHand = mapped;
+        }
+      }
+      if (mainHand === null && selectedSlot === null) {
+        mainHand = itemObj(bot.heldItem);
+      }
+    } else {
+      for (const rawItem of bot.inventory?.items?.() ?? []) {
+        const serialized = itemObj(rawItem, bot.registry ?? null);
+        if (serialized) items.push(serialized);
+      }
+      for (let s = 9; s <= 44; s++) {
+        if (!rawSlots[s]) emptySlots += 1;
+      }
+      mainHand = itemObj(bot.heldItem);
+    }
+
     const counts: Record<string, number> = {};
     for (const it of items) counts[it.name] = (counts[it.name] ?? 0) + it.count;
-    let emptySlots = 0;
-    for (let s = 9; s <= 44; s++) {
-      if (!rawSlots[s]) emptySlots += 1;
-    }
     const armor: SerializedItem[] = [];
     for (const s of [5, 6, 7, 8]) {
       const slotItem = itemObj(rawSlots[s]);
       if (slotItem) armor.push(slotItem);
     }
     return {
-      selectedSlot: bot.quickBarSlot ?? null,
-      mainHand: itemObj(bot.heldItem),
+      selectedSlot,
+      mainHand,
       offHand: itemObj(rawSlots[45] ?? null),
       armor,
       items,
