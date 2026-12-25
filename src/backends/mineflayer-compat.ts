@@ -505,7 +505,12 @@ interface CraftingWindowLike {
   listenerCount?: (event: string) => number;
 }
 
+interface CraftingFixClientLike {
+  write?: (name: string, data?: unknown) => unknown;
+}
+
 interface CraftingFixBotLike {
+  _client?: CraftingFixClientLike;
   inventory?: CraftingWindowLike;
   currentWindow?: CraftingWindowLike | null;
   clickWindow?: (slot: number, mouseButton: number, mode: number) => Promise<void>;
@@ -513,9 +518,10 @@ interface CraftingFixBotLike {
 }
 
 /**
- * Prevents Mineflayer 4.39.1's `clickWindow` from deadlocking for 20s when a
- * modded 1.21.1 server (NeoForge / ModernFix / FastSuite) skips sending a
- * redundant `set_slot(0, empty)` packet after a crafting-grid click.
+ * Prevents Mineflayer 4.39.1's `clickWindow` and internal `bot.craft` closure
+ * from deadlocking for 20s when a modded 1.21.1 server (NeoForge / ModernFix /
+ * FastSuite) skips sending a redundant `set_slot(0, empty)` packet after a
+ * crafting-grid click.
  */
 export function installCraftingSlotTimeoutFix(
   botInput: unknown,
@@ -525,7 +531,9 @@ export function installCraftingSlotTimeoutFix(
   const bot = botInput as unknown as CraftingFixBotLike;
   if (bot._mcAgentCraftingSlotFixInstalled === true) return true;
   const originalClick = bot.clickWindow;
-  if (typeof originalClick !== 'function') return false;
+  const client = bot._client;
+  const originalWrite = client?.write;
+  if (typeof originalClick !== 'function' && typeof originalWrite !== 'function') return false;
   const inputTimeoutMs = typeof options.inputTimeoutMs === 'number' && options.inputTimeoutMs > 0
     ? Math.floor(options.inputTimeoutMs)
     : 350;
@@ -533,41 +541,65 @@ export function installCraftingSlotTimeoutFix(
     ? Math.floor(options.outputTimeoutMs)
     : 800;
 
-  bot.clickWindow = async function patchedClickWindow(
-    slot: number,
-    mouseButton: number,
-    mode: number,
-  ): Promise<void> {
-    const win = bot.currentWindow ?? bot.inventory;
+  const armFallback = (slot: number, windowId?: number): (() => void) => {
+    const win = windowId === 0
+      ? bot.inventory
+      : (bot.currentWindow ?? bot.inventory);
     const isInvCraft = win?.type === 'minecraft:inventory' && slot >= 0 && slot <= 4;
     const isTableCraft = win?.type === 'minecraft:crafting' && slot >= 0 && slot <= 9;
+    if ((!isInvCraft && !isTableCraft) || typeof win.emit !== 'function') {
+      return (): void => undefined;
+    }
     let timer: ReturnType<typeof setTimeout> | null = null;
     const clear = (): void => {
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
       }
-      win?.off?.('updateSlot:0', clear);
+      win.off?.('updateSlot:0', clear);
     };
-    if ((isInvCraft || isTableCraft) && typeof win.emit === 'function') {
-      const delayMs = slot === 0 ? outputTimeoutMs : inputTimeoutMs;
-      win.once?.('updateSlot:0', clear);
-      timer = setTimeout((): void => {
-        timer = null;
-        win.off?.('updateSlot:0', clear);
-        if ((win.listenerCount?.('updateSlot:0') ?? 0) > 0) {
-          const current0 = Array.isArray(win.slots) ? win.slots[0] ?? null : null;
-          win.emit?.('updateSlot:0', current0, current0);
-        }
-      }, delayMs);
-      if (typeof timer.unref === 'function') timer.unref();
-    }
-    try {
-      await originalClick.call(this, slot, mouseButton, mode);
-    } finally {
-      clear();
-    }
+    const delayMs = slot === 0 ? outputTimeoutMs : inputTimeoutMs;
+    win.once?.('updateSlot:0', clear);
+    timer = setTimeout((): void => {
+      timer = null;
+      win.off?.('updateSlot:0', clear);
+      if ((win.listenerCount?.('updateSlot:0') ?? 0) > 0) {
+        const current0 = Array.isArray(win.slots) ? win.slots[0] ?? null : null;
+        win.emit?.('updateSlot:0', current0, current0);
+      }
+    }, delayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    return clear;
   };
+
+  if (typeof originalClick === 'function') {
+    bot.clickWindow = async function patchedClickWindow(
+      slot: number,
+      mouseButton: number,
+      mode: number,
+    ): Promise<void> {
+      const clear = armFallback(slot);
+      try {
+        await originalClick.call(this, slot, mouseButton, mode);
+      } finally {
+        clear();
+      }
+    };
+  }
+
+  if (client && typeof originalWrite === 'function') {
+    client.write = function patchedClientWrite(name: string, data?: unknown): unknown {
+      if (name === 'window_click' && isRecord(data)) {
+        const slot = data['slot'];
+        const windowId = data['windowId'];
+        if (typeof slot === 'number' && Number.isInteger(slot)) {
+          armFallback(slot, typeof windowId === 'number' ? windowId : undefined);
+        }
+      }
+      return originalWrite.call(this, name, data);
+    };
+  }
+
   bot._mcAgentCraftingSlotFixInstalled = true;
   return true;
 }

@@ -2723,6 +2723,14 @@ export class MineflayerBackend extends EventEmitter {
         };
       }
       case 'use_block': {
+        if (bot.currentWindow) {
+          try {
+            bot.closeWindow(bot.currentWindow);
+          } catch {
+            /* ignore stale window close error */
+          }
+          bot.currentWindow = null;
+        }
         const target = this._blockVec(args['x'], args['y'], args['z']);
         const block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);

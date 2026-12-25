@@ -9,6 +9,7 @@ import { MineflayerBackend } from '../../src/backends/mineflayer.ts';
 import { ClientBridgeClient } from '../../src/backends/client-bridge.ts';
 import { minecraftAngles, movement, slotClick, waitDuration } from '../../src/backends/controls.ts';
 import {
+  installCraftingSlotTimeoutFix,
   installKeepAliveWatchdog,
   installModdedBlockCompat,
   installProtocolDiagnostics,
@@ -108,6 +109,34 @@ void test('backends/mineflayer-compat patches modded unknown blocks and monitors
   assert.ok(watchdog);
   assert.equal(watchdog.summary().effectiveTimeoutMs, 30_000);
   watchdog.dispose();
+});
+
+void test('installCraftingSlotTimeoutFix unblocks pending updateSlot:0 on client window_click', async () => {
+  const { EventEmitter } = await import('node:events');
+  const invWindow = Object.assign(new EventEmitter(), {
+    type: 'minecraft:inventory',
+    slots: [null, null, null, null, null],
+  });
+  const written: [string, unknown][] = [];
+  const fakeBot = {
+    inventory: invWindow,
+    currentWindow: null,
+    _client: {
+      write: (name: string, data?: unknown): void => {
+        written.push([name, data]);
+      },
+    },
+    clickWindow: (): Promise<void> => Promise.resolve(),
+  };
+  assert.equal(installCraftingSlotTimeoutFix(fakeBot, { inputTimeoutMs: 25, outputTimeoutMs: 40 }), true);
+  const waiter = new Promise<void>((resolve) => {
+    invWindow.once('updateSlot:0', () => {
+      resolve();
+    });
+  });
+  fakeBot._client.write('window_click', { windowId: 0, slot: 1 });
+  await waiter;
+  assert.equal(written.length, 1);
 });
 
 void test('MineflayerBackend disconnected state, describe, and capabilities are well-formed', async () => {
