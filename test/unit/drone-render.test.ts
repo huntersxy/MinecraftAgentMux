@@ -71,17 +71,25 @@ void test('DroneReplayRecorder records changed frames and renders history frames
   const rec = new DroneReplayRecorder({ maxFrames: 4 });
   const base = sampleSnapshot({ capturedAt: 1000 });
   assert.ok(rec.recordIfChanged(base, 2000) !== null);
-  assert.equal(rec.recordIfChanged({ ...base, capturedAt: 1500 }, 2000), null, 'unchanged nearby frame is throttled');
+  assert.equal(rec.recordIfChanged({ ...base, capturedAt: 1500 }, 10_000), null, 'unchanged nearby frame is throttled');
   assert.ok(
     rec.recordIfChanged({
       ...base,
       capturedAt: 1600,
-      self: { ...base.self, x: base.self.x + 2 },
-    }, 2000) !== null,
-    'movement >= 1.5 blocks records immediately',
+      self: { ...base.self, x: base.self.x + 0.8 },
+    }, 10_000) !== null,
+    'movement >= 0.6 blocks records immediately',
   );
-  assert.equal(rec.size(), 2);
-  const framePng = rec.renderFrame(1, { width: 320, height: 240 });
+  assert.ok(
+    rec.recordIfChanged({
+      ...base,
+      capturedAt: 1700,
+      self: { ...base.self, x: base.self.x + 0.8, heldItem: 'cobblestone' },
+    }, 10_000) !== null,
+    'held-item change records immediately',
+  );
+  assert.equal(rec.size(), 3);
+  const framePng = rec.renderFrame(2, { width: 320, height: 240 });
   assert.ok(framePng?.subarray(0, 8).equals(PNG_MAGIC));
 });
 

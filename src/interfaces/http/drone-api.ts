@@ -165,18 +165,24 @@ export function createDroneApiHandler(
       const orbitOnly = body['orbit'] === true;
       let overrideSnap: DroneVoxelSnapshot | undefined;
       if (orbitOnly || recorder.size() === 0) {
-        overrideSnap = services.captureLive({ radius: 14, label: 'ORBIT' }) ?? undefined;
+        overrideSnap = services.captureLive({ radius: 14, label: 'LIVE' }) ?? undefined;
       }
+      const cameraMode = body['cameraMode'] === 'world' ? 'world' : 'follow';
       const opts: ExportDroneVideoOptions = {
         ...(typeof body['fromIndex'] === 'number' ? { fromIndex: body['fromIndex'] } : {}),
         ...(typeof body['toIndex'] === 'number' ? { toIndex: body['toIndex'] } : {}),
         ...(body['mode'] === 'quad' ? { mode: 'quad' } : { mode: 'single' }),
+        cameraMode,
         ...(typeof body['width'] === 'number' ? { width: body['width'] } : {}),
         ...(typeof body['height'] === 'number' ? { height: body['height'] } : {}),
         ...(typeof body['yaw'] === 'number' ? { yaw: body['yaw'] } : {}),
         ...(typeof body['pitch'] === 'number' ? { pitch: body['pitch'] } : {}),
-        ...(typeof body['orbitDegrees'] === 'number' ? { orbitDegrees: body['orbitDegrees'] } : {}),
-        ...(typeof body['orbitFrames'] === 'number' ? { orbitFrames: body['orbitFrames'] } : {}),
+        ...(orbitOnly
+          ? {
+              orbitDegrees: typeof body['orbitDegrees'] === 'number' ? body['orbitDegrees'] : 360,
+              orbitFrames: typeof body['orbitFrames'] === 'number' ? body['orbitFrames'] : 24,
+            }
+          : { orbitDegrees: 0 }),
         ...(typeof body['fps'] === 'number' ? { fps: body['fps'] } : {}),
         ...(typeof body['cutawayY'] === 'number' || body['cutawayY'] === null ? { cutawayY: body['cutawayY'] } : {}),
       };

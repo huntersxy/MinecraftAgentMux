@@ -162,14 +162,25 @@
 
       <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;" />
 
-      <h3 style="margin:0 0 10px;font-size:14px;">视频导出（ffmpeg MP4）</h3>
+      <h3 style="margin:0 0 10px;font-size:14px;">视频导出（固定机位行为录像 MP4）</h3>
+      <label>
+        <span>跟拍模式</span>
+        <select id="camMode">
+          <option value="follow" selected>固定角度跟踪角色（跟拍）</option>
+          <option value="world">固定世界坐标（工地监控）</option>
+        </select>
+      </label>
+      <label>
+        <span>回放帧率 FPS: <span class="val" id="fpsVal">6</span></span>
+        <input type="range" id="vidFps" min="2" max="15" value="6" />
+      </label>
       <div class="row" style="margin-bottom:8px;">
-        <button type="button" id="btnOrbitMp4" class="primary" style="flex:1;">导出当前 360° 环绕</button>
+        <button type="button" id="btnReplayMp4" class="primary" style="flex:1;">导出固定机位跟拍视频</button>
       </div>
       <div class="row" style="margin-bottom:8px;">
-        <button type="button" id="btnReplayMp4" style="flex:1;">导出历史回放视频</button>
+        <button type="button" id="btnOrbitMp4" style="flex:1;opacity:0.85;">静态单帧环绕（可选）</button>
       </div>
-      <div class="status" id="videoStatus">点击按钮生成 H.264 MP4</div>
+      <div class="status" id="videoStatus">后台每 1.5s 自动记录角色动作变化（保留最近 360 帧）</div>
       <video id="videoPlayer" controls hidden></video>
       <div style="margin-top:6px;">
         <a id="videoDownload" class="btn" hidden download>下载 MP4</a>
@@ -204,6 +215,9 @@
       frameInfo: document.getElementById('frameInfo'),
       btnOrbitMp4: document.getElementById('btnOrbitMp4'),
       btnReplayMp4: document.getElementById('btnReplayMp4'),
+      camMode: document.getElementById('camMode'),
+      vidFps: document.getElementById('vidFps'),
+      fpsVal: document.getElementById('fpsVal'),
       videoStatus: document.getElementById('videoStatus'),
       videoPlayer: document.getElementById('videoPlayer'),
       videoDownload: document.getElementById('videoDownload'),
@@ -262,7 +276,10 @@
       els.radiusVal.textContent = els.radius.value + ' 格';
       els.cutY.disabled = !els.cutEnable.checked;
       els.cutVal.textContent = els.cutEnable.checked ? ('Y=' + els.cutY.value) : '关闭';
+      if (els.fpsVal) els.fpsVal.textContent = els.vidFps.value;
     }
+
+    els.vidFps.addEventListener('input', syncLabels);
 
     ['yaw', 'pitch', 'radius', 'cutY', 'cutEnable'].forEach((id) => {
       els[id].addEventListener('input', syncLabels);
@@ -329,18 +346,19 @@
     };
 
     async function exportVideo(orbit) {
-      els.videoStatus.textContent = orbit ? '正在合成 360° 环绕 MP4…' : '正在合成历史回放 MP4…';
+      els.videoStatus.textContent = orbit ? '正在合成静态 360° 环绕 MP4…' : '正在合成固定机位行为跟拍 MP4…';
       els.btnOrbitMp4.disabled = true;
       els.btnReplayMp4.disabled = true;
       try {
         const body = {
           orbit,
+          cameraMode: els.camMode.value,
           mode,
           yaw: Number(els.yaw.value),
           pitch: Number(els.pitch.value),
           orbitDegrees: orbit ? 360 : 0,
-          orbitFrames: orbit ? 36 : undefined,
-          fps: orbit ? 12 : 4,
+          orbitFrames: orbit ? 24 : undefined,
+          fps: orbit ? 12 : Number(els.vidFps.value),
           cutawayY: els.cutEnable.checked ? Number(els.cutY.value) : null,
         };
         const res = await fetch('/api/drone/video', {

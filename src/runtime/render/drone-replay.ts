@@ -35,16 +35,22 @@ export interface ExportDroneVideoOptions {
   readonly mode?: DroneRenderMode;
   readonly width?: number;
   readonly height?: number;
-  /** Base orbit yaw in degrees. */
+  /** Base camera yaw in degrees (kept fixed across frames unless orbitDegrees != 0). */
   readonly yaw?: number;
   readonly pitch?: number;
-  /** Optional smooth orbit sweep across video frames (e.g. 360 for a full orbit tour). */
+  /** Optional smooth orbit sweep across video frames (default 0 = fixed camera). */
   readonly orbitDegrees?: number;
+  /**
+   * Camera framing mode:
+   * - `follow` (default): fixed angle tracking `frame.self` on every frame.
+   * - `world`: fixed angle AND fixed world point (CCTV / timelapse on a build site).
+   */
+  readonly cameraMode?: 'follow' | 'world';
   /** Cutaway height override. */
   readonly cutawayY?: number | null;
-  /** Video framerate (default 6 fps for replay, or 12 for orbit tour). */
+  /** Video framerate (default 6 fps for follow replay). */
   readonly fps?: number;
-  /** If true and only one frame is selected, synthesize an orbit tour of N frames. */
+  /** Only used when explicitly requesting an orbit tour on a single frame. */
   readonly orbitFrames?: number;
 }
 
@@ -85,8 +91,11 @@ export class DroneReplayRecorder {
     return toSummary(snapshot, this.frames.length - 1);
   }
 
-  /** Record only when position moved >= 1.5 blocks, health changed, or >= minIntervalMs elapsed. */
-  recordIfChanged(snapshot: DroneVoxelSnapshot, minIntervalMs = 2000): DroneReplaySummary | null {
+  /**
+   * Record only when the actor visibly changed (position >= 0.6 blocks, HP/food/
+   * held-item/voxel-count changed) or >= idleHeartbeatMs elapsed.
+   */
+  recordIfChanged(snapshot: DroneVoxelSnapshot, idleHeartbeatMs = 10_000): DroneReplaySummary | null {
     const last = this.frames[this.frames.length - 1];
     if (!last) return this.record(snapshot);
     const dt = snapshot.capturedAt - last.capturedAt;
@@ -96,7 +105,12 @@ export class DroneReplayRecorder {
       snapshot.self.z - last.self.z,
     );
     const hpChanged = snapshot.self.health !== last.self.health;
-    if (dt >= minIntervalMs || dist >= 1.5 || hpChanged) {
+    const foodChanged = snapshot.self.food !== last.self.food;
+    const itemChanged = snapshot.self.heldItem !== last.self.heldItem;
+    const worldChanged = snapshot.voxels.length !== last.voxels.length;
+    const threatChanged = snapshot.entities.filter((e) => e.isHostile).length
+      !== last.entities.filter((e) => e.isHostile).length;
+    if (dist >= 0.6 || hpChanged || foodChanged || itemChanged || worldChanged || threatChanged || dt >= idleHeartbeatMs) {
       return this.record(snapshot);
     }
     return null;
@@ -166,17 +180,22 @@ export class DroneReplayRecorder {
     const workDir = mkdtempSync(join(tmpdir(), 'mc-drone-vid-'));
     try {
       let frameCount = 0;
-      const singleOrbitCount = selected.length === 1
-        ? clampInt(options.orbitFrames, 12, 72, 36)
+      const cameraMode = options.cameraMode === 'world' ? 'world' : 'follow';
+      const wantOrbitTour = orbitDegrees !== 0 && selected.length === 1 && (options.orbitFrames ?? 0) > 1;
+      const singleOrbitCount = wantOrbitTour
+        ? clampInt(options.orbitFrames, 12, 72, 24)
         : 0;
-      const fps = clampInt(options.fps, 1, 30, singleOrbitCount > 0 ? 12 : 4);
+      const fps = clampInt(options.fps, 1, 30, singleOrbitCount > 0 ? 12 : 6);
+      const anchor = selected[selected.length - 1] ?? selected[0];
+      const worldCenter = anchor
+        ? { x: anchor.self.x, y: anchor.self.y, z: anchor.self.z }
+        : undefined;
 
       if (singleOrbitCount > 0) {
         const snap = selected[0];
         if (!snap) throw new Error('Missing snapshot');
-        const sweep = orbitDegrees !== 0 ? orbitDegrees : 360;
         for (let i = 0; i < singleOrbitCount; i += 1) {
-          const yaw = (baseYaw + (sweep * i) / singleOrbitCount) % 360;
+          const yaw = (baseYaw + (orbitDegrees * i) / singleOrbitCount) % 360;
           const rendered = renderDronePng(snap, {
             mode,
             width,
@@ -193,17 +212,19 @@ export class DroneReplayRecorder {
         for (let i = 0; i < selected.length; i += 1) {
           const snap = selected[i];
           if (!snap) continue;
-          const yaw = orbitDegrees !== 0 && selected.length > 1
-            ? (baseYaw + (orbitDegrees * i) / selected.length) % 360
-            : baseYaw;
+          const center = cameraMode === 'world' && worldCenter !== undefined
+            ? worldCenter
+            : { x: snap.self.x, y: snap.self.y, z: snap.self.z };
+          const camTag = cameraMode === 'world' ? 'CCTV' : 'FOLLOW';
           const rendered = renderDronePng(snap, {
             mode,
             width,
             height,
-            yaw,
+            yaw: baseYaw,
             pitch,
+            center,
             cutawayY: options.cutawayY ?? null,
-            label: `REPLAY #${String(i + 1)}/${String(selected.length)}`,
+            label: `${camTag} #${String(i + 1)}/${String(selected.length)}`,
           });
           writeFileSync(join(workDir, `frame_${String(i).padStart(4, '0')}.png`), rendered.png);
           frameCount += 1;

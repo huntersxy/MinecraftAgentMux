@@ -608,7 +608,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       return 0;
     }
   };
-  const droneRecorder = new DroneReplayRecorder({ maxFrames: 120 });
+  const droneRecorder = new DroneReplayRecorder({ maxFrames: 360 });
   let droneTimer: ReturnType<typeof setInterval> | null = null;
   const captureDroneSnapshot = (options?: {
     readonly radius?: number;
@@ -1200,9 +1200,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       if (droneTimer === null) {
         droneTimer = setInterval(() => {
           if (disposed) return;
-          const snap = captureDroneSnapshot({ radius: 12, label: 'AUTO' });
-          if (snap) droneRecorder.recordIfChanged(snap, 4000);
-        }, 4000);
+          const snap = captureDroneSnapshot({ radius: 12, yBelow: 6, yAbove: 8, label: 'FOLLOW' });
+          if (snap) droneRecorder.recordIfChanged(snap, 10_000);
+        }, 1500);
         droneTimer.unref();
       }
     }
