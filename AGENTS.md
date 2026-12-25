@@ -38,7 +38,8 @@
 | `src/web/` | 新 2D 地图控制台静态资源（`index.html`、`map-viewer.js`、`map-api-client.js`、`map-geometry.js`） |
 | `src/shared/` | 无领域知识的通用件（错误码、文本编码） |
 | `src/runtime/session/` | 会话连接基础设施：新 TS 的 `config`、`probe`、`router`、`adapters`、`cache`、`backend-registry`、`connector`、`identity`/`request`；`SessionManager` 默认使用这些模块 |
-| `src/legacy/**` | **过渡存档**：旧单体内核、旧 MCP/工具/技能/后端/WebUI 与旧配置解析。`SessionManager` 仍过渡引用 legacy 的低层 `MineflayerBackend`/`HeadlessMcBackend` 构造器；旧测试仍引用 legacy 路径。**不是新功能开发位置，且尚未删除** |
+| `src/backends/default-backends.ts` | **唯一过渡 seam**：仅此文件允许 import legacy 的低层 `MineflayerBackend`/`HeadlessMcBackend` 构造器；`test/unit/legacy-backend-seam.test.mjs` 守卫其他 src 文件不得新增 legacy backend 依赖 |
+| `src/legacy/**` | **过渡存档**：旧单体内核、旧 MCP/工具/技能/后端/WebUI 与旧配置解析。低层协议后端仍由 `src/backends/default-backends.ts` 过渡引用；旧测试仍引用 legacy 路径。**不是新功能开发位置，且尚未删除** |
 | `migrations/postgres/` | PostgreSQL 迁移：`001_memory_schema`、`002_atlas_schema`、`003_preset_schema`、`004_map_cache_no_expiry` |
 | `compat-mod/` | NeoForge 1.21.1 服务端兼容模组（注册表桥、`/context/v1/*`、Lua 等，Java/Gradle） |
 | `client-mods/baritone-bridge/` | 真实客户端 Baritone 桥接模组 |

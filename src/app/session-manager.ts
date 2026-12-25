@@ -51,8 +51,6 @@ import {
 } from '../runtime/session/request.ts';
 import {
   createDefaultConnectBackend,
-  type LegacyHeadlessMcBackendOptions,
-  type LegacyMineflayerBackendOptions,
   type LegacyRoutingOverrides,
 } from '../runtime/session/connector.ts';
 
@@ -71,18 +69,13 @@ export type {
   LegacyServerCacheLike,
 } from '../runtime/session/connector.ts';
 
-// Transition seam: the default connector is fully migrated to
-// `src/runtime/session/**`, but concrete low-level backend classes still live
-// under `src/legacy/backends/**` until they are migrated in a follow-up.
-import { MineflayerBackend as LegacyMineflayerBackend } from '../legacy/backends/mineflayer.js';
-import { HeadlessMcBackend as LegacyHeadlessMcBackend } from '../legacy/backends/headlessmc.js';
-
-const DefaultMineflayerBackend = LegacyMineflayerBackend as unknown as new (
-  options: LegacyMineflayerBackendOptions,
-) => unknown;
-const DefaultHeadlessMcBackend = LegacyHeadlessMcBackend as unknown as new (
-  options: LegacyHeadlessMcBackendOptions,
-) => unknown;
+// Transition seam: all legacy protocol-backend imports are isolated in
+// `src/backends/default-backends.ts`; replacing that module with strict-TS
+// implementations removes the last non-legacy dependency on `src/legacy/**`.
+import {
+  DefaultHeadlessMcBackend,
+  DefaultMineflayerBackend,
+} from '../backends/default-backends.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public contracts                                                           */

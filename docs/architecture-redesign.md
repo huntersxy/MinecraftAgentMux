@@ -139,7 +139,7 @@ src/
 | P1 | ✅ 完成 | 本地 PostgreSQL + schema/迁移、`knowledge`、`memory`、仓库端口、PG 适配器、`app/database`、`SessionScope`/`ports` |
 | P2 | ✅ 模块迁移完成，✅ 采集后端接线已接通 | 12 个领域模块均已迁入严格 TS/注入；`acquisition-runtime-adapter` 已默认接通 raw backend 的 `mc_craft`/`mc_smelt`/live scanner/`mc_get` getExecutor（仍有可选端口限制与真实联调待做） |
 | P3 | ✅ 完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；`reflex` 已自动挂载并接协议威胁，`idle` 已通过 `idle-runtime-adapter` 默认挂载（部分端口降级，真实联调遗留）；旧文件仍留 legacy 作为旧测试/脚本依赖 |
-| P4 | ⏳ 进行中 | `interfaces/http`、`web`、`app` 新入口、MCP/REST/地图/层 API 与新插件页面已落盘；尚待真实后端适配器、协议感知接入、legacy 低层连接替换与 `src/legacy/**` 删除、旧脚本迁移、真实联调与文档收尾 |
+| P4 | ⏳ 进行中 | 新入口/HTTP/地图/层 API/插件/协议感知/reflex/idle/真实工具链已完成并真实联调；legacy 低层协议后端已收敛到唯一 seam `src/backends/default-backends.ts`，尚待用严格 TS 实现替换该 seam 并删除 `src/legacy/**` |
 
 ## 10. 剩余 TODO（按依赖顺序）
 
