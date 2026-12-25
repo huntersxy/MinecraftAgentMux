@@ -1,0 +1,3164 @@
+/**
+ * Strict TypeScript Mineflayer protocol-bot backend.
+ *
+ * Used for mode `mineflayer` (vanilla / Paper / Youer / etc.) and
+ * `adapted:<id>` (server-side compatibility adapters). It never launches a
+ * game client or JVM: it is a pure protocol bot talking to the server over TCP.
+ *
+ * High-level navigation (`goto`/`follow`/`mine`) is owned by
+ * `src/modules/navigation` via `SessionBackendAdapter`; this class exposes
+ * protocol lifecycle, world reads, actions, inventory/container/crafting and
+ * `gameEvent` / `disconnected` EventEmitter streams directly.
+ */
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import mineflayerImport from 'mineflayer';
+import Vec3Import from 'vec3';
+import type { LoggerPort } from '../ports/index.ts';
+import { nodePlatform } from '../runtime/platform/node.ts';
+import { AgentError, CODES } from '../shared/errors.ts';
+import {
+  doesBlockCollideOnPlacement,
+  placementFootprint,
+  playerOverlapsFootprint,
+} from '../modules/building/index.ts';
+import {
+  DANGER_HEALTH,
+  classifyHostile,
+  isSolidBarrierBlock,
+  sampleBarrierPositions,
+} from '../modules/combat/index.ts';
+import {
+  applyModdedRegistry,
+  clearDynamicLocalization,
+  clearDynamicModdedMetadata,
+  describeBlock,
+  describeEntity,
+  describeItem,
+  fetchModdedRegistry,
+  isAirBlockName,
+  isDurabilityItem,
+  isLavaBlockName,
+  isLiquidBlockName,
+  isOpenableBlock,
+  isReplaceableBlock,
+  normalizeItemName,
+  planDigTool,
+  setDynamicModdedMetadata,
+  smeltingRecipesFor,
+  type ModdedRegistryHandle,
+  type ModdedRegistrySnapshot,
+} from '../modules/knowledge/index.ts';
+import {
+  NAV_ENGINE,
+  isWaterBlockName,
+  surveyLoadedBlocks,
+  type BlockSearchBotLike,
+} from '../modules/navigation/index.ts';
+import { minecraftAngles, movement, slotClick, waitDuration } from './controls.ts';
+import {
+  installKeepAliveWatchdog,
+  installModdedBlockCompat,
+  installProtocolDiagnostics,
+  installRecipeDecoder,
+  type KeepAliveWatchdogHandle,
+  type ProtocolDiagnosticsHandle,
+  type RecipeBypassControl,
+} from './mineflayer-compat.ts';
+import {
+  asRecord,
+  clampInt,
+  errorMessage,
+  finishWithin,
+  flattenChat,
+  isRecord,
+  sleep,
+  truncate,
+  type UnknownRecord,
+} from './util.ts';
+
+interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+  clone(): Vec3Like;
+  floored(): Vec3Like;
+  offset(dx: number, dy: number, dz: number): Vec3Like;
+  plus(other: Vec3Like): Vec3Like;
+  minus(other: Vec3Like): Vec3Like;
+  scaled(scalar: number): Vec3Like;
+  norm(): number;
+  normalize(): Vec3Like;
+  distanceTo(other: Vec3Like): number;
+  equals(other: Vec3Like): boolean;
+  toString(): string;
+}
+
+type Vec3Ctor = new (x: number, y: number, z: number) => Vec3Like;
+const Vec3 = Vec3Import as unknown as Vec3Ctor;
+const mineflayer = mineflayerImport as unknown as {
+  createBot(options: UnknownRecord): MineflayerBotLike;
+};
+
+interface MineflayerClientLike {
+  ended?: boolean;
+  socket?: { destroy?: () => void };
+  on(event: string, listener: (...args: unknown[]) => void): void;
+  once?(event: string, listener: (...args: unknown[]) => void): void;
+  off?(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+interface MineflayerBlockLike {
+  name?: string;
+  position: Vec3Like;
+  stateId?: number;
+  boundingBox?: string;
+  solid?: boolean;
+  isAir?: boolean;
+  properties?: UnknownRecord;
+  _properties?: UnknownRecord;
+  getProperties?: () => UnknownRecord;
+}
+
+interface MineflayerItemLike {
+  slot?: number;
+  type: number;
+  name?: string;
+  displayName?: string;
+  customName?: unknown;
+  count: number;
+  metadata?: number | null;
+  stackSize?: number;
+  maxDurability?: number;
+  durabilityUsed?: number;
+}
+
+interface MineflayerEntityLike {
+  id: number;
+  name?: string;
+  displayName?: string;
+  type?: string;
+  kind?: string;
+  username?: string;
+  player?: unknown;
+  position: Vec3Like;
+  velocity?: Vec3Like;
+  yaw?: number;
+  pitch?: number;
+  height?: number;
+  eyeHeight?: number;
+  onGround?: boolean;
+  isInWater?: boolean;
+  isInLava?: boolean;
+  health?: number;
+  metadata?: UnknownRecord;
+  item?: unknown;
+  itemStack?: unknown;
+  getDroppedItem?: () => MineflayerItemLike | null;
+}
+
+interface MineflayerWindowLike {
+  id?: number;
+  type?: string;
+  title?: unknown;
+  slots?: (MineflayerItemLike | null | undefined)[];
+  inventoryStart?: number;
+  inventoryEnd?: number;
+  selectedItem?: MineflayerItemLike | null;
+  items?: () => MineflayerItemLike[];
+  firstEmptySlotRange?: (start: number, end: number) => number | null;
+}
+
+interface MineflayerRecipeLike {
+  requiresTable?: boolean;
+  result?: { id?: number; count?: number; name?: string; displayName?: string };
+  inShape?: unknown[];
+  ingredients?: unknown[];
+  delta?: { id: number; metadata?: number; count: number }[];
+}
+
+interface MineflayerRegistryLike {
+  items?: Record<number, { id?: number; name?: string; displayName?: string } | undefined>;
+  itemsByName?: Record<string, { id: number; name?: string; displayName?: string } | undefined>;
+  blocksByName?: Record<string, { id: number; name?: string } | undefined>;
+  recipes?: Record<number, MineflayerRecipeLike[] | undefined>;
+}
+
+interface MineflayerBotLike {
+  _client: MineflayerClientLike;
+  _mcAgentRecipeBypass?: RecipeBypassControl;
+  _moddedRegistry?: {
+    tools?: Readonly<Record<string, unknown>>;
+    recipesByResult?: Readonly<Record<string, readonly {
+      readonly id?: string;
+      readonly result?: string;
+      readonly resultCount?: number;
+      readonly requiresTable?: boolean;
+      readonly ingredients?: readonly { readonly choices?: readonly string[]; readonly count: number }[];
+      readonly [key: string]: unknown;
+    }[]>>;
+    expandedRecipes?: ReadonlySet<unknown>;
+  };
+  version?: string;
+  protocolVersion?: number;
+  username?: string;
+  entity?: MineflayerEntityLike;
+  entities?: Record<string, MineflayerEntityLike | undefined>;
+  players?: Record<string, { ping?: number } | undefined>;
+  player?: { uuid?: string };
+  health?: number;
+  food?: number;
+  foodSaturation?: number;
+  oxygenLevel?: number;
+  vehicle?: MineflayerEntityLike | null;
+  experience?: { level?: number; points?: number; progress?: number };
+  game?: {
+    gameMode?: string;
+    dimension?: string;
+    difficulty?: string;
+    hardcore?: boolean;
+    serverBrand?: string;
+    levelType?: string;
+  };
+  time?: { age?: number; timeOfDay?: number; day?: number };
+  isRaining?: boolean;
+  thunderState?: number;
+  heldItem?: MineflayerItemLike | null;
+  quickBarSlot?: number;
+  inventory?: MineflayerWindowLike;
+  currentWindow?: MineflayerWindowLike | null;
+  registry?: MineflayerRegistryLike;
+  world?: {
+    raycast?: (origin: Vec3Like, direction: Vec3Like, range: number) => { position?: Vec3Like } | null;
+    getColumn?: (chunkX: number, chunkZ: number) => unknown;
+  };
+  on(event: string, listener: (...args: unknown[]) => void): void;
+  once(event: string, listener: (...args: unknown[]) => void): void;
+  prependOnceListener(event: string, listener: (...args: unknown[]) => void): void;
+  blockAt(point: Vec3Like, extraInfos?: boolean): MineflayerBlockLike | null;
+  waitForChunksToLoad?: () => Promise<void>;
+  waitForTicks?: (ticks: number) => Promise<void>;
+  closeWindow(window: MineflayerWindowLike): void;
+  getViewDirection?: () => Vec3Like;
+  equip(item: MineflayerItemLike, destination: string): Promise<void>;
+  updateHeldItem?: () => void;
+  setQuickBarSlot(slot: number): void;
+  _syncWindow?: (window: MineflayerWindowLike) => Promise<void>;
+  recipesAll(itemId: number, metadata: null, craftingTable: boolean): MineflayerRecipeLike[];
+  recipesFor(itemId: number, metadata: null, minResultCount: number, craftingTable: MineflayerBlockLike | null): MineflayerRecipeLike[];
+  craft(recipe: MineflayerRecipeLike, count: number, craftingTable: MineflayerBlockLike | null): Promise<void>;
+  clickWindow(slot: number, mouseButton: number, mode: number): Promise<void>;
+  chat(message: string): void;
+  lookAt(point: Vec3Like, force?: boolean): Promise<void>;
+  look(yaw: number, pitch: number, force?: boolean): Promise<void>;
+  setControlState(control: string, state: boolean): void;
+  getControlState(control: string): boolean;
+  clearControlStates?: () => void;
+  activateItem(offhand?: boolean): void;
+  deactivateItem(): void;
+  activateBlock(block: MineflayerBlockLike, direction?: Vec3Like): Promise<void>;
+  dig(block: MineflayerBlockLike, forceLook?: boolean, digFace?: Vec3Like): Promise<void>;
+  stopDigging?: () => void;
+  placeBlock(referenceBlock: MineflayerBlockLike, faceVector: Vec3Like): Promise<void>;
+  attack(entity: MineflayerEntityLike): void;
+  mount(entity: MineflayerEntityLike): Promise<void>;
+  dismount(): Promise<void>;
+  respawn(): void;
+  tossStack(item: MineflayerItemLike): Promise<void>;
+  toss(itemType: number, metadata: number | null, count: number): Promise<void>;
+  quit(reason?: string): void;
+}
+
+export interface MineflayerBackendOptions {
+  readonly config: unknown;
+  readonly logger: LoggerPort;
+  readonly mode?: string;
+  readonly adapter?: unknown;
+  readonly decision?: unknown;
+}
+
+interface ChatLogEntry {
+  readonly at: string;
+  readonly text: string;
+  readonly position: unknown;
+  readonly sender: string | null;
+}
+
+interface KickRecord {
+  readonly at: string;
+  readonly reason: string;
+  readonly loggedIn: boolean;
+}
+
+interface WorldIdentityRecord {
+  readonly id: string;
+  readonly levelName: unknown;
+  readonly hashedSeed: unknown;
+  readonly dimensionKey: unknown;
+  readonly capturedAt: string;
+}
+
+interface SwimSurfaceMemo {
+  readonly bot: MineflayerBotLike;
+  readonly pos: Vec3Like;
+  readonly dimension: string | undefined;
+  readonly at: number;
+}
+
+interface TaskRuntimeLike {
+  checkpoint(): Promise<void>;
+}
+
+const CHAT_LOG_LIMIT = 300;
+const MAX_REACH = 4.5;
+
+const CAPABILITIES = Object.freeze({
+  connect: true,
+  status: true,
+  state: true,
+  observe: true,
+  screen: true,
+  screenshot: false,
+  chat: true,
+  move: true,
+  look: true,
+  interact: true,
+  click: true,
+  setText: false,
+  pressKey: false,
+  wait: true,
+  logs: true,
+  rawGameCommand: false,
+  goto: true,
+  mine: true,
+  follow: true,
+  stop: true,
+  path: true,
+  navConfig: true,
+  navAction: true,
+  inventory: true,
+  container: true,
+  findBlocks: true,
+  recipes: true,
+  craft: true,
+});
+
+const r3 = (n: number): number => Math.round(n * 1000) / 1000;
+const rad = (d: number): number => (d * Math.PI) / 180;
+
+function posObj(p: Vec3Like | null | undefined): { x: number; y: number; z: number } | null {
+  if (!p) return null;
+  return { x: r3(p.x), y: r3(p.y), z: r3(p.z) };
+}
+
+interface SerializedItem {
+  readonly slot: number | undefined;
+  readonly name: string;
+  readonly displayName: string;
+  readonly zhName?: string;
+  readonly description?: string;
+  readonly customName?: string;
+  readonly count: number;
+  readonly durabilityUsed?: number;
+  readonly maxDurability?: number;
+}
+
+function itemObj(
+  item: MineflayerItemLike | null | undefined,
+  registry: MineflayerRegistryLike | null = null,
+): SerializedItem | null {
+  if (!item) return null;
+  let customName: string | null = null;
+  try {
+    const cn = item.customName;
+    if (typeof cn === 'string') {
+      customName = cn;
+    } else if (isRecord(cn)) {
+      const candidate = cn['value'] ?? cn['text'] ?? cn['translate'] ?? null;
+      if (typeof candidate === 'string') customName = candidate;
+      else if (typeof candidate === 'number' || typeof candidate === 'boolean') customName = String(candidate);
+    }
+  } catch {
+    /* best effort: customName is optional */
+  }
+  const regDef = (item.name === 'unknown' || !item.name) && registry?.items?.[item.type]
+    ? registry.items[item.type]
+    : null;
+  const name = regDef?.name ?? item.name ?? 'unknown';
+  const displayName = regDef?.displayName ?? item.displayName ?? name;
+  const loc = describeItem(name, { displayName });
+  return {
+    slot: item.slot,
+    name,
+    displayName,
+    ...(loc.zhName ? { zhName: loc.zhName } : {}),
+    ...(loc.description ? { description: loc.description } : {}),
+    ...(customName ? { customName } : {}),
+    count: item.count,
+    ...(item.maxDurability !== undefined
+      ? { durabilityUsed: item.durabilityUsed ?? 0, maxDurability: item.maxDurability }
+      : {}),
+  };
+}
+
+function entityItemStack(entity: MineflayerEntityLike | null | undefined): MineflayerItemLike | null {
+  if (!entity) return null;
+  const name = normalizeItemName(entity.name ?? entity.displayName);
+  // Index 8 is not an item slot on arbitrary entities.
+  if (name !== 'item' && name !== 'item_stack') return null;
+  try {
+    const decoded = entity.getDroppedItem?.();
+    if (decoded && decoded.count > 0) return decoded;
+  } catch {
+    /* partially received component metadata; use the wire id below */
+  }
+  const raw = entity.metadata?.['item'] ?? entity.metadata?.['8'] ?? entity.item ?? entity.itemStack;
+  if (isRecord(raw)) {
+    const itemId = raw['itemId'];
+    const itemCount = raw['itemCount'];
+    if (typeof itemId === 'number' && Number.isInteger(itemId) && typeof itemCount === 'number' && itemCount > 0) {
+      return { type: itemId, count: itemCount };
+    }
+    if (typeof raw['count'] === 'number' && raw['count'] > 0) {
+      return raw as unknown as MineflayerItemLike;
+    }
+  }
+  return null;
+}
+
+function stableJsonValue(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'bigint') return value.toString();
+  if (Array.isArray(value)) return value.map(stableJsonValue);
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]): number => a.localeCompare(b))
+        .map(([k, v]): [string, unknown] => [k, stableJsonValue(v)]),
+    );
+  }
+  return value;
+}
+
+function readBlockProperties(block: MineflayerBlockLike | null | undefined): UnknownRecord | null {
+  if (!block) return null;
+  try {
+    const props = typeof block.getProperties === 'function' ? block.getProperties() : (block.properties ?? block._properties);
+    return isRecord(props) ? props : null;
+  } catch {
+    const fallback = block.properties ?? block._properties;
+    return isRecord(fallback) ? fallback : null;
+  }
+}
+
+export class MineflayerBackend extends EventEmitter {
+  public readonly name = 'mineflayer';
+  public readonly config: unknown;
+  public readonly logger: LoggerPort;
+  public readonly mode: string;
+  public readonly adapter: UnknownRecord | null;
+  public readonly decision: unknown;
+  public bot: MineflayerBotLike | null = null;
+  public connected = false;
+  public inWorld = false;
+  public connecting = false;
+  public chatLog: ChatLogEntry[] = [];
+  public host: string | null = null;
+  public port: number | null = null;
+  public username: string | null = null;
+  public version: string | null = null;
+  public connectedAt: string | null = null;
+  public lastError: string | null = null;
+  public lastKick: KickRecord | null = null;
+  public spawnCount = 0;
+  public syncedRecipeCount: number | null = null;
+  public recipeBypass: RecipeBypassControl | null = null;
+  public protocolDiagnostics: ProtocolDiagnosticsHandle | null = null;
+  public keepAliveWatchdog: KeepAliveWatchdogHandle | null = null;
+  public moddedRegistry: ModdedRegistryHandle | null = null;
+  public worldIdentity: WorldIdentityRecord | null = null;
+  public registryOptions: UnknownRecord | null = null;
+  public taskRuntime: TaskRuntimeLike | null = null;
+
+  private _ended = false;
+  private _swimSurface: SwimSurfaceMemo | null = null;
+
+  constructor(options: MineflayerBackendOptions) {
+    super();
+    this.config = options.config;
+    this.logger = options.logger;
+    this.mode = options.mode ?? 'mineflayer';
+    this.adapter = isRecord(options.adapter) ? options.adapter : null;
+    this.decision = options.decision ?? null;
+  }
+
+  private _adapterId(): string | null {
+    const id = this.adapter?.['id'];
+    return typeof id === 'string' && id !== '' ? id : null;
+  }
+
+  capabilities(): UnknownRecord {
+    return { ...CAPABILITIES, customNavigator: true, navigationEngine: NAV_ENGINE };
+  }
+
+  describe(): UnknownRecord {
+    return {
+      backend: 'mineflayer',
+      mode: this.mode,
+      adapter: this._adapterId(),
+      connected: this.connected,
+      inWorld: this.inWorld,
+      host: this.host,
+      port: this.port,
+      username: this.username,
+      version: this.version,
+      protocolVersion: this.bot?.protocolVersion ?? null,
+      connectedAt: this.connectedAt,
+      spawnCount: this.spawnCount,
+      lastError: this.lastError,
+      lastKick: this.lastKick,
+      syncedRecipeCount: this.syncedRecipeCount,
+      recipeBypass: this.recipeBypass
+        ? { enabled: this.recipeBypass.enabled, skippedPackets: this.recipeBypass.skippedPackets }
+        : null,
+      protocolDiagnostics: this.protocolDiagnostics?.summary() ?? null,
+      keepAlive: this.keepAliveWatchdog?.summary() ?? null,
+      worldIdentity: this.worldIdentity,
+      moddedRegistry: this.moddedRegistry?.summary ?? null,
+      navigation: { engine: NAV_ENGINE, activeTaskId: null, canDig: null },
+    };
+  }
+
+  async connect(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.connecting) {
+      throw new AgentError(CODES.ALREADY_CONNECTED, 'A connection attempt is already in progress');
+    }
+    const host = typeof args['host'] === 'string' ? args['host'] : '';
+    const port = typeof args['port'] === 'number' ? args['port'] : 25565;
+    const username = typeof args['username'] === 'string' && args['username'] !== '' ? args['username'] : 'AgentBot';
+    const version = typeof args['version'] === 'string' && args['version'] !== '' ? args['version'] : null;
+    const auth = typeof args['auth'] === 'string' && args['auth'] !== '' ? args['auth'] : 'offline';
+    const timeoutMs = typeof args['timeoutMs'] === 'number' ? args['timeoutMs'] : 45000;
+    const spawnWaitMs = typeof args['spawnWaitMs'] === 'number' ? args['spawnWaitMs'] : 30000;
+    const keepAliveTimeoutMs = args['keepAliveTimeoutMs'] ?? null;
+
+    await this.disconnect().catch((): void => undefined);
+    this.connecting = true;
+    this._ended = false;
+    this.syncedRecipeCount = null;
+    this.host = host;
+    this.port = port;
+    this.username = username;
+    this.chatLog = [];
+    this.lastError = null;
+    this.lastKick = null;
+    this.spawnCount = 0;
+    this.protocolDiagnostics = null;
+    this.keepAliveWatchdog = null;
+    this.moddedRegistry = null;
+    this.worldIdentity = null;
+
+    // Pre-fetch modded registry snapshot BEFORE createBot() so bot.registry can be patched
+    // before prismarine-block / prismarine-item / prismarine-recipe initialize on inject_allowed.
+    let fetchedModReg: {
+      snapshot: ModdedRegistrySnapshot | null;
+      source: 'cache' | 'http' | 'file' | null;
+      url: string | null;
+      fromCache: boolean;
+    } | null = null;
+    const cfgRecord = asRecord(this.config);
+    const registry = this.registryOptions ?? asRecord(cfgRecord['moddedRegistry']);
+    const regUrl = typeof registry['url'] === 'string' ? registry['url'] : null;
+    const regPort = typeof registry['port'] === 'number' ? registry['port'] : null;
+    const regSnapshotFile = typeof registry['snapshotFile'] === 'string' ? registry['snapshotFile'] : null;
+    const cacheDir = typeof cfgRecord['cacheDir'] === 'string' ? cfgRecord['cacheDir'] : null;
+    const shouldFetchModReg =
+      this.mode.startsWith('adapted:')
+      || this.adapter !== null
+      || Boolean(regUrl ?? regPort)
+      || Boolean(regSnapshotFile);
+    if (shouldFetchModReg) {
+      try {
+        fetchedModReg = await fetchModdedRegistry({
+          host,
+          serverPort: port,
+          registryPort: regPort,
+          registryUrl: regUrl,
+          snapshotFile: regSnapshotFile,
+          cacheDir,
+          logger: {
+            info: (m: string): void => {
+              this.logger.info(m);
+            },
+            warn: (m: string): void => {
+              this.logger.warn(m);
+            },
+          },
+          deps: {
+            http: nodePlatform.http,
+            files: nodePlatform.files,
+            clock: nodePlatform.clock,
+            ids: nodePlatform.ids,
+          },
+        });
+      } catch (e: unknown) {
+        this.logger.warn('modded registry fetch failed (continuing without it)', errorMessage(e));
+      }
+    }
+
+    const t0 = Date.now();
+    try {
+      const result = await new Promise<{ events: string[]; stage: string }>((resolve, reject) => {
+        let settled = false;
+        let stage = 'creating';
+        let loginSeen = false;
+        const events: string[] = [];
+        let spawnTimer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (err: Error | null, value?: { events: string[]; stage: string }): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (spawnTimer !== null) clearTimeout(spawnTimer);
+          if (err) reject(err);
+          else resolve(value ?? { events, stage });
+        };
+        const timer = setTimeout((): void => {
+          const diag = this.protocolDiagnostics?.summary() ?? null;
+          const wrap = diag?.transportWrapperSuspected;
+          const hint = wrap
+            ? ` (suspected unnegotiated transport wrapper on channel ${wrap.channel}: ${wrap.packets} packets / ${wrap.bytes}B, mapChunks=0; upgrade server compat-mod to >= 0.4.0 or disable wrapper for vanilla clients)`
+            : '';
+          finish(
+            new AgentError(
+              CODES.CONNECT_FAILED,
+              `Timed out after ${timeoutMs}ms waiting for spawn (stage=${stage})${hint}`,
+              { stage, host, port, events, ...(diag ? { protocolDiagnostics: diag } : {}) },
+            ),
+          );
+        }, timeoutMs);
+
+        let bot: MineflayerBotLike;
+        try {
+          bot = mineflayer.createBot({
+            host,
+            port,
+            username,
+            auth,
+            hideErrors: true,
+            logErrors: false,
+            keepAlive: false,
+            ...(version ? { version } : {}),
+          });
+        } catch (e: unknown) {
+          const errRec = asRecord(e);
+          finish(
+            new AgentError(
+              CODES.CONNECT_FAILED,
+              `Failed to create Mineflayer bot: ${errorMessage(e)}`,
+              { stage, host, port, cause: errRec['code'] ?? errRec['name'] },
+            ),
+          );
+          return;
+        }
+        this.bot = bot;
+
+        const captureWorldIdentity = (packet: unknown): void => {
+          const pkt = asRecord(packet);
+          const root = isRecord(pkt['worldState']) ? pkt['worldState'] : pkt;
+          const levelName = root['worldName'] ?? pkt['worldName'] ?? root['name'] ?? pkt['name'] ?? null;
+          const hashedSeed = root['hashedSeed'] ?? pkt['hashedSeed'] ?? null;
+          const dimensionKey = root['worldType'] ?? root['dimension'] ?? pkt['worldType'] ?? pkt['dimension'] ?? null;
+          if (levelName === null && hashedSeed === null && dimensionKey === null) return;
+          const evidence = {
+            levelName: stableJsonValue(levelName),
+            hashedSeed: stableJsonValue(hashedSeed),
+            dimensionKey: stableJsonValue(dimensionKey),
+          };
+          const id = createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0, 20);
+          this.worldIdentity = { id, ...evidence, capturedAt: new Date().toISOString() };
+        };
+        bot._client.on('login', captureWorldIdentity);
+        bot._client.on('respawn', captureWorldIdentity);
+
+        if (fetchedModReg?.snapshot) {
+          const snapshot = fetchedModReg.snapshot;
+          const modRegMeta = fetchedModReg;
+          const injectNow = (): void => {
+            if (!bot.registry || bot._moddedRegistry) return;
+            try {
+              const handle = applyModdedRegistry(bot, snapshot, {
+                ...(modRegMeta.source !== null ? { source: modRegMeta.source } : {}),
+                ...(modRegMeta.url !== null ? { url: modRegMeta.url } : {}),
+                fromCache: modRegMeta.fromCache,
+              });
+              if (handle) {
+                this.moddedRegistry = handle;
+                const typedArmor = Object.fromEntries(
+                  Object.entries(handle.armor)
+                    .filter(([, meta]): boolean => typeof meta.slot === 'string')
+                    .map(([key, meta]) => [key, { ...meta, slot: meta.slot as string }]),
+                );
+                setDynamicModdedMetadata({
+                  foods: handle.foods,
+                  armor: typedArmor,
+                  tools: handle.tools,
+                  hostiles: handle.hostiles,
+                  smeltingByOutput: handle.smeltingByOutput,
+                  logs: handle.logs,
+                  planks: handle.planks,
+                  tags: handle.tags,
+                });
+                events.push(
+                  `modded registry injected (${handle.summary.counts.blocks} blocks, ${handle.summary.counts.items} items, ${handle.summary.counts.craftingRecipes} recipes)`,
+                );
+              }
+            } catch (e: unknown) {
+              events.push(`modded registry inject failed: ${errorMessage(e)}`);
+              this.logger.warn('modded registry inject failed', errorMessage(e));
+            }
+          };
+          if (bot.registry) injectNow();
+          else bot.prependOnceListener('inject_allowed', injectNow);
+        }
+
+        const adapterInstall = this.adapter?.['install'];
+        if (typeof adapterInstall === 'function') {
+          const adapterId = this._adapterId() ?? 'unknown';
+          try {
+            (adapterInstall as (this: unknown, b: unknown, ctx: UnknownRecord) => unknown).call(
+              this.adapter,
+              bot,
+              { phase: 'connect', config: this.config },
+            );
+            events.push(`adapter ${adapterId} hooks installed`);
+          } catch (e: unknown) {
+            events.push(`adapter ${adapterId} install failed: ${errorMessage(e)}`);
+            this.logger.warn('adapter install failed', errorMessage(e));
+          }
+        }
+
+        if (!bot._mcAgentRecipeBypass) installRecipeDecoder(bot._client);
+        this.keepAliveWatchdog = installKeepAliveWatchdog(bot._client, {
+          timeoutMs: keepAliveTimeoutMs,
+          onAdapted: ({ previousMs, nextMs, intervalMs, reason }): void => {
+            events.push(`keepalive-timeout-adapted:${previousMs}->${nextMs}`);
+            this.logger.info(
+              `adjusted keep-alive silence timeout from ${previousMs}ms to ${nextMs}ms (observed server interval=${Math.round(intervalMs)}ms, reason=${reason})`,
+            );
+          },
+        });
+        this.protocolDiagnostics = installProtocolDiagnostics(bot._client, {
+          onTransportWrapperDetected: (info): void => {
+            events.push(`transport-wrapper-suspected:${info.channel}`);
+            this.logger.warn(
+              `unnegotiated play packet transport wrapper suspected on channel ${info.channel} (${info.packets} packets / ${info.bytes}B, chunkBatchFinished=${info.chunkBatchFinished}, mapChunks=${info.mapChunks}); ensure server isolates ConnectionType.OTHER PLAY encoder (compat-mod >= 0.4.0)`,
+            );
+          },
+        });
+        bot._client.on('declare_recipes', (packet: unknown): void => {
+          const pkt = asRecord(packet);
+          this.syncedRecipeCount = Array.isArray(pkt['recipes']) ? pkt['recipes'].length : null;
+        });
+        bot.on('connect', (): void => {
+          stage = 'connected';
+          events.push('connect');
+        });
+        bot.once('login', (): void => {
+          if (settled) return;
+          loginSeen = true;
+          stage = 'login';
+          events.push('login');
+          spawnTimer = setTimeout((): void => {
+            finish(
+              new AgentError(
+                CODES.CONNECT_FAILED,
+                `Logged in to ${host}:${port} but never received a spawn within ${spawnWaitMs}ms`,
+                { stage: 'login', host, port, username, version: bot.version, events },
+              ),
+            );
+          }, spawnWaitMs);
+        });
+        bot.once('spawn', (): void => {
+          stage = 'spawn';
+          events.push('spawn');
+          finish(null, { events, stage });
+        });
+        bot.on('kicked', (reason: unknown, loggedIn: unknown): void => {
+          const text = flattenChat(reason) || '(empty kick reason)';
+          this.lastKick = { at: new Date().toISOString(), reason: text, loggedIn: Boolean(loggedIn) };
+          stage = loggedIn ? 'play' : 'configuration';
+          events.push(`kicked(${stage}): ${truncate(text, 300)}`);
+          finish(
+            new AgentError(
+              CODES.CONNECT_FAILED,
+              `Kicked by server during ${stage}: ${truncate(text, 500)}`,
+              { stage, host, port, username, reason: text, loggedIn: Boolean(loggedIn), events },
+            ),
+          );
+        });
+        bot.on('error', (err: unknown): void => {
+          if (settled) return;
+          this.lastError = errorMessage(err);
+          events.push(`error: ${truncate(this.lastError, 200)}`);
+          if (loginSeen) return;
+          finish(
+            new AgentError(
+              CODES.CONNECT_FAILED,
+              `Connection error during ${stage}: ${this.lastError}`,
+              { stage, host, port, username, cause: asRecord(err)['code'], events },
+            ),
+          );
+        });
+        bot.on('end', (reason: unknown): void => {
+          const reasonText = typeof reason === 'string' ? reason : '';
+          events.push(`end: ${truncate(reasonText, 200)}`);
+          if (!settled) {
+            finish(
+              new AgentError(
+                CODES.CONNECT_FAILED,
+                `Connection ended during ${stage}${reasonText ? `: ${reasonText}` : ''}`,
+                { stage, host, port, username, events },
+              ),
+            );
+          }
+        });
+      });
+
+      const activeBot = this.bot;
+      if (!activeBot) {
+        throw new AgentError(CODES.CONNECT_FAILED, 'Mineflayer bot was cleared during connect');
+      }
+      this.connected = true;
+      this.inWorld = true;
+      this.version = activeBot.version ?? null;
+      this.connectedAt = new Date().toISOString();
+      this.lastError = null;
+      this.recipeBypass = activeBot._mcAgentRecipeBypass ?? null;
+      this._attachPersistentListeners();
+      installModdedBlockCompat(activeBot);
+      try {
+        if (typeof activeBot.waitForChunksToLoad === 'function') {
+          await finishWithin(activeBot.waitForChunksToLoad(), 8000);
+        }
+      } catch {
+        /* best effort */
+      }
+      await sleep(150);
+      if (!this._isActive()) {
+        throw new AgentError(CODES.CONNECT_FAILED, 'Disconnected while loading spawn chunks');
+      }
+      this.logger.info(
+        `mineflayer bot connected to ${host}:${port} as ${username} (${activeBot.version ?? 'unknown'})`,
+        { events: result.events, ms: Date.now() - t0 },
+      );
+      const diagHandle = this.protocolDiagnostics as ProtocolDiagnosticsHandle | null;
+      const modRegHandle = this.moddedRegistry as ModdedRegistryHandle | null;
+      const protocolDiagnostics = diagHandle?.summary() ?? null;
+      return {
+        backend: 'mineflayer',
+        mode: this.mode,
+        adapter: this._adapterId(),
+        host,
+        port,
+        username,
+        version: activeBot.version ?? null,
+        protocolVersion: activeBot.protocolVersion ?? null,
+        moddedRegistry: modRegHandle?.summary ?? null,
+        ...(protocolDiagnostics ? { protocolDiagnostics } : {}),
+        worldIdentity: this.worldIdentity,
+        spawnEvents: result.events,
+        connectDurationMs: Date.now() - t0,
+      };
+    } catch (e: unknown) {
+      this.lastError = errorMessage(e);
+      try {
+        if (this.bot && !this.bot._client.ended) this.bot.quit('connect failed');
+        this.bot?._client.socket?.destroy?.();
+      } catch {
+        /* ignore cleanup errors */
+      }
+      (this.protocolDiagnostics as ProtocolDiagnosticsHandle | null)?.dispose();
+      this.protocolDiagnostics = null;
+      (this.keepAliveWatchdog as KeepAliveWatchdogHandle | null)?.dispose();
+      this.keepAliveWatchdog = null;
+      if ((this.moddedRegistry as ModdedRegistryHandle | null) !== null) {
+        clearDynamicModdedMetadata();
+        clearDynamicLocalization();
+      }
+      this.moddedRegistry = null;
+      this.bot = null;
+      this.connected = false;
+      this.inWorld = false;
+      throw e;
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private _collectDamageContext(position: Vec3Like | null | undefined): UnknownRecord {
+    const bot = this.bot;
+    if (!bot || !position) return { nearbyBlocks: [], nearbyEntities: [] };
+    const base = typeof position.floored === 'function'
+      ? position.floored()
+      : new Vec3(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
+    const nearbyBlocks: UnknownRecord[] = [];
+    const seenBlocks = new Set<string>();
+    const offsets: readonly [number, number, number][] = [
+      [0, -1, 0], [0, 0, 0], [0, 1, 0],
+      [1, -1, 0], [-1, -1, 0], [0, -1, 1], [0, -1, -1],
+      [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+      [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
+    ];
+    for (const [dx, dy, dz] of offsets) {
+      const p = base.offset(dx, dy, dz);
+      const block = bot.blockAt(p);
+      if (!block || block.isAir || /^(air|cave_air|void_air)$/i.test(block.name ?? '')) continue;
+      const key = `${p.x},${p.y},${p.z}`;
+      if (seenBlocks.has(key)) continue;
+      seenBlocks.add(key);
+      const properties = isRecord(block.properties) ? block.properties : null;
+      nearbyBlocks.push({
+        name: block.name,
+        position: { x: p.x, y: p.y, z: p.z },
+        ...(block.stateId !== undefined ? { stateId: block.stateId } : {}),
+        ...(block.boundingBox ? { boundingBox: block.boundingBox } : {}),
+        ...(block.solid !== undefined ? { solid: block.solid } : {}),
+        ...(properties ? { properties } : {}),
+      });
+    }
+
+    const nearbyEntities = Object.values(bot.entities ?? {})
+      .filter((entity): entity is MineflayerEntityLike => Boolean(entity && entity !== bot.entity))
+      .map((entity) => {
+        const distance = entity.position.distanceTo(position);
+        const profile = classifyHostile(entity.name);
+        const blocked = sampleBarrierPositions(position, entity.position).some((p): boolean =>
+          isSolidBarrierBlock(bot.blockAt(new Vec3(p.x, p.y, p.z))),
+        );
+        return { entity, distance, profile, lineOfSight: !blocked };
+      })
+      .filter((entry): boolean => Number.isFinite(entry.distance) && entry.distance <= 16)
+      .sort((a, b): number => a.distance - b.distance)
+      .slice(0, 16)
+      .map(({ entity, distance, profile, lineOfSight }) => ({
+        id: entity.id,
+        name: entity.name ?? entity.displayName ?? entity.type ?? 'unknown entity',
+        type: entity.type ?? null,
+        player: Boolean(entity.player ?? entity.username),
+        position: posObj(entity.position),
+        distance: Math.round(distance * 10) / 10,
+        archetype: profile.archetype,
+        lineOfSight,
+      }));
+    return { nearbyBlocks, nearbyEntities };
+  }
+
+  private _attachPersistentListeners(): void {
+    const bot = this.bot;
+    if (!bot) return;
+    bot.on('error', (err: unknown): void => {
+      const msg = errorMessage(err);
+      this.lastError = msg;
+      if (/PartialReadError|unlock_recipes|declare_recipes/i.test(msg)) {
+        this.protocolDiagnostics?.recordParseError(err);
+        this.logger.debug('mineflayer non-fatal packet parse warning', truncate(msg, 200));
+        return;
+      }
+      this.logger.warn('mineflayer bot error', msg);
+    });
+    bot.on('kicked', (reason: unknown, loggedIn: unknown): void => {
+      const text = flattenChat(reason) || '(empty kick reason)';
+      this.lastKick = { at: new Date().toISOString(), reason: text, loggedIn: Boolean(loggedIn) };
+      this.inWorld = false;
+      this.logger.warn('mineflayer bot kicked', this.lastKick);
+    });
+    bot.on('end', (reason: unknown): void => {
+      this._ended = true;
+      this.connected = false;
+      this.inWorld = false;
+      const reasonText = typeof reason === 'string' ? reason : '';
+      this.logger.info('mineflayer bot connection ended', reasonText);
+      this.emit('disconnected', { reason: reasonText });
+    });
+    bot.on('spawn', (): void => {
+      this.spawnCount += 1;
+      this.inWorld = true;
+      this.emit('gameEvent', { type: 'respawn', data: { spawnCount: this.spawnCount } });
+    });
+    bot.on('death', (): void => {
+      this.logger.info('mineflayer bot died');
+      const deathPosition = bot.entity?.position;
+      const context = this._collectDamageContext(deathPosition);
+      this.emit('gameEvent', {
+        type: 'death',
+        data: {
+          position: posObj(deathPosition),
+          ...context,
+        },
+      });
+    });
+
+    let prevHealth: number | null = typeof bot.health === 'number' ? bot.health : null;
+    let source: { at: number; attacker: UnknownRecord | null } | null = null;
+    bot._client.on('damage_event', (packet: unknown): void => {
+      const pkt = asRecord(packet);
+      if (pkt['entityId'] !== bot.entity?.id) return;
+      const rawCause = pkt['sourceCauseId'] ?? pkt['sourceDirectId'];
+      const cause = typeof rawCause === 'number' && rawCause > 0 ? rawCause : 0;
+      const e = cause > 0 ? bot.entities?.[String(cause - 1)] : undefined;
+      source = {
+        at: Date.now(),
+        attacker: e && e !== bot.entity
+          ? {
+              id: e.id,
+              name: e.name ?? e.type,
+              username: e.username,
+              type: e.type,
+              player: Boolean(e.player),
+              position: posObj(e.position),
+            }
+          : null,
+      };
+    });
+    bot.on('health', (): void => {
+      const hp = bot.health;
+      if (typeof hp === 'number' && typeof prevHealth === 'number' && hp < prevHealth && hp > 0) {
+        const damage = Math.round((prevHealth - hp) * 10) / 10;
+        const selfPos = bot.entity?.position;
+        const attacker = source && Date.now() - source.at <= 1000 ? source.attacker : null;
+        source = null;
+        this.emit('gameEvent', {
+          type: 'under_attack',
+          data: {
+            damage,
+            health: hp,
+            food: bot.food,
+            attacker,
+            position: posObj(selfPos),
+            ...this._collectDamageContext(selfPos),
+          },
+        });
+      }
+      if (typeof hp === 'number' && (hp <= 0 || (prevHealth !== null && hp > prevHealth))) {
+        source = null;
+      }
+      if (typeof hp === 'number') prevHealth = hp;
+      if (typeof hp === 'number' && hp > 0 && hp <= 10) {
+        this.emit('gameEvent', { type: 'health_low', data: { health: hp, food: bot.food } });
+      }
+    });
+    bot.on('messagestr', (message: unknown, position: unknown, jsonMsg: unknown, sender: unknown): void => {
+      try {
+        const entry: ChatLogEntry = {
+          at: new Date().toISOString(),
+          text: typeof message === 'string' ? message : flattenChat(jsonMsg),
+          position: position ?? null,
+          sender: typeof sender === 'string' ? sender : null,
+        };
+        this._pushChat(entry);
+        this.emit('gameEvent', { type: 'chat', data: entry });
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+
+  private _pushChat(entry: ChatLogEntry): void {
+    this.chatLog.push(entry);
+    if (this.chatLog.length > CHAT_LOG_LIMIT) {
+      this.chatLog.splice(0, this.chatLog.length - CHAT_LOG_LIMIT);
+    }
+  }
+
+  private _requireBot(): MineflayerBotLike {
+    if (!this.bot || !this.connected) {
+      throw new AgentError(CODES.NOT_CONNECTED, 'No active Mineflayer connection. Call mc_connect first.', {
+        mode: this.mode,
+        backend: 'mineflayer',
+      });
+    }
+    return this.bot;
+  }
+
+  private _requireInWorld(): { bot: MineflayerBotLike; entity: MineflayerEntityLike } {
+    const bot = this._requireBot();
+    if (!this.inWorld || !bot.entity) {
+      throw new AgentError(CODES.NOT_IN_WORLD, 'Mineflayer bot is connected but not spawned in a world yet.', {
+        mode: this.mode,
+        backend: 'mineflayer',
+      });
+    }
+    return { bot, entity: bot.entity };
+  }
+
+  private async _waitTicks(ticks: number): Promise<void> {
+    const bot = this._requireBot();
+    if (typeof bot.waitForTicks === 'function') {
+      await bot.waitForTicks(ticks);
+      return;
+    }
+    await sleep(ticks * 50);
+  }
+
+  state(): UnknownRecord {
+    const d = this.describe();
+    if (!this.bot || !this.connected) {
+      return { ...d, inWorld: false, capabilities: this.capabilities() };
+    }
+    const bot = this.bot;
+    const ent = bot.entity;
+    const pos = ent?.position;
+    const timeOfDay = bot.time?.timeOfDay ?? null;
+    let inWater = Boolean(ent?.isInWater);
+    if (pos) {
+      try {
+        const feet = bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
+        const head = bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 1), Math.floor(pos.z)));
+        inWater = inWater || isWaterBlockName(feet?.name) || isWaterBlockName(head?.name);
+      } catch {
+        /* Keep Mineflayer's entity flag when block data is temporarily unavailable. */
+      }
+    }
+    const oxygen = inWater ? (bot.oxygenLevel ?? null) : null;
+    const playersMap = bot.players ?? {};
+    return {
+      ...d,
+      inWorld: this.inWorld && Boolean(ent),
+      dead: bot.health === 0,
+      dimension: bot.game?.dimension ?? null,
+      gameMode: bot.game?.gameMode ?? null,
+      playerName: bot.username ?? this.username,
+      username: bot.username ?? this.username,
+      uuid: bot.player?.uuid ?? null,
+      position: posObj(pos),
+      blockPosition: pos ? { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) } : null,
+      ...minecraftAngles(ent?.yaw, ent?.pitch),
+      velocity: ent?.velocity ? posObj(ent.velocity) : null,
+      onGround: ent?.onGround ?? null,
+      health: bot.health ?? null,
+      food: bot.food ?? null,
+      foodSaturation: bot.foodSaturation ?? null,
+      oxygen,
+      inWater,
+      vehicle: bot.vehicle
+        ? {
+            id: bot.vehicle.id,
+            name: bot.vehicle.name ?? bot.vehicle.displayName ?? null,
+            type: bot.vehicle.type ?? bot.vehicle.kind ?? null,
+            position: posObj(bot.vehicle.position),
+          }
+        : null,
+      experience: bot.experience
+        ? {
+            level: bot.experience.level ?? null,
+            points: bot.experience.points ?? null,
+            progress: bot.experience.progress ?? null,
+          }
+        : null,
+      game: {
+        gameMode: bot.game?.gameMode ?? null,
+        dimension: bot.game?.dimension ?? null,
+        difficulty: bot.game?.difficulty ?? null,
+        hardcore: bot.game?.hardcore ?? null,
+        serverBrand: bot.game?.serverBrand ?? null,
+        levelType: bot.game?.levelType ?? null,
+      },
+      time: {
+        age: bot.time?.age ?? null,
+        timeOfDay,
+        day: bot.time?.day ?? null,
+        isDay: typeof timeOfDay === 'number' ? timeOfDay < 13000 : null,
+      },
+      weather: {
+        isRaining: typeof bot.isRaining === 'boolean' ? bot.isRaining : null,
+        thunderState: bot.thunderState ?? null,
+      },
+      heldItem: itemObj(bot.heldItem),
+      quickBarSlot: bot.quickBarSlot ?? null,
+      entityCount: Object.keys(bot.entities ?? {}).length,
+      playerCount: Object.keys(playersMap).length,
+      players: Object.keys(playersMap)
+        .slice(0, 20)
+        .map((name) => ({ name, ping: playersMap[name]?.ping ?? null })),
+      capabilities: this.capabilities(),
+    };
+  }
+
+  async observe(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const { bot } = this._requireInWorld();
+    const radius = clampInt(args['radius'], 2, 16, 8);
+    const entityRadius = clampInt(args['entityRadius'], 1, 64, 16);
+    const includeBlocks = args['includeBlocks'] !== false;
+    const includeEntities = args['includeEntities'] !== false;
+    const includeInventory = args['includeInventory'] !== false;
+    const chatLimit = clampInt(args['chatLimit'], 0, 50, 5);
+    const st = this.state();
+    const out: UnknownRecord = {
+      backend: 'mineflayer',
+      mode: this.mode,
+      adapter: this._adapterId(),
+      observedAt: new Date().toISOString(),
+      state: st,
+    };
+
+    if (includeBlocks) {
+      let nearbyBlocks = this._scanNearbyBlocks(radius);
+      if (nearbyBlocks.nonAir === 0) {
+        try {
+          if (typeof bot.waitForChunksToLoad === 'function') {
+            await finishWithin(bot.waitForChunksToLoad(), 2500);
+          }
+        } catch {
+          /* ignore */
+        }
+        await sleep(150);
+        nearbyBlocks = this._scanNearbyBlocks(radius);
+      }
+      out['nearbyBlocks'] = nearbyBlocks;
+    }
+    let nearbyEntities: { entities: { name: string | null; zhName?: string; distance: number }[] } | null = null;
+    if (includeEntities) {
+      nearbyEntities = this._listEntities(entityRadius, 30);
+      out['nearbyEntities'] = nearbyEntities;
+    }
+    if (includeInventory) out['inventory'] = this._inventorySnapshot();
+    if (chatLimit > 0) out['chat'] = this.chatLog.slice(-chatLimit);
+
+    const warnings: UnknownRecord[] = [];
+    const gameRec = asRecord(st['game']);
+    const gm = typeof gameRec['gameMode'] === 'string' ? gameRec['gameMode'].toLowerCase() : '';
+    if (gm !== 'creative' && gm !== 'spectator') {
+      const health = st['health'];
+      const food = st['food'];
+      if (typeof health === 'number' && health <= DANGER_HEALTH) {
+        warnings.push({ code: 'LOW_HEALTH', message: `Health is critically low (${health}/20)` });
+      }
+      if (typeof food === 'number' && food <= 8) {
+        warnings.push({ code: 'LOW_FOOD', message: `Hunger is low (${food}/20)` });
+      }
+      const timeRec = asRecord(st['time']);
+      if (timeRec['isDay'] === false) {
+        warnings.push({ code: 'NIGHT_TIME', message: 'It is currently night — hostile mobs spawn outdoors' });
+      }
+      const hostiles = (nearbyEntities?.entities ?? []).filter((e): boolean => {
+        const profile = classifyHostile(e.name);
+        return profile.hostile && !profile.passiveUntilProvoked && e.distance <= 14;
+      });
+      const nearest = hostiles[0];
+      if (nearest) {
+        warnings.push({
+          code: 'HOSTILES_NEARBY',
+          count: hostiles.length,
+          nearest: { name: nearest.name, zhName: nearest.zhName ?? null, distance: nearest.distance },
+          message: `${hostiles.length} hostile(s) nearby; closest: ${nearest.zhName ?? nearest.name ?? 'hostile'} (${nearest.distance}m)`,
+        });
+      }
+    }
+    if (warnings.length > 0) out['warnings'] = warnings;
+    return out;
+  }
+
+  private _scanNearbyBlocks(radius: number): {
+    radius: number;
+    origin: { x: number; y: number; z: number };
+    scanned: number;
+    nonAir: number;
+    counts: Record<string, number>;
+    labels: Record<string, string>;
+    nearest: Record<string, { x: number; y: number; z: number; distance: number }>;
+    truncated: boolean;
+  } {
+    const { bot, entity } = this._requireInWorld();
+    const base = entity.position.floored();
+    const counts: Record<string, number> = {};
+    const nearest: Record<string, { x: number; y: number; z: number; distance: number }> = {};
+    const nearestSq = new Map<string, number>();
+    let scanned = 0;
+    let nonAir = 0;
+    const r2 = radius * radius;
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        const xy2 = dx * dx + dy * dy;
+        if (xy2 > r2) continue;
+        const limit = Math.floor(Math.sqrt(r2 - xy2));
+        for (let dz = -limit; dz <= limit; dz++) {
+          const d2 = xy2 + dz * dz;
+          scanned += 1;
+          const block = bot.blockAt(new Vec3(base.x + dx, base.y + dy, base.z + dz), false);
+          if (!block) continue;
+          const name = block.name;
+          if (!name || name === 'air' || name === 'cave_air' || name === 'void_air') continue;
+          nonAir += 1;
+          counts[name] = (counts[name] ?? 0) + 1;
+          if (d2 < (nearestSq.get(name) ?? Infinity)) {
+            nearestSq.set(name, d2);
+            nearest[name] = {
+              x: base.x + dx,
+              y: base.y + dy,
+              z: base.z + dz,
+              distance: Math.round(Math.sqrt(d2) * 100) / 100,
+            };
+          }
+        }
+      }
+    }
+    const sortedCounts = Object.fromEntries(
+      Object.entries(counts)
+        .sort((a, b): number => b[1] - a[1])
+        .slice(0, 40),
+    );
+    const labels: Record<string, string> = {};
+    for (const bName of Object.keys(sortedCounts)) {
+      const loc = describeBlock(bName);
+      if (loc.zhName) labels[bName] = loc.zhName;
+    }
+    return {
+      radius,
+      origin: { x: base.x, y: base.y, z: base.z },
+      scanned,
+      nonAir,
+      counts: sortedCounts,
+      labels,
+      nearest,
+      truncated: Object.keys(counts).length > 40,
+    };
+  }
+
+  private _listEntities(radius: number, limit = 50): {
+    radius: number;
+    total: number;
+    entities: {
+      id: number;
+      type: string | null;
+      name: string | null;
+      displayName: string | null;
+      zhName?: string;
+      description?: string;
+      username: string | null;
+      position: { x: number; y: number; z: number } | null;
+      distance: number;
+      health?: number;
+      player?: boolean;
+      itemName?: string;
+      itemCount?: number;
+      item?: SerializedItem;
+    }[];
+    truncated: boolean;
+  } {
+    const { bot, entity: self } = this._requireInWorld();
+    const list: {
+      id: number;
+      type: string | null;
+      name: string | null;
+      displayName: string | null;
+      zhName?: string;
+      description?: string;
+      username: string | null;
+      position: { x: number; y: number; z: number } | null;
+      distance: number;
+      health?: number;
+      player?: boolean;
+      itemName?: string;
+      itemCount?: number;
+      item?: SerializedItem;
+    }[] = [];
+    for (const e of Object.values(bot.entities ?? {})) {
+      if (!e || e === self) continue;
+      const dist = e.position.distanceTo(self.position);
+      if (dist > radius) continue;
+      const eName = e.name ?? e.displayName ?? null;
+      const loc: { zhName?: string | null; description?: string | null } = e.player
+        ? {}
+        : describeEntity(eName, { displayName: e.displayName ?? null });
+      const droppedStack = entityItemStack(e);
+      const droppedItem = droppedStack ? itemObj(droppedStack, bot.registry ?? null) : null;
+      list.push({
+        id: e.id,
+        type: e.type ?? e.kind ?? null,
+        name: eName,
+        displayName: e.displayName ?? null,
+        ...(loc.zhName ? { zhName: loc.zhName } : {}),
+        ...(loc.description ? { description: loc.description } : {}),
+        username: e.username ?? null,
+        position: posObj(e.position),
+        distance: Math.round(dist * 100) / 100,
+        ...(e.health !== undefined ? { health: e.health } : {}),
+        ...(e.player ? { player: true } : {}),
+        ...(droppedItem?.name ? { itemName: droppedItem.name, itemCount: droppedItem.count, item: droppedItem } : {}),
+      });
+    }
+    list.sort((a, b): number => a.distance - b.distance);
+    return { radius, total: list.length, entities: list.slice(0, limit), truncated: list.length > limit };
+  }
+
+  private _inventorySnapshot(): {
+    selectedSlot: number | null;
+    mainHand: SerializedItem | null;
+    offHand: SerializedItem | null;
+    armor: SerializedItem[];
+    items: SerializedItem[];
+    counts: Record<string, number>;
+    itemCount: number;
+    emptySlots: number;
+  } {
+    const bot = this._requireBot();
+    const rawSlots = bot.inventory?.slots ?? [];
+    const items = (bot.inventory?.items?.() ?? [])
+      .map((it): SerializedItem | null => itemObj(it, bot.registry ?? null))
+      .filter((it): it is SerializedItem => it !== null);
+    const counts: Record<string, number> = {};
+    for (const it of items) counts[it.name] = (counts[it.name] ?? 0) + it.count;
+    let emptySlots = 0;
+    for (let s = 9; s <= 44; s++) {
+      if (!rawSlots[s]) emptySlots += 1;
+    }
+    const armor: SerializedItem[] = [];
+    for (const s of [5, 6, 7, 8]) {
+      const slotItem = itemObj(rawSlots[s]);
+      if (slotItem) armor.push(slotItem);
+    }
+    return {
+      selectedSlot: bot.quickBarSlot ?? null,
+      mainHand: itemObj(bot.heldItem),
+      offHand: itemObj(rawSlots[45] ?? null),
+      armor,
+      items,
+      counts,
+      itemCount: items.reduce((n, it): number => n + it.count, 0),
+      emptySlots,
+    };
+  }
+
+  inventory(): Promise<UnknownRecord> {
+    this._requireBot();
+    return Promise.resolve({ ok: true, backend: 'mineflayer', ...this._inventorySnapshot() });
+  }
+
+  container(): Promise<UnknownRecord> {
+    const bot = this._requireBot();
+    const win = bot.currentWindow ?? null;
+    if (!win) {
+      const invSlots = (bot.inventory?.slots ?? []).map((item, index) => ({
+        index,
+        isPlayerSlot: true,
+        ...(item ? { item: itemObj(item, bot.registry ?? null) } : { empty: true }),
+      }));
+      return Promise.resolve({
+        ok: true,
+        backend: 'mineflayer',
+        open: false,
+        isPlayerInventory: true,
+        screen: null,
+        menuType: 'minecraft:player_inventory',
+        windowId: 0,
+        title: null,
+        containerSlotCount: 0,
+        totalSlots: invSlots.length,
+        slots: invSlots,
+        carried: itemObj(bot.inventory?.selectedItem ?? null),
+        selectedSlot: bot.quickBarSlot ?? null,
+      });
+    }
+    const invStart = typeof win.inventoryStart === 'number'
+      ? win.inventoryStart
+      : Math.max(0, (win.slots?.length ?? 0) - 36);
+    const slots = (win.slots ?? []).map((item, index) => ({
+      index,
+      isPlayerSlot: index >= invStart,
+      ...(item ? { item: itemObj(item, bot.registry ?? null) } : { empty: true }),
+    }));
+    const rawType = typeof win.type === 'string' && win.type !== '' ? win.type : 'container';
+    const screenType = rawType.includes(':') ? rawType : `minecraft:${rawType}`;
+    return Promise.resolve({
+      ok: true,
+      backend: 'mineflayer',
+      open: true,
+      isPlayerInventory: false,
+      screen: screenType,
+      menuType: screenType,
+      windowId: win.id ?? null,
+      title: win.title ? flattenChat(win.title) : null,
+      containerSlotCount: invStart,
+      totalSlots: slots.length,
+      slots,
+      carried: itemObj(win.selectedItem ?? null, bot.registry ?? null),
+      selectedSlot: bot.quickBarSlot ?? null,
+    });
+  }
+
+  async closeContainer(): Promise<UnknownRecord> {
+    const bot = this._requireBot();
+    if (bot.currentWindow) {
+      try {
+        bot.closeWindow(bot.currentWindow);
+      } catch {
+        /* ignore */
+      }
+      await this._waitTicks(2).catch((): void => undefined);
+    }
+    return { ok: true, backend: 'mineflayer', closed: true };
+  }
+
+  async screen(): Promise<UnknownRecord> {
+    const c = await this.container();
+    if (!c['open']) {
+      return {
+        backend: 'mineflayer',
+        screen: null,
+        open: false,
+        containerSlotCount: 0,
+        slots: c['slots'],
+        selectedSlot: c['selectedSlot'],
+        note: 'No container/window open. Mineflayer bots have no rendered GUI; use mc_observe/mc_state for world data.',
+      };
+    }
+    return {
+      backend: 'mineflayer',
+      screen: c['screen'],
+      open: true,
+      menuType: c['menuType'],
+      windowId: c['windowId'],
+      title: c['title'],
+      containerSlotCount: c['containerSlotCount'],
+      totalSlots: c['totalSlots'],
+      slots: c['slots'],
+      carried: c['carried'],
+      selectedSlot: c['selectedSlot'],
+    };
+  }
+
+  async findBlocks(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const { bot, entity } = this._requireInWorld();
+    const raw = args['blocks'] !== undefined ? args['blocks'] : args['block'];
+    const arr: unknown[] = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string'
+        ? raw.split(/[,\s]+/)
+        : [];
+    const names = [...new Set(arr.map((v): string => normalizeItemName(v)).filter((s): boolean => s !== ''))];
+    if (names.length === 0) {
+      throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
+    }
+    const reg = bot.registry?.blocksByName ?? {};
+    const ids = names
+      .map((n): number | undefined => reg[n]?.id)
+      .filter((id): id is number => id !== undefined);
+    const radLim = clampInt(args['radius'], 1, 160, 24);
+    const lim = clampInt(args['maxCount'], 1, 256, 32);
+    const origin = entity.position.floored();
+    if (ids.length === 0) {
+      return {
+        ok: true,
+        backend: 'mineflayer',
+        origin: { x: origin.x, y: origin.y, z: origin.z },
+        radius: radLim,
+        total: 0,
+        truncated: false,
+        blocks: [],
+      };
+    }
+    const { positions, total, coverage } = await surveyLoadedBlocks(
+      bot as unknown as BlockSearchBotLike,
+      ids,
+      radLim,
+      lim,
+      { exactTotal: true },
+    );
+    const found = positions.map((pos) => {
+      const vec = new Vec3(pos.x, pos.y, pos.z);
+      return {
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        name: bot.blockAt(vec, false)?.name ?? 'unknown',
+        distance: Math.round(Math.hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) * 100) / 100,
+      };
+    });
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      origin: { x: origin.x, y: origin.y, z: origin.z },
+      radius: radLim,
+      coverage,
+      total,
+      truncated: total > lim,
+      blocks: found,
+    };
+  }
+
+  blocksAt(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const { bot } = this._requireInWorld();
+    const rawPositions = args['positions'];
+    const list: UnknownRecord[] = Array.isArray(rawPositions) && rawPositions.length > 0
+      ? rawPositions.filter((p): p is UnknownRecord => isRecord(p))
+      : Number.isFinite(Number(args['x'])) && Number.isFinite(Number(args['y'])) && Number.isFinite(Number(args['z']))
+        ? [{ x: args['x'], y: args['y'], z: args['z'] }]
+        : [];
+    if (list.length === 0) {
+      throw new AgentError(CODES.INVALID_ARGS, 'positions[] or x,y,z required');
+    }
+    const blocks = list.map((p) => {
+      const bx = Math.floor(Number(p['x']));
+      const by = Math.floor(Number(p['y']));
+      const bz = Math.floor(Number(p['z']));
+      const b = bot.blockAt(new Vec3(bx, by, bz));
+      const name = b?.name ?? 'air';
+      const isAir = !b || name === 'air' || name === 'cave_air' || name === 'void_air';
+      const properties = readBlockProperties(b);
+      const replaceable = isReplaceableBlock(b);
+      return {
+        x: bx,
+        y: by,
+        z: bz,
+        name,
+        loaded: Boolean(b),
+        known: Boolean(b),
+        isAir,
+        replaceable,
+        solid: !isAir && !replaceable && b.boundingBox === 'block',
+        ...(b?.boundingBox ? { boundingBox: b.boundingBox } : {}),
+        liquid: /(?:^|:)(?:water|flowing_water|lava|flowing_lava|bubble_column)$/.test(name.toLowerCase()),
+        ...(properties && Object.keys(properties).length > 0 ? { properties } : {}),
+        ...(typeof b?.stateId === 'number' && Number.isInteger(b.stateId) ? { stateId: b.stateId } : {}),
+      };
+    });
+    return Promise.resolve({ ok: true, backend: 'mineflayer', blocks });
+  }
+
+  async blocksBox(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const bounds = {
+      minX: Math.floor(Number(args['minX'])),
+      maxX: Math.floor(Number(args['maxX'])),
+      minY: Math.floor(Number(args['minY'])),
+      maxY: Math.floor(Number(args['maxY'])),
+      minZ: Math.floor(Number(args['minZ'])),
+      maxZ: Math.floor(Number(args['maxZ'])),
+    };
+    if (
+      Object.values(bounds).some((v): boolean => !Number.isFinite(v))
+      || bounds.maxX < bounds.minX
+      || bounds.maxY < bounds.minY
+      || bounds.maxZ < bounds.minZ
+    ) {
+      throw new AgentError(CODES.INVALID_ARGS, 'min/max coordinates are required for blocksBox');
+    }
+    const volume = (bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1) * (bounds.maxZ - bounds.minZ + 1);
+    if (volume > 32000) {
+      throw new AgentError(CODES.INVALID_ARGS, 'voxel box is too large (maximum 32000 cells)');
+    }
+    const positions: { x: number; y: number; z: number }[] = [];
+    for (let x = bounds.minX; x <= bounds.maxX; x++) {
+      for (let y = bounds.minY; y <= bounds.maxY; y++) {
+        for (let z = bounds.minZ; z <= bounds.maxZ; z++) positions.push({ x, y, z });
+      }
+    }
+    return { ...(await this.blocksAt({ positions })), ...bounds, volume };
+  }
+
+  raycast(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const { bot, entity } = this._requireInWorld();
+    const originArg = asRecord(args['origin']);
+    const start = isRecord(args['origin'])
+      && [originArg['x'], originArg['y'], originArg['z']].every((n): boolean => Number.isFinite(Number(n)))
+      ? new Vec3(Number(originArg['x']), Number(originArg['y']), Number(originArg['z']))
+      : entity.position.offset(0, entity.height ? entity.height * 0.85 : 1.62, 0);
+
+    const dirArg = asRecord(args['direction']);
+    let dir: Vec3Like;
+    if (
+      isRecord(args['direction'])
+      && [dirArg['x'], dirArg['y'], dirArg['z']].every((n): boolean => Number.isFinite(Number(n)))
+    ) {
+      dir = new Vec3(Number(dirArg['x']), Number(dirArg['y']), Number(dirArg['z']));
+    } else if (
+      (args['yaw'] !== undefined && Number.isFinite(Number(args['yaw'])))
+      || (args['pitch'] !== undefined && Number.isFinite(Number(args['pitch'])))
+    ) {
+      const yawRad = (Number(args['yaw'] ?? 0) * Math.PI) / 180;
+      const pitchRad = (Number(args['pitch'] ?? 0) * Math.PI) / 180;
+      dir = new Vec3(
+        -Math.sin(yawRad) * Math.cos(pitchRad),
+        -Math.sin(pitchRad),
+        Math.cos(yawRad) * Math.cos(pitchRad),
+      );
+    } else if (typeof bot.getViewDirection === 'function') {
+      dir = bot.getViewDirection();
+    } else {
+      dir = new Vec3(0, 0, 1);
+    }
+    if (dir.norm() < 1e-6) {
+      throw new AgentError(CODES.INVALID_ARGS, 'direction must not be zero');
+    }
+    const maxDistRaw = Number(args['maxDistance'] ?? 32);
+    const range = Math.max(0.1, Math.min(256, Number.isFinite(maxDistRaw) && maxDistRaw > 0 ? maxDistRaw : 32));
+    const normalized = dir.normalize();
+    const hit = bot.world?.raycast?.(start, normalized, range) ?? null;
+    const block = hit?.position ? bot.blockAt(hit.position, false) : null;
+    return Promise.resolve({
+      ok: true,
+      backend: 'mineflayer',
+      origin: posObj(start),
+      direction: posObj(normalized),
+      maxDistance: range,
+      hit: block
+        ? {
+            x: block.position.x,
+            y: block.position.y,
+            z: block.position.z,
+            name: block.name,
+            stateId: block.stateId ?? null,
+            properties: readBlockProperties(block) ?? {},
+            distance: r3(start.distanceTo(block.position)),
+          }
+        : null,
+    });
+  }
+
+  async equip(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const { bot } = this._requireInWorld();
+    const rawDest = typeof args['destination'] === 'string' && args['destination'] !== ''
+      ? args['destination']
+      : 'hand';
+    const destMap: Readonly<Record<string, string>> = {
+      hand: 'hand',
+      offhand: 'off-hand',
+      'off-hand': 'off-hand',
+      head: 'head',
+      helmet: 'head',
+      torso: 'torso',
+      chest: 'torso',
+      chestplate: 'torso',
+      legs: 'legs',
+      leggings: 'legs',
+      feet: 'feet',
+      boots: 'feet',
+    };
+    const dest = destMap[rawDest.toLowerCase()];
+    if (!dest) {
+      throw new AgentError(CODES.INVALID_ARGS, `Unknown equip destination "${rawDest}"`);
+    }
+    const slot = args['slot'];
+    const item = args['item'];
+    let targetItem: MineflayerItemLike | null = null;
+    if (slot !== undefined && slot !== null) {
+      targetItem = bot.inventory?.slots?.[Number(slot)] ?? null;
+    } else if (typeof item === 'string' && item !== '') {
+      const wanted = normalizeItemName(item);
+      targetItem = (bot.inventory?.items?.() ?? []).find((it): boolean => normalizeItemName(it.name) === wanted) ?? null;
+    }
+    if (!targetItem) {
+      const label = typeof item === 'string' ? item : typeof slot === 'number' ? String(slot) : 'unknown';
+      throw new AgentError(CODES.ACTION_FAILED, `Item "${label}" not found in inventory`);
+    }
+    await bot.equip(targetItem, dest);
+    await this._waitTicks(1).catch((): void => undefined);
+    const wantedName = normalizeItemName(targetItem.name ?? (typeof item === 'string' ? item : ''));
+    if (dest === 'hand') {
+      const heldName = normalizeItemName(bot.heldItem?.name ?? '');
+      let confirmedName = heldName;
+      for (let attempt = 0; confirmedName !== wantedName && attempt < 6; attempt++) {
+        bot.updateHeldItem?.();
+        await this._waitTicks(1).catch((): void => undefined);
+        confirmedName = normalizeItemName(bot.heldItem?.name ?? '');
+      }
+      if (confirmedName !== wantedName) {
+        throw new AgentError(CODES.ACTION_FAILED, `Server did not equip ${wantedName} in the hand`, {
+          reason: 'EQUIP_NOT_CONFIRMED',
+          requested: wantedName,
+          held: confirmedName || heldName || null,
+          sourceSlot: targetItem.slot,
+          quickBarSlot: bot.quickBarSlot ?? null,
+        });
+      }
+    } else if (dest === 'off-hand') {
+      const heldName = normalizeItemName(bot.inventory?.slots?.[45]?.name ?? '');
+      if (heldName !== wantedName) {
+        throw new AgentError(CODES.ACTION_FAILED, `Server did not equip ${wantedName} in the offhand`, {
+          reason: 'EQUIP_NOT_CONFIRMED',
+          requested: wantedName,
+          held: heldName || null,
+          sourceSlot: targetItem.slot,
+        });
+      }
+    }
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      equipped: true,
+      item: targetItem.name,
+      destination: rawDest,
+      inventory: this._inventorySnapshot(),
+      state: this.state(),
+    };
+  }
+
+  recipes(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const bot = this._requireBot();
+    const wanted = normalizeItemName(args['item']);
+    if (!wanted) throw new AgentError(CODES.INVALID_ARGS, 'item is required');
+    const reg = bot.registry;
+    const itemDef = reg?.itemsByName?.[wanted];
+    const crafting: UnknownRecord[] = [];
+
+    const moddedRecs = bot._moddedRegistry?.recipesByResult?.[wanted];
+    if (moddedRecs && moddedRecs.length > 0) {
+      for (const mr of moddedRecs) {
+        const mrIngredients = mr.ingredients ?? [];
+        crafting.push({
+          ...mr,
+          ingredients: mrIngredients.map((ing) => ({
+            choices: [...(ing.choices ?? [])],
+            count: ing.count,
+          })),
+        });
+      }
+    }
+
+    if (itemDef && reg.recipes?.[itemDef.id]) {
+      const rawRecipes = reg.recipes[itemDef.id] ?? [];
+      interface SingleRecipe {
+        id: string;
+        result: string;
+        resultCount: number;
+        requiresTable: boolean;
+        ingredients: { choices: string[]; count: number }[];
+      }
+      const singleList: SingleRecipe[] = [];
+      for (let idx = 0; idx < rawRecipes.length; idx++) {
+        const r = rawRecipes[idx];
+        if (!r || bot._moddedRegistry?.expandedRecipes?.has(r)) continue;
+        const resultCount = r.result?.count ?? 1;
+        let requiresTable = false;
+        const grouped = new Map<string, number>();
+        const addIng = (rawIng: unknown): void => {
+          if (rawIng === null || rawIng === undefined) return;
+          const id = isRecord(rawIng) ? Number(rawIng['id']) : Number(rawIng);
+          if (!Number.isFinite(id) || id < 0) return;
+          const def = reg.items?.[id];
+          if (!def) return;
+          const name = normalizeItemName(def.name);
+          grouped.set(name, (grouped.get(name) ?? 0) + 1);
+        };
+        if (Array.isArray(r.inShape)) {
+          const h = r.inShape.length;
+          const w = Math.max(0, ...r.inShape.map((row): number => (Array.isArray(row) ? row.length : 0)));
+          requiresTable = h > 2 || w > 2;
+          for (const row of r.inShape) {
+            if (!Array.isArray(row)) continue;
+            for (const cell of row) addIng(cell);
+          }
+        } else if (Array.isArray(r.ingredients)) {
+          requiresTable = r.ingredients.length > 4;
+          for (const ing of r.ingredients) addIng(ing);
+        }
+        const ingredients = [...grouped.entries()].map(([name, count]) => ({ choices: [name], count }));
+        if (ingredients.length > 0) {
+          singleList.push({
+            id: `mineflayer:${wanted}:${idx}`,
+            result: wanted,
+            resultCount,
+            requiresTable,
+            ingredients,
+          });
+        }
+      }
+
+      const mergedPlankBuckets = new Map<string, SingleRecipe & { _plankIdx: number }>();
+      const nonPlank: SingleRecipe[] = [];
+      for (const rec of singleList) {
+        const plankIdx = rec.ingredients.findIndex(
+          (i): boolean => i.choices.length === 1 && (i.choices[0] ?? '').endsWith('_planks'),
+        );
+        if (plankIdx >= 0) {
+          const plankIng = rec.ingredients[plankIdx];
+          if (!plankIng) continue;
+          const otherSig = rec.ingredients
+            .filter((_, i): boolean => i !== plankIdx)
+            .map((i): string => `${i.choices.join('|')}*${i.count}`)
+            .sort((a, b): number => a.localeCompare(b))
+            .join('+');
+          const key = `${rec.resultCount}:${rec.requiresTable}:${plankIng.count}:${otherSig}`;
+          const existing = mergedPlankBuckets.get(key);
+          if (!existing) {
+            mergedPlankBuckets.set(key, {
+              id: `merged:${wanted}:planks:${mergedPlankBuckets.size}`,
+              result: wanted,
+              resultCount: rec.resultCount,
+              requiresTable: rec.requiresTable,
+              ingredients: rec.ingredients.map((i) => ({ choices: [...i.choices], count: i.count })),
+              _plankIdx: plankIdx,
+            });
+          } else {
+            const pName = plankIng.choices[0];
+            const bucketIng = existing.ingredients[existing._plankIdx];
+            if (pName && bucketIng && !bucketIng.choices.includes(pName)) {
+              bucketIng.choices.push(pName);
+            }
+          }
+        } else {
+          nonPlank.push(rec);
+        }
+      }
+      for (const b of mergedPlankBuckets.values()) {
+        crafting.push({
+          id: b.id,
+          result: b.result,
+          resultCount: b.resultCount,
+          requiresTable: b.requiresTable,
+          ingredients: b.ingredients,
+        });
+      }
+      for (const rec of nonPlank) {
+        crafting.push({
+          id: rec.id,
+          result: rec.result,
+          resultCount: rec.resultCount,
+          requiresTable: rec.requiresTable,
+          ingredients: rec.ingredients,
+        });
+      }
+    }
+
+    return Promise.resolve({
+      ok: true,
+      backend: 'mineflayer',
+      item: wanted,
+      crafting,
+      smelting: smeltingRecipesFor(wanted),
+    });
+  }
+
+  async craftAtMenu(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const { bot } = this._requireInWorld();
+    const wanted = normalizeItemName(args['item']);
+    const times = clampInt(args['count'], 1, 64, 1);
+    const itemDef = bot.registry?.itemsByName?.[wanted];
+    if (!itemDef) throw new AgentError(CODES.INVALID_ARGS, `Unknown item "${wanted}"`);
+
+    let tableBlock: MineflayerBlockLike | null = null;
+    const tablePos = isRecord(args['tablePos']) ? args['tablePos'] : null;
+    if (tablePos && Number.isFinite(Number(tablePos['x']))) {
+      const tableTarget = new Vec3(
+        Math.floor(Number(tablePos['x'])),
+        Math.floor(Number(tablePos['y'])),
+        Math.floor(Number(tablePos['z'])),
+      );
+      tableBlock = bot.blockAt(tableTarget);
+      const tableName = normalizeItemName(tableBlock?.name ?? '');
+      if (!tableBlock || (!tableName.includes('crafting_table') && !tableName.includes('workbench'))) {
+        throw new AgentError(
+          CODES.ACTION_FAILED,
+          `Crafting station is no longer present at (${tableTarget.x},${tableTarget.y},${tableTarget.z})`,
+          {
+            reason: 'CRAFTING_STATION_MISSING',
+            tablePos: { x: tableTarget.x, y: tableTarget.y, z: tableTarget.z },
+            block: tableBlock?.name ?? null,
+          },
+        );
+      }
+      const tableCenter = tableTarget.offset(0.5, 0.5, 0.5);
+      const distance = this._checkReach(bot, tableCenter);
+      this._checkLineOfSight(bot, tableCenter, [tableTarget]);
+      this.logger.info('craft workstation access verified', {
+        item: wanted,
+        tablePos: { x: tableTarget.x, y: tableTarget.y, z: tableTarget.z },
+        distance: r3(distance),
+      });
+    }
+
+    if (bot.currentWindow) {
+      try {
+        bot.closeWindow(bot.currentWindow);
+        await this._waitTicks(1).catch((): void => undefined);
+      } catch (error: unknown) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Could not close the current menu before crafting', {
+          menu: bot.currentWindow.title ?? bot.currentWindow.type ?? null,
+          cause: errorMessage(error),
+        });
+      }
+    }
+
+    const invWin = bot.inventory;
+    const sync = async (): Promise<void> => {
+      if (bot._syncWindow && invWin && !(await finishWithin(bot._syncWindow(invWin), 5000))) {
+        throw new AgentError(CODES.TIMEOUT, 'Inventory sync timed out during crafting');
+      }
+    };
+    await sync();
+    if (invWin?.selectedItem) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Empty the inventory cursor before crafting');
+    }
+
+    const beforeCount = this._inventorySnapshot().counts[wanted] ?? 0;
+    const prefix = `mineflayer:${wanted}:`;
+    const recipeId = args['recipeId'];
+    const isExactRecipeId = typeof recipeId === 'string' && recipeId.startsWith(prefix);
+    const recipesAll = bot.recipesAll(itemDef.id, null, true);
+    const selected = isExactRecipeId ? (recipesAll[Number(recipeId.slice(prefix.length))] ?? null) : null;
+    const usableAtTable = (candidate: MineflayerRecipeLike | null | undefined): candidate is MineflayerRecipeLike =>
+      Boolean(candidate && (!candidate.requiresTable || Boolean(tableBlock)));
+    const recipesFor = bot.recipesFor(itemDef.id, null, 1, tableBlock);
+    const recipeCandidates: MineflayerRecipeLike[] = [];
+    const addCandidate = (candidate: MineflayerRecipeLike | null | undefined): void => {
+      if (candidate && !recipeCandidates.includes(candidate)) recipeCandidates.push(candidate);
+    };
+    addCandidate(selected);
+    for (const candidate of recipesFor) addCandidate(candidate);
+    for (const candidate of recipesAll) addCandidate(candidate);
+    const initialRecipe = recipeCandidates.find(usableAtTable);
+    if (!initialRecipe || (isExactRecipeId && !selected) || (initialRecipe.requiresTable && !tableBlock)) {
+      throw new AgentError(
+        CODES.ACTION_FAILED,
+        `No craftable recipe for "${wanted}" with current inventory${tableBlock ? '' : ' (may need a crafting_table or missing ingredients)'}`,
+      );
+    }
+    let recipe: MineflayerRecipeLike = initialRecipe;
+
+    let craftedOps = 0;
+    for (let i = 0; i < times; i++) {
+      const batch = tableBlock ? times : 1;
+      let crafted = false;
+      let lastCraftError: unknown = null;
+      const candidates: MineflayerRecipeLike[] = [recipe, ...recipeCandidates.filter((c): boolean => c !== recipe)].filter(usableAtTable);
+      for (const candidate of candidates) {
+        try {
+          await bot.craft(candidate, batch, tableBlock);
+          recipe = candidate;
+          crafted = true;
+          break;
+        } catch (error: unknown) {
+          lastCraftError = error;
+        }
+      }
+      if (!crafted) {
+        const itemsByNameValues = bot.registry?.itemsByName ? Object.values(bot.registry.itemsByName) : [];
+        const recipeDiagnostics = candidates.map((candidate) => ({
+          requiresTable: Boolean(candidate.requiresTable),
+          result: candidate.result?.name ?? candidate.result?.displayName ?? wanted,
+          delta: Array.isArray(candidate.delta)
+            ? candidate.delta.map((d) => ({
+                id: d.id,
+                metadata: d.metadata ?? 0,
+                count: d.count,
+                name: bot.registry?.items?.[d.id]?.name
+                  ?? itemsByNameValues.find((it): boolean => it?.id === d.id)?.name
+                  ?? null,
+              }))
+            : [],
+        }));
+        throw new AgentError(CODES.ACTION_FAILED, `No executable recipe for "${wanted}"`, {
+          lastError: lastCraftError ? errorMessage(lastCraftError) : null,
+          recipeDiagnostics,
+        });
+      }
+      await this._waitTicks(2);
+      await sync();
+      const cursor = invWin?.selectedItem;
+      if (invWin && cursor?.type === itemDef.id) {
+        const dest = invWin.firstEmptySlotRange?.(invWin.inventoryStart ?? 9, invWin.inventoryEnd ?? 45)
+          ?? invWin.items?.().find(
+            (it): boolean => it.type === itemDef.id && it.count + cursor.count <= (it.stackSize ?? 64),
+          )?.slot;
+        if (dest !== undefined) {
+          await bot.clickWindow(dest, 0, 0);
+          await sync();
+        }
+      }
+      if (invWin?.selectedItem) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Could not store crafting result safely', {
+          carried: itemObj(invWin.selectedItem),
+        });
+      }
+      const produced = (this._inventorySnapshot().counts[wanted] ?? 0) - beforeCount;
+      const resultCount = Math.max(1, recipe.result?.count ?? 1);
+      craftedOps = Math.floor(Math.max(0, produced) / resultCount);
+      if (tableBlock || craftedOps < i + 1) break;
+    }
+
+    const inv = this._inventorySnapshot();
+    const afterCount = inv.counts[wanted] ?? 0;
+    return {
+      ok: craftedOps >= times,
+      backend: 'mineflayer',
+      item: wanted,
+      craftOperations: craftedOps,
+      beforeCount,
+      afterCount,
+      craftedCount: Math.max(0, afterCount - beforeCount),
+      inventory: inv,
+    };
+  }
+
+  screenshot(): Promise<never> {
+    return Promise.reject(
+      new AgentError(
+        CODES.UNSUPPORTED_BY_MODE,
+        'Mineflayer is a headless protocol bot: it has no renderer, framebuffer or window, so no screenshot can be captured. Use mc_observe / mc_state / mc_screen for structured world data, or connect with mode="headlessmc" when a real client rendering surface is required.',
+        { mode: this.mode, backend: 'mineflayer', capability: 'screenshot', supported: false },
+      ),
+    );
+  }
+
+  async chat(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const bot = this._requireBot();
+    const message = args['message'];
+    if (typeof message !== 'string' || !message.trim()) {
+      throw new AgentError(CODES.INVALID_ARGS, 'message must be a non-empty string');
+    }
+    if (message.length > 256) {
+      throw new AgentError(CODES.INVALID_ARGS, `message is ${message.length} chars; Minecraft chat limit is 256`);
+    }
+    if (/[\r\n]/.test(message)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'message must be a single line');
+    }
+    const asCommand = message.startsWith('/');
+    bot.chat(message);
+    await this._waitTicks(2).catch((): void => undefined);
+    return { sent: true, asCommand, message, chat: this.chatLog.slice(-5), state: this.state() };
+  }
+
+  async look(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const { bot, entity } = this._requireInWorld();
+    const prev = minecraftAngles(entity.yaw, entity.pitch);
+    const x = args['x'];
+    const y = args['y'];
+    const z = args['z'];
+    const yawArg = args['yaw'];
+    const pitchArg = args['pitch'];
+    if (
+      typeof x === 'number' && Number.isFinite(x)
+      && typeof y === 'number' && Number.isFinite(y)
+      && typeof z === 'number' && Number.isFinite(z)
+    ) {
+      await bot.lookAt(new Vec3(x, y, z), true);
+    } else if (
+      (typeof yawArg === 'number' && Number.isFinite(yawArg))
+      || (typeof pitchArg === 'number' && Number.isFinite(pitchArg))
+    ) {
+      const yaw = typeof yawArg === 'number' && Number.isFinite(yawArg)
+        ? Math.PI - rad(yawArg)
+        : (entity.yaw ?? 0);
+      const pitch = typeof pitchArg === 'number' && Number.isFinite(pitchArg)
+        ? rad(-Math.max(-90, Math.min(90, pitchArg)))
+        : (entity.pitch ?? 0);
+      await bot.look(yaw, pitch, true);
+    } else {
+      throw new AgentError(CODES.INVALID_ARGS, 'Provide yaw/pitch (degrees) or x,y,z');
+    }
+    await this._waitTicks(1).catch((): void => undefined);
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      previousYawDeg: prev.yawDeg,
+      previousPitchDeg: prev.pitchDeg,
+      ...minecraftAngles(bot.entity?.yaw, bot.entity?.pitch),
+      state: this.state(),
+    };
+  }
+
+  async move(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const { bot, entity } = this._requireInWorld();
+    const { ticks, durationMs, controls } = movement(args);
+    const { forward, strafe, jump, sprint, sneak } = controls;
+    const allowWater = args['allowWater'] === true;
+    const emergencyEscape = args['emergencyEscape'] === true;
+    const signal = isRecord(args['signal']) ? (args['signal'] as { aborted?: boolean }) : undefined;
+    if (
+      (typeof args['yaw'] === 'number' && Number.isFinite(args['yaw']))
+      || (typeof args['pitch'] === 'number' && Number.isFinite(args['pitch']))
+    ) {
+      await this.look({ yaw: args['yaw'], pitch: args['pitch'] });
+    }
+    const start = entity.position.clone();
+    const healthBefore = bot.health ?? null;
+    let safetyAbort: { reason: string; message: string; details?: UnknownRecord } | null = null;
+    const set = (name: string, on: boolean): void => {
+      try {
+        bot.setControlState(name, on);
+      } catch {
+        /* ignore unsupported control */
+      }
+    };
+    try {
+      if (forward > 0) set('forward', true);
+      if (forward < 0) set('back', true);
+      if (strafe > 0) set('left', true);
+      if (strafe < 0) set('right', true);
+      const pulseJump = (): void => {
+        if (!jump) return;
+        set('jump', true);
+        if (!allowWater) set('jump', false);
+      };
+      pulseJump();
+      if (sprint) set('sprint', true);
+      if (sneak) set('sneak', true);
+      let remaining = ticks;
+      const prior = this._swimSurface;
+      let lastBreath: Vec3Like | null = prior?.bot === bot
+        && prior.dimension === bot.game?.dimension
+        && Date.now() - prior.at < 10000
+        && prior.pos.distanceTo(start) < 6
+        ? prior.pos
+        : null;
+      while (remaining > 0 && !signal?.aborted) {
+        if (bot.health === 0 || !bot.entity) {
+          safetyAbort = { reason: 'DEATH', message: 'Movement ended on death' };
+          break;
+        }
+        if (allowWater && jump && bot.entity.isInWater) {
+          const feet = bot.entity.position.floored();
+          const head = bot.blockAt(feet.offset(0, 1, 0));
+          const overhead = bot.blockAt(feet.offset(0, 2, 0));
+          if (head && isAirBlockName(head) && overhead && isAirBlockName(overhead)) {
+            lastBreath = bot.entity.position.clone();
+            this._swimSurface = { bot, pos: lastBreath, dimension: bot.game?.dimension, at: Date.now() };
+          }
+          if (isWaterBlockName(head?.name) && overhead?.boundingBox === 'block') {
+            safetyAbort = { reason: 'DANGER_DROWNING', message: 'Blocked surface above swimmer' };
+            break;
+          }
+        }
+        const slice = Math.min(2, remaining);
+        await this._waitTicks(slice);
+        remaining -= slice;
+        if (signal?.aborted) break;
+        if (jump && bot.entity.onGround && remaining > 0) pulseJump();
+        const feet = bot.entity.position.floored();
+        const feetBlock = bot.blockAt(feet);
+        const headBlock = bot.blockAt(feet.offset(0, 1, 0));
+        const water = Boolean(bot.entity.isInWater)
+          || isWaterBlockName(feetBlock?.name)
+          || isWaterBlockName(headBlock?.name);
+        const feetName = (feetBlock?.name ?? '').toLowerCase();
+        const headName = (headBlock?.name ?? '').toLowerCase();
+        const lava = feetName === 'lava'
+          || feetName === 'flowing_lava'
+          || headName === 'lava'
+          || headName === 'flowing_lava'
+          || Boolean(bot.entity.isInLava);
+        if (lava) {
+          safetyAbort = {
+            reason: 'DANGER_LAVA',
+            message: 'Movement stopped after entering lava',
+            details: { feetBlock: feetBlock?.name ?? null, headBlock: headBlock?.name ?? null },
+          };
+          break;
+        }
+        const ridingVehicle = Boolean(bot.vehicle);
+        const allowWaterHere = allowWater || ridingVehicle;
+        if (water && allowWaterHere && typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
+          safetyAbort = {
+            reason: 'DANGER_DROWNING',
+            message: 'Low oxygen; stop horizontal movement and surface',
+            details: { oxygen: bot.oxygenLevel },
+          };
+          break;
+        }
+        if (water && !allowWaterHere) {
+          safetyAbort = {
+            reason: 'DANGER_DROWNING',
+            message: 'Movement stopped after entering water',
+            details: { feetBlock: feetBlock?.name ?? null, headBlock: headBlock?.name ?? null, allowWater },
+          };
+          break;
+        }
+        if (!emergencyEscape && typeof bot.health === 'number' && bot.health > 0 && bot.health <= DANGER_HEALTH) {
+          safetyAbort = {
+            reason: 'DANGER_LOW_HEALTH',
+            message: 'Movement stopped at critically low health',
+            details: { health: bot.health },
+          };
+          break;
+        }
+      }
+      if (allowWater && safetyAbort?.reason === 'DANGER_DROWNING' && bot.health !== 0 && bot.entity) {
+        for (const key of ['forward', 'back', 'left', 'right', 'sneak', 'sprint']) set(key, false);
+        set('jump', true);
+        const findOpenSurface = (origin: Vec3Like): Vec3Like | null => {
+          const base = origin.floored();
+          let best: Vec3Like | null = null;
+          let bestDist = Infinity;
+          for (let dx = -4; dx <= 4; dx++) {
+            for (let dz = -4; dz <= 4; dz++) {
+              if (dx === 0 && dz === 0) continue;
+              for (let dy = 0; dy <= 2; dy++) {
+                const feet = base.offset(dx, dy, dz);
+                const feetB = bot.blockAt(feet);
+                const headB = bot.blockAt(feet.offset(0, 1, 0));
+                const overB = bot.blockAt(feet.offset(0, 2, 0));
+                if (!feetB || !headB || !overB) continue;
+                if (isLavaBlockName(feetB.name) || isLavaBlockName(headB.name)) continue;
+                if (feetB.boundingBox === 'block') continue;
+                if (!isAirBlockName(headB) || !isAirBlockName(overB)) continue;
+                const dist = Math.hypot(dx, dy, dz);
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  best = feet.offset(0.5, 0, 0.5);
+                }
+              }
+            }
+          }
+          return best;
+        };
+        const curPos = bot.entity.position;
+        const usableLastBreath = lastBreath && Math.hypot(lastBreath.x - curPos.x, lastBreath.z - curPos.z) > 0.45
+          ? lastBreath
+          : null;
+        const retreat = usableLastBreath ?? findOpenSurface(curPos) ?? start;
+        for (let n = 0; n < 30 && !signal?.aborted && bot.health !== 0; n++) {
+          const curEnt = this._currentEntity();
+          if (!curEnt) break;
+          const p = curEnt.position;
+          const dx = retreat.x - p.x;
+          const dz = retreat.z - p.z;
+          const reverse = Math.hypot(dx, dz) > 0.45 && isWaterBlockName(bot.blockAt(p.floored().offset(0, 1, 0))?.name);
+          if (reverse) await this.look({ yaw: (Math.atan2(-dx, dz) * 180) / Math.PI, pitch: 0 });
+          set('forward', reverse);
+          await this._waitTicks(2);
+          const afterEnt = this._currentEntity();
+          if (
+            !afterEnt
+            || ((bot.oxygenLevel ?? 20) > 8
+              && (!afterEnt.isInWater || isAirBlockName(bot.blockAt(afterEnt.position.floored().offset(0, 1, 0)))))
+          ) {
+            break;
+          }
+        }
+      }
+    } finally {
+      for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) {
+        set(c, false);
+      }
+    }
+
+    const end = bot.entity?.position.clone() ?? start;
+    const healthAfter = bot.health ?? null;
+    const endPos = posObj(end);
+    const startPos = posObj(start);
+    if (safetyAbort) {
+      return {
+        ok: false,
+        backend: 'mineflayer',
+        ticks,
+        durationMs,
+        controls,
+        allowWater,
+        aborted: true,
+        ...safetyAbort,
+        start: startPos,
+        end: endPos,
+        position: endPos,
+        healthBefore,
+        healthAfter,
+        state: this.state(),
+      };
+    }
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      ticks,
+      durationMs,
+      controls,
+      allowWater,
+      start: startPos,
+      end: endPos,
+      position: endPos,
+      delta: { x: r3(end.x - start.x), y: r3(end.y - start.y), z: r3(end.z - start.z) },
+      movedDistance: r3(start.distanceTo(end)),
+      horizontalDistance: r3(Math.hypot(end.x - start.x, end.z - start.z)),
+      movedUp: r3(end.y - start.y),
+      healthBefore,
+      healthAfter,
+      health: healthAfter,
+      tookDamage: typeof healthBefore === 'number' && typeof healthAfter === 'number' ? healthAfter < healthBefore : false,
+      onGround: bot.entity?.onGround ?? null,
+      state: this.state(),
+    };
+  }
+
+  private _isActive(): boolean {
+    return this.connected && this.inWorld;
+  }
+
+  private _currentEntity(): MineflayerEntityLike | undefined {
+    return this.bot?.entity;
+  }
+
+  private _checkReach(bot: MineflayerBotLike, target: Vec3Like): number {
+    const ent = bot.entity;
+    if (!ent) throw new AgentError(CODES.NOT_IN_WORLD, 'Bot entity unavailable');
+    const eye = ent.position.offset(0, ent.height ? ent.height * 0.85 : 1.62, 0);
+    const dist = eye.distanceTo(target);
+    if (dist > MAX_REACH + 0.5) {
+      throw new AgentError(
+        CODES.ACTION_FAILED,
+        `Target is ${Math.round(dist * 100) / 100} blocks away from the bot's eye; max reach is ${MAX_REACH}`,
+        { distance: Math.round(dist * 100) / 100, maxReach: MAX_REACH },
+      );
+    }
+    return dist;
+  }
+
+  private _digFace(bot: MineflayerBotLike, target: Vec3Like): Vec3Like | undefined {
+    const center = target.offset(0.5, 0.5, 0.5);
+    try {
+      this._checkLineOfSight(bot, center, [target]);
+      return undefined;
+    } catch (error: unknown) {
+      const details = isRecord(error) ? asRecord(error['details']) : {};
+      if (details['reason'] !== 'LINE_OF_SIGHT_BLOCKED' || !bot.world?.raycast || !bot.entity) throw error;
+      const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+      for (const axis of ['x', 'z', 'y'] as const) {
+        const d = eye[axis] - center[axis];
+        if (Math.abs(d) <= 0.5) continue;
+        const face = new Vec3(0, 0, 0);
+        face[axis] = Math.sign(d);
+        const delta = center.plus(face.scaled(0.5)).minus(eye);
+        const reach = delta.norm();
+        if (reach > MAX_REACH) continue;
+        const hit = bot.world.raycast(eye, delta.normalize(), reach + 0.01);
+        if (hit?.position?.equals(target)) return face;
+      }
+      throw error;
+    }
+  }
+
+  private _checkLineOfSight(bot: MineflayerBotLike, target: Vec3Like, allowed: readonly Vec3Like[] = []): boolean {
+    const ent = bot.entity;
+    if (!ent) throw new AgentError(CODES.NOT_IN_WORLD, 'Bot entity unavailable');
+    const eye = ent.position.offset(0, ent.height ? ent.height * 0.85 : 1.62, 0);
+    const delta = target.minus(eye);
+    const distance = eye.distanceTo(target);
+    const steps = Math.max(1, Math.ceil(distance / 0.2));
+    const allowedKeys = new Set(allowed.map((p): string => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const p = eye.plus(delta.scaled(t));
+      const key = `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+      if (allowedKeys.has(key)) continue;
+      const block = bot.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), false);
+      if (block && /_door$/i.test(block.name ?? '')) {
+        const props = readBlockProperties(block);
+        if (props?.['open'] === true || props?.['open'] === 'true') continue;
+      }
+      if (block?.boundingBox === 'block') {
+        throw new AgentError(
+          CODES.ACTION_FAILED,
+          `Target is occluded by ${block.name ?? 'block'} at (${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)})`,
+          {
+            reason: 'LINE_OF_SIGHT_BLOCKED',
+            blocker: { name: block.name, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) },
+          },
+        );
+      }
+    }
+    return true;
+  }
+
+  private _blockVec(x: unknown, y: unknown, z: unknown): Vec3Like {
+    if (![x, y, z].every((v): boolean => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)))) {
+      throw new AgentError(CODES.INVALID_ARGS, 'x, y and z must be numbers');
+    }
+    return new Vec3(Math.floor(Number(x)), Math.floor(Number(y)), Math.floor(Number(z)));
+  }
+
+  private async _ensureAutoDigTool(bot: MineflayerBotLike, block: MineflayerBlockLike): Promise<{ tool: string } | null> {
+    if (!bot.registry || typeof bot.inventory?.items !== 'function') return null;
+    const registry = bot.registry;
+    const moddedTools = bot._moddedRegistry?.tools ?? null;
+    const ctx = { registry, moddedTools };
+    const inventory = {
+      items: bot.inventory.items(),
+      mainHand: bot.heldItem
+        ? {
+            name: bot.heldItem.name,
+            ...(bot.heldItem.maxDurability !== undefined ? { maxDurability: bot.heldItem.maxDurability } : {}),
+          }
+        : null,
+      selectedSlot: bot.quickBarSlot ?? null,
+    };
+    const plan = planDigTool({
+      block,
+      inventory,
+      registry,
+      moddedTools,
+      harvest: false,
+      preserveRequiredHeldWeapon: true,
+    });
+    if (plan.selectedName) {
+      if (!plan.needsEquip) return { tool: plan.selectedName };
+      const item = bot.inventory.items().find((it): boolean => normalizeItemName(it.name) === plan.selectedName);
+      if (!item) {
+        throw new AgentError(CODES.ACTION_FAILED, `No inventory stack for ${plan.selectedName}`, {
+          reason: 'TOOL_NOT_FOUND',
+          item: plan.selectedName,
+        });
+      }
+      try {
+        await bot.equip(item, 'hand');
+      } catch (error: unknown) {
+        throw new AgentError(
+          CODES.ACTION_FAILED,
+          `Could not equip ${plan.selectedName} for ${block.name ?? 'block'}: ${errorMessage(error)}`,
+          { reason: 'EQUIP_FAILED', item: plan.selectedName, block: block.name },
+        );
+      }
+      let heldName = '';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await this._waitTicks(1).catch((): void => undefined);
+        bot.updateHeldItem?.();
+        heldName = normalizeItemName(bot.heldItem?.name ?? '');
+        if (heldName === plan.selectedName) return { tool: plan.selectedName };
+      }
+      throw new AgentError(
+        CODES.ACTION_FAILED,
+        `Equipped ${plan.selectedName} for ${block.name ?? 'block'} was not confirmed`,
+        { reason: 'EQUIP_NOT_CONFIRMED', requested: plan.selectedName, held: heldName || null, block: block.name },
+      );
+    }
+    if (plan.needsUnequip) {
+      const slots = bot.inventory.slots ?? [];
+      let safeSlot = -1;
+      for (let quick = 0; quick < 9; quick++) {
+        const item = slots[36 + quick];
+        if (!item) {
+          safeSlot = quick;
+          break;
+        }
+        if (safeSlot < 0 && !isDurabilityItem(item, ctx)) safeSlot = quick;
+      }
+      if (safeSlot < 0) {
+        throw new AgentError(
+          CODES.ACTION_FAILED,
+          `No safe bare-hand slot for ${block.name ?? 'block'}; refusing to dig with ${plan.heldName ?? 'tool'}`,
+          { reason: 'BARE_HAND_UNAVAILABLE', block: block.name, held: plan.heldName },
+        );
+      }
+      bot.setQuickBarSlot(safeSlot);
+      const heldAfter = bot.heldItem;
+      if (heldAfter && isDurabilityItem(heldAfter, ctx)) {
+        throw new AgentError(
+          CODES.ACTION_FAILED,
+          `Bare-hand slot switch for ${block.name ?? 'block'} was not confirmed`,
+          {
+            reason: 'BARE_HAND_NOT_CONFIRMED',
+            block: block.name,
+            held: normalizeItemName(heldAfter.name ?? '') || null,
+          },
+        );
+      }
+      return { tool: 'bare_hand' };
+    }
+    return { tool: 'bare_hand' };
+  }
+
+  async interact(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const { bot, entity } = this._requireInWorld();
+    const rawAction = args['action'];
+    const action = typeof rawAction === 'string' ? rawAction.toLowerCase() : '';
+    switch (action) {
+      case 'use_item': {
+        const offhand = Boolean(args['offhand']);
+        const holdTicks = clampInt(args['holdTicks'], 0, 600, 0);
+        const before = itemObj(offhand ? bot.inventory?.slots?.[45] : bot.heldItem);
+        if (!before) throw new AgentError(CODES.ACTION_FAILED, 'No item held; nothing to use');
+        bot.activateItem(offhand);
+        try {
+          await this._waitTicks(Math.max(2, holdTicks));
+        } finally {
+          try {
+            bot.deactivateItem();
+          } catch {
+            /* ignore */
+          }
+        }
+        await this._waitTicks(1).catch((): void => undefined);
+        return {
+          backend: 'mineflayer',
+          action,
+          used: true,
+          holdTicks,
+          itemBefore: before,
+          itemAfter: itemObj(offhand ? bot.inventory?.slots?.[45] : bot.heldItem),
+          state: this.state(),
+        };
+      }
+      case 'use_block': {
+        const target = this._blockVec(args['x'], args['y'], args['z']);
+        const block = bot.blockAt(target);
+        if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);
+        const isDoor = /_door$/i.test(block.name ?? '');
+        const hitPoint = isDoor ? target.offset(0.5, 0.25, 0.5) : target.offset(0.5, 0.5, 0.5);
+        const dist = this._checkReach(bot, hitPoint);
+        if (isDoor) await bot.lookAt(hitPoint, true).catch((): void => undefined);
+        if (!isDoor) this._checkLineOfSight(bot, hitPoint, [target]);
+        const faceMap: Readonly<Record<string, Vec3Like>> = {
+          up: new Vec3(0, 1, 0),
+          down: new Vec3(0, -1, 0),
+          north: new Vec3(0, 0, -1),
+          south: new Vec3(0, 0, 1),
+          east: new Vec3(1, 0, 0),
+          west: new Vec3(-1, 0, 0),
+        };
+        const rawFace = args['face'];
+        const faceVec = typeof rawFace === 'string'
+          ? faceMap[rawFace.toLowerCase()]
+          : Array.isArray(rawFace) && rawFace.length >= 3
+            ? new Vec3(Number(rawFace[0]), Number(rawFace[1]), Number(rawFace[2]))
+            : undefined;
+        const heldBefore = normalizeItemName(bot.heldItem?.name ?? '');
+        const isFluidContainer = heldBefore === 'bucket' || heldBefore === 'glass_bottle';
+        const isCollectibleFluid = isWaterBlockName(block.name)
+          || (heldBefore === 'bucket'
+            && (isLavaBlockName(block.name) || normalizeItemName(block.name) === 'powder_snow'));
+        const fillingContainer = isFluidContainer && isCollectibleFluid;
+        try {
+          await bot.activateBlock(block, faceVec);
+        } catch (error: unknown) {
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `Could not interact with ${block.name ?? 'block'}: ${errorMessage(error)}`,
+            { reason: 'INTERACTION_REJECTED', block: block.name, target: posObj(target) },
+          );
+        }
+        await this._waitTicks(4);
+        if (fillingContainer && normalizeItemName(bot.heldItem?.name ?? '') === heldBefore) {
+          await bot.lookAt(hitPoint, true).catch((): void => undefined);
+          bot.activateItem();
+          await this._waitTicks(4);
+        }
+        const heldAfterInteraction = normalizeItemName(bot.heldItem?.name ?? '');
+        const containerFilled = fillingContainer && heldAfterInteraction !== heldBefore;
+        if (fillingContainer && !containerFilled) {
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            'Fluid container interaction was not confirmed by the inventory state',
+            {
+              reason: 'BUCKET_FILL_NOT_CONFIRMED',
+              block: block.name,
+              target: posObj(target),
+              heldItem: itemObj(bot.heldItem, bot.registry ?? null),
+            },
+          );
+        }
+        const after = bot.blockAt(target);
+        const afterProperties = readBlockProperties(after);
+        return {
+          backend: 'mineflayer',
+          action,
+          used: true,
+          target: posObj(target),
+          block: block.name,
+          distance: r3(dist),
+          blockAfter: after?.name ?? null,
+          properties: afterProperties,
+          ...(isOpenableBlock(block)
+            ? { opened: afterProperties?.['open'] === true || afterProperties?.['open'] === 'true' }
+            : {}),
+          ...(fillingContainer
+            ? { filled: containerFilled, heldItemAfter: itemObj(bot.heldItem, bot.registry ?? null) }
+            : {}),
+          screen: await this.screen(),
+          container: await this.container(),
+          state: this.state(),
+        };
+      }
+      case 'dig_block':
+      case 'break_block': {
+        const target = this._blockVec(args['x'], args['y'], args['z']);
+        const block = bot.blockAt(target);
+        if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);
+        if (block.name === 'air' || block.name === 'cave_air') {
+          throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is already air`);
+        }
+        const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
+        const face = this._digFace(bot, target);
+        if (args['expectedBlock'] && normalizeItemName(block.name) !== normalizeItemName(args['expectedBlock'])) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', {
+            reason: 'TARGET_CHANGED',
+            actual: block.name,
+          });
+        }
+        await this._ensureAutoDigTool(bot, block);
+        const t0 = Date.now();
+        const timeoutMs = clampInt(args['timeoutMs'], 500, 60000, 30000);
+        if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
+          bot.stopDigging?.();
+          throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms`);
+        }
+        await this._waitTicks(1).catch((): void => undefined);
+        const after = bot.blockAt(target);
+        const broken = Boolean(after && after.name !== block.name);
+        return {
+          ok: broken,
+          backend: 'mineflayer',
+          action,
+          broken,
+          blockBefore: block.name,
+          blockAfter: after?.name ?? null,
+          target: posObj(target),
+          distance: r3(dist),
+          elapsedMs: Date.now() - t0,
+          state: this.state(),
+        };
+      }
+      case 'place_block': {
+        const target = this._blockVec(args['x'], args['y'], args['z']);
+        const faceName = typeof args['face'] === 'string' && args['face'] !== '' ? args['face'] : 'up';
+        const faceMap: Readonly<Record<string, Vec3Like>> = {
+          up: new Vec3(0, 1, 0),
+          down: new Vec3(0, -1, 0),
+          north: new Vec3(0, 0, -1),
+          south: new Vec3(0, 0, 1),
+          east: new Vec3(1, 0, 0),
+          west: new Vec3(-1, 0, 0),
+        };
+        const faceVec = faceMap[faceName];
+        if (!faceVec) {
+          throw new AgentError(CODES.INVALID_ARGS, `face must be one of ${Object.keys(faceMap).join(', ')}`);
+        }
+        const referencePos = target.minus(faceVec);
+        const reference = bot.blockAt(referencePos);
+        const dest = bot.blockAt(target);
+        if (!reference || isAirBlockName(reference) || isLiquidBlockName(reference) || isReplaceableBlock(reference)) {
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `Support block at ${referencePos.toString()} is missing or non-solid (${reference?.name ?? 'air'})`,
+            {
+              reason: 'SUPPORT_BLOCK_MISSING',
+              support: posObj(referencePos),
+              supportBlock: reference?.name ?? null,
+            },
+          );
+        }
+        if (dest && !isReplaceableBlock(dest)) {
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `Target at ${target.toString()} is occupied by ${dest.name ?? 'block'}`,
+            { reason: 'TARGET_OCCUPIED', target: posObj(target), occupant: dest.name },
+          );
+        }
+        if (!bot.heldItem) throw new AgentError(CODES.ACTION_FAILED, 'No block item held in main hand');
+        const heldBeforeName = normalizeItemName(bot.heldItem.name ?? '');
+        if (doesBlockCollideOnPlacement(heldBeforeName)) {
+          const facing = typeof args['facing'] === 'string' ? args['facing'] : undefined;
+          const footprint = placementFootprint(target, heldBeforeName, facing);
+          if (playerOverlapsFootprint(entity.position, footprint)) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              `Cannot place ${heldBeforeName || 'block'} at ${target.toString()}: player overlaps placement footprint`,
+              {
+                reason: 'PLACEMENT_OVERLAPS_PLAYER',
+                target: posObj(target),
+                footprint,
+                playerPosition: posObj(entity.position),
+              },
+            );
+          }
+        }
+        const destBeforeName = normalizeItemName(dest?.name ?? 'air');
+        const destBeforeStateId = typeof dest?.stateId === 'number' && Number.isInteger(dest.stateId)
+          ? dest.stateId
+          : null;
+        const hitPoint = target.offset(0.5, 0.25, 0.5);
+        this._checkReach(bot, hitPoint);
+        this._checkLineOfSight(bot, hitPoint, [target, referencePos]);
+        await bot.placeBlock(reference, faceVec);
+        await this._waitTicks(2);
+        const after = bot.blockAt(target);
+        const afterName = normalizeItemName(after?.name ?? 'air');
+        const placed = Boolean(
+          after
+          && !isAirBlockName(after)
+          && (afterName !== destBeforeName
+            || (destBeforeStateId !== null
+              && typeof after.stateId === 'number'
+              && Number.isInteger(after.stateId)
+              && after.stateId !== destBeforeStateId)),
+        );
+        return {
+          ok: placed,
+          backend: 'mineflayer',
+          action,
+          placed,
+          target: posObj(target),
+          face: faceName,
+          blockBefore: destBeforeName,
+          blockAfter: after?.name ?? null,
+          heldItemAfter: itemObj(bot.heldItem, bot.registry ?? null),
+          state: this.state(),
+        };
+      }
+      case 'attack_entity': {
+        const radius = clampInt(args['radius'], 1, 32, 8);
+        const ent = this._findEntity(bot, {
+          entityId: args['entityId'],
+          type: args['type'],
+          name: args['name'],
+          radius,
+        });
+        const dist = entity.position.distanceTo(ent.position);
+        const maxAttackRange = typeof args['radius'] === 'number' && args['radius'] > 0
+          ? Math.min(6, args['radius'])
+          : 4.5;
+        if (dist > maxAttackRange) {
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `Entity ${ent.name ?? ent.type ?? 'target'} is ${r3(dist)} blocks away; move closer before attacking`,
+            { distance: r3(dist) },
+          );
+        }
+        await bot.lookAt(ent.position.offset(0, (ent.height ?? 1.6) * 0.6, 0), true).catch((): void => undefined);
+        bot.attack(ent);
+        await this._waitTicks(3);
+        return {
+          backend: 'mineflayer',
+          action,
+          attacked: true,
+          entity: {
+            id: ent.id,
+            type: ent.type ?? ent.kind ?? null,
+            name: ent.name ?? null,
+            username: ent.username ?? null,
+            position: posObj(ent.position),
+            health: ent.health ?? null,
+          },
+          entityStillPresent: Boolean(bot.entities?.[String(ent.id)]),
+          state: this.state(),
+        };
+      }
+      case 'mount': {
+        const radius = clampInt(args['radius'], 1, 16, 6);
+        let ent: MineflayerEntityLike | undefined;
+        if (args['entityId'] !== undefined || args['type'] || args['name']) {
+          ent = this._findEntity(bot, {
+            entityId: args['entityId'],
+            type: args['type'],
+            name: args['name'],
+            radius,
+          });
+        } else {
+          const origin = entity.position;
+          const candidates = Object.values(bot.entities ?? {})
+            .filter((e): e is MineflayerEntityLike => Boolean(e && e !== entity))
+            .filter((e): boolean => {
+              const n = normalizeItemName(e.name ?? e.displayName ?? '');
+              return /(?:^|_)(?:boat|raft|minecart)$/.test(n)
+                || ['horse', 'donkey', 'mule', 'camel', 'strider', 'pig'].includes(n);
+            })
+            .map((e) => ({ e, d: e.position.distanceTo(origin) }))
+            .filter(({ d }): boolean => d <= radius)
+            .sort((a, b): number => a.d - b.d);
+          ent = candidates[0]?.e;
+          if (!ent) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              `No rideable vehicle entity found within ${radius} blocks`,
+              { reason: 'VEHICLE_NOT_FOUND', radius },
+            );
+          }
+        }
+        const dist = entity.position.distanceTo(ent.position);
+        if (dist > 5.5) {
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `Vehicle ${ent.name ?? ent.type ?? 'vehicle'} is ${r3(dist)} blocks away; move closer before mounting`,
+            { reason: 'OUT_OF_REACH', distance: r3(dist) },
+          );
+        }
+        await bot.lookAt(ent.position.offset(0, (ent.height ?? 0.6) * 0.5, 0), true).catch((): void => undefined);
+        await bot.mount(ent);
+        await this._waitTicks(2);
+        const mounted = Boolean(bot.vehicle);
+        const st = this.state();
+        return {
+          ok: mounted,
+          backend: 'mineflayer',
+          action,
+          mounted,
+          entity: {
+            id: ent.id,
+            type: ent.type ?? ent.kind ?? null,
+            name: ent.name ?? null,
+            position: posObj(ent.position),
+          },
+          vehicle: st['vehicle'],
+          state: st,
+        };
+      }
+      case 'dismount': {
+        if (!bot.vehicle) {
+          return {
+            ok: true,
+            backend: 'mineflayer',
+            action,
+            dismounted: false,
+            alreadyDismounted: true,
+            state: this.state(),
+          };
+        }
+        const previous = this.state()['vehicle'];
+        await bot.dismount();
+        await this._waitTicks(2);
+        const dismounted = !bot.vehicle;
+        return {
+          ok: dismounted,
+          backend: 'mineflayer',
+          action,
+          dismounted,
+          previousVehicle: previous,
+          state: this.state(),
+        };
+      }
+      case 'switch_hotbar': {
+        const slot = clampInt(args['slot'], 0, 8, 0);
+        bot.setQuickBarSlot(slot);
+        await this._waitTicks(1);
+        return {
+          backend: 'mineflayer',
+          action,
+          slot,
+          heldItem: itemObj(bot.heldItem, bot.registry ?? null),
+          state: this.state(),
+        };
+      }
+      case 'respawn': {
+        bot.respawn();
+        await this._waitTicks(3).catch((): void => undefined);
+        return { backend: 'mineflayer', action, respawned: true, state: this.state() };
+      }
+      case 'drop_item': {
+        const item = bot.heldItem;
+        if (!item) throw new AgentError(CODES.ACTION_FAILED, 'No item held to drop');
+        const countArg = args['count'];
+        const hasCount = countArg !== undefined && countArg !== null && countArg !== '';
+        const all = args['all'] === true && !hasCount;
+        const itemName = normalizeItemName(item.name ?? bot.registry?.items?.[item.type]?.name ?? '');
+        const beforeInv = this._inventorySnapshot();
+        const beforeCount = beforeInv.counts[itemName] ?? item.count;
+        let droppedCount: number;
+        if (all) {
+          droppedCount = item.count || beforeCount;
+          await bot.tossStack(item);
+        } else {
+          const requested = hasCount ? clampInt(countArg, 1, 2304, 1) : 1;
+          const available = Math.max(beforeCount, item.count);
+          droppedCount = Math.min(requested, available);
+          if (droppedCount <= 0) {
+            throw new AgentError(CODES.ACTION_FAILED, `No ${itemName || 'held item'} left to drop`);
+          }
+          await bot.toss(item.type, item.metadata ?? null, droppedCount);
+        }
+        await this._waitTicks(2);
+        const afterInv = this._inventorySnapshot();
+        const afterCount = afterInv.counts[itemName] ?? Math.max(0, beforeCount - droppedCount);
+        const observedDropped = Math.max(0, beforeCount - afterCount);
+        if (observedDropped > 0) droppedCount = observedDropped;
+        return {
+          backend: 'mineflayer',
+          action,
+          dropped: true,
+          all,
+          count: droppedCount,
+          droppedCount,
+          itemBefore: itemObj(item, bot.registry ?? null),
+          heldItemAfter: itemObj(bot.heldItem, bot.registry ?? null),
+          state: this.state(),
+        };
+      }
+      case 'equip': {
+        return await this.equip({
+          item: args['item'],
+          slot: args['slot'],
+          destination: args['destination'] ?? 'hand',
+        });
+      }
+      default:
+        throw new AgentError(
+          CODES.INVALID_ARGS,
+          `Unknown interact action "${typeof rawAction === 'string' ? rawAction : ''}". Supported: use_item, use_block, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item, equip`,
+          { backend: 'mineflayer', action },
+        );
+    }
+  }
+
+  private _findEntity(
+    bot: MineflayerBotLike,
+    query: { entityId?: unknown; type?: unknown; name?: unknown; radius: number },
+  ): MineflayerEntityLike {
+    const self = bot.entity;
+    if (!self) throw new AgentError(CODES.NOT_IN_WORLD, 'Bot entity unavailable');
+    if (query.entityId !== undefined && query.entityId !== null) {
+      const idNum = Number(query.entityId);
+      const ent = bot.entities?.[String(idNum)];
+      if (!ent) {
+        throw new AgentError(CODES.ACTION_FAILED, `Entity id ${idNum} not found in loaded entities`);
+      }
+      return ent;
+    }
+    const wantedType = query.type ?? query.name;
+    if (typeof wantedType !== 'string' || wantedType === '') {
+      throw new AgentError(CODES.INVALID_ARGS, 'Provide entityId or type/name');
+    }
+    const normalized = wantedType.toLowerCase().replace(/^minecraft:/, '');
+    const candidates = Object.values(bot.entities ?? {})
+      .filter((e): e is MineflayerEntityLike => Boolean(e && e !== self))
+      .filter((e): boolean => {
+        const n = (e.name ?? e.displayName ?? '').toLowerCase().replace(/^minecraft:/, '');
+        const t = (e.type ?? e.kind ?? '').toLowerCase();
+        return n === normalized || n.includes(normalized) || t === normalized || (e.username ?? '').toLowerCase() === normalized;
+      })
+      .map((e) => ({ e, d: e.position.distanceTo(self.position) }))
+      .filter((x): boolean => x.d <= query.radius)
+      .sort((a, b): number => a.d - b.d);
+    const first = candidates[0];
+    if (!first) {
+      throw new AgentError(CODES.ACTION_FAILED, `No entity matching "${wantedType}" within ${query.radius} blocks`);
+    }
+    return first.e;
+  }
+
+  async click(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    const bot = this._requireBot();
+    const slot = args['slot'];
+    if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0) {
+      throw new AgentError(CODES.INVALID_ARGS, 'slot (inventory slot index) is required for mineflayer mc_click');
+    }
+    const { mode, button: buttonNum, type: modeNum } = slotClick({
+      mode: args['mode'],
+      button: args['button'],
+    });
+    try {
+      await bot.clickWindow(slot, buttonNum, modeNum);
+    } catch (e: unknown) {
+      throw new AgentError(CODES.ACTION_FAILED, `clickWindow failed: ${errorMessage(e)}`, {
+        slot,
+        button: buttonNum,
+        mode: modeNum,
+      });
+    }
+    await this._waitTicks(2).catch((): void => undefined);
+    return {
+      backend: 'mineflayer',
+      clicked: true,
+      slot,
+      button: buttonNum,
+      mode,
+      screen: await this.screen(),
+      inventory: this._inventorySnapshot(),
+    };
+  }
+
+  async setText(): Promise<never> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    throw new AgentError(
+      CODES.UNSUPPORTED_BY_MODE,
+      'Mineflayer protocol bots have no GUI text fields. Use mc_chat to send chat or /commands.',
+      { mode: this.mode, backend: 'mineflayer', capability: 'setText', supported: false },
+    );
+  }
+
+  async pressKey(): Promise<never> {
+    if (this.taskRuntime) await this.taskRuntime.checkpoint();
+    throw new AgentError(
+      CODES.UNSUPPORTED_BY_MODE,
+      'Mineflayer protocol bots have no keyboard/GUI. Use mc_move for movement controls and mc_chat for commands.',
+      { mode: this.mode, backend: 'mineflayer', capability: 'pressKey', supported: false },
+    );
+  }
+
+  async wait(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const duration = waitDuration({ ms: args['ms'], ticks: args['ticks'] });
+    await this._waitTicks(duration.waitedTicks);
+    return { backend: 'mineflayer', ...duration, state: this.state() };
+  }
+
+  logs(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    const n = clampInt(args['lines'], 1, 300, 50);
+    return Promise.resolve({
+      backend: 'mineflayer',
+      chatLog: this.chatLog.slice(-n),
+      total: this.chatLog.length,
+    });
+  }
+
+  get navigationRegistry(): MineflayerRegistryLike | undefined {
+    return this.bot?.registry;
+  }
+
+  async digWithStance(args: UnknownRecord): Promise<UnknownRecord> {
+    const { bot } = this._requireInWorld();
+    const signal = isRecord(args['signal']) ? (args['signal'] as { aborted?: boolean }) : undefined;
+    const previous = bot.getControlState('sneak');
+    try {
+      if (!previous) {
+        bot.setControlState('sneak', true);
+        await this._waitTicks(1);
+      }
+      if (signal?.aborted || this.bot !== bot) {
+        throw new AgentError(CODES.CANCELLED, 'Harvest interrupted');
+      }
+      return await this.interact(args);
+    } finally {
+      if (!previous) bot.setControlState('sneak', false);
+    }
+  }
+
+  releaseNavigationControls(): Promise<void> {
+    this.bot?.clearControlStates?.();
+    this.bot?.stopDigging?.();
+    return Promise.resolve();
+  }
+
+  async disconnect(): Promise<UnknownRecord> {
+    const bot = this.bot;
+    if (!bot) {
+      this.connected = false;
+      this.inWorld = false;
+      return { disconnected: true, wasConnected: false };
+    }
+    const wasConnected = this.connected;
+    this.connected = false;
+    this.inWorld = false;
+    if (!this._ended && !bot._client.ended) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = (): void => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 4000);
+        try {
+          bot.once('end', finish);
+          bot.quit('minecraft-agent-mux disconnect');
+        } catch {
+          finish();
+        }
+      });
+    }
+    try {
+      bot._client.socket?.destroy?.();
+    } catch {
+      /* ignore */
+    }
+    this.bot = null;
+    this.recipeBypass = null;
+    this.protocolDiagnostics?.dispose();
+    this.protocolDiagnostics = null;
+    this.keepAliveWatchdog?.dispose();
+    this.keepAliveWatchdog = null;
+    this.moddedRegistry = null;
+    clearDynamicModdedMetadata();
+    clearDynamicLocalization();
+    return { backend: this.name, disconnected: true, wasConnected, username: this.username };
+  }
+}

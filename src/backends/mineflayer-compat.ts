@@ -1,0 +1,497 @@
+/**
+ * Mineflayer runtime compatibility helpers:
+ *  - modded block physics / open-door passability (`installModdedBlockCompat`)
+ *  - play-state protocol diagnostics & transport-wrapper detection (`installProtocolDiagnostics`)
+ *  - adaptive keep_alive watchdog (`installKeepAliveWatchdog`)
+ *
+ * Recipe packet decoding/bypass is shared with `src/runtime/session/compat.ts`.
+ */
+import { errorMessage, isRecord, type UnknownRecord } from './util.ts';
+
+export {
+  declareRecipesPacketId,
+  installRecipeDecoder,
+  installRecipePacketBypass,
+  unlockRecipesPacketId,
+  type RecipeBypassControl,
+} from '../runtime/session/compat.ts';
+
+export interface ModdedBlockCompatHandle {
+  readonly patchedReads: number;
+  dispose(): void;
+}
+
+export interface TransportWrapperSuspect {
+  readonly channel: string;
+  readonly packets: number;
+  readonly bytes: number;
+  readonly chunkBatchFinished: number;
+  readonly mapChunks: number;
+}
+
+export interface ParseErrorRecord {
+  readonly at: string;
+  readonly packetId: string | null;
+  readonly length: number | null;
+  readonly error: string;
+  readonly head: string | null;
+}
+
+export interface ProtocolDiagnosticsSummary {
+  readonly mapChunks: number;
+  readonly chunkBatchFinished: number;
+  readonly keepAlives: number;
+  readonly totalParseErrors: number;
+  readonly recentParseErrors: readonly ParseErrorRecord[];
+  readonly topCustomPayloads: readonly {
+    readonly channel: string;
+    readonly packets: number;
+    readonly bytes: number;
+  }[];
+  readonly transportWrapperSuspected: TransportWrapperSuspect | null;
+}
+
+export interface ProtocolDiagnosticsHandle {
+  recordParseError(err: unknown): void;
+  readonly transportWrapperSuspected: TransportWrapperSuspect | null;
+  summary(): ProtocolDiagnosticsSummary;
+  dispose(): void;
+}
+
+export interface KeepAliveAdaptedEvent {
+  readonly previousMs: number;
+  readonly nextMs: number;
+  readonly intervalMs: number;
+  readonly reason: string;
+}
+
+export interface KeepAliveWatchdogSummary {
+  readonly mode: 'auto' | 'disabled' | 'fixed';
+  readonly configuredTimeoutMs: number | null;
+  readonly effectiveTimeoutMs: number;
+  readonly adapted: boolean;
+  readonly observedIntervalMs: number | null;
+}
+
+export interface KeepAliveWatchdogHandle {
+  summary(): KeepAliveWatchdogSummary;
+  dispose(): void;
+}
+
+export interface KeepAliveWatchdogOptions {
+  readonly timeoutMs?: unknown;
+  readonly baseTimeoutMs?: number;
+  readonly maxAutoTimeoutMs?: number;
+  readonly now?: () => number;
+  readonly setTimer?: (fn: () => void, ms: number) => unknown;
+  readonly clearTimer?: (timer: unknown) => void;
+  readonly onAdapted?: ((event: KeepAliveAdaptedEvent) => void) | null;
+}
+
+interface BotLikeForModdedCompat {
+  blockAt?: (point: unknown, extraInfos?: boolean) => unknown;
+  _mcAgentModdedBlockCompat?: ModdedBlockCompatHandle;
+}
+
+interface ParserLike {
+  parsePacketBuffer?: (this: unknown, buf: unknown) => unknown;
+}
+
+interface ClientLike {
+  state?: unknown;
+  ended?: unknown;
+  deserializer?: ParserLike | null;
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  emit?: (event: string, ...args: unknown[]) => unknown;
+  write?: (name: string, params: UnknownRecord) => unknown;
+  end?: (reason?: string) => unknown;
+}
+
+/**
+ * Wraps `bot.blockAt` so unknown non-zero modded stateIds are treated as solid
+ * non-diggable cubes (preventing physics fall-through on modded servers) and
+ * open doors are treated as passable.
+ */
+export function installModdedBlockCompat(botValue: unknown): ModdedBlockCompatHandle | null {
+  if (!isRecord(botValue)) return null;
+  const bot = botValue as unknown as BotLikeForModdedCompat;
+  if (typeof bot.blockAt !== 'function' || bot._mcAgentModdedBlockCompat !== undefined) return null;
+  const origBlockAt = bot.blockAt.bind(bot);
+  let patchedReads = 0;
+
+  bot.blockAt = (point: unknown, extraInfos = true): unknown => {
+    const b = origBlockAt(point, extraInfos);
+    if (!isRecord(b)) return b;
+    const stateId = typeof b['stateId'] === 'number' ? b['stateId'] : 0;
+    const rawName = typeof b['name'] === 'string' ? b['name'] : '';
+    if (stateId > 0 && (rawName === '' || b['type'] === undefined)) {
+      patchedReads += 1;
+      b['type'] = -1;
+      b['name'] = `modded_block_${stateId}`;
+      b['displayName'] = `Modded Block #${stateId}`;
+      b['boundingBox'] = 'block';
+      b['shapes'] = [[0, 0, 0, 1, 1, 1]];
+      b['diggable'] = false;
+    } else if (
+      b['boundingBox'] === 'block'
+      && (!Array.isArray(b['shapes']) || b['shapes'].length === 0)
+    ) {
+      b['shapes'] = [[0, 0, 0, 1, 1, 1]];
+    }
+    const blockName = typeof b['name'] === 'string' ? b['name'] : '';
+    if (/_door$/i.test(blockName)) {
+      let properties: unknown = null;
+      const getProps = b['getProperties'];
+      try {
+        properties = typeof getProps === 'function'
+          ? (getProps as (this: unknown) => unknown).call(b)
+          : b['properties'];
+      } catch {
+        properties = b['properties'];
+      }
+      if (isRecord(properties) && (properties['open'] === true || properties['open'] === 'true')) {
+        b['boundingBox'] = 'empty';
+        b['shapes'] = [];
+        b['diggable'] = false;
+      }
+    }
+    return b;
+  };
+
+  const handle: ModdedBlockCompatHandle = {
+    get patchedReads(): number {
+      return patchedReads;
+    },
+    dispose(): void {
+      bot.blockAt = origBlockAt;
+      delete bot._mcAgentModdedBlockCompat;
+    },
+  };
+  bot._mcAgentModdedBlockCompat = handle;
+  return handle;
+}
+
+const IGNORED_BUILTIN_CHANNELS = new Set([
+  'minecraft:register',
+  'minecraft:unregister',
+  'minecraft:brand',
+]);
+const MAX_RECORDED_PARSE_ERRORS = 20;
+
+export function installProtocolDiagnostics(
+  clientValue: unknown,
+  options: { readonly onTransportWrapperDetected?: ((info: TransportWrapperSuspect) => void) | null } = {},
+): ProtocolDiagnosticsHandle | null {
+  if (!isRecord(clientValue)) return null;
+  const client = clientValue as unknown as ClientLike;
+  if (typeof client.on !== 'function') return null;
+  const onTransportWrapperDetected = options.onTransportWrapperDetected ?? null;
+
+  let disposed = false;
+  let notifiedWrapper = false;
+  let mapChunkCount = 0;
+  let chunkBatchFinishedCount = 0;
+  let keepAliveCount = 0;
+  let loginSeen = false;
+  const customPayloads = new Map<string, { count: number; bytes: number }>();
+  const parseErrors: ParseErrorRecord[] = [];
+  let totalParseErrors = 0;
+  const wrappedParsers = new Map<
+    ParserLike,
+    { original: (this: unknown, buf: unknown) => unknown; wrapped: (this: unknown, buf: unknown) => unknown }
+  >();
+
+  const suspectedWrapper = (): TransportWrapperSuspect | null => {
+    if (mapChunkCount > 0 || !loginSeen) return null;
+    let top: { channel: string; packets: number; bytes: number } | null = null;
+    for (const [channel, stats] of customPayloads) {
+      if (IGNORED_BUILTIN_CHANNELS.has(channel)) continue;
+      if (!top || stats.bytes > top.bytes || (stats.bytes === top.bytes && stats.count > top.packets)) {
+        top = { channel, packets: stats.count, bytes: stats.bytes };
+      }
+    }
+    if (!top) return null;
+    const chunkMismatch = chunkBatchFinishedCount > 0 && top.packets >= 3;
+    const heavyPayloadNoChunks = top.bytes >= 8192 && top.packets >= 3;
+    if (!chunkMismatch && !heavyPayloadNoChunks) return null;
+    return {
+      ...top,
+      chunkBatchFinished: chunkBatchFinishedCount,
+      mapChunks: mapChunkCount,
+    };
+  };
+
+  const checkWrapper = (): void => {
+    if (notifiedWrapper || disposed) return;
+    const suspect = suspectedWrapper();
+    if (!suspect) return;
+    notifiedWrapper = true;
+    try {
+      onTransportWrapperDetected?.(suspect);
+    } catch {
+      /* diagnostics must never disrupt a connection */
+    }
+  };
+
+  const onPacket = (data: unknown, meta: unknown): void => {
+    if (disposed || !isRecord(meta) || meta['state'] !== 'play') return;
+    const name = meta['name'];
+    if (name === 'login') {
+      loginSeen = true;
+    } else if (name === 'map_chunk') {
+      mapChunkCount += 1;
+    } else if (name === 'chunk_batch_finished') {
+      chunkBatchFinishedCount += 1;
+      checkWrapper();
+    } else if (name === 'keep_alive') {
+      keepAliveCount += 1;
+    } else if (name === 'custom_payload') {
+      const payload = isRecord(data) ? data : {};
+      const ch = typeof payload['channel'] === 'string' && payload['channel'] !== '' ? payload['channel'] : 'unknown';
+      const rawData = payload['data'];
+      const len = Buffer.isBuffer(rawData)
+        ? rawData.length
+        : isRecord(rawData) && typeof rawData['byteLength'] === 'number'
+          ? rawData['byteLength']
+          : 0;
+      const cur = customPayloads.get(ch) ?? { count: 0, bytes: 0 };
+      cur.count += 1;
+      cur.bytes += len;
+      customPayloads.set(ch, cur);
+      checkWrapper();
+    }
+  };
+
+  const attachParser = (): void => {
+    if (disposed || client.state !== 'play') return;
+    const parser = client.deserializer;
+    if (!parser || typeof parser.parsePacketBuffer !== 'function' || wrappedParsers.has(parser)) return;
+    const original = parser.parsePacketBuffer;
+    const wrapped = function (this: unknown, buf: unknown): unknown {
+      try {
+        return original.call(this, buf);
+      } catch (err: unknown) {
+        totalParseErrors += 1;
+        if (parseErrors.length >= MAX_RECORDED_PARSE_ERRORS) parseErrors.shift();
+        const firstByte = Buffer.isBuffer(buf) && buf.length > 0 ? buf[0] : undefined;
+        const packetId = firstByte !== undefined ? `0x${firstByte.toString(16)}` : null;
+        parseErrors.push({
+          at: new Date().toISOString(),
+          packetId,
+          length: Buffer.isBuffer(buf) ? buf.length : null,
+          error: errorMessage(err).slice(0, 240),
+          head: Buffer.isBuffer(buf) ? buf.subarray(0, 24).toString('hex') : null,
+        });
+        throw err;
+      }
+    };
+    wrappedParsers.set(parser, { original, wrapped });
+    parser.parsePacketBuffer = wrapped;
+  };
+
+  const onState = (): void => {
+    attachParser();
+  };
+
+  const summary = (): ProtocolDiagnosticsSummary => {
+    const topChannels = [...customPayloads.entries()]
+      .filter(([ch]): boolean => !IGNORED_BUILTIN_CHANNELS.has(ch))
+      .map(([channel, s]) => ({ channel, packets: s.count, bytes: s.bytes }))
+      .sort((a, b): number => b.bytes - a.bytes || b.packets - a.packets)
+      .slice(0, 5);
+    return {
+      mapChunks: mapChunkCount,
+      chunkBatchFinished: chunkBatchFinishedCount,
+      keepAlives: keepAliveCount,
+      totalParseErrors,
+      recentParseErrors: parseErrors.slice(-5),
+      topCustomPayloads: topChannels,
+      transportWrapperSuspected: suspectedWrapper(),
+    };
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    client.off?.('packet', onPacket);
+    client.off?.('state', onState);
+    client.off?.('end', dispose);
+    for (const [parser, { original, wrapped }] of wrappedParsers) {
+      if (parser.parsePacketBuffer === wrapped) parser.parsePacketBuffer = original;
+    }
+    wrappedParsers.clear();
+  };
+
+  client.on('packet', onPacket);
+  client.on('state', onState);
+  client.once?.('end', dispose);
+  attachParser();
+
+  return {
+    recordParseError(err: unknown): void {
+      totalParseErrors += 1;
+      if (parseErrors.length >= MAX_RECORDED_PARSE_ERRORS) parseErrors.shift();
+      parseErrors.push({
+        at: new Date().toISOString(),
+        packetId: null,
+        length: null,
+        error: errorMessage(err).slice(0, 240),
+        head: null,
+      });
+    },
+    get transportWrapperSuspected(): TransportWrapperSuspect | null {
+      return suspectedWrapper();
+    },
+    summary,
+    dispose,
+  };
+}
+
+export const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 30000;
+export const MIN_KEEP_ALIVE_TIMEOUT_MS = 1000;
+export const MAX_KEEP_ALIVE_TIMEOUT_MS = 600000;
+export const MAX_AUTO_KEEP_ALIVE_TIMEOUT_MS = 300000;
+
+export function normalizeKeepAliveTimeoutMs(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'boolean') {
+    throw new RangeError(
+      `keepAliveTimeoutMs must be 0 (disable) or an integer in ${MIN_KEEP_ALIVE_TIMEOUT_MS}..${MAX_KEEP_ALIVE_TIMEOUT_MS} ms`,
+    );
+  }
+  const n = Number(value);
+  if (!Number.isInteger(n) || (n !== 0 && (n < MIN_KEEP_ALIVE_TIMEOUT_MS || n > MAX_KEEP_ALIVE_TIMEOUT_MS))) {
+    throw new RangeError(
+      `keepAliveTimeoutMs must be 0 (disable) or an integer in ${MIN_KEEP_ALIVE_TIMEOUT_MS}..${MAX_KEEP_ALIVE_TIMEOUT_MS} ms`,
+    );
+  }
+  return n;
+}
+
+export function installKeepAliveWatchdog(
+  clientValue: unknown,
+  options: KeepAliveWatchdogOptions = {},
+): KeepAliveWatchdogHandle | null {
+  if (!isRecord(clientValue)) return null;
+  const client = clientValue as unknown as ClientLike;
+  if (typeof client.on !== 'function') return null;
+
+  const baseTimeoutMs = options.baseTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
+  const maxAutoTimeoutMs = options.maxAutoTimeoutMs ?? MAX_AUTO_KEEP_ALIVE_TIMEOUT_MS;
+  const now = options.now ?? ((): number => Date.now());
+  const setTimer = options.setTimer ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms));
+  const clearTimer = options.clearTimer ?? ((t: unknown): void => {
+    clearTimeout(t as ReturnType<typeof setTimeout>);
+  });
+  const onAdapted = options.onAdapted ?? null;
+
+  const configured = normalizeKeepAliveTimeoutMs(options.timeoutMs);
+  const autoAdapt = configured === null;
+  const initialTimeoutMs = autoAdapt ? Math.max(MIN_KEEP_ALIVE_TIMEOUT_MS, baseTimeoutMs) : configured;
+  const cap = Math.max(initialTimeoutMs, maxAutoTimeoutMs);
+  let effectiveTimeoutMs = initialTimeoutMs;
+  let timer: unknown = null;
+  let disposed = false;
+  let adapted = false;
+  let playEnteredAt: number | null = client.state === 'play' ? now() : null;
+  let lastPlayKeepAliveAt: number | null = null;
+  let observedIntervalMs: number | null = null;
+
+  const stopTimer = (): void => {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+  };
+
+  const armTimer = (): void => {
+    stopTimer();
+    if (disposed || effectiveTimeoutMs === 0) return;
+    const waitMs = effectiveTimeoutMs;
+    timer = setTimer((): void => {
+      timer = null;
+      if (disposed || Boolean(client.ended)) return;
+      client.emit?.('error', new Error(`client timed out after ${waitMs} milliseconds`));
+      client.end?.('keepAliveError');
+    }, waitMs);
+  };
+
+  const maybeAdapt = (intervalMs: number, reason: string): void => {
+    if (!autoAdapt || !Number.isFinite(intervalMs) || intervalMs <= 0) return;
+    if (observedIntervalMs === null || intervalMs > observedIntervalMs) {
+      observedIntervalMs = intervalMs;
+    }
+    if (intervalMs <= baseTimeoutMs * 0.75) return;
+    const candidate = Math.min(cap, Math.max(effectiveTimeoutMs, Math.ceil(intervalMs * 1.5 + 15000)));
+    if (candidate <= effectiveTimeoutMs) return;
+    const previousMs = effectiveTimeoutMs;
+    effectiveTimeoutMs = candidate;
+    adapted = true;
+    try {
+      onAdapted?.({ previousMs, nextMs: candidate, intervalMs, reason });
+    } catch {
+      /* callbacks must never disrupt keep_alive handling */
+    }
+  };
+
+  const onState = (newState: unknown): void => {
+    const st = newState ?? client.state;
+    if (st === 'play' && playEnteredAt === null) {
+      playEnteredAt = now();
+    }
+  };
+
+  const onLogin = (): void => {
+    if (client.state === 'play' && playEnteredAt === null) {
+      playEnteredAt = now();
+    }
+  };
+
+  const onKeepAlive = (packet: unknown): void => {
+    if (disposed) return;
+    const ts = now();
+    if (client.state === 'play') {
+      if (lastPlayKeepAliveAt === null) {
+        if (playEnteredAt !== null) maybeAdapt(ts - playEnteredAt, 'initial_play_interval');
+      } else {
+        maybeAdapt(ts - lastPlayKeepAliveAt, 'play_interval');
+      }
+      lastPlayKeepAliveAt = ts;
+    }
+    armTimer();
+    if (!client.ended && typeof client.write === 'function') {
+      const keepAliveId = isRecord(packet) ? packet['keepAliveId'] : undefined;
+      client.write('keep_alive', { keepAliveId });
+    }
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    stopTimer();
+    client.off?.('state', onState);
+    client.off?.('login', onLogin);
+    client.off?.('keep_alive', onKeepAlive);
+    client.off?.('end', dispose);
+  };
+
+  client.on('state', onState);
+  client.on('login', onLogin);
+  client.on('keep_alive', onKeepAlive);
+  client.once?.('end', dispose);
+
+  return {
+    summary(): KeepAliveWatchdogSummary {
+      return {
+        mode: autoAdapt ? 'auto' : configured === 0 ? 'disabled' : 'fixed',
+        configuredTimeoutMs: configured,
+        effectiveTimeoutMs,
+        adapted,
+        observedIntervalMs,
+      };
+    },
+    dispose,
+  };
+}
