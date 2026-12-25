@@ -15,8 +15,6 @@
 | `map-geometry.js` | 无 DOM 依赖的坐标映射/视图/命中辅助（`mapScenePointToViewport`、`viewportPointToScenePoint`、`mapWorldToScenePixel`、`mapScenePixelToWorld`、`mapWorldPointToViewport`、`mapViewportPointToWorld`、`clampViewPan`、`zoomViewStateAt`、`hitTestHotspots`、`scenePixelRequest` 等）。 |
 | `README.md` | 本说明。 |
 
-测试：`test/unit/web-map-page.test.mjs`（`node --test test/unit/web-map-page.test.mjs`）。
-
 ## 启动与静态挂载
 
 页面是完全静态的资源，没有构建步骤。新入口 `src/app/main.ts` 已把本目录作为

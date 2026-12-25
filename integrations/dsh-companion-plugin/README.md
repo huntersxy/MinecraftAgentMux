@@ -111,7 +111,7 @@ config:
 
 ## 8. 托管运行时与管理接口
 
-- 复用/自动启动 MinecraftAgentMux：默认 `http://127.0.0.1:8767`，与 new AppServer 默认一致。`runtime-manager.js` 当前仍按 legacy 入口 `src/legacy/index.js` 启动（导出常量 `RUNTIME_ENTRY`、`FUTURE_RUNTIME_ENTRY='src/index.ts'` 供后续切换，不破坏现有行为）。
+- 复用/自动启动 MinecraftAgentMux：默认 `http://127.0.0.1:8767`，与 AppServer 默认一致。`runtime-manager.js` 已切换为新入口 `src/index.ts`（`RUNTIME_ENTRY='src/index.ts'`，`FUTURE_RUNTIME_ENTRY` 保留作兼容别名）。
 - 管理接口 `/api/mc-companion/*`（`status/start/stop/restart/install/update/check-update/settings/logs`）与同源 owner 代理 `/api/mc-companion/proxy/*`：
   - 允许 `/api/*`、`/healthz`，以及只读 `GET/HEAD` 的 `/ui/*` 静态资源（共享地图页与查看器）；
   - 禁止 `POST /ui/*`、代理 `/api/shutdown`、非本 origin 目标。
@@ -126,7 +126,7 @@ node --check integrations/dsh-companion-plugin/lib/runtime.js
 node --check integrations/dsh-companion-plugin/lib/layer-client.js
 node --check integrations/dsh-companion-plugin/lib/worker-tools.js
 node --check integrations/dsh-companion-plugin/lib/runtime-manager.js
-node --test test/unit/dsh-companion-plugin.test.mjs test/unit/dsh-companion-client.test.mjs test/unit/dsh-runtime-manager.test.mjs test/unit/companion-bridge.test.mjs
+node --test test/unit/dsh-companion-plugin.test.mjs test/unit/dsh-companion-client.test.mjs test/unit/dsh-runtime-manager.test.mjs
 ```
 
 ## 10. 指令来源与安全边界

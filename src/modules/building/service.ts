@@ -489,7 +489,18 @@ class DefaultBuildingService implements BuildingService {
     if (solidPlanBlocks.length >= 4 && args['checkSupport'] !== false) {
       const basePlan = planBaseSupport(plan.blocks, { checkSupport: true });
       if (basePlan.applicable && basePlan.bounds) {
-        const supportMap = await readBlocksAt(this.deps.backend, basePlan.supportPositions, ctx);
+        const probePositions: Vec3[] = [...basePlan.supportPositions];
+        if (!basePlan.checkWholeBase) {
+          for (const block of basePlan.baseLayer) {
+            probePositions.push(
+              { x: block.x + 1, y: block.y, z: block.z },
+              { x: block.x - 1, y: block.y, z: block.z },
+              { x: block.x, y: block.y, z: block.z + 1 },
+              { x: block.x, y: block.y, z: block.z - 1 },
+            );
+          }
+        }
+        const supportMap = await readBlocksAt(this.deps.backend, probePositions, ctx);
         const unsupported = findUnsupportedBasePositions(basePlan, supportMap);
         if (unsupported.length > 0) {
           return failResult(

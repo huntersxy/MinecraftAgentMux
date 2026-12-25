@@ -499,6 +499,13 @@ export interface BuildPresetOptions {
   readonly wall?: unknown;
   readonly floor?: unknown;
   readonly roof?: unknown;
+  readonly roofStyle?: unknown;
+  readonly roofStairs?: unknown;
+  readonly roofSlab?: unknown;
+  readonly plinth?: unknown;
+  readonly pillar?: unknown;
+  readonly window?: unknown;
+  readonly overhang?: unknown;
   readonly material?: unknown;
   readonly door?: unknown;
   readonly bed?: unknown;
@@ -562,10 +569,29 @@ function buildStarterShelter(origin: Vec3, opts: BuildPresetOptions): GeneratedB
   const wall = normalizeItemName(firstTruthy(opts.wall, opts.material, defaults.wall));
   const floor = normalizeItemName(firstTruthy(opts.floor, opts.material, defaults.floor));
   const roof = normalizeItemName(firstTruthy(opts.roof, wall, defaults.roof));
+  const roofStyleRaw = scalarText(firstTruthy(opts.roofStyle, 'flat')).trim().toLowerCase();
+  const roofStyle = roofStyleRaw === 'gable' || roofStyleRaw === 'pitched' ? 'gable' : 'flat';
+  const plinth = opts.plinth !== undefined ? resolveOptionalMaterial(opts.plinth, floor) : null;
+  const pillar = opts.pillar !== undefined ? resolveOptionalMaterial(opts.pillar, wall) : null;
+  const windowOpt = opts.window;
+  const windowBlock = windowOpt === true
+    ? 'air'
+    : windowOpt === false || windowOpt === undefined || windowOpt === null
+      ? null
+      : normalizeItemName(windowOpt) || 'air';
+  const roofStairs = roofStyle === 'gable'
+    ? normalizeItemName(firstTruthy(opts.roofStairs, wall.replace(/_planks$/, '_stairs'), 'oak_stairs'))
+    : null;
+  const roofSlab = roofStyle === 'gable'
+    ? resolveOptionalMaterial(opts.roofSlab, wall.replace(/_planks$/, '_slab'))
+    : null;
+  const overhang = roofStyle === 'gable' && opts.overhang !== false ? 1 : 0;
   assertStructuralRoles([
     { role: 'wall', material: wall },
     { role: 'floor', material: floor },
     { role: 'roof', material: roof },
+    ...(plinth !== null ? [{ role: 'wall', material: plinth }] : []),
+    ...(pillar !== null ? [{ role: 'wall', material: pillar }] : []),
   ], opts);
   const door = resolveRequiredDoor(opts.door, defaults.door);
   // A bed or torches may be disabled explicitly; never silently fall back to
@@ -575,6 +601,12 @@ function buildStarterShelter(origin: Vec3, opts: BuildPresetOptions): GeneratedB
   assertComponents([
     componentIssues('bed', bed, (material) => isBedBlockName(material), 'a *_bed block'),
     componentIssues('torch', torch, (material) => isLightSourceBlockName(material), 'a light-source block such as torch or lantern'),
+    ...(roofStairs !== null
+      ? [componentIssues('roofStairs', roofStairs, (material) => blockPathName(material).endsWith('_stairs'), 'an *_stairs block')]
+      : []),
+    ...(roofSlab !== null
+      ? [componentIssues('roofSlab', roofSlab, (material) => blockPathName(material).endsWith('_slab'), 'an *_slab block')]
+      : []),
   ]);
   const includeStations = opts.includeStations !== false;
   const facing = resolveFacing(opts.facing, defaults.facing);
@@ -587,17 +619,113 @@ function buildStarterShelter(origin: Vec3, opts: BuildPresetOptions): GeneratedB
   const z1 = z0 + depth - 1;
   const roofY = y0 + interiorHeight + 1;
 
-  // 1) Solid floor + clear interior air + roof
+  // 1) Solid floor + walls (with optional stone plinth & vertical corner pillars) + clear interior air
   for (let x = x0; x <= x1; x++) {
     for (let z = z0; z <= z1; z++) {
       addBlock(blocks, x, y0, z, floor, {}, 'floor');
-      addBlock(blocks, x, roofY, z, roof, {}, 'roof');
+      if (roofStyle === 'flat') {
+        addBlock(blocks, x, roofY, z, roof, {}, 'roof');
+      }
       const isEdge = x === x0 || x === x1 || z === z0 || z === z1;
+      const isCorner = (x === x0 || x === x1) && (z === z0 || z === z1);
       for (let dy = 1; dy <= interiorHeight; dy++) {
         if (isEdge) {
-          addBlock(blocks, x, y0 + dy, z, wall, {}, 'wall');
+          if (isCorner && pillar !== null) {
+            const pillarProps: BlockProperties = /(?:_log|_wood|_stem|_hyphae)$/.test(blockPathName(pillar))
+              ? { axis: 'y' }
+              : {};
+            addBlock(blocks, x, y0 + dy, z, pillar, pillarProps, 'wall');
+          } else if (dy === 1 && plinth !== null) {
+            addBlock(blocks, x, y0 + dy, z, plinth, {}, 'wall');
+          } else {
+            addBlock(blocks, x, y0 + dy, z, wall, {}, 'wall');
+          }
         } else {
           addBlock(blocks, x, y0 + dy, z, 'air', {}, 'interior_air');
+        }
+      }
+    }
+  }
+
+  // 1b) Optional overhanging pitched A-frame gable roof (sloping along the axis perpendicular to doorway)
+  if (roofStyle === 'gable' && roofStairs !== null) {
+    const ridgeAlongZ = facing === 'north' || facing === 'south';
+    if (ridgeAlongZ) {
+      const halfSpan = Math.floor((width - 1) / 2);
+      const midLeft = x0 + halfSpan;
+      const midRight = x1 - halfSpan;
+      // Optional lower eave overhang outside east/west walls at y = roofY - 1
+      if (overhang > 0) {
+        for (let z = z0 - overhang; z <= z1 + overhang; z++) {
+          addBlock(blocks, x0 - 1, roofY - 1, z, roofStairs, { facing: 'east', half: 'bottom' }, 'roof_slope');
+          addBlock(blocks, x1 + 1, roofY - 1, z, roofStairs, { facing: 'west', half: 'bottom' }, 'roof_slope');
+        }
+      }
+      for (let step = 0; step <= halfSpan; step++) {
+        const y = roofY + step;
+        const lx = x0 + step;
+        const rx = x1 - step;
+        // Fill front/back gable wall triangles underneath this slope tier
+        for (let gx = lx + 1; gx <= rx - 1; gx++) {
+          addBlock(blocks, gx, y, z0, wall, {}, 'wall');
+          addBlock(blocks, gx, y, z1, wall, {}, 'wall');
+        }
+        for (let z = z0 - overhang; z <= z1 + overhang; z++) {
+          if (lx < rx) {
+            addBlock(blocks, lx, y, z, roofStairs, { facing: 'east', half: 'bottom' }, 'roof_slope');
+            addBlock(blocks, rx, y, z, roofStairs, { facing: 'west', half: 'bottom' }, 'roof_slope');
+          } else {
+            // Odd-width peak: solid ridge plank topped with optional slab cap (or ridge slab)
+            addBlock(blocks, lx, y, z, roof, {}, 'roof');
+            if (roofSlab !== null) {
+              addBlock(blocks, lx, y + 1, z, roofSlab, { type: 'bottom' }, 'roof_slope');
+            }
+          }
+        }
+      }
+      // Even-width peak cap
+      if (midLeft < midRight && roofSlab !== null) {
+        const capY = roofY + halfSpan + 1;
+        for (let z = z0 - overhang; z <= z1 + overhang; z++) {
+          addBlock(blocks, midLeft, capY, z, roofSlab, { type: 'bottom' }, 'roof_slope');
+          addBlock(blocks, midRight, capY, z, roofSlab, { type: 'bottom' }, 'roof_slope');
+        }
+      }
+    } else {
+      const halfSpan = Math.floor((depth - 1) / 2);
+      const midLow = z0 + halfSpan;
+      const midHigh = z1 - halfSpan;
+      if (overhang > 0) {
+        for (let x = x0 - overhang; x <= x1 + overhang; x++) {
+          addBlock(blocks, x, roofY - 1, z0 - 1, roofStairs, { facing: 'south', half: 'bottom' }, 'roof_slope');
+          addBlock(blocks, x, roofY - 1, z1 + 1, roofStairs, { facing: 'north', half: 'bottom' }, 'roof_slope');
+        }
+      }
+      for (let step = 0; step <= halfSpan; step++) {
+        const y = roofY + step;
+        const lz = z0 + step;
+        const rz = z1 - step;
+        for (let gz = lz + 1; gz <= rz - 1; gz++) {
+          addBlock(blocks, x0, y, gz, wall, {}, 'wall');
+          addBlock(blocks, x1, y, gz, wall, {}, 'wall');
+        }
+        for (let x = x0 - overhang; x <= x1 + overhang; x++) {
+          if (lz < rz) {
+            addBlock(blocks, x, y, lz, roofStairs, { facing: 'south', half: 'bottom' }, 'roof_slope');
+            addBlock(blocks, x, y, rz, roofStairs, { facing: 'north', half: 'bottom' }, 'roof_slope');
+          } else {
+            addBlock(blocks, x, y, lz, roof, {}, 'roof');
+            if (roofSlab !== null) {
+              addBlock(blocks, x, y + 1, lz, roofSlab, { type: 'bottom' }, 'roof_slope');
+            }
+          }
+        }
+      }
+      if (midLow < midHigh && roofSlab !== null) {
+        const capY = roofY + halfSpan + 1;
+        for (let x = x0 - overhang; x <= x1 + overhang; x++) {
+          addBlock(blocks, x, capY, midLow, roofSlab, { type: 'bottom' }, 'roof_slope');
+          addBlock(blocks, x, capY, midHigh, roofSlab, { type: 'bottom' }, 'roof_slope');
         }
       }
     }
@@ -614,6 +742,20 @@ function buildStarterShelter(origin: Vec3, opts: BuildPresetOptions): GeneratedB
   // A door item occupies both halves of the doorway.
   addBlock(blocks, doorPos.x, y0 + 1, doorPos.z, door, { facing, half: 'lower' }, 'door');
   addBlock(blocks, doorPos.x, y0 + 2, doorPos.z, door, { facing, half: 'upper' }, 'door');
+
+  // 2b) Optional symmetric 1x1 windows on the 3 non-door walls at y0 + 2
+  if (windowBlock !== null) {
+    const windowCells: readonly Vec3[] = [
+      { x: x0, y: y0 + 2, z: midZ },
+      { x: x1, y: y0 + 2, z: midZ },
+      { x: midX, y: y0 + 2, z: z0 },
+      { x: midX, y: y0 + 2, z: z1 },
+    ];
+    for (const cell of windowCells) {
+      if (cell.x === doorPos.x && cell.z === doorPos.z) continue;
+      addBlock(blocks, cell.x, cell.y, cell.z, windowBlock, {}, windowBlock === 'air' ? 'window_air' : 'window');
+    }
+  }
 
   // 3) Interior torches (away from doorway, inside walls at y0 + 2)
   if (torch) {

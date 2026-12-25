@@ -507,7 +507,11 @@ function entityPenalty(pos: PathPosition, entities: unknown, config: PathfinderC
     if (!entityHostile(entity)) continue;
     const ep = normalizeAvoidPosition(readField(entity, 'position') ?? entity);
     if (!ep) continue;
-    const d = Math.hypot(pos.x - ep.x, pos.z - ep.z);
+    const dy = Math.abs(pos.y - ep.y);
+    // Ignore hostiles separated by 5+ blocks vertically (e.g. cave/underwater mobs
+    // below a solid surface) so underground mobs do not create an invisible wall above.
+    if (dy >= 5) continue;
+    const d = Math.hypot(pos.x - ep.x, dy, pos.z - ep.z);
     if (d <= Math.max(3, radius * 0.35)) return Infinity;
     if (d < radius) penalty += (radius - d + 1) * 3;
   }
@@ -663,20 +667,69 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
   const blockedNodes = options.blockedNodes ?? null;
   const clock = options.clock ?? ZERO_CLOCK;
   const startedAt = clock.nowMs();
-  const s = normalizedPosition(start);
+  const rawStartX = isRecord(start) ? Number(start['x']) : NaN;
+  const rawStartY = isRecord(start) ? Number(start['y']) : NaN;
+  const rawStartZ = isRecord(start) ? Number(start['z']) : NaN;
+  let s = normalizedPosition(start);
   if (!s) return { ok: false, reason: 'INVALID_START', expanded: 0, path: [] };
   const g = resolveGoal(goal, s);
   if (!g) return { ok: false, reason: 'INVALID_GOAL', expanded: 0, path: [] };
   const cfg: PathfinderConfig = { ...DEFAULT_PATHFINDER_CONFIG, ...(config ?? {}) };
   const map = makeBlockMap(blocks);
   const box = asBounds(bounds, s, { x: Math.floor(g.x), y: Math.floor(g.y), z: Math.floor(g.z) });
-  const startFeet = map.get(blockKey(s.x, s.y, s.z));
-  const startHead = map.get(blockKey(s.x, s.y + 1, s.z));
-  const startSupport = map.get(blockKey(s.x, s.y - 1, s.z));
+  let startFeet = map.get(blockKey(s.x, s.y, s.z));
+  let startHead = map.get(blockKey(s.x, s.y + 1, s.z));
+  let startSupport = map.get(blockKey(s.x, s.y - 1, s.z));
   if (!startFeet || !startHead || !startSupport) {
     return { ok: false, reason: 'WORLD_SAMPLE_INCOMPLETE', expanded: 0, path: [], bounds: box, sampled: map.size };
   }
   const avoidSet = new Set((cfg.blocksToAvoidBreaking ?? []).map((name) => normalizeBlockName(name)));
+  // 1) Sub-block-height supports (farmland 0.9375, dirt_path 0.9375, slabs 0.5, soul_sand/mud/chests 0.875):
+  //    entity.y has a fractional part > 0.25 inside the support voxel, so floor(y) lands on the solid
+  //    support block itself while (y + 1, y + 2) are open air. Promote start by +1 Y.
+  const yFrac = Number.isFinite(rawStartY) ? rawStartY - Math.floor(rawStartY) : 0;
+  if (yFrac > 0.25 && !isFree(startFeet) && isSupport(startFeet, cfg)) {
+    const promotedHead = map.get(blockKey(s.x, s.y + 2, s.z));
+    if (isFree(startHead) && promotedHead && isFree(promotedHead)) {
+      s = { x: s.x, y: s.y + 1, z: s.z };
+      startSupport = startFeet;
+      startFeet = startHead;
+      startHead = promotedHead;
+    }
+  }
+  // 2) Ledge overhang: a player's 0.6x0.6 horizontal AABB can rest on a neighboring solid block
+  //    while the center point (floor(x), floor(y) - 1, floor(z)) hangs over air. If raw fractional
+  //    X/Z coordinates overlap a standable neighbor cell, snap the start node to that cell.
+  const hasFractionalXZ = Number.isFinite(rawStartX) && Number.isFinite(rawStartZ)
+    && (rawStartX !== Math.floor(rawStartX) || rawStartZ !== Math.floor(rawStartZ));
+  if (hasFractionalXZ && (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg))) {
+    const halfWidth = 0.305;
+    const minCx = Math.floor(rawStartX - halfWidth);
+    const maxCx = Math.floor(rawStartX + halfWidth);
+    const minCz = Math.floor(rawStartZ - halfWidth);
+    const maxCz = Math.floor(rawStartZ + halfWidth);
+    let best: { x: number; y: number; z: number; dist: number; feet: NormalizedBlockRecord; head: NormalizedBlockRecord; support: NormalizedBlockRecord } | null = null;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        if (cx === s.x && cz === s.z) continue;
+        const cFeet = map.get(blockKey(cx, s.y, cz));
+        const cHead = map.get(blockKey(cx, s.y + 1, cz));
+        const cSupport = map.get(blockKey(cx, s.y - 1, cz));
+        if (!cFeet || !cHead || !cSupport) continue;
+        if (!isFree(cFeet) || !isFree(cHead) || !isSupport(cSupport, cfg)) continue;
+        const dist = Math.hypot(rawStartX - (cx + 0.5), rawStartZ - (cz + 0.5));
+        if (!best || dist < best.dist) {
+          best = { x: cx, y: s.y, z: cz, dist, feet: cFeet, head: cHead, support: cSupport };
+        }
+      }
+    }
+    if (best) {
+      s = { x: best.x, y: best.y, z: best.z };
+      startFeet = best.feet;
+      startHead = best.head;
+      startSupport = best.support;
+    }
+  }
   if (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg)) {
     return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
   }

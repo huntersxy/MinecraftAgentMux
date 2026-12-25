@@ -3,8 +3,7 @@
  *
  * These modules replace the legacy low-level config/probe/router/adapters/
  * cache/backend-registry implementations for the redesigned runtime. They are
- * deliberately independent of `src/legacy/**` (except for the temporary
- * backend class construction seam in `src/app/session-manager.ts`).
+ * deliberately independent of concrete backend implementations.
  */
 
 export type UnknownRecord = Record<string, unknown>;

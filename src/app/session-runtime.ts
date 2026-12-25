@@ -91,6 +91,7 @@ import type {
 } from '../runtime/backends/index.ts';
 import {
   createAcquisitionRuntimeServices,
+  createBuildingRuntimeService,
   createIdleRuntimeServices,
   createGameEventBridge,
   createProtocolContextProviders,
@@ -99,6 +100,7 @@ import {
   createSessionBackendAdapter,
   resolveBackend,
 } from '../runtime/backends/index.ts';
+import type { BuildingService } from '../modules/building/index.ts';
 import type { ReflexEngine } from '../modules/reflex/index.ts';
 import type { IdleController } from '../modules/idle/index.ts';
 import { loadAtlasMapData, type AtlasMapData } from '../runtime/adapters/atlas-map-source.ts';
@@ -125,6 +127,7 @@ import type {
   ToolCallContext,
   ToolCallResult,
   ToolCaller,
+  ToolExecutionGate,
   ToolRegistry,
   ToolRuntime,
 } from '../tools/core/index.ts';
@@ -321,6 +324,7 @@ export interface SessionToolCallOptions {
 export interface SessionRuntimeServices {
   readonly host: SessionToolHost | null;
   readonly navigation: SessionNavigationOverride | null;
+  readonly building: BuildingService | null;
   readonly search: SearchService | null;
   readonly acquisition: SessionAcquisitionToolService | null;
   readonly craft: CraftToolService | null;
@@ -348,6 +352,7 @@ export interface SessionRuntime {
   readonly scopeKey: string;
   readonly backend: RawGameBackend | null;
   readonly backendAdapter: SessionBackendAdapter | null;
+  readonly buildingService: BuildingService | null;
   readonly worldModel: WorldModel;
   readonly mapService: MapService;
   readonly passiveRuntime: PassivePerceptionRuntime | null;
@@ -661,6 +666,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   });
 
   /* 2b. Acquisition runtime services from the raw backend (craft/smelt/get/live scan). */
+  let buildingServiceRef: BuildingService | null = null;
   const acquisitionRuntime = rawBackend === null
     ? null
     : createAcquisitionRuntimeServices({
@@ -673,6 +679,16 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       atlas: atlasRepository,
       ...(options.sleep !== undefined ? { wait: options.sleep } : {}),
       ...(overrides.containerReader !== undefined ? { readContainer: overrides.containerReader } : {}),
+      placeWorkstation: async (name: string, ctx: ActionContext): Promise<unknown> => {
+        if (buildingServiceRef === null) {
+          throw new AgentError(
+            TOOL_ERROR_CODES.CAPABILITY_UNAVAILABLE,
+            `Workstation placement for "${name}" requires an active building service`,
+            { reason: 'WORKSTATION_PLACEMENT_UNSUPPORTED', capability: 'placeWorkstation' },
+          );
+        }
+        return await buildingServiceRef.placeWorkstation(name, undefined, ctx);
+      },
     });
 
   /* 3. Process-level collaborators resolved through the narrow core view. */
@@ -859,7 +875,33 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     ? overrides.inventory
     : options.inventory ?? null;
 
-  /* 8b. Reflex survival runtime: default on whenever a raw backend exists. */
+  /* 8b. Explicit-work busy tracker shared across tool gate, building and reflex. */
+  const EXPLICIT_WORK_BUSY_GRACE_MS = 5_000;
+  let explicitWorkCount = 0;
+  let lastExplicitWorkAt = -Infinity;
+  const isExplicitWorkBusy = (): boolean => (
+    explicitWorkCount > 0 || (clock.nowMs() - lastExplicitWorkAt) < EXPLICIT_WORK_BUSY_GRACE_MS
+  );
+
+  /* 8c. Idle ambient runtime handle (wired below once ToolRuntime is bound). */
+  const idleOptions = typeof options.idle === 'object' ? options.idle : undefined;
+  let idleRuntime: IdleRuntimeServices | null = null;
+
+  const beginExplicitWork = async (busyOptions?: { readonly preempt?: boolean }): Promise<void> => {
+    explicitWorkCount += 1;
+    lastExplicitWorkAt = clock.nowMs();
+    const controller = idleRuntime?.controller ?? null;
+    if (controller !== null) {
+      await controller.beginBusy(busyOptions);
+    }
+  };
+  const endExplicitWork = (): void => {
+    explicitWorkCount = Math.max(0, explicitWorkCount - 1);
+    lastExplicitWorkAt = clock.nowMs();
+    idleRuntime?.controller.endBusy();
+  };
+
+  /* 8b2. Reflex survival runtime: default on whenever a raw backend exists. */
   const reflexOptions = typeof options.reflex === 'object' ? options.reflex : undefined;
   let reflexRuntime: ReflexRuntimeServices | null = null;
   if (rawBackend !== null && options.reflex !== false && reflexOptions?.enabled !== false) {
@@ -878,6 +920,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         identity,
         ...(threatSource !== null ? { threatSource } : {}),
         ...(reflexWait !== undefined ? { wait: reflexWait } : {}),
+        ...(reflexOptions?.isBusy === undefined ? { isBusy: isExplicitWorkBusy } : {}),
       });
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: reflex runtime creation failed', {
@@ -885,10 +928,6 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       });
     }
   }
-
-  /* 8c. Idle ambient runtime: default on whenever a raw backend exists. */
-  const idleOptions = typeof options.idle === 'object' ? options.idle : undefined;
-  let idleRuntime: IdleRuntimeServices | null = null;
 
   /* 8d. Raw backend event bridge: chat/under_attack/death/respawn/disconnected. */
   const gameEventsOptions = typeof options.gameEvents === 'object' ? options.gameEvents : undefined;
@@ -949,7 +988,24 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     }
   }
 
-  /* 9. Tool bindings. The deferred invoker breaks the preset<->runtime cycle. */
+  /* 9. Tool bindings. The deferred invoker breaks the preset<->runtime cycle,
+   * and the tool execution gate preempts IdleController during explicit mutating
+   * tool calls so background idle (collect_drops / look_around / wander) never
+   * aborts active digging, placing or building. */
+  const toolExecutionGate: ToolExecutionGate = {
+    async acquire(params): Promise<() => void> {
+      if (!params.preemptsIdle) {
+        return (): void => undefined;
+      }
+      await beginExplicitWork({ preempt: true });
+      let released = false;
+      return (): void => {
+        if (released) return;
+        released = true;
+        endExplicitWork();
+      };
+    },
+  };
   const runtimeInvoker: { current: PresetToolInvoker | null } = { current: null };
   const deferredInvoker: PresetToolInvoker = {
     async invoke(
@@ -999,6 +1055,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clock,
     },
     presetRegistry,
+    gate: toolExecutionGate,
     ...(presetExecution !== undefined ? { presetExecution } : {}),
     ...(presetOwner !== undefined ? { presetOwner } : {}),
     ...(logger !== undefined ? { logger } : {}),
@@ -1033,12 +1090,29 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       });
     }
   }
+  const buildingService: BuildingService | null = rawBackend === null
+    ? null
+    : createBuildingRuntimeService({
+      backend: rawBackend,
+      navigation,
+      memory,
+      idle: {
+        beginBusy: beginExplicitWork,
+        endBusy: endExplicitWork,
+      },
+      clock,
+      ids: platform.ids,
+      ...(logger !== undefined ? { logger } : {}),
+      ...(options.sleep !== undefined ? { wait: options.sleep } : {}),
+    });
+  buildingServiceRef = buildingService;
   const profiles: ToolProfileMap = bound.profiles;
 
   /* 10. Resolved service bundle + lifecycle closures. */
   const services: SessionRuntimeServices = {
     host,
     navigation,
+    building: buildingService,
     search: searchService,
     acquisition,
     craft,
@@ -1284,6 +1358,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     scopeKey,
     backend: rawBackend,
     backendAdapter,
+    buildingService,
     worldModel,
     mapService,
     passiveRuntime,

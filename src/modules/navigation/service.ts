@@ -895,6 +895,7 @@ export class NavigationService {
         errorDetails: resolved.details,
         endedBy: 'resolve_failed',
       });
+      await this.releasePromise;
       return this.snapshot(task);
     }
     const target = resolved.target;
@@ -905,7 +906,9 @@ export class NavigationService {
     task.stale = target.stale ? true : null;
     void this.executeTask(task, () => this.runGoto(task, options, target));
     if (options.background) return this.snapshot(task);
-    return task.done;
+    const result = await task.done;
+    await this.releasePromise;
+    return result;
   }
 
   async follow(args: FollowArgs, ctx: ActionContext): Promise<NavigationTaskResult> {
@@ -956,6 +959,7 @@ export class NavigationService {
         endedBy: 'target_not_found',
         following: false,
       });
+      await this.releasePromise;
       return this.snapshot(task);
     }
     task.position = state.position ?? null;
@@ -966,7 +970,9 @@ export class NavigationService {
     task.following = true;
     void this.executeTask(task, () => this.runFollow(task, options));
     if (options.background) return this.snapshot(task);
-    return task.done;
+    const result = await task.done;
+    await this.releasePromise;
+    return result;
   }
 
   async stop(taskId?: string, cancelReason = 'Navigation cancelled by mc_stop'): Promise<NavigationStopResult> {
@@ -1247,8 +1253,8 @@ export class NavigationService {
     task.controller.abort();
     if (this.activeTaskId === task.taskId) this.activeTaskId = null;
     const snapshot = this.snapshot(task);
-    task.resolveDone(snapshot);
     this.scheduleRelease();
+    task.resolveDone(snapshot);
     const eventType: NavigationEventType = state === 'completed'
       ? 'task_completed'
       : state === 'cancelled'
@@ -2129,14 +2135,14 @@ export class NavigationService {
     goal: PlannerGoal,
     options: RunToGoalOptions,
   ): Promise<PlanSegmentResult | null> {
-    const start = floorPosition(current);
+    const startBlock = floorPosition(current);
     const segment = this.planForSegment(current, goal, options);
     const target: NavigationPosition = {
       x: Math.floor(segment.x),
       y: Math.floor(segment.y),
       z: Math.floor(segment.z),
     };
-    const region = await this.readRegion(start, target, null, segment.kind === 'xz' || segment.intermediate === true);
+    const region = await this.readRegion(startBlock, target, null, segment.kind === 'xz' || segment.intermediate === true);
     const entities = await this.readPlannerEntities();
     if (!this.checkpoint(task)) return null;
     const protectedBlocks = this.deps.protectedBlocks;
@@ -2169,7 +2175,7 @@ export class NavigationService {
     };
     const planWith = (config: PathfinderConfigInput): PathResult => {
       const planOptions: PlanUnifiedPathOptions = {
-        start,
+        start: current,
         goal: {
           kind: segment.kind,
           x: segment.x,
@@ -2447,7 +2453,18 @@ export class NavigationService {
       const next = path[index];
       const expectedFrom = path[index - 1];
       if (!next || !expectedFrom) break;
-      if (from.x !== expectedFrom.x || from.y !== expectedFrom.y || from.z !== expectedFrom.z) {
+      const exactMatch = from.x === expectedFrom.x && from.y === expectedFrom.y && from.z === expectedFrom.z;
+      // When the planner snapped start from a sub-height block (farmland/slab/chest)
+      // or a 0.6x0.6 AABB ledge overhang, accept index === 1 without spinning in a replan loop.
+      const snappedStartMatch = index === 1 && (
+        (from.x === expectedFrom.x && from.z === expectedFrom.z && expectedFrom.y === from.y + 1 && (prevPosition.y - from.y) > 0.25)
+        || (
+          expectedFrom.y === from.y
+          && Math.abs(prevPosition.x - (expectedFrom.x + 0.5)) <= 0.85
+          && Math.abs(prevPosition.z - (expectedFrom.z + 0.5)) <= 0.85
+        )
+      );
+      if (!exactMatch && !snappedStartMatch) {
         return {
           ok: true,
           arrived: positionSatisfies(prevPosition, goal),
@@ -2455,6 +2472,7 @@ export class NavigationService {
           replanned: true,
         };
       }
+      const effectivePrevFloor = snappedStartMatch ? expectedFrom : prevFloor;
       const place = next.edge?.place;
       if (place) {
         const placeOutcome = await this.applyPlacement(task, place, options, currentState);
@@ -2467,7 +2485,7 @@ export class NavigationService {
         if (breakOutcome !== true) return breakOutcome;
         if (!this.checkpoint(task)) return null;
       }
-      const step = await this.moveOne(task, prevPosition, prevFloor, next, options);
+      const step = await this.moveOne(task, prevPosition, effectivePrevFloor, next, options);
       if (step === null) return null;
       if (!step.ok) {
         return {

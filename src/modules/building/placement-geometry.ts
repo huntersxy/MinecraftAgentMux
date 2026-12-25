@@ -225,7 +225,7 @@ export function rankStandCandidates(
   const avoid: readonly unknown[] = footprint?.length ? footprint : [target];
   const radius = Math.max(1, Math.min(4, Math.floor(maxHorizontalRadius ? maxHorizontalRadius : 3)));
   const candidates: StandCandidate[] = [];
-  for (let dy = -2; dy <= 2; dy++) {
+  for (let dy = -4; dy <= 2; dy++) {
     for (let dx = -radius; dx <= radius; dx++) {
       for (let dz = -radius; dz <= radius; dz++) {
         const cand = { x: target.x + dx, y: target.y + dy, z: target.z + dz };
@@ -247,7 +247,7 @@ export function rankStandCandidates(
         const moveDist = currentPos && Number.isFinite(currentX)
           ? Math.hypot(currentX - (cand.x + 0.5), currentY - cand.y, currentZ - (cand.z + 0.5))
           : horizontal;
-        const dyPenalty = dy === 0 ? 0 : dy === 1 ? 0.25 : dy === -1 ? 0.35 : 1.0;
+        const dyPenalty = dy === 0 ? 0 : dy === 1 ? 0.25 : dy === -1 ? 0.35 : Math.abs(dy) * 0.5;
         const distPenalty = horizontal < 1 ? 1.5 : Math.abs(horizontal - 1.5) * 0.2;
         const score = moveDist + dyPenalty + distPenalty;
         candidates.push({
@@ -266,21 +266,31 @@ export function rankStandCandidates(
 export interface SelectPlacementFaceOptions {
   readonly eyePos?: unknown;
   readonly allowHazards?: boolean | undefined;
+  readonly half?: 'top' | 'bottom' | undefined;
+  readonly axis?: 'x' | 'y' | 'z' | undefined;
+}
+
+function faceMatchesAxis(face: PlacementFaceOffset['face'], axis: 'x' | 'y' | 'z'): boolean {
+  if (axis === 'y') return face === 'up' || face === 'down';
+  if (axis === 'x') return face === 'east' || face === 'west';
+  return face === 'north' || face === 'south';
 }
 
 /**
- * Select the best valid solid support face for placing a block at `targetPos`.
- * `neighbors` is aligned with `PLACEMENT_FACE_OFFSETS`.
+ * Rank all valid solid support faces for placing a block at `targetPos` from
+ * best to worst. Respects slab/stair `half` (e.g. `top` cannot be produced by
+ * clicking an `up` face) and log/pillar `axis` (clicked face axis determines
+ * block orientation in Minecraft).
  */
-export function selectPlacementFace(
+export function rankPlacementFaces(
   targetPos: unknown,
   neighbors: readonly unknown[] = [],
-  { eyePos = null, allowHazards = false }: SelectPlacementFaceOptions = {},
-): string | null {
+  { eyePos = null, allowHazards = false, half, axis }: SelectPlacementFaceOptions = {},
+): PlacementFaceOffset['face'][] {
   const target = normalizeBlockPos(targetPos);
-  if (!target) return null;
+  if (!target) return [];
   const center = { x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 };
-  const valid: { face: string; score: number; visibility: number }[] = [];
+  const valid: { face: PlacementFaceOffset['face']; score: number; visibility: number }[] = [];
   for (let index = 0; index < PLACEMENT_FACE_OFFSETS.length; index++) {
     const def = PLACEMENT_FACE_OFFSETS[index];
     if (!def) continue;
@@ -303,10 +313,39 @@ export function selectPlacementFace(
     }
     const visibleBonus = visibility > 0.05 ? 2 : visibility > -0.1 ? 0.5 : -2;
     const upBonus = def.face === 'up' ? 0.6 : def.face === 'down' ? -0.2 : 0.2;
-    valid.push({ face: def.face, score: visibleBonus + upBonus + visibility, visibility });
+    let halfBonus = 0;
+    if (half === 'top') {
+      if (def.face === 'up') halfBonus = -6;
+      else if (def.face === 'down') halfBonus = 1.5;
+      else halfBonus = 1.0;
+    } else if (half === 'bottom') {
+      if (def.face === 'down') halfBonus = -6;
+      else if (def.face === 'up') halfBonus = 1.5;
+      else halfBonus = 0.5;
+    }
+    let axisBonus = 0;
+    if (axis !== undefined) {
+      axisBonus = faceMatchesAxis(def.face, axis) ? 5 : -5;
+    }
+    valid.push({
+      face: def.face,
+      score: visibleBonus + upBonus + halfBonus + axisBonus + visibility,
+      visibility,
+    });
   }
-  if (!valid.length) return null;
+  if (!valid.length) return [];
   valid.sort((a, b) => b.score - a.score);
-  const best = valid[0];
-  return best ? best.face : null;
+  return valid.map((entry) => entry.face);
+}
+
+/**
+ * Select the best valid solid support face for placing a block at `targetPos`.
+ * `neighbors` is aligned with `PLACEMENT_FACE_OFFSETS`.
+ */
+export function selectPlacementFace(
+  targetPos: unknown,
+  neighbors: readonly unknown[] = [],
+  options: SelectPlacementFaceOptions = {},
+): string | null {
+  return rankPlacementFaces(targetPos, neighbors, options)[0] ?? null;
 }

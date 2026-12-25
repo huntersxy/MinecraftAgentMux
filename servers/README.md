@@ -21,7 +21,7 @@ node test/e2e/vanilla.mjs
 node scripts/servers.mjs stop vanilla
 ```
 
-日志位于 `run/logs/vanilla-server.log`。手工连接可执行 `node src/legacy/index.js connect 127.0.0.1:25570 --mode mineflayer`。
+日志位于 `run/logs/vanilla-server.log`。启动服务（`npm start`）后可通过 MCP `mc_connect` 或 HTTP `POST /api/session/connect` 连接 `127.0.0.1:25570`（`mode: "mineflayer"`）。
 
 ---
 

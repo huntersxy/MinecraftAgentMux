@@ -16,11 +16,10 @@ export default defineConfig([
     'playground/**',
     'servers/**',
     'src/**/*.js',
-    'test/**/*.mjs',
     'scripts/**/*.mjs',
   ]),
   {
-    files: ['src/**/*.ts', 'test/**/*.ts', 'scripts/**/*.ts'],
+    files: ['src/**/*.ts', 'scripts/**/*.ts'],
     extends: [tseslint.configs.strictTypeChecked, tseslint.configs.stylisticTypeChecked],
     languageOptions: {
       parserOptions: {

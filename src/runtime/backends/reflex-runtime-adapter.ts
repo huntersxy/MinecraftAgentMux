@@ -128,8 +128,16 @@ export interface CreateReflexRuntimeOptions {
   readonly config?: Partial<ReflexConfig>;
   /** Periodic cycle interval in ms (default 1000, minimum 1). */
   readonly runIntervalMs?: number;
-  /** Include night safety in periodic cycles (default true). */
+  /** Include night safety in periodic cycles (default true unless `isBusy` returns true). */
   readonly includeNightSafety?: boolean;
+  /**
+   * Optional predicate indicating explicit agent work is active (e.g. mutating
+   * tool call or building pass). While true, medium-urgency ambient shelter
+   * (`includeNightSafety`) yields so background cover-seeking does not hijack
+   * active work, while critical survival reflexes (vitals, hazard escape,
+   * self-defense, emergency auto-eat) remain active.
+   */
+  readonly isBusy?: () => boolean;
   /** Pass `reflexOnly` to `engine.runCycle` (default true: reflex policy only). */
   readonly reflexOnly?: boolean;
   /** Injectable wait used by the minimal combat loop (tests / virtual clocks). */
@@ -1311,10 +1319,11 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
       const ready = await refreshStateCache();
       if (disposed) return noneDecision('disposed');
       if (!ready) return noneDecision('state_unavailable');
+      const busy = options.isBusy?.() === true;
       const merged: ReflexCycleOptions = {
-        includeNightSafety: options.includeNightSafety !== false,
         reflexOnly: options.reflexOnly ?? true,
         ...(cycleOptions ?? {}),
+        includeNightSafety: cycleOptions?.includeNightSafety ?? (options.includeNightSafety !== false && !busy),
       };
       const decision = await engine.runCycle(merged);
       cycles += 1;

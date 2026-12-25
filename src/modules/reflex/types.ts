@@ -42,7 +42,8 @@ export type ReflexCooldownKey =
   | 'hazard_escape'
   | 'hazard_field_escape'
   | 'idle_flee'
-  | 'auto_sleep';
+  | 'auto_sleep'
+  | 'night_cover';
 
 /** Normalized view over an untyped backend/session state snapshot. */
 export interface NormalizedReflexState {

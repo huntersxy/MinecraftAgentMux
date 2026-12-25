@@ -16,12 +16,11 @@
 | [src/web/](src/web/) | 新 2D 地图控制台静态资源（无构建步骤） |
 | [src/shared/](src/shared/) | 通用错误与文本编码 |
 | [src/runtime/session/](src/runtime/session/index.ts) | 新 TS 会话连接基础设施：配置、探测、路由、适配器、缓存、后端注册表与 connector |
-| [src/legacy/](src/legacy/README.md) | **过渡存档**：旧单体内核、旧 MCP/工具/技能/后端/WebUI、旧配置解析。`SessionManager` 仅过渡引用 legacy 的 `MineflayerBackend`/`HeadlessMcBackend` 构造器；旧测试仍引用；待迁移后删除 |
+| [src/backends/](src/backends/) | 严格 TS 协议与客户端后端：`mineflayer.ts`、`headlessmc.ts`、`client-bridge.ts`、`controls.ts`、`mineflayer-compat.ts`、`util.ts` |
 | [migrations/postgres/](migrations/postgres/) | PostgreSQL 迁移（`001_memory_schema` … `004_map_cache_no_expiry`） |
 | [compat-mod/](compat-mod/README.md) | NeoForge 1.21.1 服务端兼容模组（注册表桥、`/context/v1/*`、Lua） |
 | [client-mods/baritone-bridge/](client-mods/baritone-bridge/README.md) | HeadlessMC 真实客户端桥接模组 |
 | [integrations/dsh-companion-plugin/](integrations/dsh-companion-plugin/README.md) | 重写后的 DSH Chat + Worker 插件（原生 `mc_layers`、`mc_worker_report`、`mc_worker_ack`，共享地图 iframe） |
-| [integrations/companion-bridge/](integrations/companion-bridge/README.md) | 旧跨宿主陪伴桥接 SDK（随宿主迁移逐步淘汰） |
 | [config/](config/) | 公开示例（`servers.example.json`）；本地真实配置 `config/servers.json` 被 git 忽略 |
 | [scripts/](scripts/) | `local-postgres.mjs`（`db:*`）、`check-architecture.ts`、启停脚本等 |
 | [test/unit/](test/unit/) · [test/e2e/](test/e2e/) | 无游戏服单元/集成测试与端到端脚本 |
@@ -34,7 +33,7 @@
 
 - **拒绝特判与 `if` 堆叠，优先抽象共性**：不要针对单个方块、物品、实体、模组或坐标写死；用数据驱动、注册表/标签属性、统一能力探测、状态机或通用算法解决同类问题（含模组内容）。
 - **按职责边界修改**：
-  - 工具契约在 `src/tools/definitions/`，运行时绑定在 `src/runtime/tools/`，领域能力落在 `src/modules/<domain>/`；详见 [docs/tools.md](docs/tools.md)。新工具不再注册进 `src/legacy/tools/` 或 `src/legacy/mcp/tools.js`。
+  - 工具契约在 `src/tools/definitions/`，运行时绑定在 `src/runtime/tools/`，领域能力落在 `src/modules/<domain>/`；详见 [docs/tools.md](docs/tools.md)。
   - 通信/平台/存储 I/O 经 `src/ports/` 注入；具体实现放 `src/runtime/` 或组合根 `src/app/`。
   - 会话级依赖在 `SessionRuntime` 装配，断开/切换会话即销毁；进程级资产在 `ProcessCore`（DB、memory、预设注册表、atlas 仓库、adapter context）。
 - **保持兼容与安全边界**：保留 `mc-agent` 命令别名、`MC_AGENT_*` 环境变量、旧适配标记 `[mc-agent:adapter=<id>]`、`/mcagent`、既有 HeadlessMC profile 名称与模组 ID（`minecraftagentmux_compat`、`mcagent_baritone_bridge`）。新 HTTP 与 compat-mod 桥均无鉴权，仅限本机/可信内网。
@@ -55,7 +54,7 @@
 - 模块只能放在 `src/modules/<name>/`，必须提供 `index.ts`，全部为 `.ts`。**禁止**引用 `McAgent`、标识符 `agent`、`src/legacy`、`src/app`、`src/runtime`、`src/interfaces`、`src/tools`；禁止 `node:*`/Node 内置、动态 `import()`、`require()`、显式 `any`、非空断言；模块间只能 import 对方的 `index.ts` 且依赖图无环。规则由 [scripts/check-architecture.ts](scripts/check-architecture.ts) 与 ESLint 检查。
 - 跨模块依赖、平台能力（时间、随机、文件、网络）和外部世界访问一律通过构造函数/工厂注入的端口传入；模块单测放在 `test/unit/*.test.ts`（与现有 `acquisition-service.test.ts`、`app-session-runtime.test.ts` 等同级；可用 `git ls-files test/unit` 查看完整清单）。
 - 新增端口放 `src/ports/` 或在模块内定义并从 `index.ts` 导出类型；真实适配器放 `src/runtime/`，在 `src/app/runtime-core.ts` / `session-runtime.ts` 接线。
-- 会话配置/探测/路由/适配器在 `src/runtime/session/**`；改动时同步检查成功、拒绝、手动指定模式与缓存语义，并补定向测试。`src/legacy/core/adapters.js`/`router.js` 只供旧测试与对照。
+- 会话配置/探测/路由/适配器在 `src/runtime/session/**`；改动时同步检查成功、拒绝、手动指定模式与缓存语义，并补定向测试。
 
 ### 3.3 领域入口与预设
 
@@ -91,15 +90,13 @@ npm test
 
 - 最近基线：`npm run verify` 通过（架构检查 12/12 模块）；`npm test` 910 项：907 pass、3 skip（旧 DSH runtime 测试标记跳过）、0 fail。
 - **端到端测试（`test/e2e/`）** 依赖本地 Minecraft 服务端、Java、模组与固定端口，不在普通调试中全量运行；确需实测时按 [servers/README.md](servers/README.md) 启动场景，只跑对应脚本（并先获得明确授权）。
-- `npm run doctor`、`npm run mcp:stdio`、`npm run cli` 仍走旧入口 `src/legacy/index.js`，属待迁移脚本；新架构请用 `npm start` / `npm run mcp:http`。
+- CLI 入口仅提供 HTTP 服务（`npm start` / `npm run mcp:http`）；旧 `src/legacy/index.js` 已删除。
 - 修改架构规则（模块白名单、导入边界、禁止模式）时，必须同步更新 `scripts/check-architecture.ts`、它的回归测试与 `docs/architecture.md`。新增/删除模块会改变 `verify` 输出的模块计数（当前 12/12）。
 
-### 3.6 legacy 维护说明
+### 3.6 历史文档说明
 
-- `src/legacy/**` 是待退役的过渡实现，**禁止新增功能或新工具**；只做维持旧脚本/旧测试/`SessionManager` 低层依赖所需的最小修复。
-- `SessionManager` 已改用 `src/runtime/session/**` 的新配置/探测/路由/缓存/注册表；仍过渡引用 `src/legacy/backends/{mineflayer,headlessmc}.js` 的后端构造器及它们内部旧依赖，不要误删或假设新架构已完全摆脱它们。
-- 迁移顺序建议：先把真实后端适配器（容器读取、`getExecutor`、craft/smelt、协议事件）接到 `src/runtime/` 与 `SessionRuntime`，再迁移低层客户端后端，最后在测试不再引用后删除 `src/legacy/` 并清理旧脚本。
-- 旧文档（[configuration.md](docs/configuration.md)、[navigation.md](docs/navigation.md)、[lua.md](docs/lua.md)、[flowchart.md](docs/flowchart.md) 等）仅供 historical 参考，页首已标注；新行为以新架构文档与 `docs/tools.md` 为准。
+- `src/legacy/**` 已删除，低层 `MineflayerBackend`/`HeadlessMcBackend` 已迁入 `src/backends/` 严格 TS 实现，`SessionManager` 直接引用它们。
+- 旧文档（[configuration.md](docs/configuration.md)、[navigation.md](docs/navigation.md)、[lua.md](docs/lua.md)、[flowchart.md](docs/flowchart.md) 等）仅供历史参考，页首已标注；新行为以新架构文档与 `docs/tools.md` 为准。
 
 ---
 

@@ -139,6 +139,7 @@ export interface AppServerServices {
   readonly map?: MapApiServices;
   readonly layer?: LayerApiServices;
   readonly drone?: DroneApiServices;
+  readonly build?: (input: Record<string, unknown>, signal?: AbortSignal) => Awaitable<unknown>;
   readonly session?: SessionControlPort;
   /** Status payload returned under `result` by `GET /api/status`. */
   readonly status?: () => Awaitable<unknown>;
@@ -756,6 +757,19 @@ async function handleStatus(services: AppServerServices): Promise<Response> {
   return jsonResponse(200, { ok: true, result: result ?? null });
 }
 
+async function handleBuildRequest(
+  services: AppServerServices,
+  request: Request,
+): Promise<Response> {
+  const handler = services.build;
+  if (handler === undefined) {
+    return errorResponse(503, 'BUILD_UNAVAILABLE', 'Building API is not configured');
+  }
+  const body = await readJsonObjectBody(request, 'Build', MAX_APP_BODY_BYTES, true);
+  const result: unknown = await handler(body, request.signal);
+  return jsonResponse(200, { ok: true, result: result ?? null });
+}
+
 async function handleSessionRequest(
   services: AppServerServices,
   action: 'status' | 'connect' | 'disconnect',
@@ -1356,6 +1370,10 @@ async function routeAppRequest(
     case '/api/tool': {
       if (method !== 'POST') return methodNotAllowed(['POST']);
       return await handleToolRequest(services, request, nodeReq);
+    }
+    case '/api/build': {
+      if (method !== 'POST') return methodNotAllowed(['POST']);
+      return await handleBuildRequest(services, request);
     }
     case '/api/session/status': {
       if (method !== 'GET') return methodNotAllowed(['GET']);

@@ -2,7 +2,7 @@
 /**
  * Local test-server lifecycle helper.
  *
- *   node scripts/servers.mjs start <vanilla|neoforge-unpatched|neoforge-patched|neoforge-mcagent|marker-proxy|all>
+ *   node scripts/servers.mjs start <vanilla|neoforge-unpatched|neoforge-patched|neoforge-mcagent|all>
  *   node scripts/servers.mjs stop  <name|all>
  *   node scripts/servers.mjs status
  *   node scripts/servers.mjs logs  <name> [lines]
@@ -22,7 +22,6 @@ const RUN = path.join(ROOT, 'run');
 const LOGS = path.join(RUN, 'logs');
 const PIDS = path.join(RUN, 'pids');
 const JAVA = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') : 'java';
-const NODE = process.execPath;
 
 const DEFS = {
   vanilla: {
@@ -60,15 +59,6 @@ const DEFS = {
     log: path.join(LOGS, 'neoforge-mcagent-server.log'),
     ready: /Done \(\d/,
     description: 'NeoForge 21.1.248 + rollinggate-required + minecraftagentmux-compat + mcagent-testmod offline server (25574)',
-  },
-  'marker-proxy': {
-    port: 25573,
-    cwd: ROOT,
-    command: NODE,
-    args: ['test/e2e/marker-proxy.mjs', '--listen', '25573', '--target', '25572', '--adapter', 'azalea-bridge'],
-    log: path.join(LOGS, 'marker-proxy.log'),
-    ready: /listening on/,
-    description: 'test TCP proxy 25573 -> 25572 injecting [minecraftagentmux:adapter=azalea-bridge] into SLP responses',
   },
 };
 
@@ -207,7 +197,7 @@ async function main() {
     const n = Number(extra) || 30;
     console.log(tail(def.log, n));
   } else {
-    console.log('Usage: node scripts/servers.mjs start|stop|restart <vanilla|neoforge-unpatched|neoforge-patched|neoforge-mcagent|marker-proxy|all> | status | logs <name> [lines]');
+    console.log('Usage: node scripts/servers.mjs start|stop|restart <vanilla|neoforge-unpatched|neoforge-patched|neoforge-mcagent|all> | status | logs <name> [lines]');
     process.exitCode = 1;
   }
 }

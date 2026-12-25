@@ -48,6 +48,7 @@ import {
   HAZARD_FLEE_DISTANCE,
   HAZARD_FLEE_TIMEOUT_MS,
   IMMEDIATE_THREAT_RADIUS,
+  NIGHT_COVER_COOLDOWN_MS,
   NIGHT_SAFETY_TIMEOUT_MS,
   OWNER_ONLINE_SCAN_RADIUS,
   REFLEX_DECISION_PRIORITY,
@@ -1619,6 +1620,10 @@ export class ReflexEngine {
       };
     }
     if (typeof this.#navigation?.goto !== 'function') return noneDecision('no_navigation');
+    if (this.#isOnCooldown('night_cover', NIGHT_COVER_COOLDOWN_MS)) {
+      return noneDecision('cover_cooldown');
+    }
+    this.#markActivity('night_cover');
     const result = await this.#callGoto({
       x: chosen.x,
       y: chosen.y,

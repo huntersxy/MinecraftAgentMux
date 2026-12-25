@@ -12,4 +12,4 @@
 
 - 新的独立工具放 `tools/<tool-name>/`，自带 `README.md`、依赖清单与 `.gitignore`；
 - 不要把运行期产物、凭据、日志提交到仓库；
-- 主项目运行时代码在 `src/`，已迁移的新模块在 `src/modules/`，旧版待退役实现集中在 `src/legacy/`（详见 [docs/architecture-redesign.md](../docs/architecture-redesign.md)）。
+- 主项目运行时代码在 `src/`，12 个领域模块位于 `src/modules/`（详见 [docs/architecture-redesign.md](../docs/architecture-redesign.md)）。

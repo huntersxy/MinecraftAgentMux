@@ -69,13 +69,8 @@ export type {
   LegacyServerCacheLike,
 } from '../runtime/session/connector.ts';
 
-// Transition seam: all legacy protocol-backend imports are isolated in
-// `src/backends/default-backends.ts`; replacing that module with strict-TS
-// implementations removes the last non-legacy dependency on `src/legacy/**`.
-import {
-  DefaultHeadlessMcBackend,
-  DefaultMineflayerBackend,
-} from '../backends/default-backends.ts';
+import { HeadlessMcBackend } from '../backends/headlessmc.ts';
+import { MineflayerBackend } from '../backends/mineflayer.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public contracts                                                           */
@@ -441,8 +436,8 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     ...(options.env !== undefined ? { env: options.env } : {}),
     ...(logger !== undefined ? { logger } : {}),
     ...(options.legacy !== undefined ? { legacy: options.legacy } : {}),
-    createMineflayerBackend: (backendOptions) => new DefaultMineflayerBackend(backendOptions),
-    createHeadlessMcBackend: (backendOptions) => new DefaultHeadlessMcBackend(backendOptions),
+    createMineflayerBackend: (backendOptions) => new MineflayerBackend(backendOptions),
+    createHeadlessMcBackend: (backendOptions) => new HeadlessMcBackend(backendOptions),
   });
   const createRuntimeFn = options.createRuntime ?? createSessionRuntime;
   const optionConfigOwner = options.config !== undefined && isRecord(options.config)

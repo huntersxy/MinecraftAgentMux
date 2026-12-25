@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [配置与排错](configuration.md) · [客户端桥接模组](../client-mods/baritone-bridge/README.md)
 
-> **历史/legacy 文档（连接方式仍有效，工具示例为旧工具面）**：HeadlessMC 真实客户端 + 客户端桥仍是新 `SessionManager` 的 `headlessmc` 路由后端（当前通过 `src/legacy/backends/headlessmc.js` 过渡复用）。安装/Profile/桥接模组配置可继续参考；文中的 `mc_interact`、`mc_press_key`、`mc_set_text`、`mc_backend_raw`、`mc_screenshot`、`mc_game_command`、`mc_state` 等旧工具在新工具面中已不存在，新契约以 [tools.md](tools.md) 为准。
+> **历史文档（连接方式仍有效，工具示例为旧工具面）**：HeadlessMC 真实客户端 + 客户端桥仍是新 `SessionManager` 的 `headlessmc` 路由后端（现已迁入 [src/backends/headlessmc.ts](../src/backends/headlessmc.ts) 严格 TS 实现）。安装/Profile/桥接模组配置可继续参考；文中的 `mc_interact`、`mc_press_key`、`mc_set_text`、`mc_backend_raw`、`mc_screenshot`、`mc_game_command`、`mc_state` 等旧工具在新工具面中已不存在，新契约以 [tools.md](tools.md) 为准。
 
 仅使用 Mineflayer 或服务端适配模式（`adapted:*`）时无需配置本页。以下以 Windows x64、Minecraft 1.21.1 与 NeoForge 为例。真实客户端需要额外内存、磁盘与网络，首次启动会自动下载游戏依赖。
 
@@ -15,12 +15,7 @@
    - **EXE 方式（推荐）**：将 `headlessmc-mcp-windows-x64.exe` 放入 `cache/headlessmc-mcp/`，或通过 `MC_AGENT_HMC_BIN` 指定路径。
    - **JAR 方式（备用）**：放入 `cache/headlessmc-mcp/headlessmc-mcp.jar`（或 `MC_AGENT_HMC_JAR`），设置 `MC_AGENT_HMC_RUNTIME=jar` 并用 `MC_AGENT_JAVA25` 指定 Java 25 可执行文件（与游戏用 JDK 21 分开）。默认 `auto` 优先尝试 EXE。
 3. **体检**：运行 `npm run doctor` 核对路径（仅检查文件存在性，不启动游戏），然后重启 MCP 服务。
-4. **连接测试**：
-   ```sh
-   node src/legacy/index.js connect 127.0.0.1:25565 --mode headlessmc
-   node src/legacy/index.js status
-   node src/legacy/index.js disconnect
-   ```
+4. **连接测试**：启动服务（`npm start`）后通过 MCP `mc_connect` 或 HTTP `POST /api/session/connect`（`mode: "headlessmc"`）连接。
 
 检查返回中的 `processModel.gamePid`、`inWorld` 与 `mc_state` 实际玩家名（离线客户端可能以 `Offline` 入服）。`mc_disconnect` 默认关闭客户端；传 `keepClient: true` 可退出世界但保留客户端进程，下次连接同 profile 时返回 `info.reusedClient: true`。更换客户端模组前请先正常停止客户端。
 

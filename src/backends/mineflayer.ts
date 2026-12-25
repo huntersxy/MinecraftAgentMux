@@ -37,11 +37,14 @@ import {
   describeItem,
   fetchModdedRegistry,
   isAirBlockName,
+  isBedBlockName,
+  isContainerWithLid,
   isDurabilityItem,
   isLavaBlockName,
   isLiquidBlockName,
   isOpenableBlock,
   isReplaceableBlock,
+  isWorkstationBlockName,
   normalizeItemName,
   planDigTool,
   setDynamicModdedMetadata,
@@ -264,6 +267,16 @@ interface MineflayerBotLike {
   digTime?: (block: MineflayerBlockLike) => number;
   stopDigging?: () => void;
   placeBlock(referenceBlock: MineflayerBlockLike, faceVector: Vec3Like): Promise<void>;
+  _placeBlockWithOptions?: (
+    referenceBlock: MineflayerBlockLike,
+    faceVector: Vec3Like,
+    options: {
+      half?: 'top' | 'bottom';
+      forceLook?: boolean | 'ignore';
+      swingArm?: 'right' | 'left';
+      offhand?: boolean;
+    },
+  ) => Promise<void>;
   attack(entity: MineflayerEntityLike): void;
   mount(entity: MineflayerEntityLike): Promise<void>;
   dismount(): Promise<void>;
@@ -2899,6 +2912,98 @@ export class MineflayerBackend extends EventEmitter {
     return true;
   }
 
+  private _checkFaceLineOfSight(
+    bot: MineflayerBotLike,
+    blockPos: Vec3Like,
+    faceVec: Vec3Like,
+    allowed: readonly Vec3Like[] = [],
+  ): Vec3Like {
+    const faceCenter = blockPos.offset(
+      0.5 + faceVec.x * 0.5,
+      0.5 + faceVec.y * 0.5,
+      0.5 + faceVec.z * 0.5,
+    );
+    let primaryError: unknown = null;
+    try {
+      this._checkLineOfSight(bot, faceCenter, allowed);
+      return faceCenter;
+    } catch (error: unknown) {
+      primaryError = error;
+      const details = isRecord(error) ? asRecord(error['details']) : {};
+      if (details['reason'] !== 'LINE_OF_SIGHT_BLOCKED') throw error;
+    }
+    // Any exposed point on the clicked face is valid in Minecraft; test inset points
+    // along the two tangent axes of the face before rejecting as occluded.
+    const tangents: readonly Vec3Like[] = faceVec.y !== 0
+      ? [new Vec3(0.3, 0, 0), new Vec3(-0.3, 0, 0), new Vec3(0, 0, 0.3), new Vec3(0, 0, -0.3)]
+      : faceVec.x !== 0
+        ? [new Vec3(0, 0.3, 0), new Vec3(0, -0.3, 0), new Vec3(0, 0, 0.3), new Vec3(0, 0, -0.3)]
+        : [new Vec3(0.3, 0, 0), new Vec3(-0.3, 0, 0), new Vec3(0, 0.3, 0), new Vec3(0, -0.3, 0)];
+    for (const offset of tangents) {
+      const sample = faceCenter.plus(offset);
+      try {
+        this._checkLineOfSight(bot, sample, allowed);
+        return sample;
+      } catch {
+        /* try next point on this face */
+      }
+    }
+    throw primaryError;
+  }
+
+  private _checkAnyVisibleFaceLineOfSight(
+    bot: MineflayerBotLike,
+    blockPos: Vec3Like,
+    allowed: readonly Vec3Like[] = [],
+  ): Vec3Like {
+    const center = blockPos.offset(0.5, 0.5, 0.5);
+    try {
+      this._checkLineOfSight(bot, center, allowed);
+      return center;
+    } catch (error: unknown) {
+      const details = isRecord(error) ? asRecord(error['details']) : {};
+      if (details['reason'] !== 'LINE_OF_SIGHT_BLOCKED' || !bot.entity) throw error;
+      const eye = bot.entity.position.offset(0, bot.entity.height ? bot.entity.height * 0.85 : 1.62, 0);
+      const candidates: Vec3Like[] = [];
+      if (eye.y - center.y > 0.45) candidates.push(new Vec3(0, 1, 0));
+      if (eye.y - center.y < -0.45) candidates.push(new Vec3(0, -1, 0));
+      if (eye.x - center.x > 0.45) candidates.push(new Vec3(1, 0, 0));
+      if (eye.x - center.x < -0.45) candidates.push(new Vec3(-1, 0, 0));
+      if (eye.z - center.z > 0.45) candidates.push(new Vec3(0, 0, 1));
+      if (eye.z - center.z < -0.45) candidates.push(new Vec3(0, 0, -1));
+      for (const face of candidates) {
+        try {
+          return this._checkFaceLineOfSight(bot, blockPos, face, allowed);
+        } catch {
+          /* try next exposed face */
+        }
+      }
+      throw error;
+    }
+  }
+
+  private _placementYawForFacing(itemName: string, facing: string): number | null {
+    // Minecraft native yaw degrees: 0 = south (+Z), 90 = west (-X), 180 = north (-Z), 270 = east (+X).
+    // Doors, beds, stairs and fence gates orient WITH the player's look direction;
+    // containers/workstations/trapdoors/redstone front-faces orient OPPOSITE (facing the player).
+    const path = normalizeItemName(itemName).split(':').pop() ?? '';
+    const facesAwayFromPlayer = /(?:_door|_bed|_fence_gate|_stairs)$/.test(path);
+    const awayMap: Readonly<Record<string, number>> = {
+      south: 0,
+      west: 90,
+      north: 180,
+      east: 270,
+    };
+    const towardMap: Readonly<Record<string, number>> = {
+      south: 180,
+      west: 270,
+      north: 0,
+      east: 90,
+    };
+    const table = facesAwayFromPlayer ? awayMap : towardMap;
+    return table[facing] ?? null;
+  }
+
   private _blockVec(x: unknown, y: unknown, z: unknown): Vec3Like {
     if (![x, y, z].every((v): boolean => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)))) {
       throw new AgentError(CODES.INVALID_ARGS, 'x, y and z must be numbers');
@@ -3040,11 +3145,6 @@ export class MineflayerBackend extends EventEmitter {
         const target = this._blockVec(args['x'], args['y'], args['z']);
         const block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);
-        const isDoor = /_door$/i.test(block.name ?? '');
-        const hitPoint = isDoor ? target.offset(0.5, 0.25, 0.5) : target.offset(0.5, 0.5, 0.5);
-        const dist = this._checkReach(bot, hitPoint);
-        if (isDoor) await bot.lookAt(hitPoint, true).catch((): void => undefined);
-        if (!isDoor) this._checkLineOfSight(bot, hitPoint, [target]);
         const faceMap: Readonly<Record<string, Vec3Like>> = {
           up: new Vec3(0, 1, 0),
           down: new Vec3(0, -1, 0),
@@ -3059,13 +3159,34 @@ export class MineflayerBackend extends EventEmitter {
           : Array.isArray(rawFace) && rawFace.length >= 3
             ? new Vec3(Number(rawFace[0]), Number(rawFace[1]), Number(rawFace[2]))
             : undefined;
+        const isDoor = /_door$/i.test(block.name ?? '');
+        const hitPoint = isDoor
+          ? target.offset(0.5, 0.25, 0.5)
+          : faceVec
+            ? target.offset(0.5 + faceVec.x * 0.5, 0.5 + faceVec.y * 0.5, 0.5 + faceVec.z * 0.5)
+            : target.offset(0.5, 0.5, 0.5);
+        const dist = this._checkReach(bot, hitPoint);
+        if (isDoor) await bot.lookAt(hitPoint, true).catch((): void => undefined);
+        if (!isDoor) {
+          if (faceVec) {
+            this._checkFaceLineOfSight(bot, target, faceVec, [target]);
+          } else {
+            this._checkAnyVisibleFaceLineOfSight(bot, target, [target]);
+          }
+        }
         const heldBefore = normalizeItemName(bot.heldItem?.name ?? '');
         const isFluidContainer = heldBefore === 'bucket' || heldBefore === 'glass_bottle';
         const isCollectibleFluid = isWaterBlockName(block.name)
           || (heldBefore === 'bucket'
             && (isLavaBlockName(block.name) || normalizeItemName(block.name) === 'powder_snow'));
         const fillingContainer = isFluidContainer && isCollectibleFluid;
+        const wantSneak = args['sneak'] === true;
+        const prevSneak = wantSneak ? bot.getControlState('sneak') : false;
         try {
+          if (wantSneak && !prevSneak) {
+            bot.setControlState('sneak', true);
+            await this._waitTicks(1).catch((): void => undefined);
+          }
           await bot.activateBlock(block, faceVec);
         } catch (error: unknown) {
           throw new AgentError(
@@ -3073,6 +3194,14 @@ export class MineflayerBackend extends EventEmitter {
             `Could not interact with ${block.name ?? 'block'}: ${errorMessage(error)}`,
             { reason: 'INTERACTION_REJECTED', block: block.name, target: posObj(target) },
           );
+        } finally {
+          if (wantSneak && !prevSneak) {
+            try {
+              bot.setControlState('sneak', false);
+            } catch {
+              /* ignore */
+            }
+          }
         }
         await this._waitTicks(4);
         if (fillingContainer && normalizeItemName(bot.heldItem?.name ?? '') === heldBefore) {
@@ -3240,10 +3369,60 @@ export class MineflayerBackend extends EventEmitter {
         const destBeforeStateId = typeof dest?.stateId === 'number' && Number.isInteger(dest.stateId)
           ? dest.stateId
           : null;
-        const hitPoint = target.offset(0.5, 0.25, 0.5);
-        this._checkReach(bot, hitPoint);
-        this._checkLineOfSight(bot, hitPoint, [target, referencePos]);
-        await bot.placeBlock(reference, faceVec);
+        const faceCenter = referencePos.offset(
+          0.5 + faceVec.x * 0.5,
+          0.5 + faceVec.y * 0.5,
+          0.5 + faceVec.z * 0.5,
+        );
+        this._checkReach(bot, faceCenter);
+        this._checkFaceLineOfSight(bot, referencePos, faceVec, [target, referencePos]);
+        const rawFacing = typeof args['facing'] === 'string' ? args['facing'].trim().toLowerCase() : '';
+        const rawHalf = typeof args['half'] === 'string' ? args['half'].trim().toLowerCase() : '';
+        const half: 'top' | 'bottom' | undefined = rawHalf === 'top' || rawHalf === 'bottom' ? rawHalf : undefined;
+        const pitchArg = typeof args['pitch'] === 'number' && Number.isFinite(args['pitch'])
+          ? args['pitch']
+          : undefined;
+        const desiredYawDeg = rawFacing ? this._placementYawForFacing(heldBeforeName, rawFacing) : null;
+        const hasExplicitOrientation = desiredYawDeg !== null || pitchArg !== undefined;
+        if (hasExplicitOrientation) {
+          const rad = (deg: number): number => (deg * Math.PI) / 180;
+          const yawRad = desiredYawDeg !== null ? Math.PI - rad(desiredYawDeg) : (entity.yaw ?? 0);
+          const pitchRad = pitchArg !== undefined
+            ? rad(-Math.max(-90, Math.min(90, pitchArg)))
+            : (entity.pitch ?? 0);
+          await bot.look(yawRad, pitchRad, true).catch((): void => undefined);
+          await this._waitTicks(1).catch((): void => undefined);
+        }
+        // Sneak when placing against interactive blocks (chests, furnaces, doors, tables, beds)
+        // so the server places the held block instead of opening/toggling the reference block.
+        const needsSneak = isContainerWithLid(reference)
+          || isOpenableBlock(reference)
+          || isWorkstationBlockName(reference)
+          || isBedBlockName(reference);
+        const prevSneak = needsSneak ? bot.getControlState('sneak') : false;
+        try {
+          if (needsSneak && !prevSneak) {
+            bot.setControlState('sneak', true);
+            await this._waitTicks(1).catch((): void => undefined);
+          }
+          if (typeof bot._placeBlockWithOptions === 'function' && (hasExplicitOrientation || half !== undefined)) {
+            await bot._placeBlockWithOptions(reference, faceVec, {
+              swingArm: 'right',
+              ...(half !== undefined ? { half } : {}),
+              ...(hasExplicitOrientation ? { forceLook: 'ignore' as const } : {}),
+            });
+          } else {
+            await bot.placeBlock(reference, faceVec);
+          }
+        } finally {
+          if (needsSneak && !prevSneak) {
+            try {
+              bot.setControlState('sneak', false);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
         await this._waitTicks(2);
         const after = bot.blockAt(target);
         const afterName = normalizeItemName(after?.name ?? 'air');
@@ -3265,6 +3444,7 @@ export class MineflayerBackend extends EventEmitter {
           face: faceName,
           blockBefore: destBeforeName,
           blockAfter: after?.name ?? null,
+          properties: readBlockProperties(after),
           heldItemAfter: itemObj(bot.heldItem, bot.registry ?? null),
           state: this.state(),
         };

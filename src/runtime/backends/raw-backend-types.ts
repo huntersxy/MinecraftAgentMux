@@ -2,7 +2,7 @@
  * Structural contract for an existing Minecraft game backend instance.
  *
  * The composition root passes a live backend object (for example a
- * Mineflayer or HeadlessMC backend from `src/legacy/backends`) into the new
+ * Mineflayer or HeadlessMC backend from `src/backends`) into the new
  * runtime adapter. The adapter must not import legacy modules, so this file
  * describes only the narrow method surface that the adapter probes and calls.
  *

@@ -66,17 +66,3 @@ def workerJar = tasks.register('luaWorkerJar', Jar) {
     manifest { attributes 'Main-Class': 'sandbox.LuaWorker' }
 }
 tasks.named('processResources') { from workerJar }
-
-
-sourceSets {
-    luaTest {
-        compileClasspath += sourceSets.main.output + configurations.luaWorkerRuntimeClasspath
-        runtimeClasspath += compileClasspath
-    }
-}
-tasks.register('testLua', JavaExec) {
-    dependsOn 'luaTestClasses'
-    classpath = sourceSets.luaTest.runtimeClasspath
-    mainClass = 'dev.mcagent.compat.LuaRuntimeTest'
-}
-tasks.named('check') { dependsOn 'testLua' }

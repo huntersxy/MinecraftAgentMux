@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [系统架构](architecture.md) · [工具层重设计](tool-layer-redesign.md) · [重构状态](architecture-redesign.md) · [配置](configuration.md)
 
-> 当前工具面：**21 个静态工具**（基础 15 + 进阶 6）+ 动态领域入口 `mc_<category>` + 预设资源。旧 47 个业务 `mc_*`、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool` 等已不属于当前契约（旧实现存档在 [src/legacy/](../src/legacy/README.md)）。声明式契约以 [src/tools/definitions/base.ts](../src/tools/definitions/base.ts)、[advanced.ts](../src/tools/definitions/advanced.ts) 为准；运行时可通过 MCP `tools/list` 查看实际注册列表。
+> 当前工具面：**21 个静态工具**（基础 15 + 进阶 6）+ 动态领域入口 `mc_<category>` + 预设资源。旧 47 个业务 `mc_*`、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool` 等已不属于当前契约（旧 `src/legacy/` 已删除）。声明式契约以 [src/tools/definitions/base.ts](../src/tools/definitions/base.ts)、[advanced.ts](../src/tools/definitions/advanced.ts) 为准；运行时可通过 MCP `tools/list` 查看实际注册列表。
 
 ## 0. 调用方式、校验与结果
 
@@ -148,4 +148,4 @@ type FollowTarget =
 5. 被动感知/地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`（无事件 push；`reflex` 已默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`（仍需真实写入端数据）；无真实会话或适配器 mod 时地图/热点可能为空。
 6. `src/web/README.md` 中“服务端尚未挂载”的描述已过时：`app-server` 已挂载 `/ui/`（`npm start` 后打开 `http://127.0.0.1:8767/ui/`）。
 
-旧工具表不再维护；历史实现见 [src/legacy/tools/](../src/legacy/tools/) 与 [docs/architecture-redesign.md](architecture-redesign.md)。
+旧工具表不再维护；历史重构脉络见 [docs/architecture-redesign.md](architecture-redesign.md)。

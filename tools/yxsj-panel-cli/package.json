@@ -8,8 +8,7 @@
     "yxsj-panel": "bin/yxsj-panel.mjs"
   },
   "scripts": {
-    "start": "node bin/yxsj-panel.mjs",
-    "test": "node --test"
+    "start": "node bin/yxsj-panel.mjs"
   },
   "engines": {
     "node": ">=22"

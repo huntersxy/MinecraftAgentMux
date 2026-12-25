@@ -26,8 +26,8 @@ import {
   doesBlockCollideOnPlacement,
   placementFootprint,
   playerOverlapsFootprint,
+  rankPlacementFaces,
   rankStandCandidates,
-  selectPlacementFace,
 } from './placement-geometry.ts';
 import type { BuildingDeps, BuildGotoRequest, BuildPlaceBlockAction } from './ports.ts';
 import {
@@ -43,12 +43,28 @@ import {
 } from './runtime.ts';
 import type { Vec3 } from './types.ts';
 
-const FACING_YAW: Readonly<Record<string, number>> = Object.freeze({
+// Minecraft native yaw degrees (0 = south, 90 = west, 180 = north, 270 = east).
+// Doors, beds, fence gates and stairs orient WITH the player's look direction;
+// containers/workstations/trapdoors orient OPPOSITE (front faces the player).
+const FACING_YAW_AWAY: Readonly<Record<string, number>> = Object.freeze({
+  south: 0,
+  west: 90,
+  north: 180,
+  east: 270,
+});
+
+const FACING_YAW_TOWARD: Readonly<Record<string, number>> = Object.freeze({
   south: 180,
   west: 270,
   north: 0,
   east: 90,
 });
+
+function facingYawForBlock(itemName: string, facing: string): number | undefined {
+  const path = itemName.split(':').pop() ?? itemName;
+  const facesAway = /(?:_door|_bed|_fence_gate|_stairs)$/.test(path);
+  return facesAway ? FACING_YAW_AWAY[facing] : FACING_YAW_TOWARD[facing];
+}
 
 const CLEAR_TIMEOUT_MS = 15000;
 const REACH = 4.0;
@@ -123,15 +139,38 @@ export class PlacementRunner {
     this.stopOnError = input.stopOnError;
     this.alreadyPresentCount = 0;
     for (const entry of input.initialMatched) this.verifiedKeys.add(posKey(entry));
-    for (const entry of targets.slice(0, input.maxBlocks)) {
-      this.assertActive(ctx);
-      const keepGoing = await this.runEntry(entry, ctx);
-      if (!keepGoing) break;
+    const slice = targets.slice(0, input.maxBlocks);
+    let attempted = 0;
+    let pending: BuildTargetEntry[] = [...slice];
+    const maxPasses = this.stopOnError ? 1 : 3;
+    for (let pass = 0; pass < maxPasses && pending.length > 0; pass += 1) {
+      const placedBefore = this.placed.length;
+      const retryQueue: BuildTargetEntry[] = [];
+      if (pass > 0) this.failed.length = 0;
+      for (const entry of pending) {
+        this.assertActive(ctx);
+        if (pass === 0) attempted += 1;
+        const failedBefore = this.failed.length;
+        const keepGoing = await this.runEntry(entry, ctx);
+        if (this.failed.length > failedBefore) {
+          retryQueue.push(entry);
+        }
+        if (!keepGoing) {
+          retryQueue.length = 0;
+          break;
+        }
+      }
+      // Retry failed entries only when stopOnError=false and the pass placed at least one block
+      // (which can supply horizontal support for overhanging eaves / cantilevered roof blocks).
+      if (this.stopOnError || retryQueue.length === 0 || this.placed.length <= placedBefore) {
+        break;
+      }
+      pending = retryQueue;
     }
     return {
       placed: [...this.placed],
       failed: [...this.failed],
-      attempted: Math.min(targets.length, input.maxBlocks),
+      attempted,
       alreadyPresent: this.alreadyPresentCount,
     };
   }
@@ -318,13 +357,14 @@ export class PlacementRunner {
   }
 
   private async lookForFacing(
+    name: string,
     facing: string | undefined,
     pitch: number | undefined,
     ctx: ActionContext,
   ): Promise<void> {
     const backend = this.deps.backend;
     if (!backend.look) return;
-    const yaw = facing ? FACING_YAW[facing] : undefined;
+    const yaw = facing ? facingYawForBlock(name, facing) : undefined;
     if (yaw !== undefined) {
       await backend.look({ yaw, pitch: pitch ?? 0 }, ctx);
       return;
@@ -332,7 +372,11 @@ export class PlacementRunner {
     if (pitch !== undefined) await backend.look({ pitch }, ctx);
   }
 
-  private async chooseFace(target: Vec3, ctx: ActionContext): Promise<string> {
+  private async chooseFaces(
+    target: Vec3,
+    opts: { readonly half?: 'top' | 'bottom' | undefined; readonly axis?: 'x' | 'y' | 'z' | undefined },
+    ctx: ActionContext,
+  ): Promise<string[]> {
     const neighborPositions = PLACEMENT_FACE_OFFSETS.map((offset) => ({
       x: target.x + offset.dx,
       y: target.y + offset.dy,
@@ -343,7 +387,12 @@ export class PlacementRunner {
     const state = await readState(this.deps.backend, ctx);
     const eye = readStatePosition(state);
     const eyePos = eye ? { x: eye.x, y: eye.y + 1.62, z: eye.z } : null;
-    return selectPlacementFace(target, neighbors, { eyePos }) ?? 'up';
+    const ranked = rankPlacementFaces(target, neighbors, {
+      eyePos,
+      ...(opts.half !== undefined ? { half: opts.half } : {}),
+      ...(opts.axis !== undefined ? { axis: opts.axis } : {}),
+    });
+    return ranked.length > 0 ? ranked : ['up'];
   }
 
   private async performPlace(
@@ -371,7 +420,10 @@ export class PlacementRunner {
     const properties = target.properties ?? {};
     const facingRaw = scalarText(properties['facing']).toLowerCase();
     const facing = facingRaw || undefined;
-    const half = scalarText(properties['half']).toLowerCase();
+    const halfRaw = scalarText(properties['half']).toLowerCase();
+    const half: 'top' | 'bottom' | undefined = halfRaw === 'top' || halfRaw === 'bottom' ? halfRaw : undefined;
+    const axisRaw = scalarText(properties['axis']).toLowerCase();
+    const axis: 'x' | 'y' | 'z' | undefined = axisRaw === 'x' || axisRaw === 'y' || axisRaw === 'z' ? axisRaw : undefined;
     const pitch = half === 'top' ? -60 : half === 'bottom' ? 60 : undefined;
     const footprint = doesBlockCollideOnPlacement(name)
       ? placementFootprint(target, name, facing ?? null)
@@ -403,36 +455,58 @@ export class PlacementRunner {
         );
       }
     }
-    await this.lookForFacing(facing, pitch, ctx);
-    const face = await this.chooseFace(target, ctx);
-    const params: BuildPlaceBlockAction = {
-      action: 'place_block',
-      x: target.x,
-      y: target.y,
-      z: target.z,
-      item: name,
-      face,
-      ...(facing !== undefined ? { facing } : {}),
-      ...(pitch !== undefined ? { pitch } : {}),
-      ...(options.skipApproach === true ? { skipApproach: true } : {}),
-      ...(options.replaceExisting ? { replaceExisting: true } : {}),
+    const isFaceRetryableError = (error: unknown): boolean => {
+      const details = error instanceof AgentError ? error.details : readField(error, 'details');
+      const reason = scalarText(readField(details, 'reason')).toUpperCase();
+      if (reason === 'LINE_OF_SIGHT_BLOCKED' || reason === 'SUPPORT_BLOCK_MISSING' || reason === 'OUT_OF_REACH') {
+        return true;
+      }
+      const message = errorMessageOf(error).toLowerCase();
+      return message.includes('occluded') || message.includes('line of sight') || message.includes('max reach');
     };
-    let result: RawPlaceResult;
-    try {
-      result = await this.performPlace(target, params, ctx);
-    } catch (firstError) {
-      if (await this.clearReplaceableLive(target, ctx)) {
-        await this.deps.backend.equip(name, ctx);
-        result = await this.performPlace(target, params, ctx);
-      } else {
+    await this.lookForFacing(name, facing, pitch, ctx);
+    const faces = await this.chooseFaces(target, { half, axis }, ctx);
+    let result: RawPlaceResult | null = null;
+    let lastError: unknown = null;
+    for (let index = 0; index < faces.length; index += 1) {
+      const face = faces[index];
+      if (!face) continue;
+      const params: BuildPlaceBlockAction = {
+        action: 'place_block',
+        x: target.x,
+        y: target.y,
+        z: target.z,
+        item: name,
+        face,
+        ...(facing !== undefined ? { facing } : {}),
+        ...(half !== undefined ? { half } : {}),
+        ...(pitch !== undefined ? { pitch } : {}),
+        ...(options.skipApproach === true ? { skipApproach: true } : {}),
+        ...(options.replaceExisting ? { replaceExisting: true } : {}),
+      };
+      try {
+        let attempt = await this.performPlace(target, params, ctx);
+        if (attempt.placed === false && (await this.clearReplaceableLive(target, ctx))) {
+          await this.deps.backend.equip(name, ctx).catch(() => null);
+          attempt = await this.performPlace(target, params, ctx);
+        }
+        result = attempt;
+        break;
+      } catch (firstError) {
+        if (await this.clearReplaceableLive(target, ctx)) {
+          await this.deps.backend.equip(name, ctx);
+          result = await this.performPlace(target, params, ctx);
+          break;
+        }
+        lastError = firstError;
+        if (index + 1 < faces.length && isFaceRetryableError(firstError)) {
+          continue;
+        }
         throw normalizeBuildError(firstError, CODES.ACTION_FAILED);
       }
     }
-    if (result.placed === false) {
-      if (await this.clearReplaceableLive(target, ctx)) {
-        await this.deps.backend.equip(name, ctx).catch(() => null);
-        result = await this.performPlace(target, params, ctx);
-      }
+    if (result === null) {
+      throw normalizeBuildError(lastError, CODES.ACTION_FAILED);
     }
     if (result.placed) {
       const rawAfter = readField(result.raw, 'blockAfter');
@@ -450,7 +524,7 @@ export class PlacementRunner {
     ctx: ActionContext,
   ): Promise<ReadonlyMap<string, unknown> | null> {
     const positions: Vec3[] = [];
-    for (let dy = -3; dy <= 3; dy++) {
+    for (let dy = -4; dy <= 3; dy++) {
       for (let dz = -3; dz <= 3; dz++) {
         for (let dx = -3; dx <= 3; dx++) {
           positions.push({ x: target.x + dx, y: target.y + dy, z: target.z + dz });

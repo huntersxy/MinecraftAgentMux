@@ -2,7 +2,7 @@
 
 > 面向 AI Agent 的 Minecraft Java 版控制中枢：一个本地 HTTP 服务同时提供 **MCP Streamable HTTP、REST API、2D 地图控制台**，并为 DeepSeek Harness（DSH）提供 **Chat + Worker 双层陪伴** 插件。
 
-当前入口为 `src/index.ts`（`serve` 子命令）；新架构由严格 TypeScript 领域模块、注入端口、会话级运行时与新的工具面组成，持久化落在本地 PostgreSQL。连接编排已在 `src/runtime/session/`（配置、探测、路由、适配器、缓存、后端注册表与默认 connector）；旧的单体内核归档在 [`src/legacy/`](src/legacy/README.md)，仅低层客户端后端实现仍被过渡引用，不是新功能的目标位置。
+当前入口为 `src/index.ts`（`serve` 子命令）；新架构由严格 TypeScript 领域模块、注入端口、会话级运行时、严格 TS 后端（`src/backends/`）与新的工具面组成，持久化落在本地 PostgreSQL。连接编排位于 `src/runtime/session/`（配置、探测、路由、适配器、缓存、后端注册表与默认 connector）。旧 `src/legacy/**` 已退役删除。
 
 主要验证环境：Windows + Node.js ≥ 22.18 + Minecraft 1.21.1。连接服务器前请确认对方允许自动化客户端接入。
 
@@ -21,8 +21,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 
 - 启动时会连接数据库并自动执行 `migrations/postgres/*.sql`；**PostgreSQL 不可用时新入口会失败退出**（不会静默退回 JSON 文件）。
 - 数据库地址默认为 `postgresql://postgres@127.0.0.1:55432/mcagent`，可用 `MC_AGENT_DATABASE_URL`（或 `DATABASE_URL`）覆盖，示例见 [`.env.example`](.env.example)。
-- `npm run doctor`、`npm run mcp:stdio`、`npm run cli` 仍指向旧入口 `src/legacy/index.js`，属于**待迁移的 legacy 脚本**；`doctor` 只检查旧环境，不是新架构启动的前置条件。
-- `npm run mcp:http` 与 `start`: 等入口脚本已切到 `src/index.ts`。
+- `npm run mcp:http` 与 `npm start` 入口脚本均指向 `src/index.ts`。
 
 ### 服务地址
 
@@ -96,7 +95,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 ## 架构亮点
 
 - **分层与注入**：`src/modules/{knowledge,memory,inventory,perception,navigation,building,acquisition,combat,reflex,idle,companion,automation}` 全部为严格 TypeScript、零 `agent`/Node 内置导入；端口在 `src/ports/`，平台/存储/渲染/工具绑定在 `src/runtime/`，组合根在 `src/app/`，HTTP/MCP 在 `src/interfaces/http/`。
-- **会话生命周期**：`SessionManager` 负责连接、幂等复用、切换与断开，使用 `src/runtime/session/**` 的新 TS 配置/探测/路由/适配器/缓存/后端注册表；`SessionRuntime` 按连接装配 host、navigation、search、world、map、context、passive 与 tool runtime；`CompanionRuntime` 为进程级，按当前会话动态取上下文。关闭顺序为 app → companion → manager → core。仅 `MineflayerBackend`/`HeadlessMcBackend` 低层后端构造仍过渡引用 `src/legacy/backends/`（不依赖旧 `McAgent`）。
+- **会话生命周期**：`SessionManager` 负责连接、幂等复用、切换与断开，使用 `src/runtime/session/**` 的新 TS 配置/探测/路由/适配器/缓存/后端注册表，并直接构造 `src/backends/` 下的严格 TS `MineflayerBackend`/`HeadlessMcBackend`；`SessionRuntime` 按连接装配 host、navigation、search、world、map、context、passive 与 tool runtime；`CompanionRuntime` 为进程级，按当前会话动态取上下文。关闭顺序为 app → companion → manager → core。
 - **双后端统一**：`mineflayer` / `adapted:<id>`（服务端 compat-mod）与 `headlessmc`（真实无头客户端 + 客户端桥）共用同一工具契约，后端差异通过能力声明暴露。
 - **DSH Chat + Worker 双层**：Chat 是唯一面向玩家发言的层（`mc_chat`）；Worker 为任务级一次性子代理，通过非破坏性指令邮箱接收 steer 并回报。插件原生控制工具为 `mc_layers`，汇报/回执为 `mc_worker_report` / `mc_worker_ack`，不再调用旧 `mc_companion`/`mc_assist`。插件页面已重写为分层控制台并嵌入共享地图 iframe；**尚未与真实 DSH 宿主和真实游戏会话完成联调**。
 
@@ -104,11 +103,10 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 
 ## 已知限制与非目标（如实）
 
-- **legacy 仍在链路中**：低层 Mineflayer/HeadlessMC 后端实现（`src/legacy/backends/{mineflayer,headlessmc}.js` 及其内部依赖）仍由 `SessionManager` 的后端工厂过渡构造；连接配置/探测/路由/适配器/缓存/后端注册表已迁入 `src/runtime/session/`。`src/legacy/**` 整体尚未删除，旧测试仍引用 legacy 路径。
+- **CLI 入口**：当前仅提供 HTTP `serve` CLI（旧 `src/legacy/**` 已删除，不再提供 stdio MCP 或 legacy 子命令）。
 - **协议感知/反射/闲置自主/游戏事件接线**：协议轮询桥（自身状态/样本/邻近敌对实体）已默认喂入 `WorldModel` 与威胁信号；`game-event-bridge` 订阅 raw backend 的 `gameEvent`/`disconnected`（Mineflayer）或轮询 HeadlessMC bridge，把聊天/受击/死亡/重生/断线**即时 push** 进 `WorldModel`（`protocol-observed` 信号；受击者若为敌对生物还会写入 `hostile-entity` 威胁并通知订阅者），同时转发给 Companion（`startApplication` 已接 `companion.publishEvent`，`mc_chat` 成功调用 `noteOutgoingChat` 防回显）；`reflex` 已通过 `reflex-runtime-adapter` 默认随 `SessionRuntime` 启动（周期 1s 自保 + 订阅协议威胁）；`idle` 已通过 `idle-runtime-adapter` 默认挂到有 raw backend 的 `SessionRuntime`（`options.idle: false` 可关闭，默认预设 `survival_chill`；`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep` 与 `gather_nearby` 已接通——采集由 `createIdleMiningPort` 执行 findBlocks→导航→`interact dig_block` 并只统计确认破坏的方块；`collect_drops` 的掉落物收集仍由 idle 自身行为处理）。周期状态/方块/实体采样仍为低频轮询，真实游戏联调待做。
 - **进阶工具后端适配器**：`src/runtime/backends/acquisition-runtime-adapter.ts` 已把 `mc_craft`、`mc_smelt`、`mc_search` 的 live 容器扫描与 `mc_get` 的 `getExecutor` 接到 raw backend（有 raw 后端时由 `SessionRuntime` 默认装配）；仍待真实游戏联调。未实现可选 `InventoryService` 组合、同步 `MemoryPort`、`smelt` 的 `collectDrops`、工作站放置注入与 LOS 重试；这些能力缺失时会返回明确错误/降级。
 - **地图**：Atlas `cells` 的 terrain 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`）；`SessionRuntime` 在存在 atlas 仓库时用 `atlas-terrain-writer.ts` 把协议方块采样按最高方块/列写入 terrain cells；实时层（玩家/实体/威胁）未持久化。
-- **CLI/脚本**：仅支持 HTTP `serve` CLI；`mcp:stdio`、`cli`、`doctor` 仍为 legacy 脚本，待迁移。
 - **验证边界**：DSH 插件重写与共享地图页尚无真实 DSH/游戏联调；`npm run verify` 与单元/集成测试状态见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ---
@@ -125,7 +123,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 | 工具层重设计（已实现与差异） | [docs/tool-layer-redesign.md](docs/tool-layer-redesign.md) |
 | 感知、上下文与持久 2D 地图（已实现与差异） | [docs/perception-context-atlas-design.md](docs/perception-context-atlas-design.md) |
 | DSH Chat + Worker 集成（已实现与限制） | [docs/dsh-layered-integration.md](docs/dsh-layered-integration.md) |
-| DSH 插件与共享桥接（插件 README 当前较准确） | [integrations/dsh-companion-plugin/README.md](integrations/dsh-companion-plugin/README.md) · [integrations/companion-bridge/README.md](integrations/companion-bridge/README.md) |
+| DSH 插件 README | [integrations/dsh-companion-plugin/README.md](integrations/dsh-companion-plugin/README.md) |
 | 开发、验证与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
 | Agent 辅助规则 | [AGENTS.md](AGENTS.md) |
 | 地图前端模块 | [src/web/README.md](src/web/README.md)（新入口已挂载 `/ui/`，见本页服务地址） |
@@ -143,4 +141,3 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 | 旧 Lua 查询脚本 `mc_lua` | [docs/lua.md](docs/lua.md) |
 | 旧全景流程图与 SVG | [docs/flowchart.md](docs/flowchart.md) · [docs/flowchart.svg](docs/flowchart.svg) |
 | 旧陪伴模式插件计划 / 旧 MCP 兼容层 | [docs/companion-harness-plugins-plan.md](docs/companion-harness-plugins-plan.md) · [docs/mcpfabric-parity.md](docs/mcpfabric-parity.md) |
-| legacy 目录说明 | [src/legacy/README.md](src/legacy/README.md) |

@@ -2,7 +2,7 @@
 
 > 状态（重构收尾快照）：**核心迁移已完成，P4 收尾与真实后端接线进行中**。本文是重构决策与验收依据；当前运行方式与分层以 [architecture.md](architecture.md) 为准，感知/上下文/地图与 DSH 集成的已实现差异见 [perception-context-atlas-design.md](perception-context-atlas-design.md) 与 [dsh-layered-integration.md](dsh-layered-integration.md)。
 >
-> 目录现状：旧单体内核（原 `src/core`、`src/mcp`、`src/backends`、`src/web`、旧 `src/tools/*.js`、旧 `src/config.js`/`src/index.js`）已归档到 `src/legacy/`，只作旧测试兼容与低层后端构造过渡载体；**尚未删除**。配置/探测/路由/适配器/缓存/后端注册表已迁入 `src/runtime/session/**`；`SessionManager` 仅过渡引用 legacy 的 `MineflayerBackend`/`HeadlessMcBackend` 构造器。新代码在 `src/modules/`、`src/ports/`、`src/runtime/`、`src/tools/{core,definitions}/`、`src/app/`、`src/interfaces/http/`、`src/web/`。切勿在 `src/legacy/` 新增功能。
+> 目录现状：旧单体内核（`src/legacy/**`）及过渡 seam（`src/backends/default-backends.ts`）已删除，低层协议/客户端后端已迁入 `src/backends/` 严格 TS 实现。配置/探测/路由/适配器/缓存/后端注册表已迁入 `src/runtime/session/**`；`SessionManager` 仅过渡引用 legacy 的 `MineflayerBackend`/`HeadlessMcBackend` 构造器。新代码在 `src/modules/`、`src/ports/`、`src/runtime/`、`src/tools/{core,definitions}/`、`src/app/`、`src/interfaces/http/`、`src/web/`。切勿在 `src/legacy/` 新增功能。
 
 ## 1. 为什么要重设计（历史动因）
 
@@ -71,7 +71,7 @@ src/
 | `navigation` | 寻路、矿道/路线规划、执行/续跑/取消、守卫、路点、交互站位 | `service`、`pathfinder`、`route-planner`、`actions`、`waypoints`、`config`、`guard`、`block-search` | 会话中由 `SessionBackendAdapter.createNavigationService()` 或注入提供 |
 | `building` | 蓝图/预设、材料预检、放置与回读、保护区、工作站放置 | `blueprint`、`presets`、`placement`、`placement-geometry`、`service`、`runtime`、`structure-renderer`、`workstation` | 新工具面未单列 build 工具（归领域/预设） |
 | `acquisition` | 采矿/采集、合成、烧炼、递归获取、容器搜索与取物规划 | `search-service`、`search-ports`、`craft-service`/`craft-planner`、`smelt-service`/`smelt-plan`、`obtain-*`、`mining-plan`、`guards` | search 索引可用；真实 live 扫描/取物/craft/smelt 适配器缺口见 TODO |
-| `combat` | 主动战斗、战术、伤害来源判定 | `service`、`combat-tactics`、`damage`、`damage-assessment` | 严格 TS，注入端口 |
+| `combat` | 主动战斗、战术、伤害来源判定 | `service`、`combat-tactics`、`damage` | 严格 TS，注入端口 |
 | `reflex` | 常驻保命反射：低血拦截、进食、重生、溺水、危险撤离、自卫触发 | `engine`、`rules`、`threat-board`、`ports` | 已迁移，并通过 `runtime/backends/reflex-runtime-adapter.ts` 默认挂到 `SessionRuntime`（真实联调待做） |
 | `idle` | Layer B 闲置自主：计划、预设、行为积木、计划持久化 | `controller`、`plan`、`plan-store`、`presets`、`behaviors`、`state`、`adapters` | 已迁移，已通过 `runtime/backends/idle-runtime-adapter.ts` 默认挂到有 raw backend 的 `SessionRuntime`（`options.idle: false` 可关闭；部分行为端口仍为 `UNSUPPORTED` 降级） |
 | `companion` | 双层陪伴编排、指令邮箱、报告、audience 规则、路由 | `controller`、`directives`、`reports`、`router`、`ports`、`types` | 由 `CompanionRuntime` 与 `/api/layers/*` 驱动 |
@@ -139,14 +139,14 @@ src/
 | P1 | ✅ 完成 | 本地 PostgreSQL + schema/迁移、`knowledge`、`memory`、仓库端口、PG 适配器、`app/database`、`SessionScope`/`ports` |
 | P2 | ✅ 模块迁移完成，✅ 采集后端接线已接通 | 12 个领域模块均已迁入严格 TS/注入；`acquisition-runtime-adapter` 已默认接通 raw backend 的 `mc_craft`/`mc_smelt`/live scanner/`mc_get` getExecutor（仍有可选端口限制与真实联调待做） |
 | P3 | ✅ 完成 | `reflex`/`idle`/`companion`/`automation` 已迁移；`SessionManager`+`SessionRuntime`+动态工具运行时替代 `McAgent`；`reflex` 已自动挂载并接协议威胁，`idle` 已通过 `idle-runtime-adapter` 默认挂载（部分端口降级，真实联调遗留）；旧文件仍留 legacy 作为旧测试/脚本依赖 |
-| P4 | ⏳ 进行中 | 新入口/HTTP/地图/层 API/插件/协议感知/reflex/idle/真实工具链已完成并真实联调；legacy 低层协议后端已收敛到唯一 seam `src/backends/default-backends.ts`，尚待用严格 TS 实现替换该 seam 并删除 `src/legacy/**` |
+| P4 | ⏳ 进行中 | 新入口/HTTP/地图/层 API/插件/协议感知/reflex/idle/真实工具链已完成；`src/legacy/**` 与 `default-backends.ts` 已删除，低层协议后端已迁入 `src/backends/` 严格 TS 实现 |
 
 ## 10. 剩余 TODO（按依赖顺序）
 
 1. **真实后端适配器**：`acquisition-runtime-adapter` 已接通 `getExecutor`（`mc_get`）、live 容器读取器（`mc_search`）、`mc_craft`/`mc_smelt` 会话服务；下一步做真实 Minecraft 后端联调，并补齐可选 `InventoryService`/`MemoryPort`/工作站放置/`collectDrops`/LOS 重试。
 2. **协议感知与 reflex 接入**：把协议方块/实体/状态事件规范化为 `WorldSignal` 喂入 `WorldModel`；实现自动被动循环的协议输入；把 `Permitted` 的威胁信号接到 `reflex` 引擎并挂载到 `SessionRuntime`；`idle` 已完成自动挂载与 Controller 生命周期接线，剩余采集/容器/熔炉/睡眠/脚本等行为端口实现与真实联调。
 3. **地图收尾**：`atlas_cells` terrain 投影已接入 `MapService`；补地图 SSE/刷新端到端验证。
-4. **legacy 清理**：`SessionManager` 的 config/probe/router/adapters/cache/backend-registry 已迁到 `src/runtime/session/`；剩余低层 `MineflayerBackend`/`HeadlessMcBackend`（及其内部依赖）待迁出；迁移旧测试与旧脚本（`mcp:stdio`、`cli`、`doctor`、`test:nav`）到新入口或正式移除；删除 `src/legacy/**`。
+4. **legacy 清理**：`src/legacy/**` 与 `default-backends.ts` 已删除，低层 `MineflayerBackend`/`HeadlessMcBackend` 已迁入 `src/backends/`；仅剩 `test/e2e/stdio-smoke.mjs` 仍指向已移除的旧 `--stdio` 入口待处理。
 5. **DSH 联调**：用真实 DSH 宿主 + 真实 Minecraft 会话验证 Chat/Worker 双流、指令邮箱、报告、地图 iframe；把插件运行管理器从旧入口切到 `src/index.ts`。
 6. **文档与辅助 README 同步**：`src/web/README.md`（“服务端尚未挂载”已过时）、`integrations/README.md`（插件仍标“重写中”）、`integrations/dsh-companion-plugin/README.md` 的运行入口说明；旧配置脚本的显式迁移说明。
 7. **待评估**：`mc_observe`/地图在真实无视觉模型下的上下文预算与裁剪；pgvector 在 embedding 常态化后的接入；领域类别清单的扩展（当前仅内置 `fishing`）。
@@ -156,4 +156,4 @@ src/
 - 对外工具面按 [tool-layer-redesign.md](tool-layer-redesign.md) 重建：不保留旧业务工具/别名、`mc_assist`/`mc_companion`；新工具面只由通用原语 + 进阶工具 + 领域入口 + 预设资源组成。
 - 每个阶段独立可运行、可测试、不长时间停在编译不过的中间状态；
 - 不针对单个方块/物品/模组写特判或堆 `if` 分支；
-- 旧测试是回归安全网：迁移期间不改断言含义，只改导入路径与必要的类型标注；新代码不新增对 `src/legacy/` 的依赖。
+- 旧测试是回归安全网：迁移期间不改断言含义，只改导入路径与必要的类型标注；新代码禁止新增对已删除 `src/legacy/` 的依赖。

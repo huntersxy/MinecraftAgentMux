@@ -802,6 +802,17 @@ export async function startApplication(
       map: mapServices,
       layer: layerServices,
       drone: droneServices,
+      build: async (input, signal) => {
+        const active = manager?.current();
+        const building = active?.runtime.buildingService;
+        if (active === null || active === undefined || building === null || building === undefined) {
+          throw new AgentError(CODES.NOT_CONNECTED, 'No active session building service');
+        }
+        return await building.handle(input, {
+          identity: active.identity,
+          ...(signal !== undefined ? { signal } : {}),
+        });
+      },
       session: sessionManager.bindServerHooks(),
       status: () => sessionManager.status(),
       logger,

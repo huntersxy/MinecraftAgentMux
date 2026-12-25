@@ -2,15 +2,15 @@
 
 [返回首页](../README.md) · [系统分层架构](architecture.md) · [工具契约](tools.md) · [DSH 双层集成](dsh-layered-integration.md) · [重构状态](architecture-redesign.md)
 
-> 本文描述新的 TypeScript 分层里“模型决策—确定性执行—感知上下文—记忆与陪伴”的职责与设计。旧的 `McAgent`、`AgentSkills`、`mc_assist` 与 47 工具作为当前态的描述已废弃；相关历史见 [architecture-redesign.md](architecture-redesign.md) 与 [src/legacy/](../src/legacy/README.md)。
+> 本文描述新的 TypeScript 分层里“模型决策—确定性执行—感知上下文—记忆与陪伴”的职责与设计。旧的 `McAgent`、`AgentSkills`、`mc_assist` 与 47 工具已废弃（`src/legacy/` 已删除）；相关历史见 [architecture-redesign.md](architecture-redesign.md)。
 
 MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆开：模型选择目标与少量参数，物理寻路、挖矿安全、合成推演、建造核验与生存反射由可单测的确定性代码完成。新架构进一步把领域能力放进严格 TS、完全注入的模块，经窄端口与调用级 `ActionContext` 协作。
 
 ## 1. 连接与后端抽象
 
-- `SessionManager` 管理单一活动会话：解析配置、探测（legacy `probe`/`router`）、选 `mineflayer` / `adapted:<id>` / `headlessmc`、连接、幂等复用与切换；创建 `SessionRuntime` 并持有当前 `SessionIdentity`。
+- `SessionManager` 管理单一活动会话：解析配置、探测（`src/runtime/session/`）、选 `mineflayer` / `adapted:<id>` / `headlessmc`、连接、幂等复用与切换；创建 `SessionRuntime` 并持有当前 `SessionIdentity`。
 - `SessionRuntime` 为一次连接装配 `SessionToolHost`、`SessionBackendAdapter`、`NavigationService`、`SearchService`、`WorldModel`、`MapService`、`ContextBroker`、`PassivePerceptionRuntime` 与工具运行时。断开或切换时整批停止/销毁。
-- 三种路径对上层提供统一工具契约，能力差异由 `mc_status` 的 `capabilities` 与结构化错误（`CAPABILITY_UNAVAILABLE`/`UNSUPPORTED_BY_MODE`/`GET_PORT_UNAVAILABLE`）显式表达，不假装支持。配置/探测/路由等连接组件在 `src/runtime/session/`；仅低层客户端后端构造仍过渡引用 `src/legacy/backends/`（见架构文档）。
+- 三种路径对上层提供统一工具契约，能力差异由 `mc_status` 的 `capabilities` 与结构化错误（`CAPABILITY_UNAVAILABLE`/`UNSUPPORTED_BY_MODE`/`GET_PORT_UNAVAILABLE`）显式表达，不假装支持。配置/探测/路由等连接组件位于 `src/runtime/session/`，低层客户端后端位于 `src/backends/`（见架构文档）。
 
 ## 2. 感知与上下文层
 

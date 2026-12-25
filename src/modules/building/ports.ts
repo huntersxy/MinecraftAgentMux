@@ -90,6 +90,7 @@ export interface BuildPlaceBlockAction {
   readonly item?: string | undefined;
   readonly face?: string | undefined;
   readonly facing?: string | undefined;
+  readonly half?: 'top' | 'bottom' | undefined;
   readonly pitch?: number | undefined;
   readonly skipApproach?: boolean | undefined;
   readonly replaceExisting?: boolean | undefined;

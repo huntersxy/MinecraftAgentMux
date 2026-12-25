@@ -7,6 +7,7 @@ export * from './raw-backend-types.ts';
 export * from './session-backend-adapter.ts';
 export * from './search-ports.ts';
 export * from './acquisition-runtime-adapter.ts';
+export * from './building-runtime-adapter.ts';
 export * from './game-event-bridge.ts';
 export * from './protocol-perception-bridge.ts';
 export * from './reflex-runtime-adapter.ts';

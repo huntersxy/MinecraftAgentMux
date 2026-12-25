@@ -2,26 +2,22 @@
 
 [返回首页](../README.md) · [MCP 工具参考](tools.md) · [系统架构与路由](architecture.md) · [HeadlessMC 客户端](headlessmc.md)
 
-> **历史/legacy 文档**：本页大部分内容（旧 CLI 委托、`MC_AGENT_TOOLSETS`、JSON 记忆与旧工具行为）描述 `src/legacy/` 入口，仅供迁移期查阅。新入口的启动方式为 `npm run db:start && npm start`（`node src/index.ts serve`，默认 `127.0.0.1:8767`），数据库由 `MC_AGENT_DATABASE_URL` 配置（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`，连接失败即退出）；当前工具面见 [tools.md](tools.md)，新环境变量（`MC_AGENT_HOST/PORT/OWNER/DATABASE_URL/EMBEDDING_*` 等）以 [README](../README.md) 与 [architecture.md](architecture.md) 为准。`npm run doctor`、`npm run mcp:stdio`、`npm run cli` 仍走旧入口，待迁移。
+> **历史文档**：本页大部分内容描述已删除的旧 CLI 入口（`MC_AGENT_TOOLSETS`、JSON 记忆与旧工具行为），仅供历史查阅。新入口的启动方式为 `npm run db:start && npm start`（`node src/index.ts serve`，默认 `127.0.0.1:8767`），数据库由 `MC_AGENT_DATABASE_URL` 配置（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`，连接失败即退出）；当前工具面见 [tools.md](tools.md)，新环境变量以 [README](../README.md) 与 [architecture.md](architecture.md) 为准。
 
 ## 1. HTTP 服务与 CLI 委托
 
-在仓库根目录前台启动（新架构需先启动 PostgreSQL；以下 `src/legacy/index.js serve` 命令属于旧入口）：
+在仓库根目录前台启动（新架构需先启动 PostgreSQL）：
 
 ```sh
-# 新入口（推荐）
 npm run db:start
 npm start
-
-# 旧入口（legacy，待迁移）
-node src/legacy/index.js serve --port 8877
 ```
 
-Windows 也可使用后台脚本（前台与后台二选一，PID 写入 `run/pids/`）：
+也可使用后台脚本（PID 写入 `run/pids/`）：
 
-```powershell
-.\start-mcp.ps1 -Port 8767 -Toolsets all
-.\stop-mcp.ps1
+```sh
+node scripts/start-mcp.mjs --port 8767
+node scripts/stop-mcp.mjs
 ```
 
 修改端口后，MCP 客户端连接 `http://127.0.0.1:8877/mcp`，CLI 通过 `--url` 指向同一服务：

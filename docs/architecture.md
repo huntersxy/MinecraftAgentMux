@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [代理层与记忆/陪伴设计](agent-architecture.md) · [工具契约](tools.md) · [重构状态与 TODO](architecture-redesign.md) · [开发指南](../CONTRIBUTING.md)
 
-> 本文描述**当前已实现**的 TypeScript 分层架构。旧的 `McAgent` / `mc_assist` / 47 工具时代的内容已归档到 [src/legacy/](../src/legacy/README.md)，仅作过渡依赖与历史参考。仍有未完成项，集中列在文末。
+> 本文描述**当前已实现**的 TypeScript 分层架构（旧 `src/legacy/**` 已删除，以下历史说明仅作背景参考）。仍有未完成项，集中列在文末。
 
 ## 1. 分层总览
 
@@ -28,7 +28,7 @@ src/index.ts（启动包装）
 
 ## 2. 启动、关闭与运行方式
 
-- 新入口：`node src/index.ts serve [--host H] [--port P] [--web-root DIR] [--quiet]`，等价于 `npm start` / `npm run mcp:http`；解析器在 [src/app/main.ts](../src/app/main.ts)。只支持 HTTP serve CLI；`mcp:stdio`、`cli`、`doctor` 仍走旧 `src/legacy/index.js`（待迁移）。
+- 新入口：`node src/index.ts serve [--host H] [--port P] [--web-root DIR] [--quiet]`，等价于 `npm start` / `npm run mcp:http`；解析器在 [src/app/main.ts](../src/app/main.ts)。仅提供 HTTP `serve` CLI（不再提供 stdio MCP 或 legacy 子命令）。
 - 默认监听 `127.0.0.1:8767`（`MC_AGENT_HOST` / `MC_AGENT_PORT` 可覆盖），无鉴权，请保持本机信任边界。
 - `ProcessCore` 在启动时打开 PostgreSQL 并应用 `migrations/postgres/*.sql`；连接/迁移失败会让新入口**失败退出**。数据库 URL 取 `MC_AGENT_DATABASE_URL`，回退 `DATABASE_URL`，再回退 `postgresql://postgres@127.0.0.1:55432/mcagent`。
 - `startApplication` 顺序：`process core` → `companion runtime` → `session manager` → 动态 HTTP 服务 → `createServer + listen` → companion `start()` → 可选 `autoConnect`。
@@ -37,7 +37,7 @@ src/index.ts（启动包装）
 ## 3. 会话生命周期与连接路由
 
 - **`SessionManager`**（`src/app/session-manager.ts`）持有单个活动游戏会话：串行化连接/断开，同服同账号同模式的在线会话幂等复用（`reused: true`），切换目标时先路由/探测再断开旧会话，最终创建 `SessionRuntime` 并在进入世界后启动它。
-- 连接路由使用 `src/runtime/session/**` 的新 TypeScript 实现（config/probe/router/adapters/cache/backend-registry/connector）；仅 `MineflayerBackend`/`HeadlessMcBackend` 低层客户端构造仍过渡引用 `src/legacy/backends/{mineflayer,headlessmc}.js`。`SessionManager` 不 import 旧 `McAgent`/`agent.js`。`mode` 是路由结果（`mineflayer`、`adapted:<id>`、`headlessmc`），`backend` 是实际执行引擎；自动探测、登录探测、路由缓存（`run/state/server-cache.json`，TTL 6 小时）与失败重探语义保持一致。
+- 连接路由使用 `src/runtime/session/**` 的新 TypeScript 实现（config/probe/router/adapters/cache/backend-registry/connector），`SessionManager` 直接构造 `src/backends/` 下的严格 TS `MineflayerBackend`/`HeadlessMcBackend`。`mode` 是路由结果（`mineflayer`、`adapted:<id>`、`headlessmc`），`backend` 是实际执行引擎；自动探测、登录探测、路由缓存（`run/state/server-cache.json`，TTL 6 小时）与失败重探语义保持一致。
 - **`SessionRuntime`**（`src/app/session-runtime.ts`）按连接装配：`SessionIdentity`/作用域、`SessionBackendAdapter` 与 `SessionToolHost`、`WorldModel`、`MapService`（预载当前作用域持久热点）、`PassivePerceptionRuntime`、`ContextBroker`、`SearchService`（atlas 持久索引 + 可选 live scanner/getExecutor）、`NavigationService`、`CraftToolService`/`SmeltToolService`（可选注入）、`bindToolRuntime` 生成的工具运行时与 profiles；断开/切换时 `stop()` 停被动循环与导航任务，`dispose()` 销毁运行时。
 - **动态解析**：HTTP 服务只创建一次；每次请求通过 `manager.current()` 取当前会话的 tool runtime、map service、context broker 与 identity，因此连接/断开/重连不需要重建 HTTP 服务。
 - 作用域：`SessionIdentity` 派生 `serverKey|dimension[|worldId]` 类作用域，用于记忆、地图、预设隔离；跨服务器/存档不混用。
@@ -50,7 +50,7 @@ src/index.ts（启动包装）
 - **audience profiles** 由声明元数据导出（`src/tools/definitions/profiles.ts`）：`chat`（status/observe/chat/wait 等只读与沟通）、`worker`（全部基础+进阶，硬禁止 `chat/connect/disconnect`）、`plugin`（只读检查子集）、`admin`（全量）。领域入口对 `chat/plugin` 以只读方式调用 `domainEntry`，写动作返回 `PRESET_READ_ONLY`。
 - **领域入口与预设**：`mc_<category>` 由 `src/runtime/tools/domain-tools.ts` 生成，转发到 `PresetRegistry.domainEntry`。无参/`action:"skill"` 返回 skill 手册；`{preset,args?,config?}` 执行；`list/get/validate/save/delete/enable/disable/export/import` 管理。内置预设（`mc_fishing_default`、`mc_fishing_patience`）随仓库，只读；自定义预设校验通过即生效并按作用域存 PostgreSQL（声明式步骤或受限沙箱脚本）。调用工具的循环由 `deferredInvoker` 在绑定后打破。
 - `mc_observe` 在 `src/runtime/tools/observe-tools.ts` 单独实现：`state`（委托 host）、`scene/features/blocks/hotspots/inspect/legend/map_image`（读取 `WorldModel`/`MapService`/Atlas 仓库，`map_image` 返回 MCP 图片内容块 + 文本元数据）。
-- 旧 47 个业务工具、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool`、`mc_memory` 等**不在新工具面**；旧实现仅存于 `src/legacy/`。
+- 旧 47 个业务工具、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool`、`mc_memory` 等**不在新工具面**。
 
 ## 5. 感知、上下文与持久地图
 
@@ -80,7 +80,7 @@ src/index.ts（启动包装）
 1. **真实后端适配器**：`mc_get` 的 `getExecutor`、live 容器读取器、`mc_craft`/`mc_smelt` 的真实后端适配器尚未在入口默认接通，调用可能返回 `GET_PORT_UNAVAILABLE` / `CAPABILITY_UNAVAILABLE`；`mc_search` 的持久索引/仓库可用，但真实扫描与取物仍缺。
 2. **感知、反射与空闲自主**：协议轮询桥、`reflex` 与 `idle` 已自动挂到 `SessionRuntime`（idle 受 `options.idle` 控制）；`game-event-bridge` 已转发 raw 游戏事件给 Companion/reflex/idle；仍缺协议感知事件 push、idle 部分行为端口（采集/容器/熔炉/睡眠/脚本）实现与真实联调。
 3. **地图**：Atlas cells 的 terrain 投影已接入 `MapService`，并有 `atlas-terrain-writer.ts` 写入协议方块采样；页面无 SSE 实时更新。
-4. **legacy 清理**：`SessionManager` 仅过渡依赖 legacy 低层客户端后端构造器；`src/legacy/**`、旧测试、`mcp:stdio`/`cli`/`doctor` 旧脚本待迁移删除。
+4. **E2E 收尾**：`test/e2e/stdio-smoke.mjs` 仍引用旧 stdio 入口（新 CLI 已移除 `--stdio`），需确认删除或重新接入。
 5. **联调**：DSH 插件重写版无真实宿主/游戏联调记录。
 
 > 上述缺口意味着新入口可以启动并提供工具/地图/层 API，但部分进阶工具与被动感知链路尚未达到“真实游戏后端全量可用”。以 [architecture-redesign.md](architecture-redesign.md) 的完成度表与 `npm run verify` / `npm test` 结果为准。

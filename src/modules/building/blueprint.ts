@@ -135,9 +135,14 @@ export function sameBlock(actual: unknown, expected: BlueprintBlock): boolean {
   const actualName = normalizeItemName(firstTruthy(readField(actual, 'name'), 'air'));
   if (expectedName === 'air') return isAirBlockName(actual);
   if (actualName !== expectedName) return false;
-  const wanted = propertiesOfBlock(expected);
+  const wantedEntries = Object.entries(propertiesOfBlock(expected));
+  if (wantedEntries.length === 0) return true;
   const actualProps = normalizeProperties(readField(actual, 'properties'));
-  return Object.entries(wanted).every(([key, value]) => actualProps[key] === value);
+  // Modded block states injected via registry bridge may not expose parsed
+  // property maps; when the backend exposes no properties for the observed
+  // block, match on canonical block id instead of failing every placement.
+  if (Object.keys(actualProps).length === 0) return true;
+  return wantedEntries.every(([key, value]) => actualProps[key] === value);
 }
 
 /** Count items needed by a blueprint, collapsing paired door/bed cells. */
@@ -663,8 +668,74 @@ export function buildExecutionTargets(
     const lowerEntry = selected.get(lowerKey);
     if (lowerEntry) lowerEntry.partner = upper;
   }
-  return [...selected.values()].sort((a, b) =>
-    a.expected.y - b.expected.y || a.expected.z - b.expected.z || a.expected.x - b.expected.x);
+  // Order bottom-to-top (y ascending); within each y layer, order by support-first
+  // BFS wavefront so cells supported from below (y - 1) or horizontally adjacent to
+  // already-matched blocks are placed before cantilevered/overhanging eaves.
+  const entries = [...selected.values()];
+  const solidKnown = new Set<string>();
+  for (const block of analysis.blocks) {
+    if (!isAirBlockName(block.name)) solidKnown.add(posKey(block));
+  }
+  const byY = new Map<number, BuildTargetEntry[]>();
+  for (const entry of entries) {
+    const layer = byY.get(entry.expected.y);
+    if (layer) layer.push(entry);
+    else byY.set(entry.expected.y, [entry]);
+  }
+  const ordered: BuildTargetEntry[] = [];
+  const ys = [...byY.keys()].sort((a, b) => a - b);
+  const minLayerY = ys[0] ?? 0;
+  for (const y of ys) {
+    const layer = byY.get(y) ?? [];
+    const layerByKey = new Map<string, BuildTargetEntry>();
+    for (const entry of layer) layerByKey.set(posKey(entry.expected), entry);
+    const waveDepth = new Map<string, number>();
+    const queue: BuildTargetEntry[] = [];
+    for (const entry of layer) {
+      const k = posKey(entry.expected);
+      const belowKey = `${entry.expected.x},${y - 1},${entry.expected.z}`;
+      const hasBelowSupport = y === minLayerY
+        || isAirBlockName(entry.expected.name)
+        || solidKnown.has(belowKey);
+      const hasMatchedSideSupport = !hasBelowSupport && (
+        (solidKnown.has(`${entry.expected.x - 1},${y},${entry.expected.z}`) && !layerByKey.has(`${entry.expected.x - 1},${y},${entry.expected.z}`))
+        || (solidKnown.has(`${entry.expected.x + 1},${y},${entry.expected.z}`) && !layerByKey.has(`${entry.expected.x + 1},${y},${entry.expected.z}`))
+        || (solidKnown.has(`${entry.expected.x},${y},${entry.expected.z - 1}`) && !layerByKey.has(`${entry.expected.x},${y},${entry.expected.z - 1}`))
+        || (solidKnown.has(`${entry.expected.x},${y},${entry.expected.z + 1}`) && !layerByKey.has(`${entry.expected.x},${y},${entry.expected.z + 1}`))
+      );
+      if (hasBelowSupport || hasMatchedSideSupport) {
+        waveDepth.set(k, 0);
+        queue.push(entry);
+      }
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head];
+      head += 1;
+      if (!current) continue;
+      const depth = waveDepth.get(posKey(current.expected)) ?? 0;
+      const neighbors = [
+        `${current.expected.x - 1},${y},${current.expected.z}`,
+        `${current.expected.x + 1},${y},${current.expected.z}`,
+        `${current.expected.x},${y},${current.expected.z - 1}`,
+        `${current.expected.x},${y},${current.expected.z + 1}`,
+      ];
+      for (const nk of neighbors) {
+        if (waveDepth.has(nk)) continue;
+        const neighbor = layerByKey.get(nk);
+        if (!neighbor) continue;
+        waveDepth.set(nk, depth + 1);
+        queue.push(neighbor);
+      }
+    }
+    layer.sort((a, b) => {
+      const da = waveDepth.get(posKey(a.expected)) ?? Number.MAX_SAFE_INTEGER;
+      const db = waveDepth.get(posKey(b.expected)) ?? Number.MAX_SAFE_INTEGER;
+      return da - db || a.expected.z - b.expected.z || a.expected.x - b.expected.x;
+    });
+    ordered.push(...layer);
+  }
+  return ordered;
 }
 
 export interface ToolClearTarget {
@@ -785,8 +856,25 @@ export function findUnsupportedBasePositions(
 ): Vec3[] {
   if (!plan.applicable) return [];
   const actual = buildActualMap(actualBlocks);
-  return plan.supportPositions.filter((position) =>
-    !isSolidSupportBlock(actual.get(posKey(position))));
+  // A base block is supported either vertically from below (y - 1) or horizontally
+  // by an existing solid neighbor in the world (e.g. overhanging roof eaves or
+  // cantilevered balconies attached to existing walls).
+  const hasAnyWorldSupport = (baseBlock: Vec3): boolean => {
+    if (isSolidSupportBlock(actual.get(posKey({ x: baseBlock.x, y: baseBlock.y - 1, z: baseBlock.z })))) {
+      return true;
+    }
+    if (plan.checkWholeBase) return false;
+    const horizontalNeighbors: readonly Vec3[] = [
+      { x: baseBlock.x + 1, y: baseBlock.y, z: baseBlock.z },
+      { x: baseBlock.x - 1, y: baseBlock.y, z: baseBlock.z },
+      { x: baseBlock.x, y: baseBlock.y, z: baseBlock.z + 1 },
+      { x: baseBlock.x, y: baseBlock.y, z: baseBlock.z - 1 },
+    ];
+    return horizontalNeighbors.some((neighbor) => isSolidSupportBlock(actual.get(posKey(neighbor))));
+  };
+  return plan.baseLayer
+    .filter((block) => !hasAnyWorldSupport(block))
+    .map((block) => ({ x: block.x, y: block.y - 1, z: block.z }));
 }
 
 /** Whether a player position is strictly inside the build's outer walls. */

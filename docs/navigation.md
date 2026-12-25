@@ -4,7 +4,7 @@
 
 > **历史/legacy 文档**：本页描述旧 `mc_goto`/`mc_nav_action`/`mc_mine`/`mc_sequence`/`mc_script` 等工具面的导航与矿井能力，旧工具不再属于当前 MCP 工具面。导航模块（`src/modules/navigation/`）现已迁移为严格 TS 会话服务，新入口通过 `mc_goto`/`mc_follow`（一次性到达/持续跟随）与领域/预设调用它；`mc_path`、`mc_nav_config`、`mc_nav_action`、`mc_waypoint`、`mc_mine` 等已移除。仍有效的行为规则以新 [工具契约](tools.md) 与 [架构](architecture.md) 为准，本文仅作设计/行为参考。
 
-协议端（Mineflayer 和适配模式）与 HeadlessMC 都从 [NavigationBackend](../src/legacy/backends/navigation-backend.js) 进入 [UnifiedNavigator](../src/legacy/core/unified-navigator.js)。两端使用相同的 [A* 规划器](../src/legacy/core/unified-pathfinder.js)、[任务管理](../src/legacy/core/navigation-tasks.js)和[采矿执行器](../src/legacy/core/unified-mining.js)。每个连接独立保存配置、当前任务和最近 20 个任务。移动、视角、方块读取与交互由当前后端完成。
+协议端（Mineflayer 和适配模式）与 HeadlessMC 的导航逻辑已迁入 [src/modules/navigation/](../src/modules/navigation/index.ts)（旧 `src/legacy/` 实现已删除）。每个连接独立保存配置、当前任务和最近 20 个任务。移动、视角、方块读取与交互由当前后端完成。
 
 ### 如何验证运行中的引擎
 
@@ -39,7 +39,7 @@
 
 ## 2. 结构化矿井与路线构筑（拒绝 1×1 垂直盲挖）
 
-地下采矿和楼梯矿道施工使用 `src/legacy/core/route-planner.js` 预先生成可校验的结构化路线，再交由统一执行器分步施工：
+地下采矿和楼梯矿道施工使用 `src/modules/navigation/route-planner.ts` 预先生成可校验的结构化路线，再交由统一执行器分步施工：
 
 ```json
 // 自动选型（开阔地形优先 45° 斜坡，受限空间优先 3×3 旋转楼梯）
