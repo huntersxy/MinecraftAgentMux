@@ -9,7 +9,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { sleep } from '../../src/legacy/core/util.js';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const EVIDENCE = path.join(ROOT, 'evidence');
@@ -102,12 +103,12 @@ export async function waitForLog(file, regex, timeoutMs = 8000) {
   }, timeoutMs, 250);
 }
 
-/** Start `node src/legacy/index.js serve --port <port>` and wait for /healthz. */
-export async function startMcpServer({ port = 8767, tag = 'e2e', extraEnv = {} } = {}) {
+/** Start `node src/index.ts serve --port <port>` (or `MC_AGENT_E2E_ENTRY`) and wait for /healthz. */
+export async function startMcpServer({ port = 8767, tag = 'e2e', extraEnv = {}, entry = process.env.MC_AGENT_E2E_ENTRY || 'src/index.ts' } = {}) {
   ensureEvidenceDirs();
   const logFile = path.join(LOGS, `mcp-server-${tag}.log`);
   const fd = openSync(logFile, 'w');
-  const proc = spawn(process.execPath, ['src/legacy/index.js', 'serve', '--port', String(port)], {
+  const proc = spawn(process.execPath, [entry, 'serve', '--port', String(port)], {
     cwd: ROOT,
     env: { ...testEnv, MC_AGENT_PORT: String(port), ...extraEnv },
     stdio: ['ignore', fd, fd],
