@@ -1316,6 +1316,33 @@ void test('mc_observe map_image returns text metadata plus a non-empty PNG image
   assert.equal(JSON.stringify(structured).includes('iVBORw0KGgo'), false);
 });
 
+void test('mc_observe map_image defaults center to player position when center and bounds are omitted', async () => {
+  const fixture = createObserveFixture();
+  const host = createFakeHost({
+    result: (method) => (
+      method === 'observe'
+        ? { position: { x: -246.5, y: 64, z: -19.5 }, inWorld: true }
+        : { ok: true, action: method }
+    ),
+  }).host;
+  const bound = bindToolRuntime({
+    host,
+    observe: {
+      world: fixture.world,
+      mapService: fixture.mapService,
+      atlas: fixture.atlas,
+      clock: fixture.clock,
+      renderer: (scene) => renderMapImage(scene, { width: 128, height: 128 }),
+    },
+  });
+  const result = await bound.runtime.invoke('mc_observe', {
+    action: 'map_image',
+    radius: 24,
+  }, makeCtx('worker'));
+  const structured = readStructured(result);
+  assert.deepEqual(structured['center'], { x: -246.5, z: -19.5 });
+});
+
 /* -------------------------------------------------------------------------- */
 /* Dynamic domain tools                                                       */
 /* -------------------------------------------------------------------------- */

@@ -213,12 +213,43 @@ function resolveRequestBounds(args: ObserveArgs): Bounds3D | undefined {
   return undefined;
 }
 
-function sceneRequestFromArgs(args: ObserveArgs): MapSceneRequest {
+function isFinitePosRecord(value: unknown): value is { readonly x: number; readonly z: number } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record['x'] === 'number'
+    && Number.isFinite(record['x'])
+    && typeof record['z'] === 'number'
+    && Number.isFinite(record['z']);
+}
+
+function extractCenterXZ(payload: unknown): { readonly x: number; readonly z: number } | undefined {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined;
+  const record = payload as Record<string, unknown>;
+  if (isFinitePosRecord(record['position'])) {
+    return { x: record['position'].x, z: record['position'].z };
+  }
+  const nested = record['state'];
+  if (typeof nested === 'object' && nested !== null && !Array.isArray(nested)) {
+    const nestedPos = (nested as Record<string, unknown>)['position'];
+    if (isFinitePosRecord(nestedPos)) return { x: nestedPos.x, z: nestedPos.z };
+  }
+  return undefined;
+}
+
+function sceneRequestFromArgs(
+  args: ObserveArgs,
+  fallbackCenter?: { readonly x: number; readonly z: number },
+): MapSceneRequest {
   const bounds = normalizeBounds3D(args.bounds);
   const layers = normalizeLayerSelectors(args.layers);
+  const center = args.center !== undefined
+    ? { x: args.center.x, z: args.center.z }
+    : bounds === null
+      ? fallbackCenter
+      : undefined;
   return {
     ...(bounds !== null ? { bounds } : {}),
-    ...(args.center !== undefined ? { center: { x: args.center.x, z: args.center.z } } : {}),
+    ...(center !== undefined ? { center } : {}),
     ...(args.radius !== undefined ? { radius: args.radius } : {}),
     ...(layers !== undefined ? { layers } : {}),
   };
@@ -335,6 +366,33 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     };
   }
 
+  async function resolveDefaultCenter(
+    args: ObserveArgs,
+    ctx: ActionContextView,
+    rawState?: unknown,
+  ): Promise<{ readonly x: number; readonly z: number } | undefined> {
+    if (args.center !== undefined || normalizeBounds3D(args.bounds) !== null) return undefined;
+    const fromState = extractCenterXZ(rawState);
+    if (fromState !== undefined) return fromState;
+    if (world !== undefined) {
+      const signals = world.signals(nowMs());
+      for (let i = signals.length - 1; i >= 0; i -= 1) {
+        const signal = signals[i];
+        if (signal?.kind !== 'player-state') continue;
+        const fromSignal = extractCenterXZ(signal.payload);
+        if (fromSignal !== undefined) return fromSignal;
+      }
+    }
+    if (host !== null) {
+      try {
+        return extractCenterXZ(await host.observe({ action: 'state' }, ctx.action));
+      } catch (error) {
+        logger?.debug('mc_observe: fallback player center lookup failed', describeError(error));
+      }
+    }
+    return undefined;
+  }
+
   async function handleScene(args: ObserveArgs, ctx: ActionContextView): Promise<unknown> {
     if (world === undefined && mapService === undefined) {
       throw bindingUnavailable('mc_observe', 'world model or map service');
@@ -358,10 +416,11 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     } else {
       snapshot['world'] = null;
     }
-    snapshot['map'] = mapService !== undefined ? mapService.scene(sceneRequestFromArgs(args)) : null;
+    let rawState: unknown;
     if (host !== null) {
       try {
-        snapshot['state'] = await host.observe(toHostObserveArgs(args, 'state'), ctx.action);
+        rawState = await host.observe(toHostObserveArgs(args, 'state'), ctx.action);
+        snapshot['state'] = rawState;
       } catch (error) {
         const payload = describeError(error);
         snapshot['state'] = null;
@@ -371,6 +430,8 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     } else {
       snapshot['state'] = null;
     }
+    const defaultCenter = await resolveDefaultCenter(args, ctx, rawState);
+    snapshot['map'] = mapService !== undefined ? mapService.scene(sceneRequestFromArgs(args, defaultCenter)) : null;
     return snapshot;
   }
 
@@ -484,11 +545,12 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     };
   }
 
-  function handleMapImage(args: ObserveArgs, ctx: ActionContextView): ToolCallResult {
+  async function handleMapImage(args: ObserveArgs, ctx: ActionContextView): Promise<ToolCallResult> {
     if (mapService === undefined) {
       throw bindingUnavailable('mc_observe.map_image', 'map service (or world model to build one)');
     }
-    const scene = mapService.scene(sceneRequestFromArgs(args));
+    const defaultCenter = await resolveDefaultCenter(args, ctx);
+    const scene = mapService.scene(sceneRequestFromArgs(args, defaultCenter));
     const rendered = renderer(scene);
     const metadata: Record<string, unknown> = {
       ok: true,
@@ -568,7 +630,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
       case 'inspect':
         return await handleInspect(args, view);
       case 'map_image':
-        return handleMapImage(args, view);
+        return await handleMapImage(args, view);
       case 'legend':
         return handleLegend(args, view);
       default:
