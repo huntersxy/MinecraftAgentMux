@@ -18,7 +18,6 @@ export default defineConfig([
     'src/**/*.js',
     'test/**/*.mjs',
     'scripts/**/*.mjs',
-    'src/legacy/web/**/*.js',
   ]),
   {
     files: ['src/**/*.ts', 'test/**/*.ts', 'scripts/**/*.ts'],

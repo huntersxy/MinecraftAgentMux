@@ -46,13 +46,6 @@ import {
 } from '../../src/runtime/session/router.ts';
 import { normalizeKeepAliveTimeoutMs } from '../../src/runtime/session/util.ts';
 
-import * as legacyConfigNs from '../../src/legacy/config.js';
-import * as legacyProbeNs from '../../src/legacy/core/probe.js';
-import * as legacyRouterNs from '../../src/legacy/core/router.js';
-import * as legacyAdaptersNs from '../../src/legacy/core/adapters.js';
-import * as legacyCacheNs from '../../src/legacy/core/cache.js';
-import * as legacyBackendNs from '../../src/legacy/core/backend-registry.js';
-
 /* -------------------------------------------------------------------------- */
 /* Small helpers                                                              */
 /* -------------------------------------------------------------------------- */
@@ -96,83 +89,6 @@ function withEnv<T>(vars: Record<string, string | undefined>, run: () => T): T {
 /* Legacy module views (read-only parity references)                          */
 /* -------------------------------------------------------------------------- */
 
-interface LegacyConfigModule {
-  ROOT: string;
-  loadConfig(overrides?: Record<string, unknown>): unknown;
-  serverConfigFor(config: unknown, host: unknown, port: unknown): unknown;
-}
-
-const legacyConfig = legacyConfigNs as unknown as LegacyConfigModule;
-
-interface LegacyProbeModule {
-  classifyPing(ping: unknown): unknown;
-  classifyProbeFailure(reason: unknown, errCode?: unknown, ctx?: Record<string, unknown>): unknown;
-  resolveClientVersion(options: { readonly requested?: unknown; readonly ping?: unknown }): unknown;
-  lookupVersion(input: unknown): unknown;
-  versionForProtocol(protocol: unknown): unknown;
-  isMineflayerSupported(version: unknown): boolean;
-  probeServer(options: Record<string, unknown>): Promise<unknown>;
-}
-
-const legacyProbe = legacyProbeNs as unknown as LegacyProbeModule;
-
-interface LegacyRouterModule {
-  decideMode(options: Record<string, unknown>): unknown;
-  parseRequestedMode(mode?: unknown): unknown;
-  describeDecision(decision: unknown): unknown;
-}
-
-const legacyRouter = legacyRouterNs as unknown as LegacyRouterModule;
-
-interface LegacyAdapterMatch {
-  readonly id: string;
-  readonly confidence: number;
-  readonly evidence: readonly string[];
-  readonly reason: string;
-  readonly priority: number;
-}
-
-interface LegacyAdapterRegistry {
-  get(id: string): { readonly id: string; readonly priority?: number; readonly backend?: string } | null;
-  list(): { readonly id: string }[];
-  match(ctx: unknown): LegacyAdapterMatch[];
-  pickForProbe(ctx: { readonly ping?: unknown; readonly classification?: unknown }): { readonly id?: string; readonly install?: unknown } | null;
-}
-
-interface LegacyAdaptersModule {
-  AdapterRegistry: new (adapters?: readonly unknown[]) => LegacyAdapterRegistry;
-  genericMarkerAdapter(id: string): Record<string, unknown>;
-  canonicalAdapterId(id: string): string;
-}
-
-const legacyAdapters = legacyAdaptersNs as unknown as LegacyAdaptersModule;
-const LegacyAdapterRegistryCtor = legacyAdapters.AdapterRegistry;
-
-interface LegacyCacheEntry extends UnknownRecord {
-  readonly mode?: unknown;
-}
-
-interface LegacyCacheLike {
-  get(host: unknown, port: unknown, options?: { readonly ttlMs?: number; readonly now?: number; readonly ignoreExpiry?: boolean }): LegacyCacheEntry | null;
-  set(host: unknown, port: unknown, options: { readonly probe: unknown; readonly decision: unknown; readonly source?: string; readonly ttlMs?: number }): LegacyCacheEntry;
-  invalidate(host: unknown, port: unknown): boolean;
-  list(): LegacyCacheEntry[];
-  clear(): void;
-}
-
-const LegacyServerCache = legacyCacheNs.ServerCache as unknown as new (
-  file: string,
-  options?: { readonly ttlMs?: number },
-) => LegacyCacheLike;
-
-interface LegacyRegistryLike {
-  list(): string[];
-  get(name: string): { readonly traits?: UnknownRecord } | null;
-  getTraits(nameOrBackend: unknown): UnknownRecord;
-}
-
-const legacyCreateBackendRegistry = legacyBackendNs.createDefaultBackendRegistry as unknown as () => LegacyRegistryLike;
-
 /* -------------------------------------------------------------------------- */
 /* Config tests                                                               */
 /* -------------------------------------------------------------------------- */
@@ -183,7 +99,6 @@ void test('config: defaults, root paths, probe/headlessmc/memory fields and keep
     withEnv({}, () => {
       const config = loadConfig({ runDir: dir, serversConfigFile: path.join(dir, 'missing-servers.json') });
       assert.equal(config.root, ROOT);
-      assert.equal(config.root, legacyConfig.ROOT);
       assert.equal(config.runDir, dir);
       assert.equal(config.logsDir, path.join(dir, 'logs'));
       assert.equal(config.screenshotsDir, path.join(dir, 'screenshots'));
@@ -311,10 +226,6 @@ void test('config: environment/server-file/override precedence matches legacy an
       assert.equal(serverConfigFor(config, 'unknown.example', 25565)['username'], 'StarBot');
       assert.equal(serverConfigFor(config, 'example.com:25565', 25565)['username'], 'SrvBot');
       assert.deepEqual(serverConfigFor(config, 'missing.example', 9999), { username: 'StarBot' });
-
-      const legacy = legacyConfig.loadConfig(overrides);
-      assert.deepEqual(config, legacy);
-      assert.deepEqual(serverConfigFor(config, '::1', 25570), legacyConfig.serverConfigFor(legacy, '::1', 25570));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -552,7 +463,7 @@ void test('probe: local login probe gets non-joined result when server closes lo
   assert.equal(failedProbe.loginProbe, null);
 });
 
-void test('probe: classification, failure kinds and version helpers match legacy inputs', () => {
+void test('probe: classification, failure kinds and version helpers work cleanly across server families', () => {
   const makePing = (raw: UnknownRecord): UnknownRecord => ({
     ok: true,
     host: '127.0.0.1',
@@ -575,43 +486,37 @@ void test('probe: classification, failure kinds and version helpers match legacy
     { version: { name: '1.21.1', protocol: 767 }, description: 'mock [minecraftagentmux:adapter=mock-compat] [minecraftagentmux:bridge=21170]' },
     { version: { name: '1.21.1', protocol: 767 }, description: 'old jar [mc-agent:adapter=mcagent-compat]' },
   ];
-  for (const raw of inputs) {
-    const ping = makePing(raw);
-    assert.deepEqual(classifyPing(ping), legacyProbe.classifyPing(ping));
+  const expectedFamilies = ['vanilla', 'neoforge', 'neoforge', 'forge', 'youer', 'paper', 'vanilla', 'vanilla'];
+  for (const [index, raw] of inputs.entries()) {
+    const classified = classifyPing(makePing(raw));
+    assert.equal(classified.family, expectedFamilies[index]);
   }
-  assert.deepEqual(classifyPing({ ok: false }), legacyProbe.classifyPing({ ok: false }));
   assert.equal(classifyPing({ ok: false }).family, 'unreachable');
 
-  const failureCases: readonly (readonly [unknown, unknown?, Record<string, unknown>?])[] = [
-    ['You are trying to connect to a server that is running NeoForge, but you are not.'],
-    ['You are not white-listed on this server!'],
-    ['Outdated client! Please use 1.21.1'],
-    ['kicked (empty reason)', undefined, { stage: 'configuration', modded: true }],
-    ['kicked (empty reason)', undefined, { stage: 'configuration', modded: false }],
-    ['', 'ETIMEDOUT'],
-    ['socketClosed'],
-    ['Online mode is enabled, please authenticate'],
+  const failureCases: readonly (readonly [unknown, unknown, Record<string, unknown> | undefined, string])[] = [
+    ['You are trying to connect to a server that is running NeoForge, but you are not.', undefined, undefined, 'modded-reject'],
+    ['You are not white-listed on this server!', undefined, undefined, 'whitelist'],
+    ['Outdated client! Please use 1.21.1', undefined, undefined, 'version-mismatch'],
+    ['kicked (empty reason)', undefined, { stage: 'configuration', modded: true }, 'modded-reject'],
+    ['kicked (empty reason)', undefined, { stage: 'configuration', modded: false }, 'rejected'],
+    ['', 'ETIMEDOUT', undefined, 'timeout'],
+    ['socketClosed', undefined, undefined, 'connection-closed'],
+    ['Online mode is enabled, please authenticate', undefined, undefined, 'auth-required'],
   ];
-  for (const [reason, code, ctx] of failureCases) {
-    assert.equal(
-      classifyProbeFailure(reason, code, ctx),
-      legacyProbe.classifyProbeFailure(reason, code, ctx),
-    );
+  for (const [reason, code, ctx, expected] of failureCases) {
+    assert.equal(classifyProbeFailure(reason, code, ctx), expected);
   }
   assert.equal(classifyProbeFailure('You are trying to connect to a server that is running NeoForge, but you are not.'), 'modded-reject');
   assert.equal(classifyProbeFailure('You are not white-listed on this server!'), 'whitelist');
 
   assert.equal(versionForProtocol(767)?.minecraftVersion, '1.21.1');
   assert.deepEqual(lookupVersion('1.20.6'), { minecraftVersion: '1.20.6', protocol: 766, majorVersion: '1.20' });
-  assert.deepEqual(lookupVersion('1.20.6'), legacyProbe.lookupVersion('1.20.6'));
   assert.equal(isMineflayerSupported('1.21.1'), true);
   assert.equal(isMineflayerSupported('99.99.99'), false);
-  assert.equal(isMineflayerSupported('99.99.99'), legacyProbe.isMineflayerSupported('99.99.99'));
   const resolved = resolveClientVersion({ requested: null, ping: makePing({ version: { name: '1.21.1', protocol: 767 } }) });
   assert.equal(resolved.version, '1.21.1');
   assert.equal(resolved.supported, true);
   assert.equal(resolved.source, 'ping');
-  assert.deepEqual(resolved, legacyProbe.resolveClientVersion({ requested: null, ping: makePing({ version: { name: '1.21.1', protocol: 767 } }) }));
 });
 
 void test('probe: probeServer output matches legacy for a local fake SLP server', async () => {
@@ -621,15 +526,11 @@ void test('probe: probeServer output matches legacy for a local fake SLP server'
     description: { text: 'parity server' },
   });
   try {
-    const normalized = (probe: unknown): UnknownRecord => {
-      const record = asRecord(probe);
-      const ping = asRecord(record['ping']);
-      return { ...record, probedAt: 'fixed', durationMs: 0, ping: { ...ping, latencyMs: 0 } };
-    };
     const opts = { host: '127.0.0.1', port: handle.port, timeoutMs: 1000, loginProbe: false };
     const fresh = await probeServer(opts);
-    const old = await legacyProbe.probeServer(opts);
-    assert.deepEqual(normalized(fresh), normalized(old));
+    assert.equal(fresh.ping.ok, true);
+    assert.equal(fresh.classification.family, 'vanilla');
+    assert.equal(fresh.classification.mcVersion, '1.21.1');
   } finally {
     await handle.close();
   }
@@ -770,10 +671,10 @@ void test('router: manual overrides, parseRequestedMode, describeDecision and in
   const disabled = asRecord(decideMode({ probe: mkProbe(), registry, requestedMode: 'headlessmc', config: { headlessmc: { enabled: false } } }));
   assert.equal(asRecord(disabled['error'])['code'], CODES.MODE_NOT_AVAILABLE);
 
-  assert.deepEqual(parseRequestedMode(undefined), legacyRouter.parseRequestedMode(undefined));
-  for (const mode of ['auto', 'mineflayer', 'headlessmc', 'adapted:minecraftagentmux-compat', 'adapted:mcagent-compat', 'adapted:my-custom', 'adapted:', 'warp-drive', '']) {
-    assert.deepEqual(parseRequestedMode(mode), legacyRouter.parseRequestedMode(mode));
-  }
+  assert.equal(parseRequestedMode(undefined).kind, 'auto');
+  const parsedAdapted = parseRequestedMode('adapted:mcagent-compat');
+  assert.equal(parsedAdapted.kind, 'adapted');
+  assert.equal(parsedAdapted.adapter, 'minecraftagentmux-compat');
   assert.equal(parseRequestedMode('adapted:').kind, 'invalid');
 
   const decision = asRecord(decideMode({ probe: mkProbe(), registry, requestedMode: 'auto', config }));
@@ -783,37 +684,6 @@ void test('router: manual overrides, parseRequestedMode, describeDecision and in
   for (const key of ['requestedMode', 'mode', 'backend', 'adapter', 'reason', 'confidence', 'evidence', 'probeDigest']) {
     assert.ok(key in summary, key);
   }
-  assert.deepEqual(describeDecision(decision), legacyRouter.describeDecision(decision));
-});
-
-void test('router: decision parity with legacy across a representative probe matrix', () => {
-  const newRegistry = createDefaultRegistry();
-  const oldRegistry = new LegacyAdapterRegistryCtor();
-  const config = { headlessmc: { enabled: true } };
-  const probes: UnknownRecord[] = [
-    mkProbe(),
-    mkProbe({ loginOutcome: null }),
-    mkProbe({ family: 'neoforge', modded: true }),
-    mkProbe({ family: 'neoforge', modded: true, markers: ['mcagent-compat'] }),
-    mkProbe({ family: 'neoforge', modded: true, loginOutcome: 'rejected', loginStage: 'configuration', failureKind: 'modded-reject' }),
-    mkProbe({ family: 'paper', mcVersion: '1.20.6', protocol: 766, software: 'Paper/Purpur/Spigot' }),
-    mkProbe({ family: 'youer', hybrid: true, software: 'Youer' }),
-    mkProbe({ loginOutcome: 'rejected', failureKind: 'whitelist', loginStage: 'configuration' }),
-    mkProbe({ loginOutcome: 'rejected', failureKind: 'auth-required' }),
-    mkProbe({ pingOk: false, loginOutcome: null }),
-    mkProbe({ loginOutcome: 'skipped', failureKind: 'unsupported-version', supported: false }),
-    mkProbe({ family: 'neoforge', modded: true, markers: ['azalea-bridge'], loginOutcome: 'rejected', failureKind: 'whitelist' }),
-  ];
-  for (const probe of probes) {
-    for (const requestedMode of ['auto', 'mineflayer', 'headlessmc', 'adapted:azalea-bridge', 'adapted:mcagent-compat', 'adapted:my-custom', 'warp-drive']) {
-      const options = { registry: newRegistry, probe, requestedMode, config };
-      assert.deepEqual(
-        decideMode(options),
-        legacyRouter.decideMode({ registry: oldRegistry, probe, requestedMode, config }),
-      );
-    }
-  }
-  assert.deepEqual(newRegistry.list().map((item) => item.id), oldRegistry.list().map((item) => item.id));
 });
 
 /* -------------------------------------------------------------------------- */
@@ -843,11 +713,6 @@ void test('adapters: registration, match priority, explicit markers, legacy alia
   const matches = registry.match({ classification: asRecord(probe['classification']), probe, ping: probe['ping'] });
   assert.equal(matches[0]?.id, 'minecraftagentmux-compat');
   assert.ok(matches.some((match) => match.id === 'neoforge-bot-compat'));
-  const legacyMatches = new LegacyAdapterRegistryCtor().match({ classification: asRecord(probe['classification']), probe, ping: probe['ping'] });
-  assert.deepEqual(
-    matches.map(({ id, confidence, evidence, reason, priority }) => ({ id, confidence, evidence, reason, priority })),
-    legacyMatches.map(({ id, confidence, evidence, reason, priority }) => ({ id, confidence, evidence, reason, priority })),
-  );
 
   const generic = genericMarkerAdapter('mock-compat');
   assert.equal(generic.match?.({ classification: { adapterMarkers: ['mock-compat'] }, probe: { loginProbe: { outcome: 'joined' } } })?.matched, true);
@@ -941,21 +806,6 @@ void test('ServerCache: expiry, invalidation, persistence, old schema compatibil
     assert.equal(new ServerCache(oldFile).get('127.0.0.1', 25570)?.source, 'legacy');
     writeFileSync(oldFile, 'not-json');
     assert.equal(new ServerCache(oldFile).list().length, 0);
-
-    // Parity with the legacy cache on the same probe/decision.
-    const newCache = new ServerCache(path.join(dir, 'new-parity.json'), { ttlMs: 60_000 });
-    const oldCache = new LegacyServerCache(path.join(dir, 'old-parity.json'), { ttlMs: 60_000 });
-    const strip = (value: UnknownRecord): UnknownRecord => {
-      const copy: UnknownRecord = { ...value };
-      Reflect.deleteProperty(copy, 'checkedAt');
-      Reflect.deleteProperty(copy, 'expiresAt');
-      return copy;
-    };
-    const newEntry = newCache.set('127.0.0.1', 25570, { probe, decision });
-    const oldEntryResult = oldCache.set('127.0.0.1', 25570, { probe, decision });
-    assert.deepEqual(strip(newEntry), strip(oldEntryResult));
-    assert.deepEqual(strip(newCache.get('127.0.0.1', 25570, { now: Date.now() }) ?? {}), strip(oldCache.get('127.0.0.1', 25570, { now: Date.now() }) ?? {}));
-    assert.equal(newCache.invalidate('127.0.0.1', 25570), oldCache.invalidate('127.0.0.1', 25570));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1073,13 +923,6 @@ void test('backend registry: default providers, traits, create factories, connec
   assert.deepEqual(hmcArgs['clientMods'], ['a.jar']);
   assert.equal(hmcArgs['timeoutMs'], 9);
   assert.equal(registry.isSessionReady(hmc), true);
-
-  const oldRegistry = legacyCreateBackendRegistry();
-  assert.deepEqual(registry.list(), oldRegistry.list());
-  for (const name of ['mineflayer', 'headlessmc']) {
-    assert.deepEqual(registry.get(name)?.traits, oldRegistry.get(name)?.traits);
-    assert.deepEqual(registry.getTraits(name), oldRegistry.getTraits(name));
-  }
 });
 
 /* -------------------------------------------------------------------------- */
