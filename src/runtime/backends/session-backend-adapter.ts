@@ -1631,6 +1631,7 @@ export function createSessionBackendAdapter(
         sneak: args.sneak === true,
         sprint: args.sprint === true,
       };
+      if (args.allowWater !== undefined) payload['allowWater'] = args.allowWater;
       if (args.ticks !== undefined) payload['ticks'] = args.ticks;
       else payload['durationMs'] = args.durationMs ?? 250;
       const rawArgs = withContext(payload, ctx);

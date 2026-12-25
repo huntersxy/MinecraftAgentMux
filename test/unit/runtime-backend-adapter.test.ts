@@ -615,6 +615,7 @@ void test('host look/move map arguments and forward context', async () => {
     jump: true,
     sneak: true,
     sprint: true,
+    allowWater: true,
     durationMs: 500,
   }, ctx);
   const moveArgs = fake.lastArgs('move');
@@ -623,6 +624,7 @@ void test('host look/move map arguments and forward context', async () => {
   assert.equal(moveArgs['jump'], true);
   assert.equal(moveArgs['sneak'], true);
   assert.equal(moveArgs['sprint'], true);
+  assert.equal(moveArgs['allowWater'], true);
   assert.equal(moveArgs['durationMs'], 500);
   assert.equal(moveArgs['ticks'], undefined);
   assert.equal(moveArgs['signal'], controller.signal);
