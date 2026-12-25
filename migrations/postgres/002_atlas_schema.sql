@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS atlas_hotspots (
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (scope_key, id)
 );
+-- Compatibility for databases whose atlas tables were created before the
+-- legacy `expires_at` column existed (pre-new-runtime installs). The column is
+-- still dropped again by 004_map_cache_no_expiry.sql.
+ALTER TABLE IF EXISTS atlas_hotspots ADD COLUMN IF NOT EXISTS expires_at timestamptz;
 CREATE INDEX IF NOT EXISTS atlas_hotspots_scope_type_idx
   ON atlas_hotspots (scope_key, type);
 CREATE INDEX IF NOT EXISTS atlas_hotspots_scope_updated_idx
@@ -54,6 +58,7 @@ CREATE TABLE IF NOT EXISTS atlas_cells (
   expires_at timestamptz,
   PRIMARY KEY (scope_key, layer, zoom, cell_x, cell_y, cell_z)
 );
+ALTER TABLE IF EXISTS atlas_cells ADD COLUMN IF NOT EXISTS expires_at timestamptz;
 CREATE INDEX IF NOT EXISTS atlas_cells_scope_layer_updated_idx
   ON atlas_cells (scope_key, layer, updated_at DESC);
 CREATE INDEX IF NOT EXISTS atlas_cells_expires_idx
