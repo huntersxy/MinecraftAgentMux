@@ -211,6 +211,7 @@ export const moveTool = defineTool({
     jump: z.boolean().optional().describe('Hold jump for the duration (use a short duration for a tap)'),
     sneak: z.boolean().optional().describe('Hold sneak for the duration'),
     sprint: z.boolean().optional().describe('Hold sprint for the duration'),
+    allowWater: z.boolean().optional().describe('Allow swimming/moving through water instead of aborting on water contact (e.g. to escape water)'),
     durationMs: z.number().int().min(50).max(60000).optional().describe('How long to hold inputs in ms (default 250 when ticks is omitted)'),
     ticks: z.number().int().min(1).max(1200).optional().describe('How long to hold inputs in game ticks (takes precedence over durationMs)'),
   }).superRefine((value, ctx) => {
