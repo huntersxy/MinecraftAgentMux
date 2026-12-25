@@ -456,7 +456,7 @@ async function loadPersistedAtlasMapData(
 function createSessionMapSource(
   world: WorldModel,
   persistedHotspots: readonly MapHotspot[],
-  atlasTerrain?: MapTerrainInput,
+  atlasTerrain?: MapTerrainInput | (() => MapTerrainInput | undefined),
   atlasCoverage?: MapCoverageInput,
 ): MapDataSource {
   if (persistedHotspots.length === 0 && atlasTerrain === undefined && atlasCoverage === undefined) {
@@ -470,7 +470,11 @@ function createSessionMapSource(
     ],
     threats: (nowMs: number): readonly ThreatSignal[] => world.threats(nowMs),
     getPlace: (id: string): PerceivedPlace | undefined => world.getPlace(id),
-    ...(atlasTerrain !== undefined ? { terrain: (): MapTerrainInput => atlasTerrain } : {}),
+    ...(atlasTerrain !== undefined
+      ? {
+          terrain: (): MapTerrainInput | undefined => (typeof atlasTerrain === 'function' ? atlasTerrain() : atlasTerrain),
+        }
+      : {}),
     ...(atlasCoverage !== undefined ? { coverage: (): MapCoverageInput => atlasCoverage } : {}),
   };
 }
@@ -526,14 +530,30 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   /* 2. Session world model + map service (live world + persisted atlas hotspots). */
   const worldModel = new WorldModel({ clock });
   const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
+  const atlasTerrainWriter = atlasRepository !== null
+    ? createAtlasTerrainWriter({ atlas: atlasRepository, scopeKey, clock, ...(logger !== undefined ? { logger } : {}) })
+    : null;
   const persistedAtlasMap = await loadPersistedAtlasMapData(atlasRepository, scopeKey, logger);
   const persistedHotspots = persistedAtlasMap?.hotspots ?? [];
+  const sessionTerrain = (): MapTerrainInput | undefined => {
+    const base = persistedAtlasMap?.terrain;
+    const live = atlasTerrainWriter?.terrainSnapshot();
+    if (live === undefined) return base;
+    if (base === undefined) return live;
+    const merged = new Map(base.cells.map((cell) => [`${String(cell.x)},${String(cell.z)}`, cell]));
+    for (const cell of live.cells) merged.set(`${String(cell.x)},${String(cell.z)}`, cell);
+    return {
+      ...base,
+      cells: [...merged.values()],
+      ...(live.cellSize !== undefined ? { cellSize: live.cellSize } : {}),
+    };
+  };
   const mapService = createMapService({
     clock,
     source: createSessionMapSource(
       worldModel,
       persistedHotspots,
-      persistedAtlasMap?.terrain,
+      sessionTerrain,
       persistedAtlasMap?.coverage,
     ),
     scope: perceptionScope,
@@ -569,9 +589,6 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   const protocolPerceptionOptions = typeof options.protocolPerception === 'object'
     ? options.protocolPerception
     : undefined;
-  const atlasTerrainWriter = atlasRepository !== null
-    ? createAtlasTerrainWriter({ atlas: atlasRepository, scopeKey, clock, ...(logger !== undefined ? { logger } : {}) })
-    : null;
   const protocolPerceptionBridge: ProtocolPerceptionBridge | null =
     backendAdapter !== null
     && options.protocolPerception !== false

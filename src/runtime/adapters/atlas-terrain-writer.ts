@@ -4,7 +4,7 @@
  * data. Top-down projection keeps the highest observed block per column.
  * Errors are isolated by callers; this adapter only reports upsert counts.
  */
-import type { AtlasRepository, BlockSample } from '../../modules/perception/index.ts';
+import type { AtlasRepository, BlockSample, MapTerrainInput } from '../../modules/perception/index.ts';
 import type { ClockPort, LoggerPort } from '../../ports/index.ts';
 import { terrainCellsToAtlasRecords } from './atlas-map-source.ts';
 
@@ -20,13 +20,20 @@ export interface AtlasTerrainWriterOptions {
 export interface AtlasTerrainWriter {
   /** Converts samples into terrain cell records and upserts them; returns record count. */
   recordBlockSamples(samples: readonly BlockSample[]): Promise<number>;
+  /** Current accumulated top-down terrain projection (for live MapService reads). */
+  terrainSnapshot(): MapTerrainInput | undefined;
 }
 
 export function createAtlasTerrainWriter(options: AtlasTerrainWriterOptions): AtlasTerrainWriter {
   const cellSize = options.cellSize !== undefined && Number.isFinite(options.cellSize) && options.cellSize > 0
     ? options.cellSize
     : 1;
+  const columns = new Map<string, { readonly x: number; readonly z: number; readonly kind: string; readonly blockName: string; readonly height: number; readonly observedAt: number }>();
   return {
+    terrainSnapshot(): MapTerrainInput | undefined {
+      if (columns.size === 0) return undefined;
+      return { cells: [...columns.values()], cellSize };
+    },
     async recordBlockSamples(samples: readonly BlockSample[]): Promise<number> {
       if (samples.length === 0) return 0;
       const now = options.clock.nowMs();
@@ -53,6 +60,9 @@ export function createAtlasTerrainWriter(options: AtlasTerrainWriterOptions): At
         height: column.y,
         observedAt: now,
       }));
+      for (const cell of cells) {
+        columns.set(`${String(cell.x)},${String(cell.z)}`, cell);
+      }
       const records = terrainCellsToAtlasRecords(
         { cells, cellSize },
         {

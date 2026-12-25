@@ -80,6 +80,10 @@ void test('atlas terrain writer projects highest block per column into terrain c
   assert.equal(byColumn.get('1,2')?.height, 70);
   assert.equal(byColumn.get('2,2')?.blockName, 'stone');
   assert.equal(byColumn.get('2,2')?.height, 64);
+  const snapshot = writer.terrainSnapshot();
+  assert.ok(snapshot !== undefined);
+  assert.equal(snapshot.cells.length, 2);
+  assert.equal(snapshot.cellSize, 1);
   assert.equal(await writer.recordBlockSamples([]), 0);
   assert.equal(upserted.length, 1);
 });
