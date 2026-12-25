@@ -261,6 +261,7 @@ interface MineflayerBotLike {
   deactivateItem(): void;
   activateBlock(block: MineflayerBlockLike, direction?: Vec3Like): Promise<void>;
   dig(block: MineflayerBlockLike, forceLook?: boolean, digFace?: Vec3Like): Promise<void>;
+  digTime?: (block: MineflayerBlockLike) => number;
   stopDigging?: () => void;
   placeBlock(referenceBlock: MineflayerBlockLike, faceVector: Vec3Like): Promise<void>;
   attack(entity: MineflayerEntityLike): void;
@@ -3143,10 +3144,27 @@ export class MineflayerBackend extends EventEmitter {
         }
         await this._ensureAutoDigTool(bot, block);
         const t0 = Date.now();
-        const timeoutMs = clampInt(args['timeoutMs'], 500, 60000, 30000);
+        const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 60000, 30000);
+        // Adapt timeout to actual block digTime (+ network margin) so callers passing a tight
+        // holdMs never abort a block at 99% completion unless strictTimeout is explicitly set.
+        let estimatedDigMs = 0;
+        if (typeof bot.digTime === 'function') {
+          try {
+            const rawDigMs = bot.digTime(block);
+            if (typeof rawDigMs === 'number' && Number.isFinite(rawDigMs) && rawDigMs > 0) {
+              estimatedDigMs = Math.ceil(rawDigMs);
+            }
+          } catch {
+            /* ignore unsupported digTime calculation */
+          }
+        }
+        const strictTimeout = args['strictTimeout'] === true;
+        const timeoutMs = strictTimeout
+          ? requestedTimeoutMs
+          : clampInt(Math.max(requestedTimeoutMs, estimatedDigMs + 2500), 500, 60000, 30000);
         if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
           bot.stopDigging?.();
-          throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms`);
+          throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`);
         }
         await this._waitTicks(1).catch((): void => undefined);
         const after = bot.blockAt(target);
