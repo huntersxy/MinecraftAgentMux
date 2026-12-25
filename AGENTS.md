@@ -122,7 +122,7 @@ npm start
 - 后台启停脚本（Windows）：`.\start-mcp.ps1` / `.\stop-mcp.ps1`（或 `node scripts/start-mcp.mjs` / `node scripts/stop-mcp.mjs`）。
 - Java 模组构建：`compat-mod` 内执行 `build.cmd jar`（需 JDK 21）；`baritone-bridge` 用 `npm run build:baritone-bridge`。
 - 修改 `playground/mod-manifest.json` 后：运行 `node playground/scripts/resolve-mods.mjs --locked` 与 `node playground/scripts/validate-mods.mjs`。
-- 最近已验证基线：`npm run verify` 通过（架构检查 12/12 模块）；`npm test` 共 965 项，962 pass、3 skip（旧 DSH runtime 测试标记跳过）、0 fail（使用上述 `mcagent_test` 数据库）。
+- 最近已验证基线：`npm run verify` 通过（架构检查 12/12 模块）；`npm test` 共 966 项，963 pass、3 skip（旧 DSH runtime 测试标记跳过）、0 fail（使用上述 `mcagent_test` 数据库）。
 
 ---
 
