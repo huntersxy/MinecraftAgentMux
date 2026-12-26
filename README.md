@@ -10,22 +10,23 @@
 
 ## 快速开始
 
-要求：**Node.js ≥ 22.18**、npm；本地 PostgreSQL 由仓库脚本启动（便携版 PostgreSQL 解压在 `.local/pg/`，已被 git 忽略）。
+要求：**Node.js ≥ 22.18**、npm。下面的命令使用 Windows 便携版 PostgreSQL（位于 `.local/pg/`，已被 git 忽略）。首次初始化建议选用纯英文路径。已有 PostgreSQL 的用户可配置数据库地址并跳过下载和 `db:*` 步骤。
 
 ```sh
 npm ci
+node scripts/local-postgres.mjs download  # Windows 首次使用便携版 PostgreSQL 时执行
 npm run db:start        # 启动本地 PostgreSQL（127.0.0.1:55432 / 库 mcagent）
 npm run db:status       # 查看状态；db:migrate / db:stop / db:url 同样可用
 npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1:8767
 ```
 
-- 启动时会连接数据库并自动执行 `migrations/postgres/*.sql`；**PostgreSQL 不可用时新入口会失败退出**（不会静默退回 JSON 文件）。
+- 启动时会连接数据库并自动执行 `migrations/postgres/*.sql`。如果连接或迁移失败，服务会输出 `using in-memory repositories` 警告并改用内存仓库，**重启后数据会丢失**。需要保存地图或记忆时，请先确认数据库启动成功，再启动服务。
 - 数据库地址默认为 `postgresql://postgres@127.0.0.1:55432/mcagent`，可用 `MC_AGENT_DATABASE_URL`（或 `DATABASE_URL`）覆盖，示例见 [`.env.example`](.env.example)。
-- `npm run mcp:http` 与 `npm start` 入口脚本均指向 `src/index.ts`。
+- `npm start`、`npm run dev` 和 `npm run mcp:http` 共用 `node src/index.ts serve`。命令行参数优先于环境变量 `MC_AGENT_HOST`、`MC_AGENT_PORT`，未指定时使用下方默认地址。
 
 ### 服务地址
 
-服务默认监听 `http://127.0.0.1:8767`，无鉴权，请只在本机或可信代内使用：
+服务默认监听 `http://127.0.0.1:8767`，控制接口无鉴权，请保持本机监听。若要改用其他端口，可运行 `npm start -- --port 3000`，并同步更新以下地址和 MCP 客户端配置。
 
 | 路径 | 说明 |
 | --- | --- |
@@ -53,7 +54,7 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 }
 ```
 
-`npm run mcp:stdio` 仍由旧入口提供，仅作为迁移期兼容，后续会切换或移除。
+当前仅支持 MCP Streamable HTTP，旧的 stdio 入口已移除。默认调用角色是 `worker`，可查看 `mc_status` 和操作已连接的角色。首次连接请使用 `POST /api/session/connect`，或由 Chat 层带上请求头 `x-mc-audience: chat` 调用 `mc_connect`。角色用于区分工具权限，不能替代网络鉴权。
 
 ---
 

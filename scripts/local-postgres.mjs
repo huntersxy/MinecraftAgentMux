@@ -10,7 +10,10 @@
  * Commands: download | start | stop | status | migrate | url
  */
 import { spawnSync } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, statSync, createReadStream, unlinkSync } from 'node:fs';
+import {
+  closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readdirSync, rmSync, statSync,
+} from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,17 +116,39 @@ function applyMigrations() {
   }
 }
 
+function startPostgres() {
+  // On Windows, postgres can inherit pg_ctl's output handles. A file keeps
+  // those handles separate from Node's capture pipes and the caller's stdio.
+  // The server writes its own output to LOG via -l.
+  const outputDir = mkdtempSync(path.join(PG_ROOT, 'pg-ctl-'));
+  const outputPath = path.join(outputDir, 'start.log');
+  try {
+    const output = openSync(outputPath, 'w');
+    let result;
+    try {
+      result = spawnSync(exe('pg_ctl'), [
+        '-D', DATA, '-l', LOG, '-o', `-p ${PORT} -c listen_addresses=${HOST}`, 'start',
+      ], { stdio: ['ignore', output, output] });
+    } finally {
+      closeSync(output);
+    }
+    if (result.status !== 0) {
+      const diagnostics = readFileSync(outputPath, 'utf8').trimEnd();
+      if (diagnostics) console.error(diagnostics);
+      if (result.error) console.error(result.error.message);
+      if (existsSync(LOG)) console.error('See', LOG);
+      throw new Error('pg_ctl start failed');
+    }
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true });
+  }
+}
+
 function start() {
   checkBinaries();
   initCluster();
   if (!ready()) {
-    const result = run(exe('pg_ctl'), ['-D', DATA, '-l', LOG, '-o', `-p ${PORT} -c listen_addresses=${HOST}`, 'start'], { capture: true });
-    if (result.status !== 0) {
-      console.error(result.stdout || '');
-      console.error(result.stderr || '');
-      console.error('See', LOG);
-      throw new Error('pg_ctl start failed');
-    }
+    startPostgres();
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline && !ready()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     if (!ready()) throw new Error('PostgreSQL did not become ready');
