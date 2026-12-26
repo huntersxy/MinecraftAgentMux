@@ -109,7 +109,7 @@
 | **OpenCode** | P0 | `integrations/opencode-plugin/` | 主 Session 做 Chat 层；`@opencode-ai/plugin` 创建独立 `workerSessionId`（指定宿主任意模型），按 `session.idle` 串行 `promptAsync` |
 | **Claude Code** | P0 | `integrations/claude-code-plugin/` | Chat 层走 MCP Channels（或 `UserPromptSubmit` Hook 兜底）；Worker 层由守护进程按事件串行执行 `claude -p --resume <workerSessionId>` |
 | **Antigravity** | P0/P1 | `integrations/antigravity-plugin/` | Chat 层由 `rules/` + `skills/` 引导；Worker 层声明 `agents/mc-worker.md` 持久子代理；附带 MCP App 侧边栏状态面板 |
-| **Codex CLI / App** | P1 | `integrations/codex-plugin/` | App Server 双 Thread（主 Thread 做 Chat，独立 `workerThreadId` 承接 Worker 事件）或串行 `codex exec resume` |
+| **Codex CLI / App** | P1 | `integrations/codex-plugin/` | 已实现 `audience=chat` SSE → 独立持续 App Server Chat Thread → 受限 Minecraft 聊天回复；注入现有桌面对话仍需宿主接口 |
 | **OpenClaw / Orca** | P1 | `integrations/openclaw-orca-adapter/` | 注册两条 HMAC 签名 Webhook（`audience=chat` / `audience=worker`）直连双 Agent 通道，实现 7×24 零轮询协作 |
 | **VS Code / Cursor / Windsurf / Cline** | P2 | `integrations/vscode-companion-ext/` | 扩展状态栏 + 通知桥承接 `audience=chat` 并配合规则文件；Worker 层复用 `vscode.lm` 或宿主 CLI 驱动执行 |
 
