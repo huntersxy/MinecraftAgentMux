@@ -1450,7 +1450,7 @@ export class MineflayerBackend extends EventEmitter {
 
     if (includeBlocks) {
       let nearbyBlocks = this._scanNearbyBlocks(radius, blockQuery);
-      if (nearbyBlocks.nonAir === 0) {
+      if (nearbyBlocks.unloaded > 0) {
         try {
           if (typeof bot.waitForChunksToLoad === 'function') {
             await finishWithin(bot.waitForChunksToLoad(), 2500);
@@ -1509,6 +1509,8 @@ export class MineflayerBackend extends EventEmitter {
     radius: number;
     origin: { x: number; y: number; z: number };
     scanned: number;
+    unloaded: number;
+    complete: boolean;
     nonAir: number;
     counts: Record<string, number>;
     labels: Record<string, string>;
@@ -1529,6 +1531,7 @@ export class MineflayerBackend extends EventEmitter {
     const nearest: Record<string, { x: number; y: number; z: number; distance: number }> = {};
     const nearestSq = new Map<string, number>();
     let scanned = 0;
+    let unloaded = 0;
     let nonAir = 0;
     const r2 = radius * radius;
     for (let dx = -radius; dx <= radius; dx++) {
@@ -1544,7 +1547,10 @@ export class MineflayerBackend extends EventEmitter {
             || pos.z < bounds.min.z || pos.z > bounds.max.z)) continue;
           scanned += 1;
           const block = bot.blockAt(pos, false);
-          if (!block) continue;
+          if (!block) {
+            unloaded += 1;
+            continue;
+          }
           const name = block.name;
           if (!name || name === 'air' || name === 'cave_air' || name === 'void_air') continue;
           nonAir += 1;
@@ -1576,6 +1582,8 @@ export class MineflayerBackend extends EventEmitter {
       radius,
       origin: { x: base.x, y: base.y, z: base.z },
       scanned,
+      unloaded,
+      complete: unloaded === 0,
       nonAir,
       counts: sortedCounts,
       labels,
