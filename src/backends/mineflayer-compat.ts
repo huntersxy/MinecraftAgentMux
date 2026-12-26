@@ -12,29 +12,10 @@ export {
   declareRecipesPacketId,
   installRecipeDecoder,
   installRecipePacketBypass,
+  protocol767Packets,
   unlockRecipesPacketId,
   type RecipeBypassControl,
 } from '../runtime/session/compat.ts';
-
-// Protocol 767 (Java 1.21/1.21.1) encodes three PotionContents fields.
-// minecraft-data 3.120.0 also reads the later customName field, which consumes
-// the following slot data or runs off the end of the packet. A named type
-// replaces the switch case because minecraft-protocol merges arrays by index.
-export const protocol767Packets = {
-  '1.21': {
-    types: {
-      PotionContents767: ['container', [
-        { name: 'potionId', type: ['option', 'varint'] },
-        { name: 'customColor', type: ['option', 'i32'] },
-        { name: 'customEffects', type: ['array', { countType: 'varint', type: 'ItemPotionEffect' }] },
-      ]],
-      SlotComponent: ['container', [
-        {},
-        { type: ['switch', { fields: { potion_contents: 'PotionContents767' } }] },
-      ]],
-    },
-  },
-};
 
 export interface ModdedBlockCompatHandle {
   readonly patchedReads: number;

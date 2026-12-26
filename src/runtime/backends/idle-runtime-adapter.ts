@@ -952,7 +952,12 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
         if (screenFn === null) return false;
         try {
           const value: unknown = screenFn.call(raw);
-          if (isPromiseLike(value)) return false;
+          if (isPromiseLike(value)) {
+            void Promise.resolve(value).catch((error: unknown) => {
+              safeDebug('idle-runtime: screen read failed', { error: reasonOf(error) });
+            });
+            return false;
+          }
           return isRecord(value) && value['open'] === true;
         } catch {
           return false;
