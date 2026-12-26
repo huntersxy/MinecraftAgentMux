@@ -1705,13 +1705,26 @@ export class MineflayerBackend extends EventEmitter {
   }
 
   inventory(): Promise<UnknownRecord> {
-    this._requireBot();
+    const bot = this._requireBot();
+    this._assertWindowSynchronized(bot.currentWindow?.id ?? 0);
     return Promise.resolve({ ok: true, backend: 'mineflayer', ...this._inventorySnapshot() });
+  }
+
+  private _assertWindowSynchronized(windowId: number): void {
+    const failure = this.protocolDiagnostics?.windowSyncError(windowId);
+    if (failure === undefined) return;
+    throw new AgentError(CODES.BACKEND_ERROR, 'Inventory or container data could not be decoded; contents are unknown until a fresh snapshot arrives', {
+      reason: 'INVENTORY_UNSYNCED',
+      windowId,
+      packetId: failure.packetId,
+      at: failure.at,
+    });
   }
 
   container(): Promise<UnknownRecord> {
     const bot = this._requireBot();
     const win = bot.currentWindow ?? null;
+    this._assertWindowSynchronized(win?.id ?? 0);
     if (!win) {
       const invSlots = (bot.inventory?.slots ?? []).map((item, index) => ({
         index,
@@ -2225,6 +2238,7 @@ export class MineflayerBackend extends EventEmitter {
   async equip(args: UnknownRecord = {}): Promise<UnknownRecord> {
     if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const { bot } = this._requireInWorld();
+    this._assertWindowSynchronized(0);
     const rawDest = typeof args['destination'] === 'string' && args['destination'] !== ''
       ? args['destination']
       : 'hand';
