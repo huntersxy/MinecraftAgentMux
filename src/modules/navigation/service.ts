@@ -309,6 +309,13 @@ interface TaskRecord {
   pathLength: number | null;
   damageWindow: DamageWindowState | null;
   detachedSignal: (() => void) | null;
+  planAhead: PlanAheadRecord | null;
+}
+
+interface PlanAheadRecord {
+  readonly start: NavigationPosition;
+  readonly goalKey: string;
+  readonly promise: Promise<PlanSegmentResult | null>;
 }
 
 interface TaskOutcome {
@@ -442,6 +449,7 @@ type ExecutePathResult =
     readonly details?: unknown;
     readonly next?: PathPosition;
   };
+type ExecutePathFailure = Extract<ExecutePathResult, { readonly ok: false }>;
 
 type MoveOneResult =
   | { readonly ok: true; readonly state: NavigationWorldState }
@@ -1164,6 +1172,7 @@ export class NavigationService {
       pathLength: null,
       damageWindow: null,
       detachedSignal: null,
+      planAhead: null,
     };
     this.tasks.set(taskId, task);
     this.activeTaskId = taskId;
@@ -2156,6 +2165,71 @@ export class NavigationService {
     goal: PlannerGoal,
     options: RunToGoalOptions,
   ): Promise<PlanSegmentResult | null> {
+    const start = floorPosition(current);
+    const goalKey = JSON.stringify(goal);
+    const cached = task.planAhead;
+    task.planAhead = null;
+    let planned = cached?.goalKey === goalKey
+      && blockKey(cached.start.x, cached.start.y, cached.start.z) === blockKey(start.x, start.y, start.z)
+      ? await cached.promise
+      : await this.calculateSegment(task, current, goal, options);
+    if (planned !== null && !planned.result.ok && cached !== null) {
+      planned = await this.calculateSegment(task, current, goal, options);
+    }
+    if (planned === null || !this.checkpoint(task)) return null;
+    this.publishPlan(task, current, planned.result);
+    return planned;
+  }
+
+  private planAheadFromPath(
+    task: TaskRecord,
+    result: PathResult,
+    goal: PlannerGoal,
+    options: RunToGoalOptions,
+  ): void {
+    const maxNodes = clampInt(options.nodesPerPlan ?? 6, 1, 12, 6);
+    const nextStart = result.path[maxNodes];
+    if (!nextStart || result.path.length <= maxNodes + 1 || !this.checkpoint(task)) {
+      task.planAhead = null;
+      return;
+    }
+    const start = { x: nextStart.x, y: nextStart.y, z: nextStart.z };
+    const goalKey = JSON.stringify(goal);
+    task.planAhead = {
+      start,
+      goalKey,
+      promise: this.calculateSegment(task, start, goal, options).catch((error: unknown) => {
+        this.deps.logger?.debug('navigation next segment precomputation failed', { error: messageOf(error) });
+        return null;
+      }),
+    };
+  }
+
+  private publishPlan(task: TaskRecord, current: NavigationPosition, result: PathResult): void {
+    task.replans += 1;
+    task.pathLength = result.path.length;
+    const next = result.path.slice(1, 33).map((node) => ({ x: node.x, y: node.y, z: node.z }));
+    task.route = {
+      status: result.reason,
+      length: result.path.length,
+      ...(next.length > 0 ? { next } : {}),
+    };
+    task.position = current;
+    this.emitEvent('plan', task, result.ok ? `Planned ${result.path.length} nodes` : `Planning failed: ${result.reason}`, {
+      status: result.reason,
+      expanded: result.expanded,
+      sampled: result.sampled,
+      pathLength: result.path.length,
+      start: floorPosition(current),
+    });
+  }
+
+  private async calculateSegment(
+    task: TaskRecord,
+    current: NavigationPosition,
+    goal: PlannerGoal,
+    options: RunToGoalOptions,
+  ): Promise<PlanSegmentResult | null> {
     const startBlock = floorPosition(current);
     const segment = this.planForSegment(current, goal, options);
     const target: NavigationPosition = {
@@ -2188,6 +2262,7 @@ export class NavigationService {
       blocksToAvoidBreaking: this.config.blocksToAvoidBreaking,
       scaffold: null,
       survey: segment.intermediate === true,
+      allowPartialPath: true,
       ...(protectedBlocks
         ? {
           isProtected: (block: NormalizedBlockRecord): boolean =>
@@ -2198,13 +2273,7 @@ export class NavigationService {
     const planWith = (config: PathfinderConfigInput): PathResult => {
       const planOptions: PlanUnifiedPathOptions = {
         start: current,
-        goal: {
-          kind: segment.kind,
-          x: segment.x,
-          y: segment.y,
-          z: segment.z,
-          range: segment.range,
-        },
+        goal: { kind: segment.kind, x: segment.x, y: segment.y, z: segment.z, range: segment.range },
         blocks: region.blocks,
         entities,
         config,
@@ -2222,21 +2291,6 @@ export class NavigationService {
       }
     }
     if (!this.checkpoint(task)) return null;
-    task.replans += 1;
-    task.pathLength = result.path.length;
-    const next = result.path.slice(1, 33).map((node) => ({ x: node.x, y: node.y, z: node.z }));
-    task.route = {
-      status: result.reason,
-      length: result.path.length,
-      ...(next.length > 0 ? { next } : {}),
-    };
-    task.position = current;
-    this.emitEvent('plan', task, result.ok ? `Planned ${result.path.length} nodes` : `Planning failed: ${result.reason}`, {
-      status: result.reason,
-      expanded: result.expanded,
-      sampled: result.sampled,
-      pathLength: result.path.length,
-    });
     return { result, segment };
   }
 
@@ -2350,8 +2404,15 @@ export class NavigationService {
           return {
             ok: false,
             reason: NAV_REASONS.NO_PATH,
-            message: `Start position is blocked (${result.reason})`,
-            details: { plannerReason: result.reason, sampled: result.sampled },
+            message: `Start position is blocked (${result.reason}). Inspect mc_observe action drone_image, then retry with allowBreak or allowPlace only when the needed terrain change is safe.`,
+            details: {
+              plannerReason: result.reason,
+              sampled: result.sampled,
+              recoveryTool: 'mc_observe',
+              recoveryAction: 'drone_image',
+              retryWithAllowBreak: true,
+              retryWithAllowPlace: true,
+            },
             position: current,
           };
         }
@@ -2362,20 +2423,45 @@ export class NavigationService {
         return {
           ok: false,
           reason: NAV_REASONS.NO_PATH,
-          message: `Project-owned planner could not find a safe path (${result.reason})`,
+          message: `Navigation planner could not find a safe path (${result.reason})`,
           details: {
             plannerReason: result.reason,
             closest: result.closest,
             closestDistance: result.closestDistance,
             sampled: result.sampled,
+            recoveryTool: 'mc_observe',
+            recoveryAction: 'drone_image',
           },
           position: current,
+        };
+      }
+      const hasStartRecovery = (result.startBreakPositions?.length ?? 0) > 0
+        || (result.startOpenPositions?.length ?? 0) > 0
+        || result.startPlace !== undefined;
+      if (result.path.length <= 1 && !hasStartRecovery) {
+        await this.deps.sleep(50);
+        continue;
+      }
+      const openedStart = await this.prepareStartCell(task, result, options);
+      if (openedStart === null) return null;
+      if (openedStart !== true) {
+        if (openedStart.reason === NAV_REASONS.STUCK) {
+          await this.deps.sleep(50);
+          continue;
+        }
+        return {
+          ok: false,
+          reason: openedStart.reason,
+          message: openedStart.message,
+          ...(openedStart.details !== undefined ? { details: openedStart.details } : {}),
+          position: openedStart.state?.position ?? current,
         };
       }
       if (result.path.length <= 1) {
         await this.deps.sleep(50);
         continue;
       }
+      this.planAheadFromPath(task, result, goal, options);
       const executed = await this.executePath(task, result.path, goal, options);
       if (executed === null) return null;
       if (!executed.ok) {
@@ -2555,6 +2641,53 @@ export class NavigationService {
       arrived: currentState.position ? positionSatisfies(currentState.position, goal) : false,
       state: currentState,
     };
+  }
+
+  private async prepareStartCell(
+    task: TaskRecord,
+    result: PathResult,
+    options: RunToGoalOptions,
+  ): Promise<true | ExecutePathFailure | null> {
+    if ((result.startOpenPositions?.length ?? 0) === 0
+      && (result.startBreakPositions?.length ?? 0) === 0
+      && result.startPlace === undefined) return true;
+    if (result.startPlace !== undefined) {
+      const placeState = await this.readState();
+      if (!placeState) return { ok: false, reason: NAV_REASONS.DISCONNECTED, message: 'World state unavailable before placing a start scaffold' };
+      const placed = await this.applyPlacement(task, result.startPlace, options, placeState);
+      if (placed !== true) {
+        if (placed.ok) return true;
+        return placed;
+      }
+      if (!this.checkpoint(task)) return null;
+    }
+    const state = await this.readState();
+    if (!state) return { ok: false, reason: NAV_REASONS.DISCONNECTED, message: 'World state unavailable before clearing a blocked start' };
+    const safety = await this.checkSafety(task, state, { allowShallowWaterExit: true });
+    if (safety.danger) {
+      return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state, details: safety.danger.details };
+    }
+    for (const door of result.startOpenPositions ?? []) {
+      const opened = await this.applyOpen(task, door, result.path[0] ?? { x: 0, y: 0, z: 0 }, state);
+      if (opened !== true) {
+        if (opened.ok) return true;
+        return opened;
+      }
+      if (!this.checkpoint(task)) return null;
+    }
+    for (const block of result.startBreakPositions ?? []) {
+      const broken = await this.applyBreak(task, block, options, state);
+      if (broken === null) return null;
+      if (broken !== true) {
+        if (broken.ok) return true;
+        return broken;
+      }
+      if (!this.checkpoint(task)) return null;
+    }
+    if ((result.startOpenPositions?.length ?? 0) > 0 || (result.startBreakPositions?.length ?? 0) > 0) {
+      await this.deps.sleep(60);
+    }
+    return true;
   }
 
   private async applyPlacement(
