@@ -224,6 +224,7 @@ export function createLiveContainerScannerPort(
 
     const args: RawBackendArgs = {
       blocks: containerBlocks,
+      ...(options.containerBlocks === undefined ? { includeModdedContainers: true } : {}),
       radius: request.radius,
       maxCount: maxContainers,
       ...contextFields(ctx),
@@ -248,11 +249,14 @@ export function createLiveContainerScannerPort(
     }
     if (found.size === 0) return [];
 
+    const orderedContainers = [...found.values()].sort(
+      (a, b) => distance3D(a.position, request.origin) - distance3D(b.position, request.origin),
+    );
     const lastVerifiedAt = new Date(clock.nowMs()).toISOString();
     const records: ContainerItemIndexRecord[] = [];
     let succeeded = 0;
     const errors: string[] = [];
-    for (const container of found.values()) {
+    for (const container of orderedContainers) {
       assertContext('liveScanner.scanLoadedContainers', ctx, clock);
       let snapshot: unknown;
       try {

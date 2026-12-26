@@ -1,0 +1,9 @@
+{
+  "name": "@mc-agent/codex-minecraft-companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Codex App Server companion for local MinecraftAgentMux chat.",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": { "start": "node companion.mjs" }
+}

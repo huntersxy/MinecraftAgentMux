@@ -725,6 +725,7 @@ export interface CompanionSummary {
   readonly pendingDirectives: number;
   readonly unacknowledgedWakeups: number;
   readonly reportCount: number;
+  readonly latestFrameId?: number;
   readonly lastActivityAt: string;
   readonly updatedAt: string;
 }

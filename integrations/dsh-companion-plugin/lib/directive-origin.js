@@ -68,8 +68,21 @@ export class DirectiveOrigin {
 
   claim(agent, quote = null, { allowAutonomous = false } = {}) {
     const inputs = this.turns.get(agent) || [];
-    const source = inputs.find(input => !this.used.has(input.kind + ':' + input.id)
-      && (!quote || input.text.trim() === quote.trim()));
+    const unused = inputs.filter(input => !this.used.has(input.kind + ':' + input.id));
+    const cleanQuote = typeof quote === 'string' ? quote.trim() : '';
+    let source = null;
+    if (unused.length > 0) {
+      // Any fresh unused direct user or owner-chat message in this turn
+      // authorizes one directive (Chat may paraphrase/clarify the owner's
+      // wording without burning the autonomous action budget).
+      source = (cleanQuote
+        ? unused.find(input => input.text.trim() === cleanQuote)
+          || unused.find(input => {
+            const text = input.text.trim();
+            return text.length >= 2 && (cleanQuote.includes(text) || text.includes(cleanQuote));
+          })
+        : null) || unused[unused.length - 1];
+    }
     if (source) {
       this.used.add(source.kind + ':' + source.id);
       if (this.used.size > 256) this.used.delete(this.used.values().next().value);

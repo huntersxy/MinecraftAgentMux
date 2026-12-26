@@ -1,10 +1,9 @@
 /**
  * Audience → tool profile generation from declarative metadata.
  *
- * - chat: read-only + communication (status, observe, chat, wait). No world
- *   mutations or task control; connect/disconnect are excluded from the
- *   default profile (Chat may only be granted them explicitly after an owner
- *   request, e.g. by the plugin, since their audience metadata allows chat).
+ * - chat: read-only + communication + explicit session lifecycle (status,
+ *   observe, chat, wait, plus on-demand connect/disconnect when the owner
+ *   explicitly asks). No world mutations or task control.
  * - worker: all base + advanced (+ future domain) tools, hard-blocking chat
  *   and session lifecycle (connect/disconnect). Those are guarded by the
  *   plugin/Chat layer instead.
@@ -26,7 +25,7 @@ export const ALL_TOOL_DEFINITIONS: readonly AnyToolDefinition[] = Object.freeze(
  * The Worker layer must never speak to players or manage the session itself.
  */
 export const AUDIENCE_HARD_BLOCK: Readonly<Record<ToolAudience, readonly string[]>> = Object.freeze({
-  chat: ['connect', 'disconnect'],
+  chat: [],
   worker: ['chat', 'connect', 'disconnect'],
   plugin: ['chat', 'connect', 'disconnect'],
   admin: [],

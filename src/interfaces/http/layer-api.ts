@@ -587,6 +587,7 @@ function buildStatus(services: LayerApiServices): LayerStatusResponse {
     pendingDirectives: summary.pendingDirectives,
     unacknowledgedWakeups: summary.unacknowledgedWakeups,
     reportCount: summary.reportCount,
+    latestEventId: summary.latestFrameId ?? 0,
     lastActivityAt: summary.lastActivityAt,
     updatedAt: summary.updatedAt,
     pendingDirectivesSummary: pendingSummary,

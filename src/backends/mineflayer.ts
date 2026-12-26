@@ -65,6 +65,7 @@ import {
   installModdedBlockCompat,
   installProtocolDiagnostics,
   installRecipeDecoder,
+  protocol767Packets,
   type KeepAliveWatchdogHandle,
   type ProtocolDiagnosticsHandle,
   type RecipeBypassControl,
@@ -532,6 +533,7 @@ export class MineflayerBackend extends EventEmitter {
   public simulationDistance: number | null = null;
   public registryOptions: UnknownRecord | null = null;
   public taskRuntime: TaskRuntimeLike | null = null;
+  private _readyWindow: MineflayerWindowLike | null = null;
 
   private _ended = false;
   private _swimSurface: SwimSurfaceMemo | null = null;
@@ -709,6 +711,7 @@ export class MineflayerBackend extends EventEmitter {
             logErrors: false,
             keepAlive: false,
             ...(version ? { version } : {}),
+            ...((version === '1.21' || version === '1.21.1') ? { customPackets: protocol767Packets } : {}),
           });
         } catch (e: unknown) {
           const errRec = asRecord(e);
@@ -1071,6 +1074,7 @@ export class MineflayerBackend extends EventEmitter {
       this._ended = true;
       this.connected = false;
       this.inWorld = false;
+      this._readyWindow = null;
       const reasonText = typeof reason === 'string' ? reason : '';
       this.logger.info('mineflayer bot connection ended', reasonText);
       this.emit('disconnected', { reason: reasonText });
@@ -1078,7 +1082,14 @@ export class MineflayerBackend extends EventEmitter {
     bot.on('spawn', (): void => {
       this.spawnCount += 1;
       this.inWorld = true;
+      this._readyWindow = null;
       this.emit('gameEvent', { type: 'respawn', data: { spawnCount: this.spawnCount } });
+    });
+    bot.on('windowOpen', (win: unknown): void => {
+      if (isRecord(win)) this._readyWindow = win;
+    });
+    bot.on('windowClose', (): void => {
+      this._readyWindow = null;
     });
     bot.on('death', (): void => {
       this.logger.info('mineflayer bot died');
@@ -1703,14 +1714,31 @@ export class MineflayerBackend extends EventEmitter {
   }
 
   inventory(): Promise<UnknownRecord> {
-    this._requireBot();
+    const bot = this._requireBot();
+    this._assertWindowSynchronized(bot.currentWindow?.id ?? 0);
     return Promise.resolve({ ok: true, backend: 'mineflayer', ...this._inventorySnapshot() });
+  }
+
+  private _assertWindowSynchronized(windowId: number): void {
+    const failure = this.protocolDiagnostics?.windowSyncError(windowId);
+    if (failure === undefined) return;
+    throw new AgentError(CODES.BACKEND_ERROR, 'Inventory or container data could not be decoded; contents are unknown until a fresh snapshot arrives', {
+      reason: 'INVENTORY_UNSYNCED',
+      windowId,
+      packetId: failure.packetId,
+      at: failure.at,
+    });
   }
 
   container(): Promise<UnknownRecord> {
     const bot = this._requireBot();
     const win = bot.currentWindow ?? null;
-    if (!win) {
+    this._assertWindowSynchronized(win?.id ?? 0);
+    // Mineflayer creates `bot.currentWindow` immediately on `open_window` before
+    // `window_items` arrives, and only emits `windowOpen` once slot contents are
+    // populated. Wait until that window is synchronized before reporting it open.
+    const windowReady = win !== null && this._readyWindow === win;
+    if (!win || !windowReady) {
       const invSlots = (bot.inventory?.slots ?? []).map((item, index) => ({
         index,
         isPlayerSlot: true,
@@ -1720,6 +1748,7 @@ export class MineflayerBackend extends EventEmitter {
         ok: true,
         backend: 'mineflayer',
         open: false,
+        ...(win !== null ? { opening: true, pendingWindowId: win.id ?? null } : {}),
         isPlayerInventory: true,
         screen: null,
         menuType: 'minecraft:player_inventory',
@@ -2046,9 +2075,22 @@ export class MineflayerBackend extends EventEmitter {
       throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
     }
     const reg = bot.registry?.blocksByName ?? {};
-    const ids = names
-      .map((n): number | undefined => reg[n]?.id)
-      .filter((id): id is number => id !== undefined);
+    const idSet = new Set<number>();
+    for (const n of names) {
+      const id = reg[n]?.id;
+      if (id !== undefined) idSet.add(id);
+    }
+    if (args['includeModdedContainers'] === true) {
+      const MODDED_CONTAINER_PATH_RE = /(?:^|_)(?:chest|barrel|shulker_box|crate|cabinet|locker|storage_box)$/;
+      for (const [blockName, entry] of Object.entries(reg)) {
+        if (entry?.id === undefined || !blockName.includes(':')) continue;
+        const colonIdx = blockName.indexOf(':');
+        const pathPart = blockName.slice(colonIdx + 1).toLowerCase();
+        if (pathPart === 'ender_chest' || pathPart.endsWith('_ender_chest')) continue;
+        if (MODDED_CONTAINER_PATH_RE.test(pathPart)) idSet.add(entry.id);
+      }
+    }
+    const ids = [...idSet];
     const radLim = clampInt(args['radius'], 1, 160, 24);
     const lim = clampInt(args['maxCount'], 1, 256, 32);
     const origin = entity.position.floored();
@@ -2223,6 +2265,7 @@ export class MineflayerBackend extends EventEmitter {
   async equip(args: UnknownRecord = {}): Promise<UnknownRecord> {
     if (this.taskRuntime) await this.taskRuntime.checkpoint();
     const { bot } = this._requireInWorld();
+    this._assertWindowSynchronized(0);
     const rawDest = typeof args['destination'] === 'string' && args['destination'] !== ''
       ? args['destination']
       : 'hand';
@@ -3312,7 +3355,7 @@ export class MineflayerBackend extends EventEmitter {
       case 'dig_block':
       case 'break_block': {
         const target = this._blockVec(args['x'], args['y'], args['z']);
-        const block = bot.blockAt(target);
+        let block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);
         if (block.name === 'air' || block.name === 'cave_air') {
           throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is already air`);
@@ -3326,6 +3369,14 @@ export class MineflayerBackend extends EventEmitter {
           });
         }
         await this._ensureAutoDigTool(bot, block);
+        const live = bot.blockAt(target);
+        if (!live || live.name !== block.name) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed while equipping the tool', {
+            reason: 'TARGET_CHANGED',
+            actual: live?.name ?? null,
+          });
+        }
+        block = live;
         const t0 = Date.now();
         const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 60000, 30000);
         // Adapt timeout to actual block digTime (+ network margin) so callers passing a tight

@@ -162,6 +162,7 @@ export interface SessionOwnerRef {
  */
 export interface SessionNavigationOverride extends NavigationToolService {
   stop?(taskId?: string, cancelReason?: string): unknown;
+  status?(taskId?: string): unknown;
 }
 
 /** Optional preset execution services (a real `AcquisitionService` satisfies this). */
@@ -233,6 +234,13 @@ export type SessionIdleOptions = Omit<
 > & {
   /** Defaults to true: an idle runtime is created whenever a raw backend exists. */
   readonly enabled?: boolean;
+  /**
+   * Optional initial posture resolver consulted when the session starts.
+   * Returning `{ posture: 'off' }` leaves ambient idle disabled (survival
+   * reflexes still run); returning a preset name applies it instead of the
+   * default preset.
+   */
+  readonly resolveInitialPosture?: () => { readonly posture: string; readonly owner?: string | null } | null;
 };
 
 /** Optional service overrides; takes precedence over top-level convenience options. */
@@ -903,6 +911,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   /* 8b2. Reflex survival runtime: default on whenever a raw backend exists. */
   const reflexOptions = typeof options.reflex === 'object' ? options.reflex : undefined;
+  const externalReflexBusy = reflexOptions?.isBusy;
+  const isReflexAmbientBusy = (): boolean => isExplicitWorkBusy() || externalReflexBusy?.() === true;
   let reflexRuntime: ReflexRuntimeServices | null = null;
   if (rawBackend !== null && options.reflex !== false && reflexOptions?.enabled !== false) {
     const threatSource = reflexOptions?.threatSource ?? protocolPerceptionBridge;
@@ -920,7 +930,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         identity,
         ...(threatSource !== null ? { threatSource } : {}),
         ...(reflexWait !== undefined ? { wait: reflexWait } : {}),
-        ...(reflexOptions?.isBusy === undefined ? { isBusy: isExplicitWorkBusy } : {}),
+        isBusy: isReflexAmbientBusy,
       });
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: reflex runtime creation failed', {
@@ -1292,14 +1302,36 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     }
     if (idleRuntime !== null) {
       try {
-        // IdleController.start() is async (waypoint binding); the adapter
-        // kicks it off without blocking the synchronous session start().
-        const idleStart = idleRuntime.start();
-        void idleStart.catch((error: unknown) => {
-          logWarning(logger, 'session-runtime: idle runtime start failed', {
-            error: errorMessage(error),
+        const initialPosture = idleOptions?.resolveInitialPosture?.() ?? null;
+        const normalizedPosture = initialPosture?.posture.trim().toLowerCase() ?? '';
+        if (normalizedPosture === 'off' || normalizedPosture === 'none') {
+          // Companion explicitly turned ambient idle off (e.g. active owner directive);
+          // keep survival reflexes active without re-enabling ambient idle on reconnect.
+        } else if (normalizedPosture !== '') {
+          const ownerName = typeof initialPosture?.owner === 'string' && initialPosture.owner.trim() !== ''
+            ? initialPosture.owner.trim()
+            : undefined;
+          const idleApply = idleRuntime.controller.handle({
+            preset: normalizedPosture,
+            ...(ownerName !== undefined ? { target: ownerName } : {}),
+            enabled: true,
           });
-        });
+          void idleApply.catch((error: unknown) => {
+            logWarning(logger, 'session-runtime: initial idle posture apply failed', {
+              posture: normalizedPosture,
+              error: errorMessage(error),
+            });
+          });
+        } else {
+          // IdleController.start() is async (waypoint binding); the adapter
+          // kicks it off without blocking the synchronous session start().
+          const idleStart = idleRuntime.start();
+          void idleStart.catch((error: unknown) => {
+            logWarning(logger, 'session-runtime: idle runtime start failed', {
+              error: errorMessage(error),
+            });
+          });
+        }
       } catch (error: unknown) {
         logWarning(logger, 'session-runtime: idle runtime start failed', {
           error: errorMessage(error),

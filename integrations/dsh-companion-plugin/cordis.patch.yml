@@ -18,6 +18,7 @@
         baseUrl: http://127.0.0.1:8767
         mcpServerName: minecraft-agent-mux
         chat:
+          mcpServerName: minecraft-agent-mux-chat
           coalesceWindowMs: 1500
           minPriority: normal
         worker:
@@ -37,6 +38,8 @@
         serverName: minecraft-agent-mux
         transport: streamable-http
         url: http://127.0.0.1:8767/mcp
+        headers:
+          x-mc-audience: worker
         failOnStartupError: false
         toolCallTimeoutMs: 620000
         toolLoading: on-demand
@@ -44,4 +47,16 @@
           enabled: true
           initialDelayMs: 500
           maxDelayMs: 30000
+          maxAttempts: 100000
+    - id: mc-agent-mcp-chat
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: minecraft-agent-mux-chat
+        transport: streamable-http
+        url: http://127.0.0.1:8767/mcp
+        headers:
+          x-mc-audience: chat
+        failOnStartupError: false
+        toolLoading: on-demand
+        reconnect:
           maxAttempts: 100000

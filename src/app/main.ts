@@ -25,7 +25,8 @@ import type { ZodError } from 'zod';
 import type { EnvPort, LoggerPort, PlatformPorts } from '../ports/index.ts';
 import { AgentError, CODES } from '../shared/errors.ts';
 import type { ContextPacket, PassiveSchedulerPort } from '../modules/perception/index.ts';
-import type { CompanionStatusSnapshot } from '../modules/companion/index.ts';
+import type { CompanionPosturePort, CompanionStatusSnapshot } from '../modules/companion/index.ts';
+import { getIdlePreset } from '../modules/idle/index.ts';
 import { ALL_TOOL_DEFINITIONS, connectTool, disconnectTool } from '../tools/definitions/index.ts';
 import { ToolRegistry, TOOL_ERROR_CODES } from '../tools/core/index.ts';
 import type { ToolAudience, ToolCallContext, ToolCallResult, ToolRuntime } from '../tools/core/index.ts';
@@ -416,7 +417,24 @@ export function mapCompanionStatus(raw: unknown): CompanionStatusSnapshot {
 export async function companionStatus(manager: SessionManager | null): Promise<CompanionStatusSnapshot> {
   if (manager === null) return {};
   try {
-    return mapCompanionStatus(await manager.status());
+    const base = mapCompanionStatus(await manager.status());
+    const runtime = manager.current()?.runtime ?? null;
+    if (runtime === null) return base;
+    const idleSummary = runtime.idleController?.summary() ?? null;
+    const navStatus = typeof runtime.services.navigation?.status === 'function'
+      ? runtime.services.navigation.status()
+      : null;
+    const navRunning = isRecord(navStatus) && navStatus['running'] === true;
+    return {
+      ...base,
+      ...(idleSummary !== null
+        ? {
+            idleActive: idleSummary.active,
+            posture: idleSummary.active ? (idleSummary.preset ?? idleSummary.mode) : 'off',
+          }
+        : {}),
+      queueRunning: navRunning,
+    };
   } catch {
     return {};
   }
@@ -641,6 +659,36 @@ export async function startApplication(
         : {}),
     };
 
+    const defaultPosturePort: CompanionPosturePort = {
+      isAllowed(posture: string): boolean {
+        const normalized = posture.trim().toLowerCase();
+        return normalized === 'off' || normalized === 'none' || getIdlePreset(normalized) !== null;
+      },
+      async disableIdle(): Promise<boolean> {
+        const idle = manager?.current()?.runtime.idleController ?? null;
+        if (idle === null) return false;
+        await idle.disable({ reason: 'Owner directive received' });
+        return true;
+      },
+      async apply(posture: string, context: { readonly owner?: string | null }): Promise<void> {
+        const idle = manager?.current()?.runtime.idleController ?? null;
+        if (idle === null) return;
+        const normalized = posture.trim().toLowerCase();
+        if (normalized === 'off' || normalized === 'none') {
+          await idle.disable({ reason: 'Companion posture set to off' });
+          return;
+        }
+        const ownerName = typeof context.owner === 'string' && context.owner.trim() !== ''
+          ? context.owner.trim()
+          : undefined;
+        await idle.handle({
+          preset: normalized,
+          ...(ownerName !== undefined ? { target: ownerName } : {}),
+          enabled: true,
+        });
+      },
+    };
+
     // Declared before `manager` is assigned: the companion closures below read
     // the live session lazily and are never invoked during construction.
     companionRuntime = await createCompanion({
@@ -652,6 +700,8 @@ export async function startApplication(
       getContextBroker: (): CompanionContextBroker | null => manager?.current()?.runtime.contextBroker ?? null,
       getOwner: (): string | null | undefined => manager?.current()?.owner?.name ?? ownerFallback,
       status: async (): Promise<CompanionStatusSnapshot> => companionStatus(manager),
+      ownsTask: (taskId: string): boolean => manager?.current()?.runtime.idleController?.ownsTask(taskId) === true,
+      posture: options.companionOptions?.posture ?? defaultPosturePort,
     });
     const companion = companionRuntime;
 
@@ -682,6 +732,20 @@ export async function startApplication(
       const userOnOpportunity = baseIdle.onOpportunity;
       idleOption = {
         ...baseIdle,
+        resolveInitialPosture: baseIdle.resolveInitialPosture ?? (() => {
+          const summary = companion.companion.summary();
+          if (summary.worker?.status === 'running' || summary.pendingDirectives > 0) {
+            return { posture: 'off', owner: summary.owner };
+          }
+          if (summary.posture === 'off') {
+            return { posture: 'off', owner: summary.owner };
+          }
+          // When a Chat session is bound, follow its configured posture; otherwise fall back to idle default.
+          if (summary.chat !== null && summary.posture !== '') {
+            return { posture: summary.posture, owner: summary.owner };
+          }
+          return null;
+        }),
         onEvent: (type: string, data: Readonly<Record<string, unknown>>): void => {
           try {
             userOnIdleEvent?.(type, data);
@@ -706,6 +770,17 @@ export async function startApplication(
         },
       };
     }
+    const userReflexOptions = mergedRuntimeOptions.reflex;
+    const reflexOption = userReflexOptions === false
+      ? false
+      : {
+          ...(userReflexOptions ?? {}),
+          isBusy: (): boolean => {
+            if (userReflexOptions?.isBusy?.() === true) return true;
+            const summary = companion.companion.summary();
+            return summary.worker?.status === 'running' || summary.pendingDirectives > 0;
+          },
+        };
     manager = createManager({
       core: processCore,
       logger,
@@ -713,6 +788,7 @@ export async function startApplication(
         ...mergedRuntimeOptions,
         gameEvents: gameEventsOption,
         ...(idleOption !== undefined ? { idle: idleOption } : {}),
+        reflex: reflexOption,
       },
       env: processCore.env,
       ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),

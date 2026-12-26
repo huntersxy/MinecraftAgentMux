@@ -11,7 +11,7 @@
 import type { ClockPort, IdPort, LoggerPort } from '../../ports/index.ts';
 import type { ActionContext, SessionIdentity } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
-import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock } from '../knowledge/index.ts';
+import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock, isStructureBlockName } from '../knowledge/index.ts';
 import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
@@ -35,6 +35,7 @@ import {
   NAV_REASONS,
   evaluateDanger,
   guardForGoal,
+  isWaterBlockName,
   updateDamageWindow,
 } from './guard.ts';
 import type { DangerResult, DamageWindowState, NavigationGuardConfig, NavigationGuardInput } from './guard.ts';
@@ -832,6 +833,7 @@ export class NavigationService {
   private readonly guardOverrides: NavigationGuardInput;
   private readonly tasks = new Map<string, TaskRecord>();
   private activeTaskId: string | null = null;
+  private admissionPending = false;
   private sequence = 0;
   private releasePromise: Promise<void> = Promise.resolve();
 
@@ -853,6 +855,9 @@ export class NavigationService {
       return this.immediateFailure('goto', 'cancelled', NAV_REASONS.CANCELLED, signalReason(ctx.signal), CODES.CANCELLED, undefined, 'cancelled');
     }
     const busy = this.activeTask();
+    if (this.admissionPending) {
+      return this.immediateFailure('goto', 'failed', 'BUSY', 'Navigation task admission is in progress', CODES.ACTION_FAILED);
+    }
     if (busy) {
       return this.immediateFailure(
         'goto',
@@ -863,11 +868,16 @@ export class NavigationService {
         { activeTaskId: busy.taskId },
       );
     }
+    this.admissionPending = true;
     const initial = await this.initialState('goto');
-    if (!initial.ok) return initial.failure;
+    if (!initial.ok) {
+      this.admissionPending = false;
+      return initial.failure;
+    }
     const state = initial.state;
     const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
     if (options.dimension !== undefined && options.dimension !== currentDimension) {
+      this.admissionPending = false;
       return this.immediateFailure(
         'goto',
         'failed',
@@ -879,6 +889,7 @@ export class NavigationService {
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS;
     const task = this.createTask('goto', ctx, timeoutMs);
+    this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
     const resolved = await this.resolveTarget(options.target, {
       state,
@@ -922,6 +933,9 @@ export class NavigationService {
       return this.immediateFailure('follow', 'cancelled', NAV_REASONS.CANCELLED, signalReason(ctx.signal), CODES.CANCELLED, undefined, 'cancelled');
     }
     const busy = this.activeTask();
+    if (this.admissionPending) {
+      return this.immediateFailure('follow', 'failed', 'BUSY', 'Navigation task admission is in progress', CODES.ACTION_FAILED);
+    }
     if (busy) {
       return this.immediateFailure(
         'follow',
@@ -932,11 +946,16 @@ export class NavigationService {
         { activeTaskId: busy.taskId },
       );
     }
+    this.admissionPending = true;
     const initial = await this.initialState('follow');
-    if (!initial.ok) return initial.failure;
+    if (!initial.ok) {
+      this.admissionPending = false;
+      return initial.failure;
+    }
     const state = initial.state;
     const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
     if (options.dimension !== undefined && options.dimension !== currentDimension) {
+      this.admissionPending = false;
       return this.immediateFailure(
         'follow',
         'failed',
@@ -948,6 +967,7 @@ export class NavigationService {
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_FOLLOW_TIMEOUT_MS;
     const task = this.createTask('follow', ctx, timeoutMs);
+    this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
     const found = await this.findEntityTarget(options.target, state);
     if (task.state !== 'running') return this.snapshot(task);
@@ -2281,7 +2301,7 @@ export class NavigationService {
       }
       const state = await this.groundedState(task, rawState);
       if (state === null) return null;
-      const safety = await this.checkSafety(task, state);
+      const safety = await this.checkSafety(task, state, { allowShallowWaterExit: true });
       if (safety.danger) {
         return {
           ok: false,
@@ -2423,7 +2443,7 @@ export class NavigationService {
     goal: PlannerGoal,
     options: RunToGoalOptions,
   ): Promise<ExecutePathResult | null> {
-    const maxNodes = clampInt(options.nodesPerPlan ?? 3, 1, 8, 3);
+    const maxNodes = clampInt(options.nodesPerPlan ?? 6, 1, 12, 6);
     let currentState: NavigationWorldState;
     try {
       const state = await this.readState();
@@ -2436,7 +2456,7 @@ export class NavigationService {
     }
     for (let index = 1; index < path.length && index <= maxNodes; index += 1) {
       if (!this.checkpoint(task)) return null;
-      const safety = await this.checkSafety(task, currentState);
+      const safety = await this.checkSafety(task, currentState, { allowShallowWaterExit: index === 1 });
       if (safety.danger) {
         return {
           ok: false,
@@ -2493,7 +2513,7 @@ export class NavigationService {
         if (openOutcome !== true) return openOutcome;
         if (!this.checkpoint(task)) return null;
       }
-      const step = await this.moveOne(task, prevPosition, effectivePrevFloor, next, options);
+      const step = await this.moveOne(task, prevPosition, effectivePrevFloor, next, options, currentState.inWater === true);
       if (step === null) return null;
       if (!step.ok) {
         return {
@@ -2696,7 +2716,7 @@ export class NavigationService {
     block: { readonly x: number; readonly y: number; readonly z: number; readonly name: string },
     options: RunToGoalOptions,
     currentState: NavigationWorldState,
-  ): Promise<true | ExecutePathResult> {
+  ): Promise<true | ExecutePathResult | null> {
     const blockOps = this.deps.blockOps;
     if (!options.allowBreak || !blockOps) {
       return {
@@ -2716,6 +2736,27 @@ export class NavigationService {
     }
     let dug: { readonly ok?: boolean; readonly broken?: boolean; readonly message?: string | null; readonly reason?: string | null; readonly details?: unknown } | null | undefined;
     try {
+      if (this.config.protectBuilds) {
+        const live = await this.readBlockAt(block.x, block.y, block.z);
+        if (!this.checkpoint(task)) return null;
+        if (!live?.known) {
+          return {
+            ok: false,
+            reason: NAV_REASONS.NO_PATH,
+            message: `Cannot verify dig target at ${block.x},${block.y},${block.z}`,
+            state: currentState,
+          };
+        }
+        if (live.isAir) return true;
+        if (isStructureBlockName(live)) {
+          return {
+            ok: false,
+            reason: 'PROTECTED_BLOCK',
+            message: `Refusing to break protected block ${live.name} at ${live.x},${live.y},${live.z}`,
+            state: currentState,
+          };
+        }
+      }
       dug = await blockOps.dig({
         x: block.x,
         y: block.y,
@@ -2767,6 +2808,7 @@ export class NavigationService {
     from: NavigationPosition,
     next: PathPosition,
     options: RunToGoalOptions,
+    startingInWater = false,
   ): Promise<MoveOneResult | null> {
     const dx = next.x - from.x;
     const dz = next.z - from.z;
@@ -2777,17 +2819,31 @@ export class NavigationService {
         message: `Invalid navigation step (${dx}, ${next.y - from.y}, ${dz})`,
       };
     }
-    const yaw = yawForDirection(dx, dz);
+    // Aim toward the center of the next cell so the bot self-centers along the
+    // path instead of hugging block edges (which causes corner snags and
+    // accidental drift into adjacent water).
+    const aimDx = (next.x + 0.5) - prevPosition.x;
+    const aimDz = (next.z + 0.5) - prevPosition.z;
+    const aimDist = Math.hypot(aimDx, aimDz);
+    const yaw = aimDist >= 0.05 ? yawForDirection(aimDx, aimDz) : yawForDirection(dx, dz);
     const lookRequest: NavigationLookRequest = { yaw, pitch: 0 };
     await this.deps.mover.look(lookRequest);
     if (!this.checkpoint(task)) return null;
-    const defaultDuration = next.y > from.y ? 300 : 190;
+    const climbing = next.y > from.y;
+    // Calibrate step duration from actual distance to target center (~4.317 blocks/s walk speed).
+    const estimatedMs = Math.round((aimDist / 4.317) * 1000) + (climbing ? 110 : 25);
+    const defaultDuration = startingInWater
+      ? Math.max(420, Math.min(600, estimatedMs + 150))
+      : climbing
+        ? Math.max(280, Math.min(480, estimatedMs))
+        : Math.max(180, Math.min(420, estimatedMs));
     const durationMs = clampInt(options.stepMs ?? defaultDuration, 40, 800, defaultDuration);
     const moveRequest: NavigationMoveRequest = {
       forward: 1,
       durationMs,
       signal: task.controller.signal,
-      ...(next.y > from.y ? { jump: true } : {}),
+      ...(climbing || (startingInWater && next.y >= from.y) ? { jump: true } : {}),
+      ...(startingInWater ? { allowWater: true } : {}),
       ...(this.config.allowSprint ? { sprint: false } : {}),
     };
     let moved: NavigationMoveResult | null | undefined;
@@ -2874,7 +2930,7 @@ export class NavigationService {
         }
       }
     }
-    const safety = await this.checkSafety(task, state);
+    const safety = await this.checkSafety(task, state, { allowShallowWaterExit: startingInWater });
     if (safety.danger) {
       return {
         ok: false,
@@ -2956,7 +3012,11 @@ export class NavigationService {
     });
   }
 
-  private async checkSafety(task: TaskRecord, state: NavigationWorldState): Promise<SafetyCheck> {
+  private async checkSafety(
+    task: TaskRecord,
+    state: NavigationWorldState,
+    options: { readonly allowShallowWaterExit?: boolean } = {},
+  ): Promise<SafetyCheck> {
     let feetBlock: string | null = null;
     let headBlock: string | null = null;
     if (state.position) {
@@ -2974,7 +3034,12 @@ export class NavigationService {
         this.deps.logger?.debug('navigation safety block read failed', { error: messageOf(error) });
       }
     }
-    const guard = this.dangerGuard(null);
+    const baseGuard = this.dangerGuard(null);
+    const headInAir = !isWaterBlockName(headBlock);
+    const oxygenSafe = typeof state.oxygen !== 'number' || state.oxygen > baseGuard.drowningOxygen;
+    const guard: NavigationGuardConfig = options.allowShallowWaterExit === true && headInAir && oxygenSafe
+      ? { ...baseGuard, avoidWater: false }
+      : baseGuard;
     const now = this.deps.clock.nowMs();
     task.damageWindow = updateDamageWindow(task.damageWindow, {
       health: state.health,

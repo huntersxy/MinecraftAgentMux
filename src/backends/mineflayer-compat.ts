@@ -12,6 +12,7 @@ export {
   declareRecipesPacketId,
   installRecipeDecoder,
   installRecipePacketBypass,
+  protocol767Packets,
   unlockRecipesPacketId,
   type RecipeBypassControl,
 } from '../runtime/session/compat.ts';
@@ -53,6 +54,7 @@ export interface ProtocolDiagnosticsSummary {
 
 export interface ProtocolDiagnosticsHandle {
   recordParseError(err: unknown): void;
+  windowSyncError(windowId: number): ParseErrorRecord | undefined;
   readonly transportWrapperSuspected: TransportWrapperSuspect | null;
   summary(): ProtocolDiagnosticsSummary;
   dispose(): void;
@@ -99,6 +101,7 @@ interface ParserLike {
 
 interface ClientLike {
   state?: unknown;
+  version?: unknown;
   ended?: unknown;
   deserializer?: ParserLike | null;
   on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
@@ -197,6 +200,7 @@ export function installProtocolDiagnostics(
   let loginSeen = false;
   const customPayloads = new Map<string, { count: number; bytes: number }>();
   const parseErrors: ParseErrorRecord[] = [];
+  const windowSyncErrors = new Map<number, ParseErrorRecord>();
   let totalParseErrors = 0;
   const wrappedParsers = new Map<
     ParserLike,
@@ -238,6 +242,10 @@ export function installProtocolDiagnostics(
   const onPacket = (data: unknown, meta: unknown): void => {
     if (disposed || !isRecord(meta) || meta['state'] !== 'play') return;
     const name = meta['name'];
+    if (isRecord(data) && typeof data['windowId'] === 'number') {
+      const id = data['windowId'];
+      if (name === 'window_items' || (name === 'close_window' && id !== 0)) windowSyncErrors.delete(id);
+    }
     if (name === 'login') {
       loginSeen = true;
     } else if (name === 'map_chunk') {
@@ -277,13 +285,21 @@ export function installProtocolDiagnostics(
         if (parseErrors.length >= MAX_RECORDED_PARSE_ERRORS) parseErrors.shift();
         const firstByte = Buffer.isBuffer(buf) && buf.length > 0 ? buf[0] : undefined;
         const packetId = firstByte !== undefined ? `0x${firstByte.toString(16)}` : null;
-        parseErrors.push({
+        const record: ParseErrorRecord = {
           at: new Date().toISOString(),
           packetId,
           length: Buffer.isBuffer(buf) ? buf.length : null,
           error: errorMessage(err).slice(0, 240),
           head: Buffer.isBuffer(buf) ? buf.subarray(0, 24).toString('hex') : null,
-        });
+        };
+        parseErrors.push(record);
+        // The protocol 767 packet id and container id are both one byte.
+        // Do not infer a window id from a different protocol's header.
+        if ((client.version === '1.21' || client.version === '1.21.1')
+          && (firstByte === 0x13 || firstByte === 0x15) && Buffer.isBuffer(buf)) {
+          const id = buf[1];
+          if (id !== undefined && id !== 255) windowSyncErrors.set(id === 254 ? 0 : id, record);
+        }
         throw err;
       }
     };
@@ -330,6 +346,7 @@ export function installProtocolDiagnostics(
   attachParser();
 
   return {
+    windowSyncError: (windowId) => windowSyncErrors.get(windowId),
     recordParseError(err: unknown): void {
       totalParseErrors += 1;
       if (parseErrors.length >= MAX_RECORDED_PARSE_ERRORS) parseErrors.shift();

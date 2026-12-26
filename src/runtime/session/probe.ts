@@ -8,7 +8,7 @@ import minecraftDataImport from 'minecraft-data';
 import mineflayer from 'mineflayer';
 import mcprotoImport from 'minecraft-protocol';
 import { canonicalAdapterId } from './adapters.ts';
-import { installRecipeDecoder } from './compat.ts';
+import { installRecipeDecoder, protocol767Packets } from './compat.ts';
 import {
   asRecord,
   errorCode,
@@ -803,6 +803,7 @@ export async function protocolProbe(options: ProtocolProbeOptions = {}): Promise
         checkTimeoutInterval: Math.min(Math.max(timeoutMs, 5000), 20_000),
         ...(version ? { version } : {}),
         ...botOptions,
+        ...((version === '1.21' || version === '1.21.1') ? { customPackets: protocol767Packets } : {}),
       };
       events.push('creating bot');
       const createBot = mineflayer.createBot as unknown as (options: UnknownRecord) => unknown;

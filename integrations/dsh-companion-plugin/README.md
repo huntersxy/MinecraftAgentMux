@@ -60,7 +60,7 @@ DeepSeek Harness（DSH）原生双层陪伴插件：**Chat 层（当前 DSH 主�
 - 领域入口（如 `mc_fishing`）：插件 `start` 时通过新 MCP `/mcp`（`initialize` → `tools/list`）动态发现，只接受 `mc_<category>` 且不在移除清单/核心/硬禁止集合中的名字；**不预载**、在 Worker 需要时由 `load_tools` 按需加载。发现失败时退回静态 18 个。
 - 硬禁止：`mc_chat`、`mc_connect`、`mc_disconnect`。旧工具（`mc_companion`、`mc_assist`、`mc_lua`、`mc_script`、`mc_memory`、`mc_idle`、`mc_mine`、`mc_world`、`mc_nav_action` 等）在 `LEGACY_REMOVED_MCP_TOOLS` 中显式拒绝，不进入预载或白名单。
 - 工具隔离：子代理创建时（`agent/created`）`restrict({allow})` + 调用级 `guard` 双重限制；`allow` 仅含 `load_tools`、核心 18、已发现领域工具、原生 `mc_worker_report`/`mc_worker_ack`；其他（连接、聊天、旧工具、终端/SSH/Magpie 等）一律拒绝。Worker 推理等级锁定 `low`。
-- Chat preload 仅：`mc_status`、`mc_observe`、`mc_chat`、`mc_wait`（只读 + 沟通；连接工具仅在主人明确要求后由 Chat 按需加载）。
+- Chat 通过 `minecraft-agent-mux-chat` 连接（`x-mc-audience: chat`）预载 `mc_status`、`mc_observe`、`mc_chat`、`mc_wait`。Worker 使用 `minecraft-agent-mux` 连接（`x-mc-audience: worker`）。两条连接复用同一个游戏会话。
 
 ## 5. Worker 汇报与回执（原生插件工具，不经旧工具）
 
@@ -91,6 +91,7 @@ config:
   commandTimeoutMs: 8000
   stateFile: <DSH_HOME>/mc-companion/state.json
   chat:
+    mcpServerName: minecraft-agent-mux-chat   # 应与 Chat 连接的 serverName 一致
     coalesceWindowMs: 1500
     minPriority: normal              # 保留配置字段
     commentaryIntervalMs: 15000      # 0 禁用长任务陪伴旁白

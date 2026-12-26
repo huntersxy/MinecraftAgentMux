@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "minecraft-companion",
+  "version": "0.1.0",
+  "description": "A Minecraft chat companion for Codex powered by MinecraftAgentMux.",
+  "author": { "name": "MinecraftAgentMux contributors" },
+  "homepage": "https://github.com/huntersxy/MinecraftAgentMux",
+  "repository": "https://github.com/huntersxy/MinecraftAgentMux",
+  "license": "MIT",
+  "keywords": ["minecraft", "codex", "companion"],
+  "extensions": { "com.openai": {
+    "interface": {
+      "displayName": "Minecraft Companion",
+      "shortDescription": "Chat and play Minecraft with Codex.",
+      "developerName": "MinecraftAgentMux",
+      "category": "Productivity",
+      "capabilities": ["Read", "Write"]
+    },
+    "onboardingSkill": "./skills/setup/SKILL.md"
+  } }
+}
