@@ -4,6 +4,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.event.config.ModConfigEvent;
 
 /**
  * MinecraftAgentMux-Compat — a self-developed, server-only NeoForge 1.21.1 compatibility mod.
@@ -23,11 +24,21 @@ import net.neoforged.fml.config.ModConfig;
 @Mod(McAgentCompatMod.MODID)
 public class McAgentCompatMod {
     public static final String MODID = "minecraftagentmux_compat";
-    public static final String VERSION = "0.4.3";
+    public static final String VERSION = "0.4.5";
     public static final String DEFAULT_ADAPTER_ID = "minecraftagentmux-compat";
     public static final String DISPLAY_NAME = "MinecraftAgentMux-Compat";
 
     public McAgentCompatMod(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, CompatConfig.SPEC);
+        modEventBus.addListener((ModConfigEvent.Loading e) -> {
+            if (e.getConfig().getSpec() == CompatConfig.SPEC) {
+                CompatConfig.refreshOptionalNetworkChannels();
+            }
+        });
+        modEventBus.addListener((ModConfigEvent.Reloading e) -> {
+            if (e.getConfig().getSpec() == CompatConfig.SPEC) {
+                CompatConfig.refreshOptionalNetworkChannels();
+            }
+        });
     }
 }

@@ -751,65 +751,107 @@ export class RuntimeManager {
       MC_AGENT_HOST: host,
       MC_AGENT_PORT: port,
     };
-    this.phase = 'starting';
-    this.lastError = null;
-    this._stopping = false;
-    this._log(`启动 MinecraftAgentMux (${exe} ${args.join(' ')}) cwd=${dir}`);
-    const child = spawn(exe, args, {
-      cwd: dir,
-      env,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    this.child = child;
-    this.childPid = child.pid ?? null;
-    const epoch = ++this._childEpoch;
-    const onData = (chunk) => {
-      for (const line of chunk.toString('utf8').split(/\r?\n/)) {
-        if (line.trim()) this._log(line.slice(0, 1000));
-      }
-    };
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
-    child.once('error', (error) => {
-      this._log(`MinecraftAgentMux 进程错误: ${error?.message || error}`);
-      if (this.child === child) {
-        this.child = null;
-        this.childPid = null;
-        this.phase = 'error';
-        this.lastError = error?.message || String(error);
-      }
-    });
-    child.once('exit', (code, signal) => {
-      this._log(`MinecraftAgentMux 进程退出 code=${code ?? '?'} signal=${signal || 'none'}`);
-      if (this.child === child) {
-        this.child = null;
-        this.childPid = null;
-        if (!this._stopping && !this.disposed) void this._settleChildExit(epoch, code, signal);
-      }
-    });
-    const deadline = Date.now() + this.settings.startTimeoutMs;
-    while (Date.now() < deadline) {
-      if (this.child !== child && child.exitCode !== null) {
-        const health = await this.probeHealth(800);
-        if (health) {
-          this._adoptExternalHealth(health);
+    // DSH restart can overlap with the previous lifetime's still-exiting mux:
+    // the fresh port bind then fails with exit 1 for a moment. Retry briefly
+    // (or adopt a healthy instance that came up in the meantime) instead of
+    // parking the whole runtime in a sticky error state.
+    const maxAttempts = 3;
+    let lastDetail = '';
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this.disposed) throw new Error('MinecraftAgentMux 管理器已卸载');
+      if (this.child) return;
+      if (attempt > 1) {
+        const external = await this.probeHealth(900);
+        if (external) {
+          this._adoptExternalHealth(external);
+          this._log(`MinecraftAgentMux 已由外部实例提供: ${this.baseUrl} (pid ${external.pid ?? '?'})`);
           return;
         }
-        throw new Error(`MinecraftAgentMux 启动失败 (exit ${child.exitCode})`);
+        await wait(attempt === 2 ? 1200 : 2400, this._abort.signal);
+        if (this.disposed) throw new Error('MinecraftAgentMux 管理器已卸载');
+        if (this.child) return;
       }
-      const health = await this.probeHealth(800);
+      this.phase = 'starting';
+      this.lastError = null;
+      this._stopping = false;
+      this._log(`启动 MinecraftAgentMux (${exe} ${args.join(' ')}) cwd=${dir}${attempt > 1 ? ` [重试 ${attempt}/${maxAttempts}]` : ''}`);
+      const child = spawn(exe, args, {
+        cwd: dir,
+        env,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      this.child = child;
+      this.childPid = child.pid ?? null;
+      const epoch = ++this._childEpoch;
+      const recent = [];
+      const onData = (chunk) => {
+        for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+          if (line.trim()) {
+            const text = line.slice(0, 1000);
+            recent.push(text);
+            if (recent.length > 12) recent.shift();
+            this._log(text);
+          }
+        }
+      };
+      child.stdout?.on('data', onData);
+      child.stderr?.on('data', onData);
+      let spawnError = null;
+      child.once('error', (error) => {
+        spawnError = error;
+        this._log(`MinecraftAgentMux 进程错误: ${error?.message || error}`);
+        if (this.child === child) {
+          this.child = null;
+          this.childPid = null;
+          this.phase = 'error';
+          this.lastError = error?.message || String(error);
+        }
+      });
+      child.once('exit', (code, signal) => {
+        this._log(`MinecraftAgentMux 进程退出 code=${code ?? '?'} signal=${signal || 'none'}`);
+        if (this.child === child) {
+          this.child = null;
+          this.childPid = null;
+          if (!this._stopping && !this.disposed) void this._settleChildExit(epoch, code, signal);
+        }
+      });
+      const deadline = Date.now() + this.settings.startTimeoutMs;
+      let failedEarly = false;
+      while (Date.now() < deadline) {
+        if (this.child !== child && (child.exitCode !== null || spawnError)) {
+          failedEarly = true;
+          break;
+        }
+        const health = await this.probeHealth(800);
+        if (health) {
+          this.health = health;
+          this.phase = 'running';
+          this.lastError = null;
+          this._log(`MinecraftAgentMux 已就绪: ${this.baseUrl} (pid ${health.pid ?? this.childPid})`);
+          return;
+        }
+        if (this.disposed) throw new Error('MinecraftAgentMux 管理器已卸载');
+        await wait(300, this._abort.signal);
+      }
+      if (!failedEarly) {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        throw new Error(`MinecraftAgentMux 启动超时 (${this.settings.startTimeoutMs}ms)`);
+      }
+      // A healthy instance may have appeared while our child was exiting
+      // (for example the previous DSH lifetime's mux still serving briefly).
+      const health = await this.probeHealth(900);
       if (health) {
-        this.health = health;
-        this.phase = 'running';
-        this.lastError = null;
-        this._log(`MinecraftAgentMux 已就绪: ${this.baseUrl} (pid ${health.pid ?? this.childPid})`);
+        this._adoptExternalHealth(health);
+        this._log(`MinecraftAgentMux 已由外部实例提供: ${this.baseUrl} (pid ${health.pid ?? '?'})`);
         return;
       }
-      await wait(300, this._abort.signal);
+      lastDetail = recent.filter((line) => line.trim()).slice(-4).join(' | ').slice(0, 500);
+      const code = child.exitCode ?? (spawnError ? (spawnError.code || 'spawn-error') : '?');
+      this._log(`MinecraftAgentMux 启动未能就绪 (exit ${code})${lastDetail ? `: ${lastDetail}` : ''}`);
+      if (attempt < maxAttempts) continue;
+      throw new Error(`MinecraftAgentMux 启动失败 (exit ${code})${lastDetail ? `: ${lastDetail}` : ''}`);
     }
-    try { child.kill('SIGTERM'); } catch { /* ignore */ }
-    throw new Error(`MinecraftAgentMux 启动超时 (${this.settings.startTimeoutMs}ms)`);
   }
 
   async _stopChildProcess() {
@@ -922,6 +964,33 @@ export class RuntimeManager {
       this.phase = 'installing';
       this.lastError = null;
       try {
+        const localRoot = this.settings.useLocalCheckout ? this._localCheckoutRoot() : null;
+        if (localRoot) {
+          // The selected runtime source is the linked local checkout: never
+          // download a managed copy behind its back. "Install / update
+          // runtime" means: ensure dependencies exist and (re)start from the
+          // local working tree.
+          this.mode = 'local-checkout';
+          this.installDir = localRoot;
+          this.version = readPackageManifest(localRoot)?.version || null;
+          if (!hasDependencies(localRoot)) {
+            if (!this.settings.autoInstall) throw new Error(`本地仓库 ${localRoot} 缺少依赖，且自动安装已关闭`);
+            this._log('本地仓库缺少依赖，开始安装依赖');
+            await this._installDependencies(localRoot);
+          }
+          if (this.child) await this._stopChildProcess();
+          else {
+            const external = await this.probeHealth(600);
+            if (external) {
+              this._adoptExternalHealth(external);
+              this._scheduleAutoUpdate();
+              return this.getStatus();
+            }
+          }
+          await this._spawnServer();
+          this._scheduleAutoUpdate();
+          return this.getStatus();
+        }
         const installed = await this._ensureManagedInstall({ force: true });
         this.mode = 'managed';
         this.installDir = installed.installDir;
@@ -1003,7 +1072,8 @@ export class RuntimeManager {
   async checkUpdate() {
     return await this._exclusive(async () => {
       if (this.disposed) return { updateAvailable: false, reason: 'disposed' };
-      if (this.settings.useLocalCheckout && this.mode === 'local-checkout' && !this.settings.updateLocalCheckout) {
+      const localRoot = this.settings.useLocalCheckout ? this._localCheckoutRoot() : null;
+      if (localRoot && !this.settings.updateLocalCheckout) {
         const result = {
           updateAvailable: false,
           reason: 'local-checkout',
@@ -1084,6 +1154,7 @@ export class RuntimeManager {
   }
 
   getStatus() {
+    const ownsRuntime = this.mode === 'managed' || this.mode === 'local-checkout';
     return {
       ok: true,
       phase: this.phase,
@@ -1091,6 +1162,13 @@ export class RuntimeManager {
       baseUrl: this.baseUrl,
       health: this.health,
       healthy: Boolean(this.health),
+      // Which runtime-panel actions make sense right now. `stop`/`restart`
+      // also work for a local-checkout child owned by this plugin; `update`
+      // additionally requires git-pull permission for that checkout.
+      canStop: ownsRuntime,
+      canRestart: ownsRuntime,
+      canUpdate: this.mode === 'managed' || (this.mode === 'local-checkout' && this.settings.updateLocalCheckout === true),
+      canInstall: true,
       installed: Boolean(this.installDir && isAgentDir(this.installDir)),
       installDir: this.installDir,
       localCheckoutRoot: this._localCheckoutRoot(),

@@ -14,6 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.network.ServerCommonPacketListenerImpl;
 import net.minecraft.server.network.ServerConfigurationPacketListenerImpl;
 import net.neoforged.neoforge.network.connection.ConnectionType;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -49,15 +50,26 @@ public abstract class ServerCommonPacketListenerImplMixin {
             cancellable = true)
     private void mcagent$dropUnsupportedClientboundPayload(Packet<?> packet, PacketSendListener sendListener, CallbackInfo ci) {
         if (!(packet instanceof ClientboundCustomPayloadPacket customPayloadPacket)) return;
-        if (!CompatConfig.enabled() || !CompatConfig.dropUnsupportedClientboundPayloads()) return;
         ConnectionType type = this.connectionType;
-        if (type == null || !type.isOther()) return;
         ResourceLocation id;
         try {
             id = customPayloadPacket.payload().type().id();
         } catch (Throwable t) {
             return;
         }
+        if (type == null) return;
+        if (!type.isOther()) {
+            if (!CompatConfig.hasOptionalNetworkChannels() || !CompatConfig.isOptionalNetworkChannel(id)) return;
+            if (VanillaCompatSanitizer.isVanillaKey(id) || VanillaCompatSanitizer.NEOFORGE_HANDSHAKE_BUILTINS.contains(id.toString())) return;
+            ConnectionProtocol protocol = ((Object) this) instanceof ServerConfigurationPacketListenerImpl
+                    ? ConnectionProtocol.CONFIGURATION
+                    : ConnectionProtocol.PLAY;
+            if (NetworkRegistry.hasChannel(this.getConnection(), protocol, id)) return;
+            CompatState.recordOptionalOutboundDropped(id, protocol.name().toLowerCase(Locale.ROOT));
+            ci.cancel();
+            return;
+        }
+        if (!CompatConfig.enabled() || !CompatConfig.dropUnsupportedClientboundPayloads()) return;
         ConnectionProtocol protocol = null;
         try {
             protocol = ((Object) this) instanceof ServerConfigurationPacketListenerImpl

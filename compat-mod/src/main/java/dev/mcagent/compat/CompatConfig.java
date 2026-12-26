@@ -1,5 +1,11 @@
 package dev.mcagent.compat;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
@@ -23,6 +29,7 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
     private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
     private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
+    private static final ModConfigSpec.ConfigValue<List<? extends String>> OPTIONAL_NETWORK_CHANNELS;
     private static final ModConfigSpec.BooleanValue REGISTRY_HTTP_ENABLED;
     private static final ModConfigSpec.ConfigValue<String> REGISTRY_HTTP_BIND;
     private static final ModConfigSpec.IntValue REGISTRY_HTTP_PORT;
@@ -79,6 +86,9 @@ public final class CompatConfig {
         LOG_SKIPPED = b
                 .comment("Log the first time each skipped payload / required channel is observed (subsequent hits are counted silently to avoid log spam).")
                 .define("logSkippedPayloads", true);
+        OPTIONAL_NETWORK_CHANNELS = b
+                .comment("Mod network channel ids or namespace wildcards (e.g. \"modid:*\" or \"modid:channel\") treated as optional during NeoForge client negotiation. Clients that have the mod still negotiate and use those channels normally; clients without it can join, and unnegotiated clientbound payloads on those channels are silently dropped instead of throwing. Empty = stock NeoForge negotiation.")
+                .defineListAllowEmpty("optionalNetworkChannels", List.of(), o -> o instanceof String s && !s.isBlank());
         REGISTRY_HTTP_ENABLED = b
                 .comment("Expose a lightweight read-only HTTP bridge (/registry/snapshot, /registry/summary) so protocol bots (Mineflayer) can dynamically load all modded blocks, items, entities, foods, armor, tools and recipes.")
                 .define("registryHttpEnabled", true);
@@ -113,7 +123,86 @@ public final class CompatConfig {
         SPEC = b.build();
     }
 
+    private static final class OptionalChannelRules {
+        static final OptionalChannelRules EMPTY = new OptionalChannelRules(List.of(), Set.of(), Set.of());
+        final List<String> raw;
+        final Set<String> exactIds;
+        final Set<String> namespaces;
+
+        OptionalChannelRules(List<String> raw, Set<String> exactIds, Set<String> namespaces) {
+            this.raw = raw;
+            this.exactIds = exactIds;
+            this.namespaces = namespaces;
+        }
+
+        boolean isEmpty() {
+            return exactIds.isEmpty() && namespaces.isEmpty();
+        }
+
+        boolean matches(ResourceLocation id) {
+            if (id == null) return false;
+            return namespaces.contains(id.getNamespace()) || exactIds.contains(id.toString());
+        }
+    }
+
+    private static volatile OptionalChannelRules optionalChannelRules = OptionalChannelRules.EMPTY;
+
     private CompatConfig() {}
+
+    public static void refreshOptionalNetworkChannels() {
+        List<? extends String> entries;
+        try {
+            entries = OPTIONAL_NETWORK_CHANNELS.get();
+        } catch (Throwable ignored) {
+            optionalChannelRules = OptionalChannelRules.EMPTY;
+            return;
+        }
+        if (entries == null || entries.isEmpty()) {
+            optionalChannelRules = OptionalChannelRules.EMPTY;
+            return;
+        }
+        Set<String> exact = new HashSet<>();
+        Set<String> namespaces = new HashSet<>();
+        List<String> normalized = new java.util.ArrayList<>(entries.size());
+        for (String raw : entries) {
+            if (raw == null) continue;
+            String s = raw.trim().toLowerCase(Locale.ROOT);
+            if (s.isEmpty()) continue;
+            if (s.endsWith(":*")) {
+                String ns = s.substring(0, s.length() - 2);
+                if (!ns.isEmpty() && !"minecraft".equals(ns)) {
+                    namespaces.add(ns);
+                    normalized.add(ns + ":*");
+                }
+            } else if (s.indexOf(':') < 0) {
+                if (!"minecraft".equals(s)) {
+                    namespaces.add(s);
+                    normalized.add(s + ":*");
+                }
+            } else if (!s.startsWith("minecraft:")) {
+                exact.add(s);
+                normalized.add(s);
+            }
+        }
+        if (exact.isEmpty() && namespaces.isEmpty()) {
+            optionalChannelRules = OptionalChannelRules.EMPTY;
+        } else {
+            optionalChannelRules = new OptionalChannelRules(List.copyOf(normalized), Set.copyOf(exact), Set.copyOf(namespaces));
+        }
+    }
+
+    public static boolean hasOptionalNetworkChannels() {
+        return !optionalChannelRules.isEmpty();
+    }
+
+    public static boolean isOptionalNetworkChannel(ResourceLocation id) {
+        OptionalChannelRules rules = optionalChannelRules;
+        return !rules.isEmpty() && rules.matches(id);
+    }
+
+    public static List<String> optionalNetworkChannels() {
+        return optionalChannelRules.raw;
+    }
 
     private static boolean get(ModConfigSpec.BooleanValue value, boolean def) {
         try {

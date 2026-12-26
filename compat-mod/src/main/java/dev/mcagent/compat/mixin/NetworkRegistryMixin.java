@@ -1,5 +1,6 @@
 package dev.mcagent.compat.mixin;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -40,6 +41,29 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(NetworkRegistry.class)
 public abstract class NetworkRegistryMixin {
+    @Redirect(
+            method = "initializeNeoForgeConnection(Lnet/minecraft/network/protocol/configuration/ServerConfigurationPacketListener;Ljava/util/Map;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/neoforged/neoforge/network/negotiation/NetworkComponentNegotiator;negotiate(Ljava/util/List;Ljava/util/List;)Lnet/neoforged/neoforge/network/negotiation/NegotiationResult;"))
+    private static NegotiationResult mcagent$applyOptionalNetworkChannels(List<NegotiableNetworkComponent> server, List<NegotiableNetworkComponent> client) {
+        if (!CompatConfig.hasOptionalNetworkChannels()) {
+            return NetworkComponentNegotiator.negotiate(server, client);
+        }
+        List<NegotiableNetworkComponent> adjusted = null;
+        for (int i = 0; i < server.size(); i++) {
+            NegotiableNetworkComponent sc = server.get(i);
+            if (!sc.optional() && CompatConfig.isOptionalNetworkChannel(sc.id())) {
+                if (adjusted == null) {
+                    adjusted = new ArrayList<>(server);
+                }
+                adjusted.set(i, new NegotiableNetworkComponent(sc.id(), sc.version(), sc.flow(), true));
+                CompatState.recordOptionalChannelRelaxed(sc.id(), sc.version(), sc.flow().map(Enum::name).orElse("BOTH"));
+            }
+        }
+        return NetworkComponentNegotiator.negotiate(adjusted != null ? adjusted : server, client);
+    }
+
     @Redirect(
             method = "initializeOtherConnection(Lnet/minecraft/network/protocol/configuration/ServerConfigurationPacketListener;)Z",
             at = @At(

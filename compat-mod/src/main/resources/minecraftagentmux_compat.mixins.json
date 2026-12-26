@@ -13,7 +13,8 @@
     "ConnectionMixin",
     "DataComponentPatchMixin",
     "SynchedEntityDataValueMixin",
-    "ServerPlayerViewDistanceMixin"
+    "ServerPlayerViewDistanceMixin",
+    "VoxyLz4CompressorMixin"
   ],
   "injectors": {
     "defaultRequire": 1

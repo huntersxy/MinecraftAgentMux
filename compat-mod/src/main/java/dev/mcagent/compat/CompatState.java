@@ -206,6 +206,8 @@ public final class CompatState {
     private static final AtomicLong OUTBOUND_DROPPED = new AtomicLong();
     private static final AtomicLong INBOUND_IGNORED = new AtomicLong();
     private static final AtomicLong REQUIRED_BYPASSED = new AtomicLong();
+    private static final AtomicLong OPTIONAL_CHANNELS_RELAXED = new AtomicLong();
+    private static final AtomicLong OPTIONAL_OUTBOUND_DROPPED = new AtomicLong();
     private static final AtomicLong DATA_MAP_NEGOTIATIONS_BYPASSED = new AtomicLong();
     private static final AtomicLong DATA_MAPS_SKIPPED = new AtomicLong();
     private static final AtomicLong EXTENSIBLE_ENUM_CHECKS_BYPASSED = new AtomicLong();
@@ -293,6 +295,26 @@ public final class CompatState {
         INBOUND_IGNORED.incrementAndGet();
         if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
             LOG.info("[minecraftagentmux-compat] ignored unsupported serverbound mod payload {} from vanilla-protocol connection (phase={}): {}", id, phase, reason);
+        }
+    }
+
+    public static void recordOptionalChannelRelaxed(ResourceLocation id, String version, String flow) {
+        String idStr = id.toString();
+        PayloadStat stat = REQUIRED.computeIfAbsent("optional:" + idStr, k -> new PayloadStat(idStr, "optional_relaxed", "configuration", "treated as optional for NeoForge negotiation via optionalNetworkChannels", version, flow, true));
+        stat.hit();
+        OPTIONAL_CHANNELS_RELAXED.incrementAndGet();
+        if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
+            LOG.info("[minecraftagentmux-compat] treating network channel {} (v{}, flow={}) as optional for NeoForge client negotiation", idStr, version, flow);
+        }
+    }
+
+    public static void recordOptionalOutboundDropped(ResourceLocation id, String phase) {
+        String key = "optional:" + id + "@" + phase;
+        PayloadStat stat = OUTBOUND.computeIfAbsent(key, k -> new PayloadStat(id.toString(), "optional_outbound", phase, "NeoForge client did not negotiate this optional network channel", null, null, true));
+        stat.hit();
+        OPTIONAL_OUTBOUND_DROPPED.incrementAndGet();
+        if (stat.count == 1 && CompatConfig.logSkippedPayloads()) {
+            LOG.info("[minecraftagentmux-compat] dropped unnegotiated optional clientbound payload {} for NeoForge client (phase={})", id, phase);
         }
     }
 
@@ -454,6 +476,8 @@ public final class CompatState {
         OUTBOUND_DROPPED.set(0);
         INBOUND_IGNORED.set(0);
         REQUIRED_BYPASSED.set(0);
+        OPTIONAL_CHANNELS_RELAXED.set(0);
+        OPTIONAL_OUTBOUND_DROPPED.set(0);
         DATA_MAP_NEGOTIATIONS_BYPASSED.set(0);
         DATA_MAPS_SKIPPED.set(0);
         EXTENSIBLE_ENUM_CHECKS_BYPASSED.set(0);
@@ -477,6 +501,8 @@ public final class CompatState {
         m.put("compatJoins", COMPAT_JOINS.get());
         m.put("configNegotiationBypasses", CONFIG_BYPASSES.get());
         m.put("requiredComponentSkips", REQUIRED_BYPASSED.get());
+        m.put("optionalChannelsRelaxed", OPTIONAL_CHANNELS_RELAXED.get());
+        m.put("optionalClientboundPayloadsDropped", OPTIONAL_OUTBOUND_DROPPED.get());
         m.put("dataMapNegotiationsBypassed", DATA_MAP_NEGOTIATIONS_BYPASSED.get());
         m.put("mandatoryDataMapsSkipped", DATA_MAPS_SKIPPED.get());
         m.put("extensibleEnumChecksBypassed", EXTENSIBLE_ENUM_CHECKS_BYPASSED.get());
@@ -640,6 +666,7 @@ public final class CompatState {
         m.put("announceAdapterMarker", CompatConfig.announceAdapterMarker());
         m.put("adapterId", CompatConfig.adapterId());
         m.put("logSkippedPayloads", CompatConfig.logSkippedPayloads());
+        m.put("optionalNetworkChannels", CompatConfig.optionalNetworkChannels());
         return m;
     }
 }

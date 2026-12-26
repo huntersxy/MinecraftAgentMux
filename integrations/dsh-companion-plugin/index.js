@@ -22,10 +22,22 @@ export function apply(ctx, config = {}) {
     await manager.dispose();
   }, 'mc-agent-dsh-companion: runtime');
   if (manager.settings.autoStart) {
-    void manager.start().then(() => runtime.resumeFromState()).catch((error) => {
-      manager.phase = 'error';
-      manager.lastError = error?.message || String(error);
-      try { ctx.logger?.warn?.(`mc-companion runtime auto-start failed: ${error?.message || error}`); } catch { /* ignore */ }
-    });
+    void (async () => {
+      const attempts = 3;
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        try {
+          await manager.start();
+          await runtime.resumeFromState();
+          return;
+        } catch (error) {
+          manager.phase = 'error';
+          manager.lastError = error?.message || String(error);
+          try { ctx.logger?.warn?.(`mc-companion runtime auto-start failed (attempt ${attempt}/${attempts}): ${error?.message || error}`); } catch { /* ignore */ }
+          if (manager.disposed) return;
+          if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
+          if (manager.disposed) return;
+        }
+      }
+    })();
   }
 }

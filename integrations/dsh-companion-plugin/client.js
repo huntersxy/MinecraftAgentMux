@@ -492,6 +492,14 @@ window.__ModuleLoader__.load({
       const phaseLabel = runtime.healthy ? t('status.connected') : phase === 'running' ? t('runtime.working') : phase;
       const logs = Array.isArray(runtime.logs) ? runtime.logs.join('\n') : '';
       const active = Boolean(busy) || ['starting', 'stopping', 'installing', 'updating'].includes(phase);
+      // A local-checkout child is owned by this manager too, so stop/restart
+      // are valid there (older status payloads only expose `mode`).
+      const ownsRuntime = runtime.mode === 'managed' || runtime.mode === 'local-checkout';
+      const canStop = runtime.canStop !== undefined ? Boolean(runtime.canStop) : ownsRuntime;
+      const canRestart = runtime.canRestart !== undefined ? Boolean(runtime.canRestart) : ownsRuntime;
+      const canUpdate = runtime.canUpdate !== undefined
+        ? Boolean(runtime.canUpdate)
+        : runtime.mode === 'managed' || (runtime.mode === 'local-checkout' && runtime.settings?.updateLocalCheckout === true);
       const checkText = checkResult
         ? t('runtime.checked', { at: fmtTime(checkResult.checkedAt), available: checkResult.updateAvailable ? 'yes' : 'no' })
         : t('runtime.notChecked');
@@ -517,10 +525,10 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'mcagent-row' },
             h(Button, { variant: 'primary', size: 'sm', disabled: active, onClick: () => runAction('start', '/start') }, t('runtime.start')),
-            h(Button, { size: 'sm', disabled: active || runtime.mode !== 'managed', onClick: () => runAction('stop', '/stop') }, t('runtime.stop')),
-            h(Button, { size: 'sm', disabled: active || runtime.mode !== 'managed', onClick: () => runAction('restart', '/restart') }, t('runtime.restart')),
+            h(Button, { size: 'sm', disabled: active || !canStop, onClick: () => runAction('stop', '/stop') }, t('runtime.stop')),
+            h(Button, { size: 'sm', disabled: active || !canRestart, onClick: () => runAction('restart', '/restart') }, t('runtime.restart')),
             h(Button, { size: 'sm', disabled: active, onClick: () => runAction('install', '/install') }, t('runtime.install')),
-            h(Button, { size: 'sm', disabled: active || runtime.mode !== 'managed', onClick: () => runAction('update', '/update') }, t('runtime.update')),
+            h(Button, { size: 'sm', disabled: active || !canUpdate, onClick: () => runAction('update', '/update') }, t('runtime.update')),
             h(Button, { size: 'sm', disabled: active, onClick: () => runAction('check', '/check-update') }, t('runtime.checkUpdate')),
           ),
           h('div', { className: 'mcagent-muted', style: { marginTop: 8 } }, checkResult ? t('runtime.updateResult', { text: checkText }) : checkText),

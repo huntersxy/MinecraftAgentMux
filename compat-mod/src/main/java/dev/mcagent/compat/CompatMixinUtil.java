@@ -1,13 +1,26 @@
 package dev.mcagent.compat;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.configuration.ServerConfigurationPacketListener;
 import net.neoforged.neoforge.network.connection.ConnectionType;
 import net.neoforged.neoforge.network.registration.ChannelAttributes;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Shared, defensive helpers for the configuration-task mixins (kept outside the mixin package). */
 public final class CompatMixinUtil {
+    private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
+    private static final AtomicBoolean VOXY_LZ4_FIX_LOGGED = new AtomicBoolean(false);
+
     private CompatMixinUtil() {}
+
+    public static void logVoxyLz4FixOnce(int compressedBytesRead, int uncompressedBytes) {
+        if (VOXY_LZ4_FIX_LOGGED.compareAndSet(false, true)) {
+            LOG.info("[minecraftagentmux-compat] applied Voxy LZ4Compressor.decompress length fix (compressed={}B -> uncompressed={}B)", compressedBytesRead, uncompressedBytes);
+        }
+    }
 
     public static ConnectionType connectionType(ServerConfigurationPacketListener listener) {
         if (listener == null) return null;
