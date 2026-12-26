@@ -9,7 +9,6 @@ import type { EnvPort } from '../ports/platform.ts';
 import type { PgPool } from '../runtime/storage/postgres.ts';
 import {
   applyPostgresMigrations,
-  createMockPostgresPool,
   createPostgresPool,
   DEFAULT_MIGRATIONS_DIR,
 } from '../runtime/storage/postgres.ts';
@@ -25,7 +24,7 @@ export interface OpenDatabaseOptions {
 }
 
 export interface OpenDatabaseResult {
-  pool: PgPool;
+  pool: PgPool | null;
   connectionString: string;
   appliedMigrations: string[];
 }
@@ -47,9 +46,7 @@ export async function openDatabase(
   const pool = createPostgresPool({
     connectionString,
     ...(options.max !== undefined ? { max: options.max } : {}),
-    ...(options.connectionTimeoutMillis !== undefined
-      ? { connectionTimeoutMillis: options.connectionTimeoutMillis }
-      : {}),
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 3_000,
   });
   try {
     const appliedMigrations = await applyPostgresMigrations(
@@ -61,10 +58,10 @@ export async function openDatabase(
     await pool.end().catch(() => undefined);
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) — using in-memory mock pool (data will not persist).`,
+      `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) — using in-memory repositories (data resets on restart).`,
     );
     return {
-      pool: createMockPostgresPool(),
+      pool: null,
       connectionString,
       appliedMigrations: [],
     };

@@ -3,394 +3,293 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MinecraftAgentMux · 3D 无人机视角与历史回放</title>
+  <meta name="color-scheme" content="dark light" />
+  <meta name="description" content="MinecraftAgentMux 3D 无人机视角、实时遥测条、水平剖切与历史回放工作台。" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  />
+  <title>MinecraftAgentMux · 3D 无人机工作台</title>
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iNCIgZmlsbD0iIzBkMTIxYiIvPjxwYXRoIGQ9Ik0xNiA1bDkgMTgtOS00LTkgNHoiIGZpbGw9IiMwNmI2ZDQiLz48L3N2Zz4=" />
+  <link rel="stylesheet" href="./styles.css" />
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #0b1017;
-      --panel: #131b26;
-      --border: #243041;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #22c55e;
-      --warn: #f59e0b;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-    }
-    header {
+    .drone-shell {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 12px 18px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      gap: 12px;
-      flex-wrap: wrap;
+      flex-direction: column;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: var(--bg);
     }
-    header h1 { margin: 0; font-size: 16px; }
-    .sub { font-size: 12px; color: var(--muted); }
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    button, a.btn, select {
-      background: #1c2635;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 12px;
-      font-size: 13px;
-      cursor: pointer;
-      text-decoration: none;
-    }
-    button:hover, a.btn:hover { border-color: var(--accent); }
-    button.primary { background: #0c4a6e; border-color: var(--accent); }
-    main {
+    .drone-tel-strip {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 310px;
-      gap: 14px;
-      padding: 14px;
-      max-width: 1520px;
-      margin: 0 auto;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border);
+      border-bottom: 1px solid var(--border);
     }
-    @media (max-width: 960px) {
-      main { grid-template-columns: 1fr; }
+    .drone-tel-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 6px 12px;
+      background: var(--instrument-bg);
+      min-width: 0;
     }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
+    .drone-main {
+      flex: 1 1 auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 330px;
+      gap: 1px;
+      background: var(--border);
     }
-    .viewport {
+    .drone-viewport {
       display: flex;
       flex-direction: column;
       gap: 10px;
+      padding: 12px;
+      background: var(--panel);
+      min-width: 0;
     }
-    .viewport img {
-      width: 100%;
-      height: auto;
-      border-radius: 8px;
+    .drone-stage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .drone-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .drone-img-wrap {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 360px;
+      background: var(--instrument-bg);
       border: 1px solid var(--border);
-      background: #090d16;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+    .drone-img-wrap img {
+      max-width: 100%;
+      max-height: 70vh;
+      width: auto;
+      height: auto;
       display: block;
     }
-    .controls label {
+    .drone-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      background: var(--instrument-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+    .drone-timeline input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .drone-controls {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      min-width: 0;
+    }
+    .drone-field {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--muted);
       margin-bottom: 10px;
     }
-    .controls input[type="range"] { width: 100%; }
-    .val { color: var(--text); font-weight: 600; margin-left: 4px; }
-    .status { font-size: 12px; color: var(--muted); min-height: 18px; }
-    .timeline { display: flex; flex-direction: column; gap: 6px; }
-    video { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #000; margin-top: 8px; }
-    .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #1e293b; color: var(--accent); }
+    .drone-field input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .drone-field select {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--input-bg);
+      color: var(--text);
+      font-size: 12px;
+    }
+    .drone-val {
+      font-family: var(--font-mono);
+      color: var(--text);
+      font-weight: 700;
+      margin-left: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    .drone-status {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 16px;
+      font-variant-numeric: tabular-nums;
+    }
+    .drone-badge {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .drone-controls video {
+      width: 100%;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: #000;
+      margin-top: 8px;
+    }
+    @media (max-width: 1020px) {
+      .drone-tel-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .drone-main { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 640px) {
+      .drone-tel-strip { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
-<body>
-  <header>
-    <div>
-      <h1>3D 第三人称无人机 & 历史回放</h1>
-      <div class="sub">无侵入体素渲染 · 四视图诊断 · 水平剖切 · MP4 环绕与回放导出</div>
-    </div>
-    <div class="row">
-      <a class="btn" href="/ui/">← 返回 2D 地图</a>
-      <button type="button" id="btnSnap">抓拍一帧</button>
-      <button type="button" id="btnRefresh" class="primary">刷新实时</button>
-      <button type="button" id="btnAuto">自动刷新：关</button>
-    </div>
-  </header>
-
-  <main>
-    <section class="card viewport">
-      <div class="row" style="justify-content:space-between;">
-        <div class="row">
-          <span class="badge" id="sourceBadge">实时画面</span>
-          <span class="status" id="statusText">准备就绪</span>
-        </div>
-        <div class="row">
-          <button type="button" id="btnModeQuad" class="primary">四视图</button>
-          <button type="button" id="btnModeSingle">单机位</button>
-        </div>
-      </div>
-
-      <img id="droneImg" alt="3D 无人机视角" />
-
-      <div class="timeline">
-        <div class="row" style="justify-content:space-between;">
-          <span class="sub">历史回放时间轴（<span id="frameCount">0</span> 帧）</span>
-          <div class="row">
-            <button type="button" id="btnBackLive">回到实时</button>
-            <button type="button" id="btnPlay">播放回放</button>
-            <button type="button" id="btnLoadFrames">刷新帧表</button>
+<body class="map-page">
+  <div class="drone-shell">
+    <header class="mc-ribbon">
+      <div class="mc-ribbon-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-text">
+            <h1 class="brand-title">3D 无人机遥测工作台</h1>
+            <span class="brand-sub">OPTICAL VOXEL DRONE &amp; REPLAY</span>
           </div>
         </div>
-        <input type="range" id="timelineSlider" min="0" max="0" value="0" />
-        <div class="status" id="frameInfo">尚未选择历史帧</div>
+      </div>
+      <div class="mc-ribbon-right">
+        <div class="action-group">
+          <a class="btn" href="/ui/">← 返回主监控台</a>
+          <button type="button" class="btn" id="btnSnap">抓拍一帧</button>
+          <button type="button" class="btn btn-primary" id="btnRefresh">刷新实时</button>
+          <button type="button" class="btn" id="btnAuto">自动刷新：关</button>
+          <button type="button" class="btn btn-icon" id="btnTheme" aria-label="切换颜色主题" title="切换颜色主题">◐</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Live Aerospace Telemetry Strip -->
+    <section class="drone-tel-strip" aria-label="实时飞行遥测条">
+      <div class="drone-tel-cell">
+        <span class="mc-cell-k">链路与呼号 LINK</span>
+        <span class="mc-cell-v" id="telLink" data-tone="muted">○ 连接检查中…</span>
+      </div>
+      <div class="drone-tel-cell">
+        <span class="mc-cell-k">空间坐标 POS (X, Y, Z)</span>
+        <span class="mc-cell-v" id="telPos">—</span>
+      </div>
+      <div class="drone-tel-cell">
+        <span class="mc-cell-k">飞行姿态 ATTITUDE</span>
+        <span class="mc-cell-v" id="telAtt">—</span>
+      </div>
+      <div class="drone-tel-cell">
+        <span class="mc-cell-k">生命体征 VITALS</span>
+        <span class="mc-cell-v" id="telVitals">—</span>
+      </div>
+      <div class="drone-tel-cell">
+        <span class="mc-cell-k">体素帧遥测 SCENE</span>
+        <span class="mc-cell-v" id="telScene">等待录制帧…</span>
       </div>
     </section>
 
-    <aside class="card controls">
-      <h3 style="margin:0 0 12px;font-size:14px;">机位与剖切</h3>
-      <label>
-        <span>环绕角 Yaw: <span class="val" id="yawVal">45°</span></span>
-        <input type="range" id="yaw" min="0" max="359" value="45" />
-      </label>
-      <label>
-        <span>俯仰角 Pitch: <span class="val" id="pitchVal">32°</span></span>
-        <input type="range" id="pitch" min="5" max="89" value="32" />
-      </label>
-      <label>
-        <span>扫描半径 Radius: <span class="val" id="radiusVal">14 格</span></span>
-        <input type="range" id="radius" min="6" max="22" value="14" />
-      </label>
-      <label>
-        <span>剖切高度 Cutaway Y: <span class="val" id="cutVal">关闭</span></span>
-        <div class="row">
-          <input type="checkbox" id="cutEnable" />
-          <span style="font-size:12px;">启用水平剖切（看室内/挖坑）</span>
+    <main class="drone-main">
+      <section class="drone-viewport" aria-label="3D 无人机主画面与回放时间轴">
+        <div class="drone-stage-bar">
+          <div class="drone-row">
+            <span class="drone-badge" id="sourceBadge" data-tone="ok">实时画面</span>
+            <span class="drone-status" id="statusText">准备就绪</span>
+          </div>
+          <div class="drone-row">
+            <button type="button" class="btn btn-primary" id="btnModeQuad">四视图</button>
+            <button type="button" class="btn" id="btnModeSingle">单机位</button>
+          </div>
         </div>
-        <input type="range" id="cutY" min="50" max="90" value="68" disabled />
-      </label>
 
-      <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;" />
+        <div class="drone-img-wrap">
+          <img id="droneImg" referrerpolicy="no-referrer" alt="3D 无人机视角" />
+        </div>
 
-      <h3 style="margin:0 0 10px;font-size:14px;">视频导出（固定机位行为录像 MP4）</h3>
-      <label>
-        <span>跟拍模式</span>
-        <select id="camMode">
-          <option value="follow" selected>固定角度跟踪角色（跟拍）</option>
-          <option value="world">固定世界坐标（工地监控）</option>
-        </select>
-      </label>
-      <label>
-        <span>回放帧率 FPS: <span class="val" id="fpsVal">6</span></span>
-        <input type="range" id="vidFps" min="2" max="15" value="6" />
-      </label>
-      <div class="row" style="margin-bottom:8px;">
-        <button type="button" id="btnReplayMp4" class="primary" style="flex:1;">导出固定机位跟拍视频</button>
-      </div>
-      <div class="row" style="margin-bottom:8px;">
-        <button type="button" id="btnOrbitMp4" style="flex:1;opacity:0.85;">静态单帧环绕（可选）</button>
-      </div>
-      <div class="status" id="videoStatus">后台每 1.5s 自动记录角色动作变化（保留最近 360 帧）</div>
-      <video id="videoPlayer" controls hidden></video>
-      <div style="margin-top:6px;">
-        <a id="videoDownload" class="btn" hidden download>下载 MP4</a>
-      </div>
-    </aside>
-  </main>
+        <div class="drone-timeline">
+          <div class="drone-stage-bar">
+            <span class="mc-cell-k">历史回放时间轴（<span id="frameCount">0</span> 帧）</span>
+            <div class="drone-row">
+              <button type="button" class="btn btn-xs" id="btnBackLive">回到实时</button>
+              <button type="button" class="btn btn-xs" id="btnPlay">播放回放</button>
+              <button type="button" class="btn btn-xs" id="btnLoadFrames">刷新帧表</button>
+            </div>
+          </div>
+          <input type="range" id="timelineSlider" min="0" max="0" value="0" aria-label="历史回放帧滑块" />
+          <div class="drone-status" id="frameInfo">尚未选择历史帧</div>
+        </div>
+      </section>
 
-  <script>
-    const els = {
-      img: document.getElementById('droneImg'),
-      sourceBadge: document.getElementById('sourceBadge'),
-      status: document.getElementById('statusText'),
-      yaw: document.getElementById('yaw'),
-      pitch: document.getElementById('pitch'),
-      radius: document.getElementById('radius'),
-      cutEnable: document.getElementById('cutEnable'),
-      cutY: document.getElementById('cutY'),
-      yawVal: document.getElementById('yawVal'),
-      pitchVal: document.getElementById('pitchVal'),
-      radiusVal: document.getElementById('radiusVal'),
-      cutVal: document.getElementById('cutVal'),
-      btnModeQuad: document.getElementById('btnModeQuad'),
-      btnModeSingle: document.getElementById('btnModeSingle'),
-      btnSnap: document.getElementById('btnSnap'),
-      btnRefresh: document.getElementById('btnRefresh'),
-      btnAuto: document.getElementById('btnAuto'),
-      btnBackLive: document.getElementById('btnBackLive'),
-      btnPlay: document.getElementById('btnPlay'),
-      btnLoadFrames: document.getElementById('btnLoadFrames'),
-      timeline: document.getElementById('timelineSlider'),
-      frameCount: document.getElementById('frameCount'),
-      frameInfo: document.getElementById('frameInfo'),
-      btnOrbitMp4: document.getElementById('btnOrbitMp4'),
-      btnReplayMp4: document.getElementById('btnReplayMp4'),
-      camMode: document.getElementById('camMode'),
-      vidFps: document.getElementById('vidFps'),
-      fpsVal: document.getElementById('fpsVal'),
-      videoStatus: document.getElementById('videoStatus'),
-      videoPlayer: document.getElementById('videoPlayer'),
-      videoDownload: document.getElementById('videoDownload'),
-    };
+      <aside class="drone-controls" aria-label="机位参数与视频导出">
+        <div class="mc-block">
+          <div class="mc-block-head">
+            <h2 class="mc-block-title">机位与水平剖切</h2>
+          </div>
 
-    let mode = 'quad';
-    let liveMode = true;
-    let frames = [];
-    let autoTimer = null;
-    let playTimer = null;
+          <label class="drone-field">
+            <span>环绕角 YAW <span class="drone-val" id="yawVal">45°</span></span>
+            <input type="range" id="yaw" min="0" max="359" value="45" />
+          </label>
+          <label class="drone-field">
+            <span>俯仰角 PITCH <span class="drone-val" id="pitchVal">32°</span></span>
+            <input type="range" id="pitch" min="5" max="89" value="32" />
+          </label>
+          <label class="drone-field">
+            <span>扫描半径 RADIUS <span class="drone-val" id="radiusVal">14 格</span></span>
+            <input type="range" id="radius" min="6" max="22" value="14" />
+          </label>
+          <label class="drone-field">
+            <span>剖切高度 CUTAWAY Y <span class="drone-val" id="cutVal">关闭</span></span>
+            <div class="drone-row">
+              <input type="checkbox" id="cutEnable" />
+              <span>启用水平剖切（透视室内/地下）</span>
+            </div>
+            <input type="range" id="cutY" min="50" max="90" value="68" disabled />
+          </label>
+        </div>
 
-    function buildQuery() {
-      const p = new URLSearchParams();
-      p.set('mode', mode);
-      p.set('yaw', els.yaw.value);
-      p.set('pitch', els.pitch.value);
-      p.set('radius', els.radius.value);
-      if (els.cutEnable.checked) p.set('cutawayY', els.cutY.value);
-      p.set('_t', String(Date.now()));
-      return p.toString();
-    }
+        <div class="mc-block">
+          <div class="mc-block-head">
+            <h2 class="mc-block-title">MP4 行为录像导出</h2>
+          </div>
 
-    function refreshImage() {
-      if (liveMode) {
-        els.sourceBadge.textContent = '实时画面';
-        els.status.textContent = '渲染中…';
-        els.img.src = '/api/drone/image?' + buildQuery();
-      } else if (frames.length > 0) {
-        const idx = Number(els.timeline.value);
-        const f = frames[idx];
-        els.sourceBadge.textContent = '历史帧 #' + (idx + 1) + '/' + frames.length;
-        els.frameInfo.textContent = f
-          ? `${new Date(f.capturedAt).toLocaleTimeString()} · POS (${Math.round(f.self.x)},${Math.round(f.self.y)},${Math.round(f.self.z)}) · HP ${Math.round(f.self.health ?? 0)} · 威胁 ${f.hostileCount} · ${f.voxelCount} 体素`
-          : '';
-        els.img.src = `/api/drone/frames/${idx}/image?` + buildQuery();
-      }
-    }
+          <label class="drone-field">
+            <span>跟拍模式</span>
+            <select id="camMode">
+              <option value="follow" selected>固定角度跟踪角色（跟拍）</option>
+              <option value="world">固定世界坐标（工地监控）</option>
+            </select>
+          </label>
+          <label class="drone-field">
+            <span>回放帧率 FPS <span class="drone-val" id="fpsVal">6</span></span>
+            <input type="range" id="vidFps" min="2" max="15" value="6" />
+          </label>
 
-    els.img.onload = () => { els.status.textContent = '已更新 ' + new Date().toLocaleTimeString(); };
-    els.img.onerror = () => { els.status.textContent = '无法获取无人机画面（请确认会话已连接）'; };
+          <div class="drone-row" style="margin-bottom:6px;">
+            <button type="button" id="btnReplayMp4" class="btn btn-primary" style="flex:1;">导出固定机位跟拍 MP4</button>
+          </div>
+          <div class="drone-row" style="margin-bottom:8px;">
+            <button type="button" id="btnOrbitMp4" class="btn" style="flex:1;">静态单帧 360° 环绕</button>
+          </div>
 
-    async function loadFrames() {
-      const res = await fetch('/api/drone/frames');
-      const data = await res.json();
-      frames = data.frames || [];
-      els.frameCount.textContent = String(frames.length);
-      els.timeline.max = String(Math.max(0, frames.length - 1));
-      if (frames.length > 0 && Number(els.timeline.value) >= frames.length) {
-        els.timeline.value = String(frames.length - 1);
-      }
-    }
+          <div class="drone-status" id="videoStatus">后台每 1.5s 自动记录角色动作变化（保留最近 360 帧）</div>
+          <video id="videoPlayer" controls hidden></video>
+          <div style="margin-top:6px;">
+            <a id="videoDownload" class="btn btn-xs" hidden download>下载 MP4</a>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
 
-    function syncLabels() {
-      els.yawVal.textContent = els.yaw.value + '°';
-      els.pitchVal.textContent = els.pitch.value + '°';
-      els.radiusVal.textContent = els.radius.value + ' 格';
-      els.cutY.disabled = !els.cutEnable.checked;
-      els.cutVal.textContent = els.cutEnable.checked ? ('Y=' + els.cutY.value) : '关闭';
-      if (els.fpsVal) els.fpsVal.textContent = els.vidFps.value;
-    }
-
-    els.vidFps.addEventListener('input', syncLabels);
-
-    ['yaw', 'pitch', 'radius', 'cutY', 'cutEnable'].forEach((id) => {
-      els[id].addEventListener('input', syncLabels);
-      els[id].addEventListener('change', () => { syncLabels(); refreshImage(); });
-    });
-
-    els.btnModeQuad.onclick = () => {
-      mode = 'quad';
-      els.btnModeQuad.classList.add('primary');
-      els.btnModeSingle.classList.remove('primary');
-      refreshImage();
-    };
-    els.btnModeSingle.onclick = () => {
-      mode = 'single';
-      els.btnModeSingle.classList.add('primary');
-      els.btnModeQuad.classList.remove('primary');
-      refreshImage();
-    };
-    els.btnRefresh.onclick = () => { liveMode = true; refreshImage(); };
-    els.btnBackLive.onclick = () => { stopPlay(); liveMode = true; refreshImage(); };
-    els.btnLoadFrames.onclick = loadFrames;
-    els.btnSnap.onclick = async () => {
-      const r = await fetch('/api/drone/snapshot?' + buildQuery(), { method: 'POST' });
-      const d = await r.json();
-      els.status.textContent = d.ok ? '已抓拍历史帧 #' + (d.frame.index + 1) : (d.error?.message || '抓拍失败');
-      await loadFrames();
-    };
-    els.timeline.addEventListener('input', () => {
-      if (frames.length === 0) return;
-      liveMode = false;
-      refreshImage();
-    });
-
-    function stopPlay() {
-      if (playTimer) { clearInterval(playTimer); playTimer = null; }
-      els.btnPlay.textContent = '播放回放';
-    }
-
-    els.btnPlay.onclick = async () => {
-      if (playTimer) { stopPlay(); return; }
-      await loadFrames();
-      if (frames.length === 0) { els.frameInfo.textContent = '暂无历史帧，请先抓拍或等待自动录制'; return; }
-      liveMode = false;
-      let idx = 0;
-      els.timeline.value = '0';
-      refreshImage();
-      els.btnPlay.textContent = '暂停';
-      playTimer = setInterval(() => {
-        idx = (idx + 1) % frames.length;
-        els.timeline.value = String(idx);
-        refreshImage();
-      }, 900);
-    };
-
-    els.btnAuto.onclick = () => {
-      if (autoTimer) {
-        clearInterval(autoTimer);
-        autoTimer = null;
-        els.btnAuto.textContent = '自动刷新：关';
-      } else {
-        autoTimer = setInterval(() => { if (liveMode) refreshImage(); }, 3000);
-        els.btnAuto.textContent = '自动刷新：开 (3s)';
-      }
-    };
-
-    async function exportVideo(orbit) {
-      els.videoStatus.textContent = orbit ? '正在合成静态 360° 环绕 MP4…' : '正在合成固定机位行为跟拍 MP4…';
-      els.btnOrbitMp4.disabled = true;
-      els.btnReplayMp4.disabled = true;
-      try {
-        const body = {
-          orbit,
-          cameraMode: els.camMode.value,
-          mode,
-          yaw: Number(els.yaw.value),
-          pitch: Number(els.pitch.value),
-          orbitDegrees: orbit ? 360 : 0,
-          orbitFrames: orbit ? 24 : undefined,
-          fps: orbit ? 12 : Number(els.vidFps.value),
-          cutawayY: els.cutEnable.checked ? Number(els.cutY.value) : null,
-        };
-        const res = await fetch('/api/drone/video', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json();
-        if (!data.ok) {
-          els.videoStatus.textContent = '导出失败：' + (data.error?.message || '未知错误');
-          return;
-        }
-        const v = data.video;
-        els.videoStatus.textContent = `完成：${v.frameCount} 帧 · ${v.width}×${v.height} · ${Math.round(v.bytes / 1024)} KB`;
-        els.videoPlayer.src = v.url + '?_t=' + Date.now();
-        els.videoPlayer.hidden = false;
-        els.videoDownload.href = v.url;
-        els.videoDownload.hidden = false;
-      } catch (err) {
-        els.videoStatus.textContent = '请求失败：' + String(err);
-      } finally {
-        els.btnOrbitMp4.disabled = false;
-        els.btnReplayMp4.disabled = false;
-      }
-    }
-
-    els.btnOrbitMp4.onclick = () => exportVideo(true);
-    els.btnReplayMp4.onclick = () => exportVideo(false);
-
-    syncLabels();
-    loadFrames();
-    refreshImage();
-  </script>
+  <script type="module" src="./drone-console.js"></script>
 </body>
 </html>

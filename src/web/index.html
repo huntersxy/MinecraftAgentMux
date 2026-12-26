@@ -4,29 +4,56 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <meta name="description" content="MinecraftAgentMux 持久 2D 世界地图：作用域切换、图层图例、热点详情与证据时间线。" />
+  <meta name="description" content="MinecraftAgentMux 实时任务监控台：航天级遥测仪表、2D 世界图集、多通道示波器、双层协同控制与 3D 无人机视角。" />
   <meta
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http: https:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
   />
-  <title>MinecraftAgentMux · 世界地图</title>
-  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzIyYzU1ZSIvPjxwYXRoIGQ9Ik04IDlsMTYgMy0xIDE1LTE1LTN6IiBmaWxsPSIjZmZmIi8+PC9zdmc+" />
+  <title>MinecraftAgentMux · 任务监控台</title>
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iNCIgZmlsbD0iIzBkMTIxYiIvPjxwYXRoIGQ9Ik0xNiA1bDkgMTgtOS00LTkgNHoiIGZpbGw9IiMwNmI2ZDQiLz48L3N2Zz4=" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body class="map-page">
-  <a class="skip-link" href="#map-viewport">跳到地图</a>
+  <a class="skip-link" href="#map-viewport">跳到主地图视口</a>
 
-  <div id="map-root" class="map-app" data-map-viewer>
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <div class="brand-text">
-          <h1 class="brand-title">MinecraftAgentMux · 世界地图</h1>
-          <p class="brand-sub">持久 2D 世界图集 · 热点、归属与证据时间线</p>
+  <div id="map-root" class="map-app mc-console" data-map-viewer>
+    <!-- Top Mission Telemetry Ribbon -->
+    <header class="topbar mc-ribbon">
+      <div class="mc-ribbon-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-text">
+            <h1 class="brand-title">MinecraftAgentMux</h1>
+            <span class="brand-sub">MISSION CONTROL</span>
+          </div>
+        </div>
+
+        <div class="mc-divider" aria-hidden="true"></div>
+
+        <div class="mc-link-block" aria-live="polite">
+          <span class="mc-link-state" data-mc-role="session-link-state" data-tone="muted">○ 待命离线</span>
+          <span class="mc-callsign" data-mc-role="callsign">未连接游戏会话</span>
+        </div>
+
+        <div class="mc-divider mc-hide-sm" aria-hidden="true"></div>
+
+        <div class="mc-clocks mc-hide-md" aria-label="任务时钟与延迟">
+          <span class="mc-clock-item">
+            <span class="mc-k">MET</span>
+            <span class="mc-v" data-mc-role="met-clock">T+00:00:00</span>
+          </span>
+          <span class="mc-clock-item">
+            <span class="mc-k">SYS</span>
+            <span class="mc-v" data-mc-role="utc-clock">--:--:-- LOC</span>
+          </span>
+          <span class="mc-clock-item">
+            <span class="mc-k">RTT</span>
+            <span class="mc-v" data-mc-role="rtt-readout">— ms</span>
+          </span>
         </div>
       </div>
 
-      <div class="topbar-controls">
+      <div class="topbar-controls mc-ribbon-right">
         <label class="field scope-field">
           <span class="field-label">作用域</span>
           <select data-map-role="scope-select" aria-label="选择地图作用域" disabled>
@@ -35,12 +62,22 @@
         </label>
 
         <div class="status-group" aria-live="polite">
-          <span class="status-pill" data-map-role="conn-state" data-state="loading">
+          <span class="status-inline" data-map-role="conn-state" data-state="loading">
             <span class="status-dot" aria-hidden="true"></span>
             <span data-map-role="conn-text">加载中…</span>
           </span>
-          <span class="meta-text" data-map-role="last-updated">尚未刷新</span>
+          <span class="meta-text mc-hide-lg" data-map-role="last-updated">尚未刷新</span>
         </div>
+
+        <label class="field mc-poll-field" title="遥测数据轮询周期">
+          <span class="field-label">采样</span>
+          <select data-mc-role="poll-rate" aria-label="遥测轮询频率">
+            <option value="1000">1s</option>
+            <option value="2000" selected>2s</option>
+            <option value="5000">5s</option>
+            <option value="0">暂停</option>
+          </select>
+        </label>
 
         <div class="action-group">
           <button
@@ -55,10 +92,15 @@
             data-map-role="rescan-button"
             title="请求服务端重扫当前作用域（POST /api/map/refresh）"
           >重扫</button>
+          <button
+            type="button"
+            class="btn"
+            data-mc-role="session-modal-btn"
+            title="连接或断开 Minecraft 游戏服务器"
+          >会话管理</button>
           <a
             href="/ui/drone.html"
             class="btn"
-            style="text-decoration:none;display:inline-flex;align-items:center;"
             title="打开 3D 第三人称无人机视角与历史回放"
           >3D 无人机</a>
           <button
@@ -75,64 +117,479 @@
     <div class="notice-banner error-banner" data-map-role="error-banner" role="alert" hidden></div>
     <div class="notice-line" data-map-role="action-notice" role="status" aria-live="polite" hidden></div>
 
-    <main class="map-layout">
-      <section class="panel map-panel" aria-label="2D 世界地图">
-        <div class="map-toolbar">
-          <div class="zoom-controls" role="group" aria-label="缩放控制">
-            <button type="button" class="btn btn-icon" data-map-role="zoom-out" aria-label="缩小地图" title="缩小（-）">−</button>
-            <span class="zoom-level" data-map-role="zoom-level" aria-live="off">100%</span>
-            <button type="button" class="btn btn-icon" data-map-role="zoom-in" aria-label="放大地图" title="放大（+）">+</button>
-            <button type="button" class="btn" data-map-role="zoom-reset" title="重置视图（0）">重置视图</button>
+    <!-- 3-Column Aerospace Mission Control Workspace -->
+    <main class="mc-workspace map-layout">
+      <!-- LEFT RAIL: Flight Attitude, Bio-Vitals, World & Protocol Diagnostics -->
+      <aside class="mc-rail mc-left-rail" aria-label="实时飞行与系统遥测">
+        <!-- Module 1: Attitude & Kinematics -->
+        <section class="mc-block" aria-labelledby="sec-flight">
+          <div class="mc-block-head">
+            <h2 class="mc-block-title" id="sec-flight">姿态与空间动力学</h2>
+            <span class="mc-block-tag" data-mc-role="dimension-val">—</span>
           </div>
-          <div class="map-summary" data-map-role="scene-summary">等待地图数据…</div>
-        </div>
 
-        <div
-          class="map-viewport"
-          id="map-viewport"
-          data-map-role="viewport"
-          tabindex="0"
-          role="region"
-          aria-label="2D 世界地图：拖动平移，滚轮缩放，Tab 选择热点标记"
-          aria-describedby="map-help"
-        >
-          <canvas class="map-canvas" data-map-role="canvas" aria-hidden="true"></canvas>
-          <div class="map-overlay" data-map-role="markers"></div>
-          <div class="map-fallback-chip" data-map-role="fallback-notice" hidden>底图不可用 · 已使用本地绘制</div>
-          <div class="map-state" data-map-role="map-state" role="status" hidden></div>
-        </div>
-
-        <div class="map-footer">
-          <span class="map-help" id="map-help">拖动平移 · 滚轮缩放 · 点击热点标记查看详情；键盘聚焦地图后可用 + / − / 0 与方向键。</span>
-          <span class="cursor-coords" data-map-role="cursor-coords" aria-hidden="true">X — · Z —</span>
-        </div>
-      </section>
-
-      <aside class="map-side" aria-label="地图信息">
-        <section class="panel side-panel" aria-labelledby="legend-heading">
-          <div class="panel-head">
-            <h2 class="panel-title" id="legend-heading">图层与图例</h2>
-            <span class="panel-hint">勾选切换服务端图层</span>
+          <div class="mc-instrument-well">
+            <svg
+              class="mc-attitude-svg"
+              data-mc-role="attitude-svg"
+              viewBox="0 0 260 116"
+              role="img"
+              aria-label="航向罗盘与俯仰姿态指示器"
+            ></svg>
           </div>
-          <div class="layer-toggles" data-map-role="layer-toggles" role="group" aria-label="图层开关"></div>
-          <div class="legend-list" data-map-role="legend" aria-live="polite"></div>
+
+          <div class="mc-coord-grid">
+            <div class="mc-coord-cell">
+              <span class="mc-cell-k">POS X</span>
+              <span class="mc-cell-v" data-mc-role="coord-x">—</span>
+            </div>
+            <div class="mc-coord-cell">
+              <span class="mc-cell-k">ALT Y</span>
+              <span class="mc-cell-v" data-mc-role="coord-y">—</span>
+            </div>
+            <div class="mc-coord-cell">
+              <span class="mc-cell-k">POS Z</span>
+              <span class="mc-cell-v" data-mc-role="coord-z">—</span>
+            </div>
+          </div>
+
+          <dl class="mc-kv-list">
+            <div class="mc-kv-row">
+              <dt>方块网格</dt>
+              <dd data-mc-role="block-coord">(—, —, —)</dd>
+            </div>
+            <div class="mc-kv-row">
+              <dt>合速率 / 矢量</dt>
+              <dd><span data-mc-role="speed-val">—</span> · <span class="mc-muted-mono" data-mc-role="vel-vec">v(—, —, —)</span></dd>
+            </div>
+            <div class="mc-kv-row">
+              <dt>模式 / 导航</dt>
+              <dd><span data-mc-role="gamemode-val">—</span> · <span data-mc-role="nav-engine-val">—</span></dd>
+            </div>
+          </dl>
         </section>
 
-        <section class="panel side-panel detail-panel" aria-labelledby="detail-heading">
-          <div class="panel-head">
-            <h2 class="panel-title" id="detail-heading">热点详情</h2>
-            <span class="panel-hint" data-map-role="detail-hint"></span>
+        <!-- Module 2: Bio-Vitals & Loadout -->
+        <section class="mc-block" aria-labelledby="sec-vitals">
+          <div class="mc-block-head">
+            <h2 class="mc-block-title" id="sec-vitals">生命体征与载荷</h2>
+            <span class="mc-block-tag" data-mc-role="hp-state" data-tone="muted">无信号</span>
           </div>
-          <div class="detail-body" data-map-role="detail" aria-live="polite"></div>
+
+          <div class="mc-meters">
+            <div class="mc-meter">
+              <div class="mc-meter-head">
+                <span class="mc-meter-label">生命值 HP</span>
+                <span class="mc-meter-num" data-mc-role="hp-val">— / 20</span>
+              </div>
+              <div class="meter-track" data-mc-role="hp-bar" data-tone="muted">
+                <div class="meter-fill"></div>
+              </div>
+            </div>
+
+            <div class="mc-meter">
+              <div class="mc-meter-head">
+                <span class="mc-meter-label">饥饿度 FOOD</span>
+                <span class="mc-meter-num"><span data-mc-role="food-val">— / 20</span> · <span class="mc-sub-num" data-mc-role="food-sat">饱和 —</span></span>
+              </div>
+              <div class="meter-track" data-mc-role="food-bar" data-tone="muted">
+                <div class="meter-fill"></div>
+              </div>
+            </div>
+
+            <div class="mc-meter">
+              <div class="mc-meter-head">
+                <span class="mc-meter-label">供氧量 O2</span>
+                <span class="mc-meter-num"><span data-mc-role="o2-val">— / 20</span> · <span class="mc-sub-num" data-mc-role="o2-state" data-tone="muted">无信号</span></span>
+              </div>
+              <div class="meter-track" data-mc-role="o2-bar" data-tone="muted">
+                <div class="meter-fill"></div>
+              </div>
+            </div>
+
+            <div class="mc-meter">
+              <div class="mc-meter-head">
+                <span class="mc-meter-label">经验等级 XP</span>
+                <span class="mc-meter-num"><span data-mc-role="xp-val">LV —</span> · <span class="mc-sub-num" data-mc-role="xp-pts">—</span></span>
+              </div>
+              <div class="meter-track" data-mc-role="xp-bar" data-tone="muted">
+                <div class="meter-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mc-loadout-row">
+            <div class="mc-loadout-k">手持装备</div>
+            <div class="mc-loadout-v">
+              <span class="mc-held-name" data-mc-role="held-item-name">—</span>
+              <span class="mc-held-meta" data-mc-role="held-item-meta">未连接</span>
+            </div>
+          </div>
+
+          <div class="mc-effects-row" data-mc-role="effects-list">
+            <span class="muted-inline">无激活状态效果</span>
+          </div>
+
+          <div class="mc-threat-strip" data-mc-role="threat-banner" data-tone="muted">
+            威胁监测待命 · 连接后自动追踪敌对实体与受击事件
+          </div>
+        </section>
+
+        <!-- Module 3: World Cycle, Protocol & Modded Registry -->
+        <section class="mc-block" aria-labelledby="sec-proto">
+          <div class="mc-block-head">
+            <h2 class="mc-block-title" id="sec-proto">世界环境与协议诊断</h2>
+            <span class="mc-block-tag" data-mc-role="proto-ping">—</span>
+          </div>
+
+          <div class="mc-daylight-wrap">
+            <svg
+              class="mc-daylight-svg"
+              data-mc-role="daylight-svg"
+              viewBox="0 0 260 32"
+              role="img"
+              aria-label="Minecraft 24000 tick 昼夜周期指示条"
+            ></svg>
+            <div class="mc-world-meta">
+              <span data-mc-role="world-day">世界时钟未同步</span>
+              <span data-mc-role="world-weather">—</span>
+            </div>
+          </div>
+
+          <div class="mc-proto-server" data-mc-role="proto-server">未连接</div>
+
+          <div class="mc-stat-grid-3">
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">区块包</span>
+              <span class="mc-cell-v" data-mc-role="proto-chunks">—</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">区块批次</span>
+              <span class="mc-cell-v" data-mc-role="proto-batches">—</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">心跳包</span>
+              <span class="mc-cell-v" data-mc-role="proto-keepalive">—</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">解析错误</span>
+              <span class="mc-cell-v" data-mc-role="proto-errors">—</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">配方旁路</span>
+              <span class="mc-cell-v" data-mc-role="proto-bypass">—</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">模组数</span>
+              <span class="mc-cell-v" data-mc-role="reg-mods">—</span>
+            </div>
+          </div>
+
+          <div class="mc-reg-line">
+            <span>方块 <strong data-mc-role="reg-blocks">—</strong></span>
+            <span>· 物品 <strong data-mc-role="reg-items">—</strong></span>
+            <span>· 配方 <strong data-mc-role="reg-recipes">—</strong></span>
+            <span>· 实体 <strong data-mc-role="reg-entities">—</strong></span>
+            <span>· 指南 <strong data-mc-role="reg-guides">—</strong></span>
+          </div>
+
+          <details class="mc-mod-details">
+            <summary>服务端模组注册目录</summary>
+            <div class="mc-mod-list" data-mc-role="mod-list-wrap">
+              <span class="muted-inline">无扩展模组目录</span>
+            </div>
+          </details>
+        </section>
+      </aside>
+
+      <!-- CENTER STAGE: 2D World Atlas + Bottom Multi-Channel Telemetry Dock -->
+      <div class="mc-center-stage">
+        <section class="panel map-panel" aria-label="2D 世界地图">
+          <div class="map-toolbar">
+            <div class="zoom-controls" role="group" aria-label="缩放控制">
+              <button type="button" class="btn btn-icon" data-map-role="zoom-out" aria-label="缩小地图" title="缩小（-）">−</button>
+              <span class="zoom-level" data-map-role="zoom-level" aria-live="off">100%</span>
+              <button type="button" class="btn btn-icon" data-map-role="zoom-in" aria-label="放大地图" title="放大（+）">+</button>
+              <button type="button" class="btn" data-map-role="zoom-reset" title="重置视图（0）">重置</button>
+            </div>
+            <div class="map-summary" data-map-role="scene-summary">等待地图数据…</div>
+          </div>
+
+          <div
+            class="map-viewport"
+            id="map-viewport"
+            data-map-role="viewport"
+            tabindex="0"
+            role="region"
+            aria-label="2D 世界地图：拖动平移，滚轮缩放，Tab 选择热点标记"
+            aria-describedby="map-help"
+          >
+            <canvas class="map-canvas" data-map-role="canvas" aria-hidden="true"></canvas>
+            <div class="map-overlay" data-map-role="markers"></div>
+            <div class="map-fallback-chip" data-map-role="fallback-notice" hidden>底图不可用 · 本地矢量绘制</div>
+            <div class="map-state" data-map-role="map-state" role="status" hidden></div>
+          </div>
+
+          <div class="map-footer">
+            <span class="map-help" id="map-help">拖动平移 · 滚轮缩放 · 点击热点查看详情 · 键盘 +/−/0 与方向键</span>
+            <span class="cursor-coords" data-map-role="cursor-coords" aria-hidden="true">X — · Z —</span>
+          </div>
+        </section>
+
+        <!-- Bottom Multi-Channel Telemetry Dock -->
+        <section class="mc-dock" data-mc-role="telemetry-dock" aria-label="多通道实时遥测舱">
+          <div class="mc-dock-bar">
+            <div class="mc-tabs" role="tablist" aria-label="遥测舱视图">
+              <button type="button" class="mc-tab is-active" role="tab" aria-selected="true" data-dock-tab="oscilloscope">波形示波器</button>
+              <button type="button" class="mc-tab" role="tab" aria-selected="false" data-dock-tab="events">实时事件流</button>
+              <button type="button" class="mc-tab" role="tab" aria-selected="false" data-dock-tab="drone">3D 无人机画中画</button>
+              <button type="button" class="mc-tab" role="tab" aria-selected="false" data-dock-tab="roster">在线玩家与能力矩阵</button>
+            </div>
+            <button type="button" class="btn btn-xs" data-mc-role="dock-toggle" aria-expanded="true">收起</button>
+          </div>
+
+          <!-- Dock Tab 1: Oscilloscope -->
+          <div class="mc-dock-body" data-dock-panel="oscilloscope" role="tabpanel">
+            <div class="mc-osc-toolbar">
+              <div class="mc-osc-legend" data-mc-role="osc-legend"></div>
+              <div class="mc-osc-readouts">
+                <span class="mc-osc-hover" data-mc-role="osc-hover">悬停波形查看精确采样点</span>
+                <span class="mc-osc-stats" data-mc-role="osc-stats">等待采样…</span>
+              </div>
+            </div>
+            <div class="mc-osc-canvas-wrap">
+              <canvas class="mc-osc-canvas" data-mc-role="osc-canvas"></canvas>
+            </div>
+          </div>
+
+          <!-- Dock Tab 2: Live SSE + Telemetry Event Log -->
+          <div class="mc-dock-body" data-dock-panel="events" role="tabpanel" hidden>
+            <div class="mc-log-toolbar">
+              <span class="mc-sse-state" data-mc-role="sse-status" data-tone="muted">○ SSE 连接中…</span>
+              <div class="mc-log-actions">
+                <select class="mc-select-xs" data-mc-role="log-filter" aria-label="筛选日志通道">
+                  <option value="all">全部通道</option>
+                  <option value="SESSION">SESSION</option>
+                  <option value="VITALS">VITALS</option>
+                  <option value="WORLD">WORLD</option>
+                  <option value="LAYER">LAYER</option>
+                  <option value="SSE">SSE</option>
+                  <option value="CMD">CMD</option>
+                  <option value="PROTO">PROTO</option>
+                  <option value="ROSTER">ROSTER</option>
+                  <option value="warn">告警</option>
+                  <option value="error">错误</option>
+                </select>
+                <button type="button" class="btn btn-xs" data-mc-role="log-pause-btn">暂停</button>
+                <button type="button" class="btn btn-xs" data-mc-role="log-clear-btn">清空</button>
+              </div>
+            </div>
+            <div class="mc-event-log" data-mc-role="event-log" role="log" aria-live="polite"></div>
+          </div>
+
+          <!-- Dock Tab 3: Live 3D Drone Picture-in-Picture -->
+          <div class="mc-dock-body" data-dock-panel="drone" role="tabpanel" hidden>
+            <div class="mc-drone-pip-layout">
+              <div class="mc-drone-pip-frame">
+                <img class="mc-drone-pip-img" data-mc-role="drone-pip-img" referrerpolicy="no-referrer" alt="3D 无人机实时画面" hidden />
+              </div>
+              <div class="mc-drone-pip-side">
+                <div class="mc-drone-pip-meta" data-mc-role="drone-pip-meta">切换至此标签页加载实时 3D 体素俯视图</div>
+                <div class="mc-drone-pip-actions">
+                  <button type="button" class="btn btn-xs" data-mc-role="drone-pip-refresh">刷新画面</button>
+                  <button type="button" class="btn btn-xs" data-mc-role="drone-pip-mode">切四视图</button>
+                  <button type="button" class="btn btn-xs" data-mc-role="drone-pip-snap">抓拍存档帧</button>
+                  <a class="btn btn-xs btn-primary" href="/ui/drone.html">全屏无人机工作台 →</a>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dock Tab 4: Player Roster & GO/NO-GO Capability Matrix -->
+          <div class="mc-dock-body" data-dock-panel="roster" role="tabpanel" hidden>
+            <div class="mc-roster-split">
+              <div class="mc-roster-col">
+                <div class="mc-subhead">
+                  <span>在线玩家列表</span>
+                  <span class="mc-muted-mono" data-mc-role="roster-count">0 人在线</span>
+                </div>
+                <div class="mc-roster-list" data-mc-role="roster-list"></div>
+              </div>
+              <div class="mc-cap-col">
+                <div class="mc-subhead">
+                  <span>后端能力自检矩阵 GO / NO-GO</span>
+                  <span class="mc-muted-mono" data-mc-role="cap-summary">等待能力矩阵…</span>
+                </div>
+                <div class="mc-cap-grid" data-mc-role="cap-grid"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT RAIL: Dual-Layer Companion Control + Tabbed Inspector -->
+      <aside class="mc-rail mc-right-rail map-side" aria-label="双层指令控制与详情检查器">
+        <!-- Upper Block: Dual-Layer Companion Control -->
+        <section class="mc-block mc-layer-control" aria-labelledby="sec-layers">
+          <div class="mc-block-head">
+            <h2 class="mc-block-title" id="sec-layers">双层协同控制</h2>
+            <span class="mc-block-tag" data-mc-role="layer-state" data-tone="muted">—</span>
+          </div>
+
+          <div class="mc-layer-stats">
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">姿态</span>
+              <span class="mc-cell-v" data-mc-role="layer-posture">—</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">待执行</span>
+              <span class="mc-cell-v" data-mc-role="layer-pending">0</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">回报数</span>
+              <span class="mc-cell-v" data-mc-role="layer-reports">0</span>
+            </div>
+            <div class="mc-stat-cell">
+              <span class="mc-cell-k">待确认</span>
+              <span class="mc-cell-v" data-mc-role="layer-wakeups">0</span>
+            </div>
+          </div>
+
+          <div class="mc-latest-report" data-mc-role="layer-latest-report">暂无 Worker 执行回报</div>
+
+          <div class="mc-posture-grid" data-mc-role="posture-buttons" role="group" aria-label="伴随姿态切换"></div>
+
+          <form class="mc-cmd-form" data-mc-role="cmd-form">
+            <div class="mc-cmd-row">
+              <select class="mc-select-xs" data-mc-role="cmd-target" aria-label="指令目标">
+                <option value="directive">Worker 指令</option>
+                <option value="chat">游戏内聊天</option>
+              </select>
+              <select class="mc-select-xs" data-mc-role="cmd-mode" aria-label="指令模式">
+                <option value="steer">steer</option>
+                <option value="interrupt">interrupt</option>
+                <option value="queue">queue</option>
+                <option value="cancel">cancel</option>
+              </select>
+              <button type="button" class="btn btn-xs btn-danger" data-mc-role="stop-worker-btn" title="立即向 Worker 发送停止信号">紧急停止</button>
+            </div>
+            <div class="mc-cmd-input-row">
+              <input
+                type="text"
+                class="mc-input"
+                data-mc-role="cmd-input"
+                placeholder="输入指令内容或游戏内聊天消息…"
+                autocomplete="off"
+              />
+              <button type="submit" class="btn btn-primary btn-xs">发送</button>
+            </div>
+            <div class="mc-cmd-feedback" data-mc-role="cmd-feedback" aria-live="polite"></div>
+          </form>
+        </section>
+
+        <!-- Lower Block: Tabbed Inspector (Hotspot Detail, Map Layers, Context Pack, Presets) -->
+        <section class="mc-block mc-inspector" aria-label="检查器">
+          <div class="mc-tabs mc-side-tabs" role="tablist" aria-label="右侧检查器面板">
+            <button type="button" class="mc-tab is-active" role="tab" aria-selected="true" data-side-tab="detail">热点详情</button>
+            <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="layers">图层图例</button>
+            <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="context">上下文包</button>
+            <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="presets">预设库</button>
+          </div>
+
+          <div class="mc-inspector-body">
+            <!-- Side Tab 1: Map Hotspot Detail (owned by map-viewer.js) -->
+            <div class="side-panel detail-panel" data-side-panel="detail" role="tabpanel">
+              <div class="panel-head">
+                <h2 class="panel-title" id="detail-heading">热点与证据检查</h2>
+                <span class="panel-hint" data-map-role="detail-hint"></span>
+              </div>
+              <div class="detail-body" data-map-role="detail" aria-live="polite"></div>
+            </div>
+
+            <!-- Side Tab 2: Map Layers & Legend (owned by map-viewer.js) -->
+            <div class="side-panel" data-side-panel="layers" role="tabpanel" hidden>
+              <div class="panel-head">
+                <h2 class="panel-title" id="legend-heading">服务端图层开关</h2>
+                <span class="panel-hint">勾选实时切换渲染层</span>
+              </div>
+              <div class="layer-toggles" data-map-role="layer-toggles" role="group" aria-label="图层开关"></div>
+              <div class="legend-list" data-map-role="legend" aria-live="polite"></div>
+            </div>
+
+            <!-- Side Tab 3: Live Context Pack Inspector -->
+            <div class="side-panel" data-side-panel="context" role="tabpanel" hidden>
+              <div class="mc-panel-controls">
+                <select class="mc-select-xs" data-mc-role="context-audience" aria-label="选择上下文受众">
+                  <option value="worker" selected>Worker 上下文</option>
+                  <option value="chat">Chat 上下文</option>
+                  <option value="plugin">Plugin 上下文</option>
+                </select>
+                <button type="button" class="btn btn-xs" data-mc-role="context-refresh-btn">刷新上下文</button>
+              </div>
+              <div class="mc-ctx-list" data-mc-role="context-list"></div>
+            </div>
+
+            <!-- Side Tab 4: Preset Registry Catalog -->
+            <div class="side-panel" data-side-panel="presets" role="tabpanel" hidden>
+              <div class="mc-panel-controls">
+                <input
+                  type="search"
+                  class="mc-input"
+                  data-mc-role="presets-search"
+                  placeholder="检索预设名称、分类或描述…"
+                  autocomplete="off"
+                />
+                <span class="mc-muted-mono" data-mc-role="presets-count">0 / 0</span>
+              </div>
+              <div class="mc-presets-list" data-mc-role="presets-list"></div>
+            </div>
+          </div>
         </section>
       </aside>
     </main>
+
+    <!-- Native Session Connect / Disconnect Modal -->
+    <dialog class="mc-dialog" data-mc-role="session-dialog" aria-labelledby="session-dialog-title">
+      <div class="mc-dialog-head">
+        <h2 id="session-dialog-title">Minecraft 会话连接管理</h2>
+        <button type="button" class="btn btn-xs" data-mc-role="session-dialog-close" aria-label="关闭窗口">关闭</button>
+      </div>
+      <form class="mc-dialog-form" data-mc-role="session-form">
+        <label class="mc-form-field">
+          <span>服务器地址 Host</span>
+          <input type="text" class="mc-input" data-mc-role="session-host" placeholder="例如 n2-27.yxsjmc.cn" required />
+        </label>
+        <div class="mc-form-row-2">
+          <label class="mc-form-field">
+            <span>端口 Port</span>
+            <input type="number" class="mc-input" data-mc-role="session-port" min="1" max="65535" value="25565" required />
+          </label>
+          <label class="mc-form-field">
+            <span>认证方式 Auth</span>
+            <select class="mc-input" data-mc-role="session-auth">
+              <option value="offline" selected>offline（离线）</option>
+              <option value="microsoft">microsoft（正版）</option>
+            </select>
+          </label>
+        </div>
+        <label class="mc-form-field">
+          <span>角色名称 Username</span>
+          <input type="text" class="mc-input" data-mc-role="session-user" placeholder="例如 Gemini_aistudio" />
+        </label>
+        <div class="mc-dialog-msg" data-mc-role="session-dialog-msg" aria-live="polite"></div>
+        <div class="mc-dialog-actions">
+          <button type="button" class="btn btn-danger" data-mc-role="session-disconnect-btn">断开当前会话</button>
+          <button type="submit" class="btn btn-primary" data-mc-role="session-connect-submit">连接并同步世界</button>
+        </div>
+      </form>
+    </dialog>
   </div>
 
   <noscript>
-    <div class="noscript">此地图页面需要启用 JavaScript 才能加载世界图集数据并显示交互式热点。</div>
+    <div class="noscript">此任务监控台需要启用 JavaScript 才能加载实时遥测与 2D 世界图集。</div>
   </noscript>
 
   <script type="module" src="./map-viewer.js"></script>
+  <script type="module" src="./telemetry-console.js"></script>
 </body>
 </html>

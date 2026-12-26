@@ -44,6 +44,11 @@ import {
 } from '../runtime/adapters/compat-context-protocol.ts';
 import { nodePlatform } from '../runtime/platform/node.ts';
 import { createPresetSandbox } from '../runtime/sandbox/preset-sandbox.ts';
+import {
+  createInMemoryAtlasRepository,
+  createInMemoryMemoryRepository,
+  createInMemoryPresetRepository,
+} from '../runtime/storage/memory-repositories.ts';
 import { createPostgresAtlasRepository } from '../runtime/storage/postgres-atlas-repository.ts';
 import { createPostgresMemoryRepository } from '../runtime/storage/postgres-memory-repository.ts';
 import { createPostgresPresetRepository } from '../runtime/storage/postgres-preset-repository.ts';
@@ -65,7 +70,7 @@ export interface SqlPoolLike extends SqlQueryable {
 
 /** Result of the injectable database opener; the default `openDatabase` satisfies it. */
 export interface ProcessOpenDatabaseResult {
-  readonly pool: SqlPoolLike;
+  readonly pool: SqlPoolLike | null;
   readonly connectionString: string;
   readonly appliedMigrations: readonly string[];
 }
@@ -266,7 +271,7 @@ async function bootstrapDatabase(
     pool: opened.pool,
     connectionString: opened.connectionString,
     appliedMigrations: opened.appliedMigrations,
-    owned: true,
+    owned: opened.pool !== null,
   };
 }
 
@@ -418,12 +423,19 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
 
   try {
     const pool = boot.pool;
+    const memoryFallback = pool === null && options.memory === undefined;
     const memoryRepository = options.memoryRepository
-      ?? (pool !== null ? createPostgresMemoryRepository(pool) : null);
+      ?? (pool !== null
+        ? createPostgresMemoryRepository(pool)
+        : (memoryFallback ? createInMemoryMemoryRepository() : null));
     const atlasRepository = options.atlasRepository
-      ?? (pool !== null ? createPostgresAtlasRepository(pool) : null);
+      ?? (pool !== null
+        ? createPostgresAtlasRepository(pool)
+        : (memoryFallback ? createInMemoryAtlasRepository() : null));
     const presetRepository = options.presetRepository
-      ?? (pool !== null ? createPostgresPresetRepository(pool) : null);
+      ?? (pool !== null
+        ? createPostgresPresetRepository(pool)
+        : (memoryFallback ? createInMemoryPresetRepository() : null));
 
     let memory = options.memory ?? null;
     if (memory === null) {
