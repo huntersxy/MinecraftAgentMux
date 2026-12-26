@@ -3,6 +3,8 @@
  *  - modded block physics / open-door passability (`installModdedBlockCompat`)
  *  - play-state protocol diagnostics & transport-wrapper detection (`installProtocolDiagnostics`)
  *  - adaptive keep_alive watchdog (`installKeepAliveWatchdog`)
+ *  - crafting slot timeout fallback (`installCraftingSlotTimeoutFix`)
+ *  - vehicle/passenger dismount reconciliation (`installVehiclePassengerReconcileFix`)
  *
  * Recipe packet decoding/bypass is shared with `src/runtime/session/compat.ts`.
  */
@@ -618,5 +620,173 @@ export function installCraftingSlotTimeoutFix(
   }
 
   bot._mcAgentCraftingSlotFixInstalled = true;
+  return true;
+}
+
+interface VehicleEntityLike {
+  id: number;
+  vehicle?: VehicleEntityLike | null;
+  passengers?: VehicleEntityLike[];
+}
+
+interface VehicleFixClientLike {
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+}
+
+interface VehicleFixBotLike {
+  _client?: VehicleFixClientLike;
+  entity?: VehicleEntityLike | null;
+  entities?: Record<string, VehicleEntityLike | undefined>;
+  vehicle?: VehicleEntityLike | null;
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  emit?: (event: string, ...args: unknown[]) => boolean;
+  _mcAgentVehicleReconcileInstalled?: boolean;
+}
+
+/**
+ * Reconciles stale `bot.vehicle` and entity passenger links in Mineflayer 4.39.1.
+ *
+ * Upstream Mineflayer's `set_passengers` handler only updates `bot.vehicle` when
+ * `bot.entity.id` appears in the incoming passenger list; when a vehicle sends a
+ * replacement list omitting the bot (e.g. dismount or being released by another
+ * player), `bot.vehicle` remains stale. Upstream also subscribes to `entityGone`
+ * on `bot._client` instead of `bot`, so despawned vehicles are never cleared.
+ */
+export function installVehiclePassengerReconcileFix(botInput: unknown): boolean {
+  if (!isRecord(botInput)) return false;
+  const bot = botInput as unknown as VehicleFixBotLike;
+  if (bot._mcAgentVehicleReconcileInstalled === true) return true;
+  const client = bot._client;
+  if (!client || typeof client.on !== 'function') return false;
+
+  const detachPassengerFromVehicle = (
+    vehicle: VehicleEntityLike | null | undefined,
+    passengerId: number,
+  ): void => {
+    if (!vehicle || !Array.isArray(vehicle.passengers)) return;
+    for (let i = vehicle.passengers.length - 1; i >= 0; i -= 1) {
+      if (vehicle.passengers[i]?.id === passengerId) {
+        vehicle.passengers.splice(i, 1);
+      }
+    }
+  };
+
+  const clearBotVehicle = (expectedVehicleId?: number): void => {
+    const currentVehicle = bot.vehicle;
+    const botEntity = bot.entity ?? null;
+    if (currentVehicle && (expectedVehicleId === undefined || currentVehicle.id === expectedVehicleId)) {
+      bot.vehicle = null;
+      if (botEntity) {
+        detachPassengerFromVehicle(currentVehicle, botEntity.id);
+        if (botEntity.vehicle === currentVehicle || botEntity.vehicle?.id === currentVehicle.id) {
+          botEntity.vehicle = null;
+        }
+      }
+      bot.emit?.('dismount', currentVehicle);
+      return;
+    }
+    if (
+      botEntity?.vehicle
+      && (expectedVehicleId === undefined || botEntity.vehicle.id === expectedVehicleId)
+    ) {
+      detachPassengerFromVehicle(botEntity.vehicle, botEntity.id);
+      botEntity.vehicle = null;
+    }
+  };
+
+  const onSetPassengers = (packet: unknown): void => {
+    if (!isRecord(packet)) return;
+    const entityId = packet['entityId'];
+    const rawPassengers = packet['passengers'];
+    if (typeof entityId !== 'number' || !Array.isArray(rawPassengers)) return;
+
+    const passengerIds = new Set<number>();
+    for (const id of rawPassengers) {
+      if (typeof id === 'number') passengerIds.add(id);
+    }
+
+    const vehicle: VehicleEntityLike | null = entityId === -1
+      ? null
+      : (bot.entities?.[String(entityId)] ?? (bot.vehicle?.id === entityId ? bot.vehicle : null));
+
+    if (vehicle && Array.isArray(vehicle.passengers)) {
+      const seen = new Set<number>();
+      for (let i = vehicle.passengers.length - 1; i >= 0; i -= 1) {
+        const passenger: VehicleEntityLike | undefined = vehicle.passengers[i];
+        if (!passenger || !passengerIds.has(passenger.id) || seen.has(passenger.id)) {
+          vehicle.passengers.splice(i, 1);
+          if (passenger && !passengerIds.has(passenger.id)) {
+            if (passenger.vehicle === vehicle || passenger.vehicle?.id === entityId) {
+              passenger.vehicle = null;
+            }
+          }
+        } else {
+          seen.add(passenger.id);
+        }
+      }
+    }
+
+    if (bot.entities && entityId !== -1) {
+      for (const ent of Object.values(bot.entities)) {
+        if (!ent || passengerIds.has(ent.id)) continue;
+        if (ent.vehicle?.id === entityId) {
+          ent.vehicle = null;
+        }
+      }
+    }
+
+    const botId = bot.entity?.id;
+    if (typeof botId === 'number' && !passengerIds.has(botId)) {
+      clearBotVehicle(entityId);
+    }
+  };
+
+  const onEntityGone = (entityInput: unknown): void => {
+    if (!isRecord(entityInput)) return;
+    const entity = entityInput as unknown as VehicleEntityLike;
+    if (typeof entity.id !== 'number') return;
+    if (Array.isArray(entity.passengers)) {
+      for (const passenger of entity.passengers) {
+        if (passenger.vehicle === entity || passenger.vehicle?.id === entity.id) {
+          passenger.vehicle = null;
+        }
+      }
+      entity.passengers.length = 0;
+    }
+    if (entity.vehicle) {
+      detachPassengerFromVehicle(entity.vehicle, entity.id);
+      entity.vehicle = null;
+    }
+    clearBotVehicle(entity.id);
+  };
+
+  const onResetLifecycle = (): void => {
+    clearBotVehicle();
+  };
+
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    client.off?.('set_passengers', onSetPassengers);
+    client.off?.('end', dispose);
+    bot.off?.('entityGone', onEntityGone);
+    bot.off?.('death', onResetLifecycle);
+    bot.off?.('respawn', onResetLifecycle);
+    bot.off?.('end', dispose);
+  };
+
+  client.on('set_passengers', onSetPassengers);
+  bot.on?.('entityGone', onEntityGone);
+  bot.on?.('death', onResetLifecycle);
+  bot.on?.('respawn', onResetLifecycle);
+  client.once?.('end', dispose);
+  bot.once?.('end', dispose);
+
+  bot._mcAgentVehicleReconcileInstalled = true;
   return true;
 }
