@@ -1,6 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
+export class TurnInterruptedError extends Error {
+  constructor(message = 'Codex turn interrupted.') {
+    super(message);
+    this.name = 'TurnInterruptedError';
+    this.code = 'TURN_INTERRUPTED';
+  }
+}
+
 export async function startCodex({
   command, cwd, model, modelProvider, instructions, signal, dynamicTools = [], callTool,
 }) {
@@ -54,7 +62,7 @@ export async function startCodex({
 
   async function handleServerRequest({ id, method, params }) {
     const turn = activeTurn;
-    if (method !== 'item/tool/call' || !callTool || !turn || params?.threadId !== threadId
+    if (method !== 'item/tool/call' || !callTool || !turn || turn.interrupted || params?.threadId !== threadId
       || (turn.id && params.turnId !== turn.id)) {
       send({ id, error: { code: -32601, message: 'Request is unavailable in this Minecraft turn.' } });
       return;
@@ -92,6 +100,10 @@ export async function startCodex({
     if (message.method !== 'turn/completed' || params?.threadId !== threadId || !activeTurn) return;
     const { turn } = params;
     if (activeTurn.id && turn.id !== activeTurn.id) return;
+    if (activeTurn.interrupted || turn.status === 'interrupted' || turn.status === 'cancelled') {
+      activeTurn.reject(new TurnInterruptedError(activeTurn.interruptReason ?? `Codex turn ${turn.status}.`));
+      return;
+    }
     if (turn.status !== 'completed') {
       activeTurn.reject(new Error(turn.error?.message ?? `Codex turn ${turn.status}.`));
       return;
@@ -118,31 +130,64 @@ export async function startCodex({
     throw error;
   }
 
+  function interruptActiveTurn(reason = 'Codex turn interrupted.') {
+    const current = activeTurn;
+    if (!current || current.interrupted) return false;
+    current.interrupted = true;
+    current.interruptReason = reason;
+    current.controller.abort(new TurnInterruptedError(reason));
+    if (current.id && !failure) {
+      void request('turn/interrupt', { threadId, turnId: current.id }).catch(() => {});
+    }
+    // Guarantee the caller is unblocked even if the server does not emit turn/completed promptly.
+    const settleTimer = setTimeout(() => {
+      if (activeTurn === current) {
+        current.reject(new TurnInterruptedError(reason));
+      }
+    }, 2500);
+    if (typeof settleTimer.unref === 'function') settleTimer.unref();
+    current.settleTimer = settleTimer;
+    return true;
+  }
+
   return {
     threadId,
     model: resolvedModel,
-    async turn(text, outputSchema) {
+    isBusy() { return Boolean(activeTurn); },
+    interrupt(reason) { return interruptActiveTurn(reason); },
+    async turn(text, outputSchema, { signal: externalSignal } = {}) {
       if (failure) throw failure;
       if (activeTurn) throw new Error('A Minecraft chat turn is already running.');
       const controller = new AbortController();
-      const turnSignal = AbortSignal.any([signal, controller.signal]);
-      const current = { signal: turnSignal };
+      const signals = externalSignal ? [signal, controller.signal, externalSignal] : [signal, controller.signal];
+      const turnSignal = AbortSignal.any(signals);
+      const current = { signal: turnSignal, controller, interrupted: false, interruptReason: null, settleTimer: null };
       const completion = new Promise((resolve, reject) => {
         Object.assign(current, { resolve, reject });
       });
       activeTurn = current;
+      const onExternalAbort = () => interruptActiveTurn('Codex turn aborted.');
+      if (externalSignal) {
+        if (externalSignal.aborted) onExternalAbort();
+        else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
       const timer = setTimeout(() => fail(new Error('Codex chat turn timed out.')), turnTimeoutMs);
       try {
         const [{ turn }, answer] = await Promise.all([request('turn/start', {
           threadId, effort: 'low', input: [{ type: 'text', text, text_elements: [] }], outputSchema,
         }).then((result) => {
           current.id ??= result.turn.id;
+          if (current.interrupted && !failure) {
+            void request('turn/interrupt', { threadId, turnId: current.id }).catch(() => {});
+          }
           return result;
         }), completion]);
         if (answer.id !== turn.id) throw new Error('Codex returned a result from a different turn.');
         return answer.text;
       } finally {
         clearTimeout(timer);
+        if (current.settleTimer) clearTimeout(current.settleTimer);
+        if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
         controller.abort();
         activeTurn = undefined;
       }
