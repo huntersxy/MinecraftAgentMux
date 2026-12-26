@@ -58,6 +58,7 @@ import {
   surveyLoadedBlocks,
   type BlockSearchBotLike,
 } from '../modules/navigation/index.ts';
+import { normalizeBounds3D } from '../modules/perception/index.ts';
 import { minecraftAngles, movement, slotClick, waitDuration } from './controls.ts';
 import {
   installKeepAliveWatchdog,
@@ -400,6 +401,13 @@ function readActiveEffects(bot: MineflayerBotLike): UnknownRecord[] {
 function posObj(p: Vec3Like | null | undefined): { x: number; y: number; z: number } | null {
   if (!p) return null;
   return { x: r3(p.x), y: r3(p.y), z: r3(p.z) };
+}
+
+function scanPoint(value: unknown): Vec3Like | undefined {
+  const { x, y, z } = asRecord(value);
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return undefined;
+  if (![x, y, z].every(Number.isFinite)) return undefined;
+  return new Vec3(x, y, z);
 }
 
 interface SerializedItem {
@@ -1413,7 +1421,8 @@ export class MineflayerBackend extends EventEmitter {
 
   async observe(args: UnknownRecord = {}): Promise<UnknownRecord> {
     const { bot } = this._requireInWorld();
-    const radius = clampInt(args['radius'], 2, 16, 8);
+    const blockQuery = args['action'] === 'blocks' ? args : undefined;
+    const radius = clampInt(args['radius'], blockQuery ? 1 : 2, 16, 8);
     const entityRadius = clampInt(args['entityRadius'], 1, 64, 16);
     const includeBlocks = args['includeBlocks'] !== false;
     const includeEntities = args['includeEntities'] !== false;
@@ -1429,7 +1438,7 @@ export class MineflayerBackend extends EventEmitter {
     };
 
     if (includeBlocks) {
-      let nearbyBlocks = this._scanNearbyBlocks(radius);
+      let nearbyBlocks = this._scanNearbyBlocks(radius, blockQuery);
       if (nearbyBlocks.nonAir === 0) {
         try {
           if (typeof bot.waitForChunksToLoad === 'function') {
@@ -1439,7 +1448,7 @@ export class MineflayerBackend extends EventEmitter {
           /* ignore */
         }
         await sleep(150);
-        nearbyBlocks = this._scanNearbyBlocks(radius);
+        nearbyBlocks = this._scanNearbyBlocks(radius, blockQuery);
       }
       out['nearbyBlocks'] = nearbyBlocks;
     }
@@ -1485,7 +1494,7 @@ export class MineflayerBackend extends EventEmitter {
     return out;
   }
 
-  private _scanNearbyBlocks(radius: number): {
+  private _scanNearbyBlocks(radius: number, query?: UnknownRecord): {
     radius: number;
     origin: { x: number; y: number; z: number };
     scanned: number;
@@ -1496,7 +1505,15 @@ export class MineflayerBackend extends EventEmitter {
     truncated: boolean;
   } {
     const { bot, entity } = this._requireInWorld();
-    const base = entity.position.floored();
+    const box = asRecord(query?.['bounds']);
+    const min = scanPoint(box['min']);
+    const max = scanPoint(box['max']);
+    const bounds = min && max ? normalizeBounds3D({ min, max }) : null;
+    const center = scanPoint(query?.['center']) ?? (min && max ? min.plus(max).scaled(0.5) : entity.position);
+    const base = center.floored();
+    const types = query?.['blockTypes'];
+    const wanted = Array.isArray(types) && types.length > 0 ? new Set(types.map(normalizeItemName)) : null;
+    const typeLimit = clampInt(query?.['limit'], 1, 500, 40);
     const counts: Record<string, number> = {};
     const nearest: Record<string, { x: number; y: number; z: number; distance: number }> = {};
     const nearestSq = new Map<string, number>();
@@ -1510,8 +1527,12 @@ export class MineflayerBackend extends EventEmitter {
         const limit = Math.floor(Math.sqrt(r2 - xy2));
         for (let dz = -limit; dz <= limit; dz++) {
           const d2 = xy2 + dz * dz;
+          const pos = new Vec3(base.x + dx, base.y + dy, base.z + dz);
+          if (bounds && (pos.x < bounds.min.x || pos.x > bounds.max.x
+            || pos.y < bounds.min.y || pos.y > bounds.max.y
+            || pos.z < bounds.min.z || pos.z > bounds.max.z)) continue;
           scanned += 1;
-          const block = bot.blockAt(new Vec3(base.x + dx, base.y + dy, base.z + dz), false);
+          const block = bot.blockAt(pos, false);
           if (!block) continue;
           const name = block.name;
           if (!name || name === 'air' || name === 'cave_air' || name === 'void_air') continue;
@@ -1529,11 +1550,12 @@ export class MineflayerBackend extends EventEmitter {
         }
       }
     }
-    const sortedCounts = Object.fromEntries(
-      Object.entries(counts)
-        .sort((a, b): number => b[1] - a[1])
-        .slice(0, 40),
-    );
+    // Keep scan coverage independent of the requested types: a valid empty
+    // match must not trigger the unloaded-chunk retry in observe().
+    const matches = Object.entries(counts)
+      .filter(([name]) => !wanted || wanted.has(normalizeItemName(name)))
+      .sort((a, b): number => b[1] - a[1]);
+    const sortedCounts = Object.fromEntries(matches.slice(0, typeLimit));
     const labels: Record<string, string> = {};
     for (const bName of Object.keys(sortedCounts)) {
       const loc = describeBlock(bName);
@@ -1546,8 +1568,10 @@ export class MineflayerBackend extends EventEmitter {
       nonAir,
       counts: sortedCounts,
       labels,
-      nearest,
-      truncated: Object.keys(counts).length > 40,
+      nearest: query
+        ? Object.fromEntries(Object.entries(nearest).filter(([name]) => Object.hasOwn(sortedCounts, name)))
+        : nearest,
+      truncated: matches.length > typeLimit,
     };
   }
 
