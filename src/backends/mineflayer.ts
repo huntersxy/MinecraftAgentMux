@@ -110,6 +110,8 @@ const mineflayer = mineflayerImport as unknown as {
 interface MineflayerClientLike {
   ended?: boolean;
   socket?: { destroy?: () => void };
+  getMaxListeners?(): number;
+  setMaxListeners?(n: number): unknown;
   on(event: string, listener: (...args: unknown[]) => void): void;
   once?(event: string, listener: (...args: unknown[]) => void): void;
   off?(event: string, listener: (...args: unknown[]) => void): void;
@@ -735,6 +737,20 @@ export class MineflayerBackend extends EventEmitter {
         }
         this.bot = bot;
 
+        // Fixed per-client `login` listeners: 1 (minecraft-protocol) + 8 (mineflayer
+        // built-in plugins) + 2 (MinecraftAgentMux: world/view-distance + keep-alive
+        // watchdog) = 11, exceeding Node's default EventEmitter threshold of 10.
+        // Raise only this client instance's limit to a bounded 16 so genuine leaks
+        // on any event still trigger MaxListenersExceededWarning.
+        if (typeof bot._client.setMaxListeners === 'function') {
+          const currentMax = typeof bot._client.getMaxListeners === 'function'
+            ? bot._client.getMaxListeners()
+            : 10;
+          if (currentMax > 0 && currentMax < 16) {
+            bot._client.setMaxListeners(16);
+          }
+        }
+
         const captureWorldIdentity = (packet: unknown): void => {
           const pkt = asRecord(packet);
           const root = isRecord(pkt['worldState']) ? pkt['worldState'] : pkt;
@@ -750,8 +766,6 @@ export class MineflayerBackend extends EventEmitter {
           const id = createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0, 20);
           this.worldIdentity = { id, ...evidence, capturedAt: new Date().toISOString() };
         };
-        bot._client.on('login', captureWorldIdentity);
-        bot._client.on('respawn', captureWorldIdentity);
 
         const captureViewDistance = (packet: unknown): void => {
           const pkt = asRecord(packet);
@@ -764,7 +778,12 @@ export class MineflayerBackend extends EventEmitter {
             this.simulationDistance = Math.floor(sd);
           }
         };
-        bot._client.on('login', captureViewDistance);
+        const onClientLogin = (packet: unknown): void => {
+          captureWorldIdentity(packet);
+          captureViewDistance(packet);
+        };
+        bot._client.on('login', onClientLogin);
+        bot._client.on('respawn', captureWorldIdentity);
         bot._client.on('update_view_distance', captureViewDistance);
         bot._client.on('simulation_distance', captureViewDistance);
 
