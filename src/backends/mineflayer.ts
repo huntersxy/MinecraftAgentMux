@@ -65,6 +65,7 @@ import {
   installModdedBlockCompat,
   installProtocolDiagnostics,
   installRecipeDecoder,
+  protocol767Packets,
   type KeepAliveWatchdogHandle,
   type ProtocolDiagnosticsHandle,
   type RecipeBypassControl,
@@ -709,6 +710,7 @@ export class MineflayerBackend extends EventEmitter {
             logErrors: false,
             keepAlive: false,
             ...(version ? { version } : {}),
+            ...((version === '1.21' || version === '1.21.1') ? { customPackets: protocol767Packets } : {}),
           });
         } catch (e: unknown) {
           const errRec = asRecord(e);
