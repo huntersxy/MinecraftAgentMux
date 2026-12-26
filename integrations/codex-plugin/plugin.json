@@ -11,7 +11,7 @@
   "extensions": { "com.openai": {
     "interface": {
       "displayName": "Minecraft Companion",
-      "shortDescription": "Play Minecraft together through server chat.",
+      "shortDescription": "Chat and play Minecraft with Codex.",
       "developerName": "MinecraftAgentMux",
       "category": "Productivity",
       "capabilities": ["Read", "Write"]

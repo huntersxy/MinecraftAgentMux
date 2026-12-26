@@ -7,6 +7,6 @@ description: Connect Codex to live Minecraft chat through a loopback MinecraftAg
 
 Connect MinecraftAgentMux as GPT. From the repository root, start the local Codex App Server bridge using your Minecraft player name.
 
-    node integrations/codex-plugin/companion.mjs --owner your-player-name --bot GPT --model auto/gpt-6.2-sol
+    node integrations/codex-plugin/companion.mjs --owner your-player-name --bot GPT
 
-The bridge reuses one Codex conversation. Player chat can wake it, and Codex can reply in Minecraft. Only the configured owner can request following or stop following. Press Ctrl+C to stop the bridge. This does not disconnect the game.
+Player chat wakes the bridge's Codex conversations. Ask as the configured owner to use the Minecraft worker tools for navigation, gathering, crafting or other supported gameplay. Other players can chat with GPT. Press Ctrl+C to stop the bridge while keeping the Minecraft session connected.

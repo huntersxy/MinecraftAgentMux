@@ -125,7 +125,6 @@ npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1
 | DSH Chat + Worker 集成（已实现与限制） | [docs/dsh-layered-integration.md](docs/dsh-layered-integration.md) |
 | Codex Minecraft Companion | [docs/codex-companion.md](docs/codex-companion.md) · [integrations/codex-plugin/README.md](integrations/codex-plugin/README.md) |
 | DSH 插件 README | [integrations/dsh-companion-plugin/README.md](integrations/dsh-companion-plugin/README.md) |
-| Codex Minecraft Companion | [integrations/codex-plugin/README.md](integrations/codex-plugin/README.md) |
 | 开发、验证与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
 | Agent 辅助规则 | [AGENTS.md](AGENTS.md) |
 | 地图前端模块 | [src/web/README.md](src/web/README.md)（新入口已挂载 `/ui/`，见本页服务地址） |

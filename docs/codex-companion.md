@@ -2,10 +2,10 @@
 
 [Back to README](../README.md) · [DSH companion](../integrations/dsh-companion-plugin/README.md)
 
-The Codex integration at integrations/codex-plugin reuses the DSH SSE client without duplicating its parser or adding dependencies. One Node process subscribes to the chat-audience stream and maintains a persistent Codex App Server conversation.
+The Node process in integrations/codex-plugin uses the DSH SSE client to subscribe to the chat stream. It creates separate ephemeral Codex App Server threads for the owner and guests and reuses them while the process is running.
 
-Start the MinecraftAgentMux game session as GPT. In PowerShell from the repository root, start `node integrations/codex-plugin/companion.mjs --owner your-player-name --model auto/gpt-6.2-sol`.
+Start the MinecraftAgentMux game session as GPT. In PowerShell from the repository root, run `node integrations/codex-plugin/companion.mjs --owner your-player-name`. See the [plugin README](../integrations/codex-plugin/README.md) for model selection and local tasks.
 
-The bridge checks the existing game session and never connects or disconnects it. It exposes only game status, chat, owner-requested follow and owner-requested stop-following. Other players can chat without controlling movement. Ctrl+C leaves Minecraft connected.
+The bridge discovers tool schemas using the worker audience and passes a gameplay allowlist to the isolated owner thread. The worker tools can observe the world, navigate, select inventory items, mine, craft, smelt and use fishing presets when the backend supports them. The bridge checks the original Minecraft session before dispatching calls. The guest thread has an empty tool list, and the bridge relays voice through the chat audience.
 
 The plugin marketplace is `.agents/plugins/marketplace.json`. Game messages use a separate persistent Codex App Server conversation and do not reach the current desktop conversation with the available interface.

@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-export async function startCodex({ command, cwd, model, modelProvider, instructions, signal }) {
+export async function startCodex({
+  command, cwd, model, modelProvider, instructions, signal, dynamicTools = [], callTool,
+}) {
   const child = spawn(command, ['--disable', 'shell_tool', '--disable', 'unified_exec',
     '--disable', 'multi_agent', '--disable', 'multi_agent_v2', 'app-server'], {
     cwd, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, signal,
@@ -48,6 +50,25 @@ export async function startCodex({ command, cwd, model, modelProvider, instructi
   }
 
   let threadId;
+
+  async function handleServerRequest({ id, method, params }) {
+    const turn = activeTurn;
+    if (method !== 'item/tool/call' || !callTool || !turn || params?.threadId !== threadId
+      || (turn.id && params.turnId !== turn.id)) {
+      send({ id, error: { code: -32601, message: 'Request is unavailable in this Minecraft turn.' } });
+      return;
+    }
+    turn.id ??= params.turnId;
+    try {
+      const result = await callTool(params, turn.signal);
+      if (!failure) send({ id, result });
+    } catch (error) {
+      if (!failure) send({ id, result: { success: false,
+        contentItems: [{ type: 'inputText', text: error.message }],
+      } });
+    }
+  }
+
   createInterface({ input: child.stdout }).on('line', (line) => {
     let message;
     try {
@@ -58,8 +79,7 @@ export async function startCodex({ command, cwd, model, modelProvider, instructi
     }
     if (message.id !== undefined) {
       if (message.method) {
-        // This bridge has no approval or input UI.
-        send({ id: message.id, error: { code: -32601, message: 'Interactive requests are unavailable.' } });
+        void handleServerRequest(message).catch(fail);
         return;
       }
       const request = requests.get(message.id);
@@ -68,8 +88,9 @@ export async function startCodex({ command, cwd, model, modelProvider, instructi
       return;
     }
     const params = message.params;
-    if (message.method !== 'turn/completed' || params.threadId !== threadId || !activeTurn) return;
+    if (message.method !== 'turn/completed' || params?.threadId !== threadId || !activeTurn) return;
     const { turn } = params;
+    if (activeTurn.id && turn.id !== activeTurn.id) return;
     if (turn.status !== 'completed') {
       activeTurn.reject(new Error(turn.error?.message ?? `Codex turn ${turn.status}.`));
       return;
@@ -79,12 +100,16 @@ export async function startCodex({ command, cwd, model, modelProvider, instructi
   });
 
   try {
-    await request('initialize', { clientInfo: { name: 'minecraft-agent-mux', version: '0.1.0' } });
+    await request('initialize', { clientInfo: { name: 'minecraft-agent-mux', version: '0.1.0' },
+      capabilities: { experimentalApi: true },
+    });
     send({ method: 'initialized' });
     const { thread } = await request('thread/start', {
-      cwd, model, modelProvider, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
-      baseInstructions: instructions, config: { mcp_servers: {}, web_search: 'disabled' },
+      model, modelProvider, allowProviderModelFallback: false, ephemeral: true, environments: [],
+      baseInstructions: 'You are a Minecraft companion.', developerInstructions: instructions,
+      isolatedDynamicTools: true, dynamicTools,
     });
+    console.log('Codex Minecraft model: %s', thread.model ?? model);
     threadId = thread.id;
   } catch (error) {
     fail(error);
@@ -96,16 +121,26 @@ export async function startCodex({ command, cwd, model, modelProvider, instructi
     async turn(text, outputSchema) {
       if (failure) throw failure;
       if (activeTurn) throw new Error('A Minecraft chat turn is already running.');
-      const completion = new Promise((resolve, reject) => { activeTurn = { resolve, reject }; });
+      const controller = new AbortController();
+      const turnSignal = AbortSignal.any([signal, controller.signal]);
+      const current = { signal: turnSignal };
+      const completion = new Promise((resolve, reject) => {
+        Object.assign(current, { resolve, reject });
+      });
+      activeTurn = current;
       const timer = setTimeout(() => fail(new Error('Codex chat turn timed out.')), turnTimeoutMs);
       try {
         const [{ turn }, answer] = await Promise.all([request('turn/start', {
           threadId, effort: 'low', input: [{ type: 'text', text, text_elements: [] }], outputSchema,
+        }).then((result) => {
+          current.id ??= result.turn.id;
+          return result;
         }), completion]);
         if (answer.id !== turn.id) throw new Error('Codex returned a result from a different turn.');
         return answer.text;
       } finally {
         clearTimeout(timer);
+        controller.abort();
         activeTurn = undefined;
       }
     },
