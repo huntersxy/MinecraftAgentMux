@@ -5,6 +5,7 @@ const playableTools = new Set([
 ]);
 const fishingActions = new Set(['skill', 'list', 'get', 'execute', 'run']);
 const verboseFields = new Set(['protocolDiagnostics', 'moddedRegistry', 'recipeBypass', 'keepAlive']);
+const maxResultLength = 16_000;
 
 export async function discoverGameTools(baseUrl, fetchImpl, signal) {
   const response = await fetchImpl(new URL('/mcp', baseUrl), {
@@ -39,11 +40,28 @@ export function gameToolArgs(name, args) {
   return args;
 }
 
+function serializeResult(value) {
+  return JSON.stringify(value, (key, field) => verboseFields.has(key) ? undefined : field);
+}
+
 export function gameToolResult(result) {
-  const text = JSON.stringify(result, (key, value) => verboseFields.has(key) ? undefined : value);
-  const maxLength = 16_000;
-  return { success: result?.ok !== false, contentItems: [{ type: 'inputText',
-    text: text.length <= maxLength ? text : text.slice(0, maxLength)
-      + '\n[Result truncated. Narrow the query if you need additional details.]',
-  }] };
+  let text = serializeResult(result);
+  if (text.length > maxResultLength) {
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      const { ok, error, position, state, ...remaining } = result;
+      const omitted = [];
+      const compact = { omitted, hint: 'Narrow the query for omitted details.' };
+      for (const [key, value] of Object.entries({ ok, error, position, state, ...remaining })) {
+        if (value === undefined || verboseFields.has(key)) continue;
+        compact[key] = value;
+        if (serializeResult(compact).length > maxResultLength) {
+          delete compact[key];
+          omitted.push(key);
+        }
+      }
+      text = serializeResult(compact);
+    }
+    if (text.length > maxResultLength) text = '{"hint":"Result too large. Narrow the query."}';
+  }
+  return { success: result?.ok !== false, contentItems: [{ type: 'inputText', text }] };
 }
