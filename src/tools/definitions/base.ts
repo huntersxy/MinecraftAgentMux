@@ -323,7 +323,7 @@ export const digTool = defineTool({
   category: 'base',
   title: 'Dig / break a block (left-click)',
   description:
-    'Hold left-click to break a block: exact coordinates, the nearest block of a type, or the block under the crosshair (default). Only breaks the targeted block(s); does not plan mining trips or area excavation.',
+    'Hold left-click to break a block at exact coordinates, the nearest block of a type, or the block under the crosshair (default). Refuses blocks classified as structural. Targets one block per call.',
   inputSchema: z.object({
     target: digTargetSchema.optional().describe('Block to dig; omit for the block under the crosshair'),
     holdMs: z.number().int().min(0).max(60000).optional().describe('Maximum hold time per block in ms'),

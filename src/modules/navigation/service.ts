@@ -11,7 +11,7 @@
 import type { ClockPort, IdPort, LoggerPort } from '../../ports/index.ts';
 import type { ActionContext, SessionIdentity } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
-import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock } from '../knowledge/index.ts';
+import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock, isStructureBlockName } from '../knowledge/index.ts';
 import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
@@ -832,6 +832,7 @@ export class NavigationService {
   private readonly guardOverrides: NavigationGuardInput;
   private readonly tasks = new Map<string, TaskRecord>();
   private activeTaskId: string | null = null;
+  private admissionPending = false;
   private sequence = 0;
   private releasePromise: Promise<void> = Promise.resolve();
 
@@ -853,6 +854,9 @@ export class NavigationService {
       return this.immediateFailure('goto', 'cancelled', NAV_REASONS.CANCELLED, signalReason(ctx.signal), CODES.CANCELLED, undefined, 'cancelled');
     }
     const busy = this.activeTask();
+    if (this.admissionPending) {
+      return this.immediateFailure('goto', 'failed', 'BUSY', 'Navigation task admission is in progress', CODES.ACTION_FAILED);
+    }
     if (busy) {
       return this.immediateFailure(
         'goto',
@@ -863,11 +867,16 @@ export class NavigationService {
         { activeTaskId: busy.taskId },
       );
     }
+    this.admissionPending = true;
     const initial = await this.initialState('goto');
-    if (!initial.ok) return initial.failure;
+    if (!initial.ok) {
+      this.admissionPending = false;
+      return initial.failure;
+    }
     const state = initial.state;
     const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
     if (options.dimension !== undefined && options.dimension !== currentDimension) {
+      this.admissionPending = false;
       return this.immediateFailure(
         'goto',
         'failed',
@@ -879,6 +888,7 @@ export class NavigationService {
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS;
     const task = this.createTask('goto', ctx, timeoutMs);
+    this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
     const resolved = await this.resolveTarget(options.target, {
       state,
@@ -922,6 +932,9 @@ export class NavigationService {
       return this.immediateFailure('follow', 'cancelled', NAV_REASONS.CANCELLED, signalReason(ctx.signal), CODES.CANCELLED, undefined, 'cancelled');
     }
     const busy = this.activeTask();
+    if (this.admissionPending) {
+      return this.immediateFailure('follow', 'failed', 'BUSY', 'Navigation task admission is in progress', CODES.ACTION_FAILED);
+    }
     if (busy) {
       return this.immediateFailure(
         'follow',
@@ -932,11 +945,16 @@ export class NavigationService {
         { activeTaskId: busy.taskId },
       );
     }
+    this.admissionPending = true;
     const initial = await this.initialState('follow');
-    if (!initial.ok) return initial.failure;
+    if (!initial.ok) {
+      this.admissionPending = false;
+      return initial.failure;
+    }
     const state = initial.state;
     const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
     if (options.dimension !== undefined && options.dimension !== currentDimension) {
+      this.admissionPending = false;
       return this.immediateFailure(
         'follow',
         'failed',
@@ -948,6 +966,7 @@ export class NavigationService {
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_FOLLOW_TIMEOUT_MS;
     const task = this.createTask('follow', ctx, timeoutMs);
+    this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
     const found = await this.findEntityTarget(options.target, state);
     if (task.state !== 'running') return this.snapshot(task);
@@ -2696,7 +2715,7 @@ export class NavigationService {
     block: { readonly x: number; readonly y: number; readonly z: number; readonly name: string },
     options: RunToGoalOptions,
     currentState: NavigationWorldState,
-  ): Promise<true | ExecutePathResult> {
+  ): Promise<true | ExecutePathResult | null> {
     const blockOps = this.deps.blockOps;
     if (!options.allowBreak || !blockOps) {
       return {
@@ -2716,6 +2735,27 @@ export class NavigationService {
     }
     let dug: { readonly ok?: boolean; readonly broken?: boolean; readonly message?: string | null; readonly reason?: string | null; readonly details?: unknown } | null | undefined;
     try {
+      if (this.config.protectBuilds) {
+        const live = await this.readBlockAt(block.x, block.y, block.z);
+        if (!this.checkpoint(task)) return null;
+        if (!live?.known) {
+          return {
+            ok: false,
+            reason: NAV_REASONS.NO_PATH,
+            message: `Cannot verify dig target at ${block.x},${block.y},${block.z}`,
+            state: currentState,
+          };
+        }
+        if (live.isAir) return true;
+        if (isStructureBlockName(live)) {
+          return {
+            ok: false,
+            reason: 'PROTECTED_BLOCK',
+            message: `Refusing to break protected block ${live.name} at ${live.x},${live.y},${live.z}`,
+            state: currentState,
+          };
+        }
+      }
       dug = await blockOps.dig({
         x: block.x,
         y: block.y,

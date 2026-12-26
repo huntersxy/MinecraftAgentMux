@@ -28,7 +28,7 @@
 | `mc_move` | `forward?`、`back?`、`strafe?`、`jump?`、`sneak?`、`sprint?`、`durationMs?`（50–60000）、`ticks?` | 开环局部移动：不寻路、不绕障、不保证到达；用 `mc_goto`/`mc_follow` 做导航 |
 | `mc_use` | `target?`（省略=当前手持）：`{kind:"held"}`、`{kind:"item", item}`、`{kind:"block", x,y,z, face?}`、`{kind:"entity", entityId?|player?|type?}`；`holdMs?`、`button?`（left/right，默认 right）、`offhand?`、`slot?` | 右键/使用原语：吃什么/开什么由游戏决定，不在工具内写业务语义 |
 | `mc_attack` | `entityId?`/`player?`/`type?`（至少一个）、`radius?`、`holdMs?`、`times?`、`intervalMs?` | 左键攻击指定实体；不选战斗策略、不自动索敌 |
-| `mc_dig` | `target?`：`{kind:"look"}`（默认准星）、`{kind:"block", x,y,z}`、`{kind:"nearest", block, radius?}`；`holdMs?`、`allowDrop?` | 破坏目标方块；不规划矿道/区域挖掘/收集路线 |
+| `mc_dig` | `target?`：`{kind:"look"}`（默认准星）、`{kind:"block", x,y,z}`、`{kind:"nearest", block, radius?}`；`holdMs?`、`allowDrop?` | 挖掘一个目标方块。三种寻靶方式都在执行前读取方块，遇到建筑类方块时返回 `PROTECTED_BLOCK`（错误详情中的 `reason`） |
 | `mc_click` | `slot?` 或 `elementId?`（原生 GUI）；`button?`（left/right/middle）、`mode?`（click/shift/quick_move/number_key/swap/throw）、`key?`、`count?` | GUI/背包槽位点击，或用 `mc_screen` 返回的 `elementId` 点原生界面 |
 | `mc_screen` | `slots?`、`minimize?`、`includeElements?` | 只读返回当前 GUI/容器类型、标题、槽位与可用元素，供 `mc_click` 使用 |
 | `mc_observe` | 见第 3 节 | 只读感知/世界模型/地图入口（默认 `scene`） |
@@ -44,8 +44,10 @@
 | `mc_get` | `id?`（来自 `mc_search` 结果）或 `item?`（至少一个）；`count?`、`from?`（`auto`/`inventory`/`containers` 或 `{kind:"container",x,y,z}`） | 按编号/物品前往容器取出并核对背包；目标移动/不足/受保护时结构化失败并提示重新搜索。**当前限制**：入口未注入 `getExecutor` 时返回 `GET_PORT_UNAVAILABLE` |
 | `mc_craft` | `item`、`count?`、`mode?`（`plan` 默认 / `execute`）、`strategy?`（auto/take_ready/craft_direct/withdraw_and_craft/smelt/cancel）、`inspectChests?`、`searchRadius?`、`allowSubCraft?`、`allowPlaceCraftingTable?` | 规划或执行合成（背包/附近或已索引工作站/配方）；缺料返回缺口与下一步建议。**当前限制**：真实后端 craft 适配器未在入口默认接通时返回 `CAPABILITY_UNAVAILABLE` |
 | `mc_smelt` | `action`：`plan`（默认）/`start`/`status`/`collect`；`input?` 或 `item?`（plan/start 至少一个）、`count?`、`fuel?`、`fuelCount?`、`pos?`、`timeoutMs?` | 熔炉规划/装填开烧/查状态/收成品；缺料或燃料返回结构化缺口。**当前限制**：真实后端 smelt 适配器未接通时返回 `CAPABILITY_UNAVAILABLE` |
-| `mc_goto` | `target`（必填，见下）、`range?`（0–32）、`timeoutMs?`（默认 180000）、`dimension?`、`allowBreak?`（默认 false）、`allowPlace?`（默认 false）、`background?`（默认 false） | 一次性到达并校验；不跨维度；目标 stale/缺失返回结构化失败。`background:true` 返回 `taskId` |
+| `mc_goto` | `target`（必填，见下）、`range?`（0–32）、`timeoutMs?`（默认 180000）、`dimension?`、`allowBreak?`（默认 false）、`allowPlace?`（默认 false）、`background?`（默认 false） | 一次性到达并校验；`allowBreak:true` 时，默认建筑保护仍会在规划和实际破坏前检查方块。`background:true` 返回 `taskId`，不跨维度，目标过期或缺失时返回结构化失败 |
 | `mc_follow` | `target`（见下）、`distance?`（默认 3，1–64）、`range?`（默认 2，0.5–32）、`timeoutMs?`（默认 180000）、`background?` | 持续跟随移动目标直到停止条件/超时/丢失/`mc_stop`，返回终止原因；不要用循环 `mc_goto` 模拟 |
+
+`mc_dig` 和 `mc_goto` 的建筑方块分类依据方块名称及后端可提供的方块信息。天然原木、石头和矿石保持可挖；使用这些材料建造且缺少其他保护信息的方块也可能通过检查。
 
 **`mc_goto.target` 形状**
 

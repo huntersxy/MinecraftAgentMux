@@ -3314,7 +3314,7 @@ export class MineflayerBackend extends EventEmitter {
       case 'dig_block':
       case 'break_block': {
         const target = this._blockVec(args['x'], args['y'], args['z']);
-        const block = bot.blockAt(target);
+        let block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);
         if (block.name === 'air' || block.name === 'cave_air') {
           throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is already air`);
@@ -3328,6 +3328,14 @@ export class MineflayerBackend extends EventEmitter {
           });
         }
         await this._ensureAutoDigTool(bot, block);
+        const live = bot.blockAt(target);
+        if (!live || live.name !== block.name) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed while equipping the tool', {
+            reason: 'TARGET_CHANGED',
+            actual: live?.name ?? null,
+          });
+        }
+        block = live;
         const t0 = Date.now();
         const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 60000, 30000);
         // Adapt timeout to actual block digTime (+ network margin) so callers passing a tight

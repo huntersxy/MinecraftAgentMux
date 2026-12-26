@@ -29,8 +29,12 @@ import type {
 } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
 import { normalizeChatArgs } from '../../shared/text-encoding.ts';
+import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, inventoryItems, summarizeItems } from '../../modules/inventory/index.ts';
+import { isStructureBlockName, normalizeItemName } from '../../modules/knowledge/index.ts';
 import {
   createNavigationService,
+  normalizeBlockName,
+  normalizeBlockRecord,
 } from '../../modules/navigation/index.ts';
 import type {
   NavConfigPatch,
@@ -1867,13 +1871,43 @@ export function createSessionBackendAdapter(
         y = Math.floor(hit.y);
         z = Math.floor(hit.z);
       }
+      const position = { x, y, z };
+      const observed = await runWithContext('dig.blocksAt', ctx, clock, () =>
+        navigation.world.blocksAt({ positions: [position] }));
+      const row = extractBlockRows(observed, 'dig.blocksAt').find((entry) => {
+        if (!isRecord(entry)) return false;
+        const candidate = normalizeVec3(entry) ?? normalizeVec3(entry['position']);
+        return candidate?.x === x && candidate.y === y && candidate.z === z;
+      });
+      const block = normalizeBlockRecord(row);
+      if (!block?.known || block.isAir) {
+        throw new AgentError(CODES.ACTION_FAILED, `No loaded dig target at ${x},${y},${z}`, {
+          reason: 'TARGET_NOT_FOUND',
+          position,
+        });
+      }
+      if (isStructureBlockName(row)) {
+        throw new AgentError(CODES.ACTION_FAILED, `Refusing to break protected block ${block.name} at ${x},${y},${z}`, {
+          reason: 'PROTECTED_BLOCK',
+          block: block.name,
+          position,
+        });
+      }
+      if (expectedBlock !== undefined && normalizeBlockName(expectedBlock) !== block.name) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since selection', {
+          reason: 'TARGET_CHANGED',
+          expected: expectedBlock,
+          actual: block.name,
+          position,
+        });
+      }
       const timeoutMs = args.holdMs !== undefined && args.holdMs > 0 ? args.holdMs : undefined;
       const rawArgs = withContext({
         action: 'dig_block',
         x,
         y,
         z,
-        ...(expectedBlock !== undefined ? { expectedBlock } : {}),
+        expectedBlock: block.name,
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }, ctx);
       const value = await runWithContext('dig', ctx, clock, () => interact.call(raw, rawArgs));
@@ -1987,6 +2021,9 @@ export function createSessionBackendAdapter(
         const inventory = raw.inventory;
         if (inventory === undefined) throw unsupportedCapability('inventory', 'inventory');
         const value = await runWithContext('inventory', ctx, clock, () => inventory.call(raw));
+        if (action === 'summary' && isRecord(value) && value['ok'] !== false) {
+          return { ...value, ...summarizeItems(inventoryItems(value)) };
+        }
         return ensureHostResult('inventory', value);
       }
       if (action === 'equip') {
@@ -1995,10 +2032,39 @@ export function createSessionBackendAdapter(
         }
         const equip = raw.equip;
         if (equip === undefined) throw unsupportedCapability('inventory.equip', 'equip');
+        let item = args.item;
+        let destination = args.destination;
+        const selector = normalizeItemName(item);
+        const category = equipmentCategoryOf(selector);
+        const allArmor = selector === 'best_armor' || selector === 'armor';
+        if (args.slot === undefined && (category !== null || allArmor)) {
+          const inventory = raw.inventory;
+          if (inventory === undefined) throw unsupportedCapability('inventory.equip', 'inventory');
+          const snapshot = await runWithContext('inventory.equip.inventory', ctx, clock, () => inventory.call(raw));
+          ensureRawOk('inventory.equip.inventory', snapshot);
+          const items = inventoryItems(snapshot);
+          if (allArmor) {
+            const equipped: { item: string; destination: string }[] = [];
+            for (const armorSlot of ARMOR_SLOTS) {
+              const best = bestEquipmentItem(items, armorSlot.category);
+              if (best === null) continue;
+              const entry = { item: best.name, destination: armorSlot.destination };
+              const result = await runWithContext('inventory.equip', ctx, clock, () => equip.call(raw, withContext(entry, ctx)));
+              ensureRawOk('inventory.equip', ensureHostResult('inventory.equip', result));
+              equipped.push(entry);
+            }
+            if (equipped.length === 0) throw new AgentError(CODES.ACTION_FAILED, 'No armor found in inventory');
+            return { ok: true, action, equipped };
+          }
+          const best = category === null ? null : bestEquipmentItem(items, category);
+          if (best === null) throw new AgentError(CODES.ACTION_FAILED, `No ${category} found in inventory`);
+          item = best.name;
+          destination ??= selector === 'shield' ? 'offhand' : undefined;
+        }
         const rawArgs = withContext({
-          ...(args.item !== undefined ? { item: args.item } : {}),
+          ...(item !== undefined ? { item } : {}),
           ...(args.slot !== undefined ? { slot: args.slot } : {}),
-          ...(args.destination !== undefined ? { destination: args.destination } : {}),
+          ...(destination !== undefined ? { destination } : {}),
         }, ctx);
         const value = await runWithContext('inventory.equip', ctx, clock, () => equip.call(raw, rawArgs));
         return ensureHostResult('inventory.equip', value);
