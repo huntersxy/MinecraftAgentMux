@@ -539,6 +539,7 @@ export class MineflayerBackend extends EventEmitter {
   private _lastDeath: UnknownRecord | null = null;
   private _pendingDeathMessage: { at: number; text: string } | null = null;
   private _lastActionBar: { at: number; text: string; metrics: Record<string, number> } | null = null;
+  private readonly _damageTypeNames = new Map<number, string>();
   private readonly _observedHostileIds = new Set<number>();
   private readonly _observedHostileNames = new Set<string>();
 
@@ -616,6 +617,7 @@ export class MineflayerBackend extends EventEmitter {
     this.keepAliveWatchdog = null;
     this.moddedRegistry = null;
     this.worldIdentity = null;
+    this._damageTypeNames.clear();
 
     // Pre-fetch modded registry snapshot BEFORE createBot() so bot.registry can be patched
     // before prismarine-block / prismarine-item / prismarine-recipe initialize on inject_allowed.
@@ -753,6 +755,24 @@ export class MineflayerBackend extends EventEmitter {
         bot._client.on('login', captureViewDistance);
         bot._client.on('update_view_distance', captureViewDistance);
         bot._client.on('simulation_distance', captureViewDistance);
+
+        // Capture dynamic minecraft:damage_type registry sent during configuration
+        // (1.20.5+ segmented registry_data). Works for vanilla and all mod damage types.
+        const captureDamageTypeRegistry = (packet: unknown): void => {
+          const pkt = asRecord(packet);
+          const regId = typeof pkt['id'] === 'string' ? pkt['id'].replace(/^minecraft:/, '') : '';
+          if (regId === 'damage_type' && Array.isArray(pkt['entries'])) {
+            this._damageTypeNames.clear();
+            for (let i = 0; i < pkt['entries'].length; i += 1) {
+              const entry = asRecord(pkt['entries'][i]);
+              const key = entry['key'];
+              if (typeof key === 'string' && key.trim() !== '') {
+                this._damageTypeNames.set(i, key.trim());
+              }
+            }
+          }
+        };
+        bot._client.on('registry_data', captureDamageTypeRegistry);
 
         if (fetchedModReg?.snapshot) {
           const snapshot = fetchedModReg.snapshot;
@@ -1099,6 +1119,7 @@ export class MineflayerBackend extends EventEmitter {
       damageType: string | null;
       attacker: UnknownRecord | null;
       directEntity: UnknownRecord | null;
+      sourcePosition: { x: number; y: number; z: number } | null;
     } | null = null;
     const summarizeEntity = (e: MineflayerEntityLike | undefined): UnknownRecord | null => {
       if (!e || e === bot.entity) return null;
@@ -1143,33 +1164,51 @@ export class MineflayerBackend extends EventEmitter {
       const rawTypeId = pkt['sourceTypeId'];
       const regTypes = (bot.registry as unknown as { damageTypes?: Record<string, { name?: string } | undefined> } | null)?.damageTypes;
       const damageType = typeof rawTypeId === 'number'
-        ? (regTypes?.[String(rawTypeId)]?.name ?? `type_${String(rawTypeId)}`)
+        ? (this._damageTypeNames.get(rawTypeId)
+          ?? regTypes?.[String(rawTypeId)]?.name
+          ?? `type_${String(rawTypeId)}`)
         : (typeof pkt['sourceType'] === 'string' ? pkt['sourceType'] : null);
+      const rawSrcPos = pkt['sourcePosition'];
+      const sourcePosition = isRecord(rawSrcPos)
+        && typeof rawSrcPos['x'] === 'number'
+        && typeof rawSrcPos['y'] === 'number'
+        && typeof rawSrcPos['z'] === 'number'
+        ? { x: r3(rawSrcPos['x']), y: r3(rawSrcPos['y']), z: r3(rawSrcPos['z']) }
+        : null;
       const attacker = summarizeEntity(causeEnt ?? directEnt);
       const directEntity = directEnt && directEnt !== causeEnt ? summarizeEntity(directEnt) : null;
-      source = { at: Date.now(), damageType, attacker, directEntity };
+      source = { at: Date.now(), damageType, attacker, directEntity, sourcePosition };
       this._lastDamage = {
         at: source.at,
         damage: null,
         damageType,
         attacker,
         directEntity,
+        sourcePosition,
         position: posObj(bot.entity?.position),
       };
     });
     bot.on('health', (): void => {
       const hp = bot.health;
+      const inWater = Boolean(bot.entity?.isInWater);
+      const oxygen = typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : null;
+      const foodSaturation = typeof bot.foodSaturation === 'number' ? bot.foodSaturation : null;
       if (typeof hp === 'number' && typeof prevHealth === 'number' && hp < prevHealth && hp > 0) {
         const damage = Math.round((prevHealth - hp) * 10) / 10;
         const selfPos = bot.entity?.position;
         const freshSource = source && Date.now() - source.at <= 1500 ? source : null;
         source = null;
+        const activeEffects = readActiveEffects(bot);
         this._lastDamage = {
           at: Date.now(),
           damage,
           damageType: freshSource?.damageType ?? null,
           attacker: freshSource?.attacker ?? null,
           directEntity: freshSource?.directEntity ?? null,
+          sourcePosition: freshSource?.sourcePosition ?? null,
+          food: bot.food ?? null,
+          oxygen,
+          inWater,
           position: posObj(selfPos),
         };
         this.emit('gameEvent', {
@@ -1178,9 +1217,14 @@ export class MineflayerBackend extends EventEmitter {
             damage,
             health: hp,
             food: bot.food,
+            foodSaturation,
+            oxygen,
+            inWater,
+            activeEffects,
             damageType: freshSource?.damageType ?? null,
             attacker: freshSource?.attacker ?? null,
             directEntity: freshSource?.directEntity ?? null,
+            sourcePosition: freshSource?.sourcePosition ?? null,
             position: posObj(selfPos),
             ...this._collectDamageContext(selfPos),
           },
@@ -1191,7 +1235,17 @@ export class MineflayerBackend extends EventEmitter {
       }
       if (typeof hp === 'number') prevHealth = hp;
       if (typeof hp === 'number' && hp > 0 && hp <= 10) {
-        this.emit('gameEvent', { type: 'health_low', data: { health: hp, food: bot.food } });
+        this.emit('gameEvent', {
+          type: 'health_low',
+          data: {
+            health: hp,
+            food: bot.food,
+            foodSaturation,
+            oxygen,
+            inWater,
+            lastDamageType: typeof this._lastDamage?.['damageType'] === 'string' ? this._lastDamage['damageType'] : null,
+          },
+        });
       }
     });
     bot.on('messagestr', (message: unknown, position: unknown, jsonMsg: unknown, sender: unknown): void => {

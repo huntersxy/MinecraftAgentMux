@@ -13,6 +13,7 @@
  */
 import { AgentError, CODES } from '../../shared/errors.ts';
 import type { ClockPort } from '../../ports/platform.ts';
+import { classifyDamageSource } from '../combat/index.ts';
 import type { ContextAudience } from '../perception/index.ts';
 import type {
   ChatPolicy,
@@ -1251,13 +1252,26 @@ export class CompanionEventRouter {
       return { routed: false, reason: 'health_above_threshold' };
     }
     const food = finiteOrNull(d['food']);
+    const oxygen = finiteOrNull(d['oxygen']);
+    const inWater = d['inWater'] === true;
+    const lastDamageType = firstTrimmed(d, ['lastDamageType']);
+    const detailParts = [`food ${food ?? '?'}/20`];
+    if (inWater && oxygen !== null) detailParts.push(`oxygen ${oxygen}`);
+    if (lastDamageType !== null) detailParts.push(`lastDamage=${lastDamageType}`);
     return this.#route({
       kind: 'danger_critical',
       audience: 'worker',
       priority: 'urgent',
-      summary: `Critical health warning: ${health}/20 HP (food ${food ?? '?'}/20).`,
+      summary: `Critical health warning: ${health}/20 HP (${detailParts.join(', ')}).`,
       dedupeKey: 'danger_critical',
-      data: { health, food, source: 'health_low' },
+      data: {
+        health,
+        food,
+        oxygen,
+        inWater,
+        lastDamageType,
+        source: 'health_low',
+      },
       recommendedAction:
         'Autonomous survival reflexes handle immediate retreat and eating; intervene only if danger persists. Worker stays silent to players.',
       at,
@@ -1278,25 +1292,61 @@ export class CompanionEventRouter {
     if (health > this.#config.dangerHealthThreshold && !heavy && !repeated) {
       return { routed: false, reason: 'danger_not_critical' };
     }
+    const source = classifyDamageSource(d);
     const rawAttacker = isRecord(d['attacker']) ? d['attacker'] : null;
-    const attackerName =
-      firstTrimmed(rawAttacker ?? {}, ['username', 'name', 'type']) ?? 'unknown source';
+    const rawDirect = isRecord(d['directEntity']) ? d['directEntity'] : null;
     const damage = finiteOrNull(d['damage']);
+    const food = finiteOrNull(d['food']);
+    const oxygen = finiteOrNull(d['oxygen']);
+    const inWater = d['inWater'] === true;
+    const damageType = firstTrimmed(d, ['damageType']);
+    const causeText = source.cause ?? 'unknown source';
+    let summary: string;
+    let recommendedAction: string;
+    if (source.category === 'entity') {
+      const entityLabel = source.label ?? 'unknown entity';
+      summary = `Damage alert from ${entityLabel}${source.cause ? ` (${source.cause})` : ''} (${health}/20 HP).`;
+      recommendedAction =
+        'Check health and seek safety. Do not retaliate against players or infer a permanent location hazard from a single hit.';
+    } else if (source.category === 'environmental') {
+      const stateParts: string[] = [];
+      if (food !== null) stateParts.push(`food ${food}/20`);
+      if (inWater && oxygen !== null) stateParts.push(`oxygen ${oxygen}`);
+      const suffix = stateParts.length ? `, ${stateParts.join(', ')}` : '';
+      summary = `Damage alert: ${causeText} (${health}/20 HP${suffix}).`;
+      recommendedAction =
+        `Non-entity damage (${causeText}). Do not treat this as an attacker or flee from nearby entities; address the underlying cause (eat if starving, surface if drowning, avoid the hazard).`;
+    } else if (source.cause !== null) {
+      summary = `Damage alert: ${source.cause} (${health}/20 HP, food ${food ?? '?'}/20).`;
+      recommendedAction =
+        'Check health, food, oxygen, active effects, and nearby hazards/entities before attributing this damage to an attacker.';
+    } else {
+      summary = `Unattributed health loss (${health}/20 HP, food ${food ?? '?'}/20).`;
+      recommendedAction =
+        'Check health, food, oxygen, active effects, and nearby hazards/entities before attributing this damage to an attacker.';
+    }
     return this.#route({
       kind: 'danger_critical',
       audience: 'worker',
       priority: 'urgent',
-      summary: `Damage alert from ${attackerName} (${health}/20 HP).`,
+      summary,
       dedupeKey: 'danger_critical',
       data: {
         health,
         damage,
+        food,
+        oxygen,
+        inWater,
+        damageType,
+        damageCategory: source.category,
+        damageCause: source.cause,
         attacker: rawAttacker === null ? null : { ...rawAttacker },
+        directEntity: rawDirect === null ? null : { ...rawDirect },
+        sourcePosition: isRecord(d['sourcePosition']) ? { ...d['sourcePosition'] } : null,
         position: isRecord(d['position']) ? { ...d['position'] } : null,
         source: 'under_attack',
       },
-      recommendedAction:
-        'Check health and seek safety. Do not retaliate against players or infer a permanent location hazard from a single hit.',
+      recommendedAction,
       at,
       sourceEvent,
     });

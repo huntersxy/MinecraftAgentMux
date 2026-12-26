@@ -10,6 +10,7 @@
 import {
   DANGER_HEALTH,
   assessDamage,
+  classifyDamageSource,
   classifyHostile,
   computeFleeOrigin,
   decideEncounterAction,
@@ -643,6 +644,7 @@ export function deriveUnderAttackContext(
   options: { readonly attacker?: unknown; readonly evadeFrom?: unknown; readonly unattributed?: boolean } = {},
 ): UnderAttackContext {
   const record = isRecord(data) ? data : {};
+  const source = classifyDamageSource(record);
   const rawAttacker = options.attacker !== undefined ? options.attacker : record['attacker'];
   const attacker = typeof rawAttacker === 'string' && rawAttacker !== ''
     ? { name: rawAttacker }
@@ -656,7 +658,9 @@ export function deriveUnderAttackContext(
     evadeFrom = normalizeEvadeVec(attacker['position']);
   }
   const nearby = record['nearbyEntities'];
-  if (!evadeFrom && isUnknownArray(nearby)) {
+  // Never attribute clear non-entity damage (starve, drown, fall, fire, lava, poison, etc.)
+  // to an innocent nearby entity.
+  if (!evadeFrom && source.category !== 'environmental' && isUnknownArray(nearby)) {
     let preferred: ReflexVec3 | null = null;
     let fallback: ReflexVec3 | null = null;
     for (const raw of nearby) {

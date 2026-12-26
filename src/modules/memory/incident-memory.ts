@@ -620,8 +620,11 @@ export class IncidentMemory {
     });
     const nearbyBlocks = compactBlockList(data['nearbyBlocks']);
     const nearbyEntities = compactEntityList(data['nearbyEntities']);
+    const damageCategory = typeof assessment['damageCategory'] === 'string' ? assessment['damageCategory'] : null;
+    const damageCause = typeof assessment['damageCause'] === 'string' ? assessment['damageCause'] : null;
+    const isNonEntityDamage = damageCategory === 'environmental';
     let rememberedEntity: CompactEntity | null = null;
-    if (!attacker && !playerNearby && Number(data['damage']) >= 2) {
+    if (!attacker && !isNonEntityDamage && !playerNearby && Number(data['damage']) >= 2) {
       for (const entity of nearbyEntities) {
         const evidence = await this.rememberedEntitySource(entity.name, scope ?? this.activeScope);
         if (evidence) {
@@ -634,19 +637,25 @@ export class IncidentMemory {
       attacker,
       rememberedEntity ? { ...rememberedEntity, remembered: true } : null,
     );
-    const sourceConfidence = attacker ? 0.9 : rememberedEntity ? 0.75 : 0.2;
+    const sourceConfidence = attacker ? 0.9 : isNonEntityDamage ? 0.85 : rememberedEntity ? 0.75 : 0.2;
     const details: JsonRecord = {
       ...assessment,
       danger: assessment.danger || Boolean(rememberedEntity),
-      ...(effectiveAttacker ? { attacker: cloneValue(effectiveAttacker) } : { needsCorrelation: true }),
+      ...(effectiveAttacker ? { attacker: cloneValue(effectiveAttacker) } : (isNonEntityDamage ? {} : { needsCorrelation: true })),
       ...(rememberedEntity ? { rememberedEntity: true } : {}),
       ...(nearbyBlocks.length ? { nearbyBlocks } : {}),
       ...(nearbyEntities.length ? { nearbyEntities } : {}),
     };
     const incident = await this.record({
-      type: assessment.player ? 'player_damage' : effectiveAttacker ? 'combat_damage' : 'unattributed_damage',
-      sourceName: attackerName(effectiveAttacker) ?? (assessment.player ? 'player' : 'unknown source'),
-      sourceKind: assessment.player ? 'player' : effectiveAttacker ? 'entity' : 'unknown',
+      type: assessment.player
+        ? 'player_damage'
+        : effectiveAttacker
+          ? 'combat_damage'
+          : isNonEntityDamage
+            ? 'environmental_damage'
+            : 'unattributed_damage',
+      sourceName: attackerName(effectiveAttacker) ?? (assessment.player ? 'player' : (damageCause ?? 'unknown source')),
+      sourceKind: assessment.player ? 'player' : effectiveAttacker ? 'entity' : isNonEntityDamage ? 'environment' : 'unknown',
       sourceId: attackerId(effectiveAttacker),
       confidence: sourceConfidence,
       position: data['position'],
@@ -655,7 +664,18 @@ export class IncidentMemory {
       scope,
       details,
     });
-    if (!effectiveAttacker && !playerNearby && nearbyBlocks.length) {
+    const nonBlockCause = damageCause === 'starve'
+      || damageCause === 'drown'
+      || damageCause === 'dry_out'
+      || damageCause === 'fall'
+      || damageCause === 'fly_into_wall'
+      || damageCause === 'poison'
+      || damageCause === 'wither'
+      || damageCause === 'magic'
+      || damageCause === 'in_wall'
+      || damageCause === 'cramming'
+      || damageCause === 'out_of_world';
+    if (!effectiveAttacker && !nonBlockCause && !playerNearby && nearbyBlocks.length) {
       const learned = await this.learnEnvironmentalCandidates(
         nearbyBlocks,
         scope ?? this.activeScope,

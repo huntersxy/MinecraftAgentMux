@@ -9,6 +9,7 @@
 import type { ClockPort, LoggerPort } from '../../ports/platform.ts';
 import {
   DANGER_HEALTH,
+  classifyDamageSource,
   classifyHostile,
   evaluateCombatReadiness,
   filterReachableHostiles,
@@ -696,6 +697,26 @@ export class ReflexEngine {
     const damage = evaluateDamageTrigger(data, options.recent ?? []);
     if (!damage.trigger) {
       return this.#decide(noneDecision('damage_not_dangerous', { damageReason: damage.reason }));
+    }
+    const source = classifyDamageSource(data);
+    if (source.category === 'environmental' && options.attacker === undefined && options.evadeFrom === undefined) {
+      // Do not flee from nearby entities or preempt work as an "unknown attacker"
+      // when the cause is non-entity (e.g. starvation, drowning, fall, fire, poison).
+      if (source.cause === 'drown' && typeof this.#navigation?.move === 'function') {
+        const drownState = await this.#readState();
+        const drownNormalized = normalizeReflexState(drownState);
+        if (drownNormalized.inWater) {
+          await this.#callMove({ jump: true, allowWater: true, forward: 0, ticks: DROWNING_BUOYANCY_TICKS });
+        }
+      } else if (source.cause === 'starve') {
+        const eatState = await this.#readState();
+        const eat = await this.#runAutoEatInternal({ reflexOnly: true, state: eatState });
+        if (eat.action !== 'none') return this.#decide(eat);
+      }
+      return this.#decide(noneDecision('non_entity_damage', {
+        damageReason: damage.reason,
+        damageCause: source.cause,
+      }));
     }
     const now = this.#clock.nowMs();
     const context = deriveUnderAttackContext(data, {

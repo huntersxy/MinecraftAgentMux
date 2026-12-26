@@ -469,6 +469,57 @@ function workerSilenceRule(t) {
   return `You are the silent right brain/body of the SAME companion: NEVER call mc_chat, never send in-game chat, never pass announce, and never ask the Chat Layer to relay small talk. Also never call mc_connect or mc_disconnect. Only report to the Chat Layer via native \`${WORKER_REPORT_TOOL_NAME}\` (summary in first person, needsOwnerInput; set status="completed" on the final completion report so this task child is retired) and acknowledge directives via native \`${WORKER_ACK_TOOL_NAME}\`; your reports are merged into the companion's single voice. This is a task-scoped one-shot Worker subagent, not a persistent independent session; same-task follow-up hooks re-trigger this same child context, while a new task gets a fresh one. Do not assume memory from unrelated earlier tasks. ACT NOW: the new Minecraft tool surface (${WORKER_MCP_TOOLS.join(', ')}) is preloaded; do not call load_tools just to discover them. Make the first in-world tool call in your first response (at most one cheap observation first if a coordinate is truly required). If a listed tool or domain entry (mc_<category>, e.g. mc_fishing) is genuinely missing from your tool list, call \`${t.load}\` once only with its exact name.`;
 }
 
+const DAMAGE_TYPE_LABELS = Object.freeze({
+  starve: '饥饿',
+  drown: '溺水',
+  dry_out: '脱水',
+  freeze: '冻伤',
+  fall: '摔落',
+  fly_into_wall: '撞墙',
+  stalagmite: '石笋',
+  falling_anvil: '坠落铁砧',
+  falling_block: '坠落方块',
+  falling_stalactite: '坠落钟乳石',
+  in_fire: '火焰',
+  on_fire: '着火',
+  campfire: '营火',
+  lava: '岩浆',
+  hot_floor: '岩浆块烫伤',
+  in_wall: '窒息（卡墙）',
+  cramming: '挤压',
+  cactus: '仙人掌',
+  sweet_berry_bush: '甜浆果丛',
+  poison: '中毒',
+  wither: '凋零',
+  magic: '魔法',
+  outside_border: '边界外',
+  out_of_world: '虚空',
+});
+
+function formatDamageBeatEvent(d) {
+  const hp = d.health ?? '?';
+  const foodPart = d.food !== undefined && d.food !== null ? `，饱食度 ${d.food}/20` : '';
+  const attackerName = d.attacker?.username || d.attacker?.name || d.attacker?.type;
+  if (attackerName) return `被 ${attackerName} 攻击，血量 ${hp}/20${foodPart}`;
+  const directName = d.directEntity?.username || d.directEntity?.name || d.directEntity?.type;
+  if (directName) return `被 ${directName} 击中，血量 ${hp}/20${foodPart}`;
+  const rawCause = typeof d.damageCause === 'string' && d.damageCause.trim()
+    ? d.damageCause.trim()
+    : (typeof d.damageType === 'string' ? d.damageType.trim() : '');
+  const normCause = rawCause.toLowerCase().replace(/^minecraft:/, '');
+  if (normCause && !/^type_\d+$/.test(normCause)) {
+    const label = DAMAGE_TYPE_LABELS[normCause] || rawCause;
+    return `受到${label}伤害，血量 ${hp}/20${foodPart}`;
+  }
+  if (typeof d.food === 'number' && d.food <= 0) {
+    return `疑似饥饿掉血，血量 ${hp}/20，饱食度 0/20`;
+  }
+  if (d.inWater === true && typeof d.oxygen === 'number' && d.oxygen <= 0) {
+    return `疑似溺水掉血，血量 ${hp}/20，氧气 0`;
+  }
+  return `未知原因掉血，血量 ${hp}/20${foodPart}`;
+}
+
 function formatBeatEvent(ev) {
   if (typeof ev === 'string') return ev;
   if (isRecord(ev) && typeof ev.summary === 'string' && ev.summary.trim()) return ev.summary.trim();
@@ -508,9 +559,9 @@ function formatBeatEvent(ev) {
     case 'respawn':
       return '机器人重生了';
     case 'health_low':
-      return `血量偏低：${d.health ?? '?'}/20`;
+      return `血量偏低：${d.health ?? '?'}/20${d.food !== undefined && d.food !== null ? `，饱食度 ${d.food}/20` : ''}`;
     case 'under_attack':
-      return `被 ${d.attacker?.name || d.attacker?.type || '敌对生物'} 攻击，血量 ${d.health ?? '?'}/20`;
+      return formatDamageBeatEvent(d);
     case 'idle_action':
       return `闲置动作：${d.action || '...'}`;
     default:
