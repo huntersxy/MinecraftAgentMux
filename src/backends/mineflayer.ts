@@ -66,6 +66,7 @@ import {
   installModdedBlockCompat,
   installProtocolDiagnostics,
   installRecipeDecoder,
+  installVehiclePassengerReconcileFix,
   protocol767Packets,
   type KeepAliveWatchdogHandle,
   type ProtocolDiagnosticsHandle,
@@ -942,6 +943,7 @@ export class MineflayerBackend extends EventEmitter {
       this._attachPersistentListeners();
       installModdedBlockCompat(activeBot);
       installCraftingSlotTimeoutFix(activeBot);
+      installVehiclePassengerReconcileFix(activeBot);
       try {
         if (typeof activeBot.waitForChunksToLoad === 'function') {
           await finishWithin(activeBot.waitForChunksToLoad(), 8000);
