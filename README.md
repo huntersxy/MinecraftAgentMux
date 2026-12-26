@@ -18,13 +18,13 @@ node scripts/local-postgres.mjs download  # Windows 首次使用便携版 Postgr
 npm run db:start        # 启动本地 PostgreSQL（127.0.0.1:55432 / 库 mcagent）
 npm run db:status       # 查看状态；db:migrate / db:stop / db:url 同样可用
 npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1:8767
-npm run start:watch     # 开发热更新：监听 src/config/migrations，变更后自动重启服务
+npm run start:watch     # 开发热更新监督器（修改后重启服务）
 ```
 
 - 启动时会连接数据库并自动执行 `migrations/postgres/*.sql`。如果连接或迁移失败，服务会输出 `using in-memory repositories` 警告并改用内存仓库，**重启后数据会丢失**。需要保存地图或记忆时，请先确认数据库启动成功，再启动服务。
 - 数据库地址默认为 `postgresql://postgres@127.0.0.1:55432/mcagent`，可用 `MC_AGENT_DATABASE_URL`（或 `DATABASE_URL`）覆盖，示例见 [`.env.example`](.env.example)。
 - `npm start`、`npm run dev` 和 `npm run mcp:http` 共用 `node src/index.ts serve`。命令行参数优先于环境变量 `MC_AGENT_HOST`、`MC_AGENT_PORT`，未指定时使用下方默认地址。
-- `npm run start:watch` 是开发/运维监督器：监听 `src/`、`config/`、`migrations/`，检测到代码或迁移变化后通过 `/api/shutdown` 优雅重启并等待 `/healthz` 就绪。它会中断当前 MCP 进程和游戏会话，生产环境请使用 DSH 托管运行时的 `autoUpdate`，不要在游玩期间开启。
+- `mc_goto` uses the sampled voxel planner and checks each movement against the live world before interacting. If the current standing cell is blocked, it can clear a safe obstruction or place a support block when `allowBreak` or `allowPlace` is enabled. For long routes, it executes safe partial paths and replans from the reached position.
 
 ### 服务地址
 

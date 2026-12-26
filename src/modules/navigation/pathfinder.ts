@@ -133,6 +133,8 @@ export interface PathfinderConfig {
   readonly blocksToAvoidBreaking?: readonly string[];
   /** Exploration mode: allow returning the best safe prefix as `SURVEY_PREFIX`. */
   readonly survey?: boolean;
+  /** Return the best executable prefix when bounded planning cannot reach a distant goal. */
+  readonly allowPartialPath?: boolean;
 }
 
 export type PathfinderConfigInput = Partial<PathfinderConfig>;
@@ -170,6 +172,10 @@ export interface PathResult {
   readonly cost?: number;
   readonly closest?: PathPosition;
   readonly closestDistance?: number;
+  readonly partial?: boolean;
+  readonly startBreakPositions?: readonly PathBreakPosition[];
+  readonly startOpenPositions?: readonly PathOpenPosition[];
+  readonly startPlace?: PathPlacement;
 }
 
 export interface PlanUnifiedPathOptions {
@@ -242,6 +248,8 @@ const CARDINAL_DIRECTIONS: readonly (readonly [number, number])[] = Object.freez
   [0, 1],
   [0, -1],
 ] as const);
+
+const PARTIAL_PATH_BACKOFF_COEFFICIENTS: readonly number[] = Object.freeze([1.5, 2, 2.5, 3, 4, 5, 10]);
 
 export function blockKey(x: number, y: number, z: number): string {
   return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
@@ -488,6 +496,10 @@ function goalDistance(pos: PathPosition, goal: ResolvedGoal): number {
     return Math.max(base, 1.5);
   }
   return base;
+}
+
+function pathDistanceFrom(start: PathPosition, end: PathPosition): number {
+  return Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
 }
 
 function isHazard(block: NormalizedBlockRecord | undefined): boolean {
@@ -804,8 +816,76 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     && !isWaterBlockName(startHead)
     && !isHazardBlockName(startFeet, { includeWater: false })
     && !isHazardBlockName(startSupport, { includeWater: false });
+  const startBreakPositions: PathBreakPosition[] = [];
+  const startOpenPositions: PathOpenPosition[] = [];
+  let startPlace: PathPlacement | undefined;
+  if (!isFree(startFeet) || !isFree(startHead)) {
+    for (const block of [startFeet, startHead]) {
+      if (isFree(block)) continue;
+      if (canOpenDoor(block, cfg)) {
+        addOpenPosition(startOpenPositions, block);
+        continue;
+      }
+      if (!cfg.allowBreak || !canBreak(block, cfg, avoidSet)) {
+        return {
+          ok: false,
+          reason: 'START_BLOCKED',
+          expanded: 0,
+          path: [],
+          bounds: box,
+          sampled: map.size,
+          closest: s,
+          closestDistance: goalDistance(s, g),
+        };
+      }
+      startBreakPositions.push({ x: block.x, y: block.y, z: block.z, name: block.name });
+    }
+    if (startBreakPositions.length > 0 && startBreakPositions.some((cell) => {
+      const above = map.get(blockKey(cell.x, cell.y + 1, cell.z));
+      return (cfg.dontMineUnderFallingBlock === true && isFallingBlockName(above))
+        || (cfg.dontCreateFlow === true && (isLiquidBlockName(above)
+          || CARDINAL_DIRECTIONS.some(([dx, dz]) => isLiquidBlockName(map.get(blockKey(cell.x + dx, cell.y, cell.z + dz))))));
+    })) {
+      return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
+    }
+    for (const position of [s, { x: s.x, y: s.y + 1, z: s.z }]) {
+      const block = map.get(blockKey(position.x, position.y, position.z));
+      if (!block || isFree(block)) continue;
+      map.set(blockKey(position.x, position.y, position.z), { ...block, isAir: true, solid: false });
+    }
+    startFeet = map.get(blockKey(s.x, s.y, s.z));
+    startHead = map.get(blockKey(s.x, s.y + 1, s.z));
+  }
   if (!inShallowWater && (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg))) {
-    return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
+    const clearStandingSpace = isFree(startFeet) && isFree(startHead);
+    const scaffold = cfg.scaffold;
+    const lowerSupport = map.get(blockKey(s.x, s.y - 2, s.z));
+    const supportCanBePlaced = cfg.allowPlace
+      && typeof scaffold === 'string'
+      && scaffold !== ''
+      && clearStandingSpace
+      && startSupport.known
+      && startSupport.isAir
+      && isSupport(lowerSupport, cfg)
+      && !Boolean(cfg.isProtected?.(startSupport))
+      && !(cfg.protectBuilds && (isStructureBlockName(lowerSupport)
+        || CARDINAL_DIRECTIONS.some(([dx, dz]) => isStructureBlockName(map.get(blockKey(s.x + dx, s.y - 1, s.z + dz))))));
+    if (supportCanBePlaced && scaffold) {
+      startPlace = { x: s.x, y: s.y - 1, z: s.z, face: 'up', item: scaffold };
+      startSupport = { ...startSupport, name: scaffold, isAir: false, solid: true };
+      map.set(blockKey(startSupport.x, startSupport.y, startSupport.z), startSupport);
+    } else if (!clearStandingSpace || !isSupport(startSupport, cfg)) {
+      return {
+        ok: false,
+        reason: 'START_BLOCKED',
+        expanded: 0,
+        path: [],
+        bounds: box,
+        sampled: map.size,
+        closest: s,
+        closestDistance: goalDistance(s, g),
+      };
+    }
   }
   if (goalSatisfied(s, g)) {
     return {
@@ -817,6 +897,9 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
       durationMs: clock.nowMs() - startedAt,
       bounds: box,
       sampled: map.size,
+      ...(startBreakPositions.length > 0 ? { startBreakPositions } : {}),
+      ...(startOpenPositions.length > 0 ? { startOpenPositions } : {}),
+      ...(startPlace !== undefined ? { startPlace } : {}),
     };
   }
 
@@ -830,14 +913,29 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
   open.push({ priority: goalDistance(s, g), key: startKey, node: s });
   let expanded = 0;
   let best: BestNode = { key: startKey, node: s, heuristic: goalDistance(s, g) };
+  const partialCandidates = PARTIAL_PATH_BACKOFF_COEFFICIENTS.map((coefficient) => ({
+    coefficient,
+    score: best.heuristic,
+    candidate: null as BestNode | null,
+  }));
   while (open.size > 0 && expanded < maxExpansions && clock.nowMs() - startedAt <= budgetMs) {
     const current = open.pop();
     if (!current || closed.has(current.key)) continue;
     closed.add(current.key);
     expanded++;
     const h = goalDistance(current.node, g);
-    if (h < best.heuristic) best = { key: current.key, node: current.node, heuristic: h };
     const currentScore = gScore.get(current.key) ?? 0;
+    if (h < best.heuristic) best = { key: current.key, node: current.node, heuristic: h };
+    const distanceFromStart = pathDistanceFrom(s, current.node);
+    if (distanceFromStart >= 5) {
+      for (const candidate of partialCandidates) {
+        const score = h + currentScore / candidate.coefficient;
+        if (candidate.score - score > 0.01) {
+          candidate.score = score;
+          candidate.candidate = { key: current.key, node: current.node, heuristic: h };
+        }
+      }
+    }
     if (goalSatisfied(current.node, g)) {
       const path = reconstruct(cameFrom, current.key, s);
       return {
@@ -849,6 +947,9 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
         durationMs: clock.nowMs() - startedAt,
         bounds: box,
         sampled: map.size,
+        ...(startBreakPositions.length > 0 ? { startBreakPositions } : {}),
+        ...(startOpenPositions.length > 0 ? { startOpenPositions } : {}),
+        ...(startPlace !== undefined ? { startPlace } : {}),
       };
     }
     for (const edge of neighbors(current.node, { blocks: map, config: cfg, bounds: box, entities, blockedNodes, avoidSet })) {
@@ -870,20 +971,48 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
       open.push({ priority: tentative + goalDistance(edge.node, g), key, node: edge.node });
     }
   }
-  // Exploration can use a safe prefix even when a sampled waypoint is
-  // obstructed. Never report that prefix as arrival at the original goal.
-  if (Boolean(cfg.survey) && goalDistance(s, g) - best.heuristic >= 2) {
+  // Baritone executes the best safe segment when the loaded-world or time
+  // budget ends before a long-distance goal. Replan from that segment end.
+  // Keep this opt-in so local callers still receive a precise no-path result.
+  if (Boolean(cfg.survey) && !Boolean(cfg.allowPartialPath) && goalDistance(s, g) - best.heuristic >= 2) {
     const path = reconstruct(cameFrom, best.key, s);
     return {
       ok: true,
       reason: 'SURVEY_PREFIX',
+      partial: true,
       path,
       cost: gScore.get(best.key) ?? 0,
       expanded,
       durationMs: clock.nowMs() - startedAt,
       bounds: box,
       sampled: map.size,
+      ...(startBreakPositions.length > 0 ? { startBreakPositions } : {}),
+      ...(startOpenPositions.length > 0 ? { startOpenPositions } : {}),
+      ...(startPlace !== undefined ? { startPlace } : {}),
     };
+  }
+  if (Boolean(cfg.allowPartialPath)) {
+    for (const partial of partialCandidates) {
+      if (partial.candidate === null) continue;
+      const path = reconstruct(cameFrom, partial.candidate.key, s);
+      if (path.length <= 1) continue;
+      return {
+        ok: true,
+        reason: 'PARTIAL_PATH',
+        partial: true,
+        path,
+        cost: gScore.get(partial.candidate.key) ?? 0,
+        expanded,
+        durationMs: clock.nowMs() - startedAt,
+        bounds: box,
+        sampled: map.size,
+        closest: best.node,
+        closestDistance: best.heuristic,
+        ...(startBreakPositions.length > 0 ? { startBreakPositions } : {}),
+        ...(startOpenPositions.length > 0 ? { startOpenPositions } : {}),
+        ...(startPlace !== undefined ? { startPlace } : {}),
+      };
+    }
   }
   const elapsed = clock.nowMs() - startedAt;
   return {
@@ -895,6 +1024,9 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     sampled: map.size,
     closest: best.node,
     closestDistance: best.heuristic,
+    ...(startBreakPositions.length > 0 ? { startBreakPositions } : {}),
+    ...(startOpenPositions.length > 0 ? { startOpenPositions } : {}),
+    ...(startPlace !== undefined ? { startPlace } : {}),
     path: [],
   };
 }
