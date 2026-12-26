@@ -2,6 +2,7 @@
   "name": "minecraft-agent-mux",
   "version": "0.1.0",
   "description": "MinecraftAgentMux: unified Minecraft agent with one MCP/CLI entry that merges Mineflayer protocol bots, server-adapted protocol bots and HeadlessMC real headless clients with smart per-server mode routing.",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "engines": {
