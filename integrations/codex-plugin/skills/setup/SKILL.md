@@ -9,4 +9,4 @@ Connect MinecraftAgentMux as GPT. From the repository root, start the local Code
 
     node integrations/codex-plugin/companion.mjs --owner your-player-name --bot GPT
 
-Player chat wakes the bridge's Codex conversations. Ask as the configured owner to use the Minecraft worker tools for navigation, gathering, crafting or other supported gameplay. Other players can chat with GPT. Press Ctrl+C to stop the bridge while keeping the Minecraft session connected.
+Player chat wakes the bridge's Codex conversations. Ask as the configured owner to use the Minecraft worker tools for navigation, gathering, crafting or other supported gameplay. Other players can address GPT at the beginning of a line, for example “@GPT hello”. Press Ctrl+C to stop the bridge while keeping the Minecraft session connected.

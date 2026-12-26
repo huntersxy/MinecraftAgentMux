@@ -12,9 +12,9 @@ The default address is http://127.0.0.1:8767. Specify --url for another loopback
 
 Ask GPT in Minecraft to check its inventory, walk somewhere, gather materials, craft an item or fish. The owner conversation uses the live MinecraftAgentMux worker catalogue, filtered to gameplay tools. It can call several tools per turn and report progress from the actual results. For example, say “GPT, check if you have enough materials for a pickaxe and craft one if you do.”
 
-The bridge checks the server-reported player name against --owner. Use owner controls on a server you trust to enforce that player identity. Guests use a separate conversation with an empty tool list. The owner conversation exposes only Minecraft gameplay tools through the local bridge.
+The bridge checks the server-reported player name against --owner. Use owner controls on a server you trust to enforce that player identity. Guests can start a conversation by beginning a line with the bot name, such as “GPT, hello” or “@GPT hello”. Their conversation has no gameplay tools. The last eight public chat lines help the companion understand who is speaking and what the current message refers to.
 
-To start an owner task from the local terminal, add --task followed by a quoted Minecraft request. The result goes to the terminal. Tool availability depends on the backend. Each turn can make up to 16 tool calls, and longer jobs may need another request to continue. Ctrl+C stops the bridge and leaves the game session connected.
+To start an owner task from the local terminal, add --task followed by a quoted Minecraft request. The result goes to the terminal. Tool availability depends on the backend. Each turn can make up to 16 tool calls. The bridge can run up to two more turns when the companion has a concrete next step. Queued chat is handled before the next continuation. A continuation is kept in memory for the running bridge. Ctrl+C stops the bridge and leaves the game session connected.
 
 The Codex CLI configured login supplies the model provider. No extra API key is required.
 

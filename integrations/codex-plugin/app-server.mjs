@@ -50,6 +50,7 @@ export async function startCodex({
   }
 
   let threadId;
+  let resolvedModel;
 
   async function handleServerRequest({ id, method, params }) {
     const turn = activeTurn;
@@ -109,7 +110,8 @@ export async function startCodex({
       baseInstructions: 'You are a Minecraft companion.', developerInstructions: instructions,
       isolatedDynamicTools: true, dynamicTools,
     });
-    console.log('Codex Minecraft model: %s', thread.model ?? model);
+    resolvedModel = thread.model ?? model ?? null;
+    console.log('Codex Minecraft model: %s', resolvedModel);
     threadId = thread.id;
   } catch (error) {
     fail(error);
@@ -118,6 +120,7 @@ export async function startCodex({
 
   return {
     threadId,
+    model: resolvedModel,
     async turn(text, outputSchema) {
       if (failure) throw failure;
       if (activeTurn) throw new Error('A Minecraft chat turn is already running.');
