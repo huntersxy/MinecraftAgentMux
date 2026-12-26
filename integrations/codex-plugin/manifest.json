@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "minecraft-companion",
+  "version": "0.1.0",
+  "description": "A Minecraft chat companion for Codex powered by MinecraftAgentMux.",
+  "license": "MIT",
+  "keywords": ["minecraft", "codex", "companion"],
+  "extensions": { "com.openai": {"onboardingSkill": "./skills/setup/SKILL.md"} }
+}

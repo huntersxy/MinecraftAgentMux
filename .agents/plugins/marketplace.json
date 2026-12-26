@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/marketplace.schema.json",
+  "name": "minecraft-agent-mux",
+  "interface": { "displayName": "MinecraftAgentMux" },
+  "plugins": [{
+    "name": "minecraft-companion",
+    "source": {"source": "local", "path": "../../integrations/codex-plugin"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Productivity"
+  }]
+}
