@@ -547,8 +547,9 @@ export class CompanionController {
       this.#lastActivityMs = this.#clock.nowMs();
       this.#lastActivityAt = this.#clock.nowIso();
     }
+    const postureRequested = isRecord(patch) && typeof patch['posture'] === 'string' && patch['posture'].trim() !== '';
     this.#armInactivityTimer();
-    if (next.enabled && next.autoResumePosture && this.#posture?.apply !== undefined) {
+    if (this.#posture?.apply !== undefined && (postureRequested || (next.enabled && next.autoResumePosture))) {
       try {
         await this.#posture.apply(next.posture, { owner: next.owner });
       } catch (error: unknown) {
@@ -1477,6 +1478,7 @@ export class CompanionController {
       pendingDirectives: this.#mailbox.pendingCount(),
       unacknowledgedWakeups: this.#wakeups.filter((wakeup) => !wakeup.acknowledged).length,
       reportCount: this.#reports.reportCount,
+      latestFrameId: Math.max(0, this.#nextFrameId - 1),
       lastActivityAt: this.#lastActivityAt,
       updatedAt: this.#clock.nowIso(),
     };

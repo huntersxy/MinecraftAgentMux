@@ -201,6 +201,7 @@ export interface LayerStatusResponse {
   readonly pendingDirectives: number;
   readonly unacknowledgedWakeups: number;
   readonly reportCount: number;
+  readonly latestEventId?: number;
   readonly lastActivityAt: string;
   readonly updatedAt: string;
   readonly pendingDirectivesSummary: LayerStatusPendingSummary | null;

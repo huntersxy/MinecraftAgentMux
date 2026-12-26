@@ -483,7 +483,7 @@ function chatReplyRule(t) {
 }
 
 function workerSilenceRule(t) {
-  return `You are the silent right brain/body of the SAME companion: NEVER call mc_chat, never send in-game chat, never pass announce, and never ask the Chat Layer to relay small talk. Also never call mc_connect or mc_disconnect. Only report to the Chat Layer via native \`${WORKER_REPORT_TOOL_NAME}\` (summary in first person, needsOwnerInput; set status="completed" on the final completion report so this task child is retired) and acknowledge directives via native \`${WORKER_ACK_TOOL_NAME}\`; your reports are merged into the companion's single voice. This is a task-scoped one-shot Worker subagent, not a persistent independent session; same-task follow-up hooks re-trigger this same child context, while a new task gets a fresh one. Do not assume memory from unrelated earlier tasks. ACT NOW: the new Minecraft tool surface (${WORKER_MCP_TOOLS.join(', ')}) is preloaded; do not call load_tools just to discover them. Make the first in-world tool call in your first response (at most one cheap observation first if a coordinate is truly required). If a listed tool or domain entry (mc_<category>, e.g. mc_fishing) is genuinely missing from your tool list, call \`${t.load}\` once only with its exact name.`;
+  return `You are the silent right brain/body of the SAME companion: NEVER call mc_chat, never send in-game chat, never pass announce, and never ask the Chat Layer to relay small talk. Also never call mc_connect or mc_disconnect. Only report to the Chat Layer via native \`${WORKER_REPORT_TOOL_NAME}\` (summary in first person, needsOwnerInput; set status="completed" on the final completion report so this task child is retired) and acknowledge directives via native \`${WORKER_ACK_TOOL_NAME}\` ONLY when a directiveId was explicitly given (never pass a wakeup #id as directiveId); your reports are merged into the companion's single voice. This is a task-scoped one-shot Worker subagent, not a persistent independent session; same-task follow-up hooks re-trigger this same child context, while a new task gets a fresh one. Do not assume memory from unrelated earlier tasks. ACT NOW: the new Minecraft tool surface (${WORKER_MCP_TOOLS.join(', ')}) is preloaded; do not call load_tools just to discover them. Make the first in-world tool call in your first response (at most one cheap observation first if a coordinate is truly required), and NEVER send repeated status="update" reports without performing real in-world tool actions in between. If a listed tool or domain entry (mc_<category>, e.g. mc_fishing) is genuinely missing from your tool list, call \`${t.load}\` once only with its exact name.`;
 }
 
 const DAMAGE_TYPE_LABELS = Object.freeze({
@@ -790,8 +790,11 @@ export function formatWorkerUpdate(rawUpdate, config) {
     const reason = data.reason === 'replan'
       ? `Current idle plan needs redesign (${data.replanReason || 'replan'}).`
       : 'No ambient idle plan and no recent activity (quiet standby; survival reflexes remain active).';
-    handling = `${reason} Server-side idle/reflex autonomy is server-owned and there is no Worker idle tool in the new surface. Inspect the ContextPacket and optionally read/run a relevant domain preset via mc_<category>; otherwise yield without reporting or polling.`;
+    handling = `${reason} Server-side idle/reflex autonomy is server-owned and there is no Worker idle tool in the new surface. This is a server wakeup event (NOT a directive): do NOT call mc_worker_ack and do NOT pass ${w.id ? `#${w.id}` : 'the wakeup id'} as directiveId. Inspect the ContextPacket and optionally read/run a relevant domain preset via mc_<category>; otherwise yield immediately without calling mc_worker_report or polling.`;
   }
+  const nonDirectiveNote = kind !== 'owner_directive'
+    ? `Note: this is a server wakeup event (kind=${kind}), NOT a directive; do NOT call \`${WORKER_ACK_TOOL_NAME}\` and do NOT pass the wakeup number as \`directiveId\`.`
+    : '';
   return [
     `[Minecraft Companion · Worker Layer wakeup${w.id ? ` #${w.id}` : ''} · kind=${kind} · priority=${w.priority || 'normal'}]`,
     `Summary: ${w.summary || '(no summary)'}`,
@@ -799,6 +802,7 @@ export function formatWorkerUpdate(rawUpdate, config) {
     `Bot state: ${formatBotState(w.botContext)}`,
     contextText,
     `Handling: ${handling}`,
+    nonDirectiveNote,
     workerSilenceRule(t),
   ].filter(Boolean).join('\n\n');
 }
@@ -1250,14 +1254,34 @@ export class CompanionRuntime {
     }
   }
 
+  _findWorkerThreadByAgent(agent) {
+    if (!agent?.id) return null;
+    for (const thread of new Set(this.workerThreads.values())) {
+      if (thread.childId === agent.id) return thread;
+    }
+    return null;
+  }
+
   async _executeWorkerReport(args, agent) {
     this._assertWorkerExecutor(agent, WORKER_REPORT_TOOL_NAME);
     if (!isRecord(args)) throw new Error(`${WORKER_REPORT_TOOL_NAME} requires an object argument.`);
     const summary = optionalString(args.summary);
     if (!summary) throw new Error(`${WORKER_REPORT_TOOL_NAME} requires a non-empty summary.`);
+    const status = (optionalString(args.status) || 'update').toLowerCase();
+    const thread = this._findWorkerThreadByAgent(agent);
+    if (
+      thread
+      && status === 'update'
+      && thread.worldActionsSinceReport === 0
+      && thread.consecutiveUpdates >= 1
+    ) {
+      throw new Error(
+        'Repeated status="update" report rejected: you have not executed any in-world Minecraft tool since your previous report. '
+        + 'Call a real Minecraft tool (mc_observe, mc_inventory, mc_goto, mc_dig, mc_search, etc.) to make progress now, or end your turn instead of repeating updates.',
+      );
+    }
     const body = { summary };
-    const status = optionalString(args.status);
-    if (status) body.status = status.toLowerCase();
+    if (optionalString(args.status)) body.status = status;
     for (const key of ['goalId', 'taskId']) {
       const value = optionalString(args[key]);
       if (value) body[key] = value;
@@ -1275,6 +1299,10 @@ export class CompanionRuntime {
       if (Array.isArray(args[key])) body[key] = args[key].map((item) => String(item));
     }
     const result = await this.http.report(body);
+    if (thread) {
+      thread.worldActionsSinceReport = 0;
+      thread.consecutiveUpdates = status === 'update' ? thread.consecutiveUpdates + 1 : 0;
+    }
     const report = result?.report || null;
     const ref = report?.id !== undefined ? ` #${report.id}` : '';
     const exp = result?.experienceId ? ` Experience saved: ${result.experienceId}.` : (result?.experienceSkipped ? ` Experience skipped: ${result.experienceSkipped}.` : '');
@@ -1338,8 +1366,9 @@ export class CompanionRuntime {
       throw new Error('Owner must be a Minecraft username (1-32 letters, digits, or underscores).');
     }
 
+    let initialStatus = null;
     try {
-      await this.http.status();
+      initialStatus = await this.http.status();
     } catch (error) {
       throw new Error(`Cannot reach MinecraftAgentMux at ${this.config.baseUrl}: ${error?.message || error}. Start it with "npm start" and retry.`);
     }
@@ -1409,7 +1438,18 @@ export class CompanionRuntime {
     this._beatReports = [];
     this._lastBeatSeq = 0;
     this._lastBeatReportSeq = 0;
-    this.state.update({ chatSessionId: chatAgent.id });
+    const previousChatId = this.state.data.chatSessionId;
+    const isFreshSessionBind = !alreadySame
+      && (previousChatId !== chatAgent.id
+        || (this.state.data.lastChatWakeupId === 0 && this.state.data.lastWorkerWakeupId === 0));
+    const latestEventId = Number(initialStatus?.latestEventId);
+    const cursorPatch = isFreshSessionBind && Number.isFinite(latestEventId) && latestEventId > 0
+      ? {
+          lastChatWakeupId: Math.trunc(latestEventId),
+          lastWorkerWakeupId: Math.trunc(latestEventId),
+        }
+      : {};
+    this.state.update({ chatSessionId: chatAgent.id, ...cursorPatch });
     this.state.flush();
 
     void this._preloadMcpTools(chatAgent, CHAT_MCP_TOOLS, chatServerName(this.config));
@@ -1625,6 +1665,7 @@ export class CompanionRuntime {
     }
     const allowed = this._workerAllowedNames();
     const allowedSet = new Set(allowed);
+    const workerTools = toolNames(this.config.mcpServerName);
     // `restrict({allow})` limits inherited tools, but a dynamically loaded
     // tool can still be offered to the Worker. Guard every call against the
     // same allow-list so connection/chat/legacy tools stay impossible for the
@@ -1633,8 +1674,20 @@ export class CompanionRuntime {
       try {
         tools.guard((execution) => {
           const name = execution?.name;
-          if (!name || allowedSet.has(name)) return undefined;
-          return `Tool "${name}" is not available to the Minecraft Worker`;
+          if (!name) return undefined;
+          if (!allowedSet.has(name)) {
+            return `Tool "${name}" is not available to the Minecraft Worker`;
+          }
+          // Track real in-world MCP tool executions so we can stop no-op
+          // `mc_worker_report(status="update")` spam loops.
+          if (name.startsWith(workerTools.prefix) && name !== workerTools.load) {
+            const thread = this._findWorkerThreadByAgent(agent);
+            if (thread) {
+              thread.worldActionsSinceReport += 1;
+              thread.consecutiveUpdates = 0;
+            }
+          }
+          return undefined;
         });
       } catch (error) {
         this.logger?.debug?.(`mc-companion: Worker tool guard unavailable (${error?.message || error}); relying on tool restrictions`);
@@ -2032,6 +2085,8 @@ export class CompanionRuntime {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       turns: 0,
+      worldActionsSinceReport: 0,
+      consecutiveUpdates: 0,
       dropping: false,
       dropPromise: null,
     };
@@ -2144,6 +2199,7 @@ export class CompanionRuntime {
     await workerAgent.steer(createWakeupMessage(text, 'mc-companion'));
     thread.turns += 1;
     thread.lastUsedAt = Date.now();
+    thread.consecutiveUpdates = 0;
     if (key) this.workerThreads.set(key, thread);
     this.workerChildIds.add(thread.childId);
   }
@@ -2202,19 +2258,25 @@ export class CompanionRuntime {
       this.logger?.warn?.(`mc-companion: Chat Layer session ${this.chatSessionId} is not live; dropping chat wakeup`);
       return;
     }
+    const wakeups = update.type === 'player_chat_batch' ? update.wakeups || [] : [update.wakeup].filter(Boolean);
+    const latestCtx = latestBotState(wakeups);
+    if (latestCtx) this._latestWorkerBotContext = latestCtx;
     const reportWakeup = update?.type === 'event' && update?.wakeup?.kind === 'worker_report' ? update.wakeup : null;
     if (reportWakeup) {
       if (reportWakeup.data?.stale === true) return;
-      this._recordBeatReport(reportWakeup);
       const status = String(reportWakeup.data?.status || '').trim().toLowerCase();
       const ref = reportWakeup.data?.directiveId;
       const current = !reportWakeup.data?.experienceSkipped && this._isCurrentDirectiveRef(ref);
+      // Do not re-queue an already-delivered worker_report into the commentary
+      // beat: Chat receives the report directly right here, and duplicating it
+      // 15s later only spams empty WAIT turns.
       if (current && (status === 'completed' || status === 'complete')) {
         const primary = this._primaryWorkerThread();
         if (primary) await this._dropWorkerThread(primary, 'task_completed_report');
+      } else if (status === 'blocked' || status === 'failed') {
+        this._lastBeatSeq = this._beatSeq;
       }
     }
-    const wakeups = update.type === 'player_chat_batch' ? update.wakeups || [] : [update.wakeup].filter(Boolean);
     const text = formatChatUpdate(update, this.config);
     if (!text) return;
     await this._preloadMcpTools(agent, CHAT_MCP_TOOLS, chatServerName(this.config));

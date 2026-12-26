@@ -88,6 +88,7 @@ export interface NavigationMoveRequest {
   readonly sneak?: boolean;
   readonly sprint?: boolean;
   readonly durationMs?: number;
+  readonly allowWater?: boolean;
   readonly emergencyEscape?: boolean;
   readonly signal?: AbortSignal;
 }

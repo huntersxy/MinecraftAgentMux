@@ -19,6 +19,7 @@ import {
   isSoftObstructionBlock,
   isStructureBlockName,
   isUnbreakableBlock,
+  isWaterBlockName,
   stripMinecraftNamespace,
 } from '../knowledge/index.ts';
 import {
@@ -537,10 +538,16 @@ function canBreak(
   return !(config.blocksToAvoidBreaking ?? []).some((item) => normalizeBlockName(item) === name);
 }
 
-function entityPenalty(pos: PathPosition, entities: unknown, config: PathfinderConfig): number {
+function entityPenalty(
+  pos: PathPosition,
+  entities: unknown,
+  config: PathfinderConfig,
+  fromNode?: PathPosition,
+): number {
   if (!config.avoidHostileMobs || !isUnknownArray(entities) || entities.length === 0) return 0;
   let penalty = 0;
   const radius = Math.max(0, numberOr(config.hostileAvoidRadius, 12));
+  const minSafe = Math.max(3, radius * 0.35);
   for (const entity of entities) {
     if (!entityHostile(entity)) continue;
     const ep = normalizeAvoidPosition(readField(entity, 'position') ?? entity);
@@ -550,7 +557,19 @@ function entityPenalty(pos: PathPosition, entities: unknown, config: PathfinderC
     // below a solid surface) so underground mobs do not create an invisible wall above.
     if (dy >= 5) continue;
     const d = Math.hypot(pos.x - ep.x, dy, pos.z - ep.z);
-    if (d <= Math.max(3, radius * 0.35)) return Infinity;
+    if (d <= minSafe) {
+      // If we are already inside a hostile mob's exclusion radius, allow steps
+      // that strictly increase distance away from the mob (with a high finite
+      // cost) so the planner can retreat instead of freezing with NO_PATH.
+      if (fromNode) {
+        const prevDist = Math.hypot(fromNode.x - ep.x, Math.abs(fromNode.y - ep.y), fromNode.z - ep.z);
+        if (prevDist <= minSafe && d > prevDist + 0.05) {
+          penalty += (minSafe - d + 1) * 20;
+          continue;
+        }
+      }
+      return Infinity;
+    }
     if (d < radius) penalty += (radius - d + 1) * 3;
   }
   return penalty;
@@ -676,7 +695,7 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       }))) continue;
       if (config.avoidHazards && (isHazard(support) || isHazard(sideA) || isHazard(sideB))) continue;
       const drop = node.y - next.y;
-      const mobPenalty = entityPenalty(next, entities, config);
+      const mobPenalty = entityPenalty(next, entities, config, node);
       if (!Number.isFinite(mobPenalty)) continue;
       const openDoorCost = Math.max(0.1, numberOr(config.openDoorCost, 1.5));
       const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7
@@ -780,7 +799,12 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
       startSupport = best.support;
     }
   }
-  if (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg)) {
+  const inShallowWater = (isWaterBlockName(startFeet) || isWaterBlockName(startSupport))
+    && isFree(startHead)
+    && !isWaterBlockName(startHead)
+    && !isHazardBlockName(startFeet, { includeWater: false })
+    && !isHazardBlockName(startSupport, { includeWater: false });
+  if (!inShallowWater && (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg))) {
     return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
   }
   if (goalSatisfied(s, g)) {

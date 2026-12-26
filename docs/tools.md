@@ -134,12 +134,12 @@ type FollowTarget =
 
 | audience | 默认 profile（近似） | 说明 |
 | --- | --- | --- |
-| `chat` | `mc_status`、`mc_observe`、`mc_chat`、`mc_wait` + 领域入口（只读） | 只读/沟通；`AUDIENCE_HARD_BLOCK` 默认排除 `connect`/`disconnect`（插件在主人明确要求后可显式授权）；`mc_connect`/`mc_disconnect` 的声明 audiences 为 chat/admin，故可被显式加载 |
+| `chat` | `mc_status`、`mc_observe`、`mc_chat`、`mc_wait`、`mc_connect`、`mc_disconnect` + 领域入口（只读） | 只读/沟通与显式连接生命周期；DSH 插件默认只预载前 4 个，`mc_connect`/`mc_disconnect` 仅在主人明确要求时按需加载 |
 | `worker` | 基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect`（12）+ 进阶 6 + 领域入口（共 18 静态 + 领域） | 逻辑上允许全部基础+进阶，但 profile 硬阻断聊天与生命周期；Worker 实际加载与 DSH 预载见插件 README |
 | `plugin` | `mc_status`、`mc_observe`、`mc_screen`、`mc_wait` + 领域入口（只读） | 插件页/只读检查 |
 | `admin` | 全部 21 + 领域入口 | 完整调试与管理 |
 
-> `mc_connect`/`mc_disconnect` 的声明 audiences 包含 `chat`，但默认 chat profile 因硬阻断不包含它们；运行时权限检查仍以定义 audiences 为准，便于插件在主人明确要求时按需加载。
+> `mc_connect`/`mc_disconnect` 对 `chat` 与 `admin` 可见（对 `worker`/`plugin` 硬阻断），DSH 插件默认仅预载 `mc_status`/`mc_observe`/`mc_chat`/`mc_wait`，仅在主人明确要求连接或退出时按需加载连接生命周期工具。
 
 ---
 

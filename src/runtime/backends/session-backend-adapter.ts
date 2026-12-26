@@ -1092,6 +1092,7 @@ export function createNavigationPorts(backendInput: unknown): NavigationPorts {
         sneak: request.sneak === true,
         sprint: request.sprint === true,
         ...(request.durationMs !== undefined ? { durationMs: request.durationMs } : {}),
+        ...(request.allowWater === true ? { allowWater: true } : {}),
         ...(request.emergencyEscape === true ? { emergencyEscape: true } : {}),
         ...(request.signal !== undefined ? { signal: request.signal } : {}),
       };

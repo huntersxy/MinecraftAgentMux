@@ -533,6 +533,7 @@ export class MineflayerBackend extends EventEmitter {
   public simulationDistance: number | null = null;
   public registryOptions: UnknownRecord | null = null;
   public taskRuntime: TaskRuntimeLike | null = null;
+  private _readyWindow: MineflayerWindowLike | null = null;
 
   private _ended = false;
   private _swimSurface: SwimSurfaceMemo | null = null;
@@ -1073,6 +1074,7 @@ export class MineflayerBackend extends EventEmitter {
       this._ended = true;
       this.connected = false;
       this.inWorld = false;
+      this._readyWindow = null;
       const reasonText = typeof reason === 'string' ? reason : '';
       this.logger.info('mineflayer bot connection ended', reasonText);
       this.emit('disconnected', { reason: reasonText });
@@ -1080,7 +1082,14 @@ export class MineflayerBackend extends EventEmitter {
     bot.on('spawn', (): void => {
       this.spawnCount += 1;
       this.inWorld = true;
+      this._readyWindow = null;
       this.emit('gameEvent', { type: 'respawn', data: { spawnCount: this.spawnCount } });
+    });
+    bot.on('windowOpen', (win: unknown): void => {
+      if (isRecord(win)) this._readyWindow = win;
+    });
+    bot.on('windowClose', (): void => {
+      this._readyWindow = null;
     });
     bot.on('death', (): void => {
       this.logger.info('mineflayer bot died');
@@ -1725,7 +1734,11 @@ export class MineflayerBackend extends EventEmitter {
     const bot = this._requireBot();
     const win = bot.currentWindow ?? null;
     this._assertWindowSynchronized(win?.id ?? 0);
-    if (!win) {
+    // Mineflayer creates `bot.currentWindow` immediately on `open_window` before
+    // `window_items` arrives, and only emits `windowOpen` once slot contents are
+    // populated. Wait until that window is synchronized before reporting it open.
+    const windowReady = win !== null && this._readyWindow === win;
+    if (!win || !windowReady) {
       const invSlots = (bot.inventory?.slots ?? []).map((item, index) => ({
         index,
         isPlayerSlot: true,
@@ -1735,6 +1748,7 @@ export class MineflayerBackend extends EventEmitter {
         ok: true,
         backend: 'mineflayer',
         open: false,
+        ...(win !== null ? { opening: true, pendingWindowId: win.id ?? null } : {}),
         isPlayerInventory: true,
         screen: null,
         menuType: 'minecraft:player_inventory',
@@ -2061,9 +2075,22 @@ export class MineflayerBackend extends EventEmitter {
       throw new AgentError(CODES.INVALID_ARGS, 'blocks (array or name) is required');
     }
     const reg = bot.registry?.blocksByName ?? {};
-    const ids = names
-      .map((n): number | undefined => reg[n]?.id)
-      .filter((id): id is number => id !== undefined);
+    const idSet = new Set<number>();
+    for (const n of names) {
+      const id = reg[n]?.id;
+      if (id !== undefined) idSet.add(id);
+    }
+    if (args['includeModdedContainers'] === true) {
+      const MODDED_CONTAINER_PATH_RE = /(?:^|_)(?:chest|barrel|shulker_box|crate|cabinet|locker|storage_box)$/;
+      for (const [blockName, entry] of Object.entries(reg)) {
+        if (entry?.id === undefined || !blockName.includes(':')) continue;
+        const colonIdx = blockName.indexOf(':');
+        const pathPart = blockName.slice(colonIdx + 1).toLowerCase();
+        if (pathPart === 'ender_chest' || pathPart.endsWith('_ender_chest')) continue;
+        if (MODDED_CONTAINER_PATH_RE.test(pathPart)) idSet.add(entry.id);
+      }
+    }
+    const ids = [...idSet];
     const radLim = clampInt(args['radius'], 1, 160, 24);
     const lim = clampInt(args['maxCount'], 1, 256, 32);
     const origin = entity.position.floored();
