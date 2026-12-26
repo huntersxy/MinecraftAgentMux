@@ -202,8 +202,10 @@ async function main() {
         const fromOwner = sender.toLowerCase() === owner.toLowerCase();
         const addressed = address.test(text);
         const context = recentChat.slice();
-        recentChat.push({ sender, text });
-        if (recentChat.length > maxChatContext) recentChat.shift();
+        if (data.whisper !== true) {
+          recentChat.push({ sender, text });
+          if (recentChat.length > maxChatContext) recentChat.shift();
+        }
         if (!fromOwner && !addressed) return;
         if (queue.length >= 24) {
           console.warn('Chat queue is full. Dropping wakeup %s.', frame.id);
