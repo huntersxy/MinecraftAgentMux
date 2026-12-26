@@ -1,6 +1,6 @@
-# MCP 工具契约（新工具面）
+# MCP 工具契约
 
-[返回首页](../README.md) · [系统架构](architecture.md) · [工具层重设计](tool-layer-redesign.md) · [重构状态](architecture-redesign.md) · [配置](configuration.md)
+[返回首页](../README.md) · [系统架构](architecture.md) · [工具层设计](tool-layer-redesign.md) · [架构状态](architecture-redesign.md) · [配置](configuration.md)
 
 > 当前工具面：**21 个静态工具**（基础 15 + 进阶 6）+ 动态领域入口 `mc_<category>` + 预设资源。声明式契约以 [src/tools/definitions/base.ts](../src/tools/definitions/base.ts)、[advanced.ts](../src/tools/definitions/advanced.ts) 为准；运行时可通过 MCP `tools/list` 查看实际注册列表。
 
@@ -88,6 +88,7 @@ type FollowTarget =
 | `inspect` | `placeId`（必填） | 热点/地点详情（含持久 atlas 记录、证据、时间线等可用字段） |
 | `legend` | 查询范围/图层 | 图层/符号图例 |
 | `map_image` | 范围/图层 | PNG 图片块（`image/png`）+ 元数据文本块：legend、热点编号索引、坐标变换/中心/缩放/像素尺寸、截断与范围信息；无 `MapService` 时返回 `CAPABILITY_UNAVAILABLE` |
+| `drone_image` | `radius?` | 读取当前后端已加载体素，返回四视图 PNG（两个斜视、俯视、切面）与玩家坐标/状态；地形不清楚或导航受阻时可直接调用。无活动会话或后端体素读取不可用时返回明确错误 |
 
 Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实时扫描半径默认 8 格，限制在 1–16 格。扫描中心取 `center` 所在方块，省略时取 `bounds` 中点或玩家所在方块。指定 `bounds` 后只统计球形范围与边界框的交集。先按 `blockTypes` 过滤，再按数量降序取最多 `limit` 种方块（默认 40）。`counts`、`nearest` 和可用的 `labels` 使用同一组类型，`scanned` 与 `nonAir` 表示过滤前的扫描量。`unloaded` 是未加载而无法读取的方块位置数，`complete` 仅在扫描范围内的位置全部已加载时为 `true`；空的 `counts` 且 `complete: false` 表示结果不完整。
 
@@ -145,11 +146,10 @@ Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实�
 
 ---
 
-## 7. 已知限制（与工具相关的真实状态）
+## 7. 当前限制与运行状态
 
-1. `mc_get`：`getExecutor` 尚未在入口默认注入；持久索引/结果存在时，实际取物仍可能返回 `GET_PORT_UNAVAILABLE` 或 `CAPABILITY_UNAVAILABLE`。
-2. `mc_search`：持久容器索引（Atlas/PostgreSQL）已可用，但 live 容器读取器（`ContainerSnapshotReader`/`liveScanner`）在默认后端未接通时只查索引，真实扫描与取物仍缺。
-3. `mc_craft`/`mc_smelt`：模块规划与执行服务已有单测，但真实后端适配器未在入口默认注入；调用可能返回 `CAPABILITY_UNAVAILABLE`。
-4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；基础动作的具体能力以 `mc_status.capabilities` 为准。
-5. 被动感知/地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）已把自身状态/局部方块样本/邻近敌对实体喂入 `WorldModel`（无事件 push；`reflex` 已默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`（仍需真实写入端数据）；无真实会话或适配器 mod 时地图/热点可能为空。
-6. `src/web/README.md` 中“服务端尚未挂载”的描述已过时：`app-server` 已挂载 `/ui/`（`npm start` 后打开 `http://127.0.0.1:8767/ui/`）。
+1. `mc_get`：在未注入 `getExecutor` 时返回 `GET_PORT_UNAVAILABLE` 或 `CAPABILITY_UNAVAILABLE`；有 raw backend 时由 `acquisition-runtime-adapter` 默认装配。
+2. `mc_search`：持久容器索引（Atlas/PostgreSQL）已可用；在未接通 live 容器读取器（`ContainerSnapshotReader`/`liveScanner`）时仅检索索引。
+3. `mc_craft`/`mc_smelt`：有 raw backend 时由 `acquisition-runtime-adapter` 接入，部分可选端口（如工作站放置、`collectDrops`）未接通时返回 `CAPABILITY_UNAVAILABLE`。
+4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；具体能力以 `mc_status.capabilities` 为准。
+5. 被动感知与地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）把自身状态、局部方块样本与邻近敌对实体喂入 `WorldModel`（`reflex` 默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`；无真实会话或适配器 mod 时地图与热点可能为空。

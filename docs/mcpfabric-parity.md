@@ -1,26 +1,26 @@
-# 设计对齐与结构化能力演进
+# 设计对齐与结构化能力
 
 [返回首页](../README.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
 > 当前分层与工具面见 [architecture.md](architecture.md) 与 [tools.md](tools.md)。
 
-本项目在保持 **Mineflayer 协议端 + 服务端 Compat 适配 + HeadlessMC 真实客户端** 三后端统一架构的基础上，吸收了社区优秀代理工程的结构化能力设计。
+本项目在 **Mineflayer 协议端 + 服务端 Compat 适配 + HeadlessMC 真实客户端** 统一架构的基础上，吸收了社区代理工程的结构化能力设计。
 
 ## 参考项目
 
-- **mcpfabric**（https://github.com/denfry/mcpfabric）：结构化空间读操作、带朝向校验的写操作与按场景裁剪的 MCP 工具集。
+- **mcpfabric**（https://github.com/denfry/mcpfabric）：结构化空间读操作、带朝向校验的写操作与按受众裁剪的 MCP 工具集。
 - **Mindcraft CE / Unleashed**：Brain/Task 分层、`WorldMemory`、目标进度监督与熔断、求生反射与建筑校验。
-- **Mineflayer AI Assistant**：高层意图分发、确定性控制器、可核验蓝图建造与断线恢复。
+- **Mineflayer AI Assistant**：确定性控制器、可核验蓝图建造与断线恢复。
 
-## 已落地的核心能力
+## 核心能力落地
 
 | 领域 | 落地实现 |
 | --- | --- |
-| **精确空间感知** | `mc_world` 支持 `describe_scene`（一次聚合方块属性、实体、危险、交互目标与视线）、`blocks_at`（含状态属性与 `stateId`）、`raycast`、`region_scan`、`inspect_entrance`、`render_structure` 与 `enter_pen` |
-| **可验证写操作** | `place_block` 支持 `facing` 并放置后回读校验；`mc_build` 支持参数化预设、场地平整、逐块建造回读、维修及自动登记建筑保护区 |
-| **WebUI 3D 审计** | WebUI 第三人称视口展示压缩体素、表面方块属性（`voxelStates`）、实体、活动路径、路标与记忆危险区 |
-| **目标与记忆** | `GoalManager`（可恢复目标与重复失败熔断）、`WorldMemory`（工作站去重、建筑保护区、结构化路线）、`ChestMemory` 与 `IncidentMemory`（受伤/死亡危险自学习） |
-| **高层入口与工具集** | `mc_assist` 统一分发 16 类领域指令；`MC_AGENT_TOOLSETS` 支持 `assistant`（9）、`companion`（8）、`companion_chat`（6）、`companion_worker`（7）、`compact`（33）、`play`（28）、`build`（28）、`admin`（16）、`all`（47）及 `readonly` 修饰符 |
+| **精确空间感知** | `perception` 模块与 `mc_observe` 提供 `state`、`scene`、`features`、`blocks`、`hotspots`、`inspect`、`legend`、`map_image` 等只读能力 |
+| **可验证写操作** | `building` 与 `navigation` 支持蓝图校验、建筑保护区、放置/挖掘前检查及路线持久化 |
+| **2D 地图控制台** | `src/web/` 静态页面消费 `/api/map/*`，展示持久地形、热点归属、覆盖范围与实时层 |
+| **目标与记忆** | `MemoryHub`（世界事实、经历、经验、事故、容器索引与 BM25/RRF 检索）与 `ContextBroker` 上下文注入 |
+| **收敛工具面** | **21 个静态工具**（基础 15 + 进阶 6）+ 动态领域入口 `mc_<category>`（如 `mc_fishing`）；按 `chat` / `worker` / `plugin` / `admin` audience 自动导出工具 profile |
 
 ## 设计边界
 

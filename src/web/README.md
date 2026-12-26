@@ -1,8 +1,6 @@
 # WebUI 2D 持久地图（`src/web/`）
 
-新版 WebUI 的静态地图页面与可复用前端模块，消费现有 `/api/map/*` HTTP 接口（见
-`src/interfaces/http/map-api.ts`），供新 WebUI 与重写后的 DSH 插件页共同复用。
-不依赖打包器、框架、外部字体或 CDN，离线可用。
+WebUI 的静态地图页面与可复用前端模块，消费 `/api/map/*` HTTP 接口（见 `src/interfaces/http/map-api.ts`），供 WebUI 与 DSH 插件页共同复用。不依赖打包器、框架、外部字体或 CDN，离线可用。
 
 ## 文件
 
@@ -17,15 +15,12 @@
 
 ## 启动与静态挂载
 
-页面是完全静态的资源，没有构建步骤。新入口 `src/app/main.ts` 已把本目录作为
-`createAppServer` 的 `webRoot`，默认通过 `/ui/`（以及 `/`）提供。URL 布局：
+页面是完全静态的资源，没有构建步骤。入口 `src/app/main.ts` 已把本目录作为 `createAppServer` 的 `webRoot`，默认通过 `/ui/`（以及 `/`）提供。URL 布局：
 
-- 将 `src/web/` 挂载到 `/web/`（例如 `GET /web/` → `index.html`，`GET /web/styles.css`、
-  `/web/map-viewer.js` 等同目录静态文件）；
-- 同源提供 `/api/map/*`（现有 `createMapApiHandler` / `handleMapRequest`）。
+- 将 `src/web/` 挂载到 `/ui/` 或 `/web/`（例如 `GET /ui/` → `index.html`，以及 `styles.css`、`map-viewer.js` 等同目录静态文件）；
+- 同源提供 `/api/map/*`（`createMapApiHandler` / `handleMapRequest`）。
 
-由于 `index.html` 使用相对路径 `./styles.css`、`./map-viewer.js`（以及模块内部的相对
-导入），把本目录挂到站点根 `/` 或其他前缀下也能正常工作。页面不需要服务端模板。
+由于 `index.html` 使用相对路径 `./styles.css`、`./map-viewer.js`（以及模块内部的相对导入），把本目录挂到站点根 `/` 或其他前缀下也能正常工作。页面不需要服务端模板。
 
 本地快速预览（没有后端时页面会显示清晰的“连接异常/重试”状态，不会伪造数据）：
 
@@ -34,8 +29,6 @@
 npx --yes serve src/web -l 4321
 # 浏览器打开 http://127.0.0.1:4321/index.html?scopeKey=<scopeKey>
 ```
-
-> 新入口默认挂载 `/ui/` 与 `/`（旧 legacy server 不提供新版地图页面）。
 
 ## URL 参数
 

@@ -14,8 +14,7 @@
 2. **获取 `headlessmc-mcp` 后端**：从 [headlessmc-mcp Releases](https://github.com/headlesshq/headlessmc-mcp/releases) 下载（验证基线 0.1.0）：
    - **EXE 方式（推荐）**：将 `headlessmc-mcp-windows-x64.exe` 放入 `cache/headlessmc-mcp/`，或通过 `MC_AGENT_HMC_BIN` 指定路径。
    - **JAR 方式（备用）**：放入 `cache/headlessmc-mcp/headlessmc-mcp.jar`（或 `MC_AGENT_HMC_JAR`），设置 `MC_AGENT_HMC_RUNTIME=jar` 并用 `MC_AGENT_JAVA25` 指定 Java 25 可执行文件（与游戏用 JDK 21 分开）。默认 `auto` 优先尝试 EXE。
-3. **体检**：运行 `npm run doctor` 核对路径（仅检查文件存在性，不启动游戏），然后重启 MCP 服务。
-4. **连接测试**：启动服务（`npm start`）后通过 MCP `mc_connect` 或 HTTP `POST /api/session/connect`（`mode: "headlessmc"`）连接。
+3. **连接验证**：启动服务（`npm start`）后通过 MCP `mc_connect` 或 HTTP `POST /api/session/connect`（`mode: "headlessmc"`）连接。
 
 检查返回中的 `processModel.gamePid`、`inWorld` 与 `mc_state` 实际玩家名（离线客户端可能以 `Offline` 入服）。`mc_disconnect` 默认关闭客户端；传 `keepClient: true` 可退出世界但保留客户端进程，下次连接同 profile 时返回 `info.reusedClient: true`。更换客户端模组前请先正常停止客户端。
 
@@ -56,14 +55,6 @@ npm run build:baritone-bridge
 ```
 
 构建产物位于 `client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.3.0.jar`（可用 `MC_AGENT_BARITONE_BRIDGE_JAR` 覆盖路径），详见 [client-mods/baritone-bridge/README.md](../client-mods/baritone-bridge/README.md)。
-
-### 可选：旧版 Baritone 兼容开关
-
-默认配置下 `MC_AGENT_BARITONE_ENABLED=false` 且 `MC_AGENT_BARITONE_INSTALL=false`。仅在需要验证旧版 Baritone 集成时，可手动下载并启用：
-
-```sh
-node scripts/fetch-baritone.mjs
-```
 
 ---
 

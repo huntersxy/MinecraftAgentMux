@@ -6,7 +6,7 @@
 
 - ✅ 已实现：`perception` 严格 TS 模块（`lod`、`world-model`、`threat-board`、`context-broker`、`passive-runtime`、`map-service`、`atlas-repository` 端口等）；`AdapterContextPort` 与 compat-mod `/context/v1/*` 归一化适配器；记忆感知 sink / memory context provider；PostgreSQL atlas 仓库与 `002_atlas_schema`、`004_map_cache_no_expiry`；`MapService` + `runtime/render/map-png.ts` + `/api/map/*` + `src/web/` 2D 控制台 + DSH 插件页 iframe；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image` 动作。
 - ⚠️ 未完成/有差异：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在有 raw backend 时由 `SessionRuntime` 默认装配，把自身状态（`protocol-self`）、局部方块样本/邻近敌对实体（`protocol-observed`）喂入 `WorldModel` 并提供 `protocol.self` 上下文；周期采样仍是低频轮询（默认 state 1.5s / 方块样本 8s，带半径与样本预算）；`game-event-bridge.ts` 已订阅 raw backend 的 `gameEvent`/`disconnected`（或轮询 HeadlessMC bridge），通过 `ingestGameEvent` 把聊天/受击/死亡/重生/断线**即时 push** 为 `protocol-observed` 信号（敌对攻击者同时写入 `hostile-entity` 威胁），并转发给 Companion/reflex/idle（`main.ts` 接 `companion.publishEvent`）；`reflex-runtime-adapter.ts` 默认挂载 `ReflexEngine` 并订阅协议威胁；`idle-runtime-adapter.ts` 默认挂载 `IdleController`（`options.idle` 可配置/关闭，默认 `survival_chill`；`containers.scan/inspect`、`furnaces.collect`、沙箱 `scripts`/declarative steps、`rest.sleep` 与 `acquisition.mine` 已接通）；被动感知富上下文仍主要依赖适配器 mod；`atlas_cells` terrain 投影已接入 `MapService`，并由 `atlas-terrain-writer.ts` 从协议方块采样自动 upsert terrain cells；`container_item_index`/`liveScanner`/`getExecutor` 已由 `acquisition-runtime-adapter` 接通 raw backend；页面无 SSE 自动更新；真实游戏联调待做。
-- 命名差异：设计中的独立 `mc_map` 工具**未作为独立工具落地**，其“读图 + 热点/详情/图例”能力并入 `mc_observe`（`map_image`/`hotspots`/`inspect`/`legend`）；`/api/companion/*` 已被 `/api/layers/*` + `/api/context/pack` 取代。
+- 命名说明：地图读图与热点/详情/图例能力统一并入只读工具 `mc_observe`（`map_image`/`hotspots`/`inspect`/`legend`）；层间接口位于 `/api/layers/*` 与 `/api/context/pack`。
 
 ## 1. 目标
 
@@ -102,11 +102,9 @@
 - **Chat 层**：短摘要，供游戏内自然对话；只有值得分享的真实经历才唤醒/旁白；
 - **Worker 层**：可行动事件 + 位置 + 热点 + 记忆提示，随 `audience=worker` 事件或指令唤醒注入；
 - **reflex 内部**：只取危机信号，不经过对话层；
-- **DSH 插件**：消费现有 `/api/companion/stream?audience=chat|worker` 或新增上下文端点的类型化上下文；插件不反向依赖服务端内部实现。Chat/Worker 仍保持 Directive Mailbox 等既有语义不变。
+- **DSH 插件**：消费 `/api/layers/stream?audience=chat|worker|plugin` 与 `/api/context/pack?audience=...` 的类型化上下文；插件不反向依赖服务端内部实现，Chat/Worker 保持非破坏性 Directive Mailbox 语义。
 
-> 决定（2026-12-24）：DSH 插件按新架构**整体重写**，不保留 `mc_companion` 等旧工具；陪伴控制/指令、上下文注入、页面与 Worker 接入统一迁移到新的 HTTP/SSE + `ContextPacket` + 新工具面。下方旧端点描述仅作为数据形态参考，最终路径随插件重写确定。
-
-可考虑的新端点（具体命名实现时统一）：`/api/context/pack?audience=...`、`/api/context/stream`，或在现有 companion SSE 事件中附带 `context_pack`。坚持事件驱动，不要求模型反复轮询 `mc_observe`。
+坚持事件驱动，不要求模型反复轮询 `mc_observe`。
 
 ## 5. 配套适配器 mod：统一能力扩展通道
 
