@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [系统分层架构](architecture.md) · [工具契约](tools.md) · [DSH 双层集成](dsh-layered-integration.md) · [重构状态](architecture-redesign.md)
 
-> 本文描述新的 TypeScript 分层里“模型决策—确定性执行—感知上下文—记忆与陪伴”的职责与设计。旧的 `McAgent`、`AgentSkills`、`mc_assist` 与 47 工具已废弃（`src/legacy/` 已删除）；相关历史见 [architecture-redesign.md](architecture-redesign.md)。
+> 本文描述 TypeScript 分层里“模型决策—确定性执行—感知上下文—记忆与陪伴”的职责与设计。
 
 MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆开：模型选择目标与少量参数，物理寻路、挖矿安全、合成推演、建造核验与生存反射由可单测的确定性代码完成。新架构进一步把领域能力放进严格 TS、完全注入的模块，经窄端口与调用级 `ActionContext` 协作。
 
@@ -31,7 +31,7 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆开：模�
 
 - **`MemoryHub` + `RagEngine`**（`src/modules/memory/`）：统一世界记忆（基地/工作站/保护区/路线）、经验记忆、事故/危险记忆、箱子记忆与单次经历。检索为 BM25 + 中英文分词 + 可选远程 embedding + RRF + 作用域/空间/时效加权；向量存 `memory_rag_vectors.vector double precision[]`，pgvector 暂缓。
 - **学习**：`episodes`/`learning`/`skill-outcomes` 仍然以真实执行结果（背包净增量、任务终态、实际采集/移动结果）计分，自报成功不改变策略分数；`ExperienceMemory` 保存策略摘要。新工具面下 `mc_search`/`mc_get` 等真实执行链路尚未全部接通，因此这些学习通路的线上覆盖也有限（以模块单测为准）。
-- **目标与监督**：旧的 `GoalManager` 目标/队列监督属 legacy；新 `automation` 模块提供预设注册/执行与沙箱编排，`reflex` 已通过 `reflex-runtime-adapter` 默认挂载到 `SessionRuntime`（周期 1s + 协议威胁订阅），`idle` 仍只有模块实现、尚未自动挂载到新会话（当前限制）。
+- **目标与监督**：`automation` 模块提供预设注册/执行与沙箱编排，`reflex` 已通过 `reflex-runtime-adapter` 默认挂载到 `SessionRuntime`（周期 1s + 协议威胁订阅），`idle` 默认挂载到有 raw backend 的会话。
 - **记忆与感知联动**：`perception-memory-sink` 把显著感知变化写入记忆，`memory-context-provider` 把记忆先验注入 `ContextBroker`；上线依赖适配器 mod 输入。
 
 ## 5. 双层陪伴（Chat + Worker）与 DSH

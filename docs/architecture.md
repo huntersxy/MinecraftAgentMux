@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [代理层与记忆/陪伴设计](agent-architecture.md) · [工具契约](tools.md) · [重构状态与 TODO](architecture-redesign.md) · [开发指南](../CONTRIBUTING.md)
 
-> 本文描述**当前已实现**的 TypeScript 分层架构（旧 `src/legacy/**` 已删除，以下历史说明仅作背景参考）。仍有未完成项，集中列在文末。
+> 本文描述**当前已实现**的 TypeScript 分层架构。仍有未完成项，集中列在文末。
 
 ## 1. 分层总览
 
@@ -28,7 +28,7 @@ src/index.ts（启动包装）
 
 ## 2. 启动、关闭与运行方式
 
-- 新入口：`node src/index.ts serve [--host H] [--port P] [--web-root DIR] [--quiet]`，等价于 `npm start` / `npm run mcp:http`；解析器在 [src/app/main.ts](../src/app/main.ts)。仅提供 HTTP `serve` CLI（不再提供 stdio MCP 或 legacy 子命令）。
+- 入口：`node src/index.ts serve [--host H] [--port P] [--web-root DIR] [--quiet]`，等价于 `npm start` / `npm run mcp:http`；解析器在 [src/app/main.ts](../src/app/main.ts)。仅提供 HTTP `serve` CLI。
 - 默认监听 `127.0.0.1:8767`（`MC_AGENT_HOST` / `MC_AGENT_PORT` 可覆盖），无鉴权，请保持本机信任边界。
 - `ProcessCore` 在启动时打开 PostgreSQL 并应用 `migrations/postgres/*.sql`；连接/迁移失败会让新入口**失败退出**。数据库 URL 取 `MC_AGENT_DATABASE_URL`，回退 `DATABASE_URL`，再回退 `postgresql://postgres@127.0.0.1:55432/mcagent`。
 - `startApplication` 顺序：`process core` → `companion runtime` → `session manager` → 动态 HTTP 服务 → `createServer + listen` → companion `start()` → 可选 `autoConnect`。
@@ -50,7 +50,7 @@ src/index.ts（启动包装）
 - **audience profiles** 由声明元数据导出（`src/tools/definitions/profiles.ts`）：`chat`（status/observe/chat/wait 等只读与沟通）、`worker`（全部基础+进阶，硬禁止 `chat/connect/disconnect`）、`plugin`（只读检查子集）、`admin`（全量）。领域入口对 `chat/plugin` 以只读方式调用 `domainEntry`，写动作返回 `PRESET_READ_ONLY`。
 - **领域入口与预设**：`mc_<category>` 由 `src/runtime/tools/domain-tools.ts` 生成，转发到 `PresetRegistry.domainEntry`。无参/`action:"skill"` 返回 skill 手册；`{preset,args?,config?}` 执行；`list/get/validate/save/delete/enable/disable/export/import` 管理。内置预设（`mc_fishing_default`、`mc_fishing_patience`）随仓库，只读；自定义预设校验通过即生效并按作用域存 PostgreSQL（声明式步骤或受限沙箱脚本）。调用工具的循环由 `deferredInvoker` 在绑定后打破。
 - `mc_observe` 在 `src/runtime/tools/observe-tools.ts` 单独实现：`state`（委托 host）、`scene/features/blocks/hotspots/inspect/legend/map_image`（读取 `WorldModel`/`MapService`/Atlas 仓库，`map_image` 返回 MCP 图片内容块 + 文本元数据）。
-- 旧 47 个业务工具、`mc_assist`、`mc_companion`、`mc_script`、`mc_custom_tool`、`mc_memory` 等**不在新工具面**。
+- 完整工具契约见 [tools.md](tools.md)。
 
 ## 5. 感知、上下文与持久地图
 
@@ -58,7 +58,7 @@ src/index.ts（启动包装）
 - `CompatContextAdapter`（`src/runtime/adapters/compat-context*.ts`）实现 `AdapterContextPort`，消费 compat-mod 的 `/context/v1/{capabilities,players,events}`（配置项 `contextEnabled`、`contextExposeInventory`、`contextAllowPlayers`、`contextEventBufferSize` 位于 `compat-mod` 的 `[compat]` 段；无 mod/无桥/关闭时视为不可用并降级，不轮询不猜测）。`main.ts` 仅在存在 adapter context 时为被动感知注入 unref 调度器并启动。
 - 记忆联动适配器已实现：`src/runtime/adapters/perception-memory-sink.ts` 与 `memory-context-provider.ts`，把显著感知变化写入记忆并把记忆先验作为 `ContextProvider` 提供给 `ContextBroker`。
 - `ContextBroker` 按受众（chat/worker/plugin/reflex）构建 `ContextPacket`；`/api/context/pack?audience=...` 和 `/api/layers/stream` 帧内 `context` 使用它。
-- 地图：`MapService` 产出 `MapScene`，`/api/map/*` 提供 `scopes/scene|snapshot/image/hotspots/hotspots/:id/inspect/legend/health/refresh`，`src/web/` 页面消费。持久缓存表（`atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index` 等，见 `002_atlas_schema.sql`）**只能被新观测 upsert 覆写或被显式删除/世界重置移除，绝不按时间过期**；`004_map_cache_no_expiry.sql` 已移除旧的 `expires_at` 列与索引。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 只是新鲜度元数据；实时威胁/实体层可保留内存 TTL，不进入持久缓存。
+- 地图：`MapService` 产出 `MapScene`，`/api/map/*` 提供 `scopes/scene|snapshot/image/hotspots/hotspots/:id/inspect/legend/health/refresh`，`src/web/` 页面消费。持久缓存表（`atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index` 等，见 `002_atlas_schema.sql`）**只能被新观测 upsert 覆写或被显式删除/世界重置移除，绝不按时间过期**。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 只是新鲜度元数据；实时威胁/实体层可保留内存 TTL，不进入持久缓存。
 - **当前限制**：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在 `SessionRuntime` 有 raw backend 时默认启用（自身状态/局部方块样本/邻近敌对实体 → `WorldModel`），`game-event-bridge` 的聊天/受击/死亡/重生/断线事件会即时 `ingestGameEvent` 写入 `WorldModel`（敌对攻击者同时写入威胁），周期状态/方块采样仍为轮询；被动感知富上下文仍主要依赖适配器 mod；`reflex-runtime-adapter.ts` 已把 `ReflexEngine` 默认挂载到 `SessionRuntime`（周期自保 + 协议威胁订阅）；`idle-runtime-adapter.ts` 已把 `IdleController` 默认挂载到有 raw backend 的会话（`options.idle: false` 可关闭，默认预设 `survival_chill`，与 reflex/navigation/memory 共用端口），`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep`（需后端确认 `sleeping` 状态）与 `gather_nearby`（`createIdleMiningPort` 实际挖方块）均已接通；仍缺真实游戏联调；Atlas cells 的 terrain 投影已接入 `MapService`，且有 atlas 仓库时由 `atlas-terrain-writer.ts` 从协议方块采样自动 upsert terrain cells。
 
 ## 6. 记忆、RAG 与 PostgreSQL
@@ -66,7 +66,7 @@ src/index.ts（启动包装）
 - `modules/memory` 经 `MemoryRepository` 端口访问存储，内含 `MemoryHub`、`WorldMemory`、`ExperienceMemory`、`IncidentMemory`、`ChestMemory`、`RagEngine`、`learning`/`episodes`/`skill-outcomes` 等；不 import `pg`、SQL 或文件系统。
 - 检索：BM25 + 中英文分词 + 可选远程 OpenAI 兼容 embedding + RRF + 空间/时效加权；向量缓存存于 `memory_rag_vectors.vector double precision[]`，由确定性 Node 代码计算余弦（pgvector 暂缓）。embedding 配置环境变量为 `MC_AGENT_EMBEDDING_MODE/URL/MODEL/API_KEY/TIMEOUT_MS`（延迟、远程失败降级本地词法召回由 `RagEngine` 处理）。
 - 迁移：`001_memory_schema`（世界/经历/经验/事故/危险点/候选/箱子/RAG 向量/元数据）、`002_atlas_schema`、`003_preset_schema`、`004_map_cache_no_expiry`；运行器 `src/runtime/storage/postgres.ts` 可重复执行，记录在 `mca_schema_migrations`。
-- 旧 `run/state/task-episodes.json` 等 JSON 存储属于 legacy 路径，不是新入口的持久化方案。
+- 持久化统一走 PostgreSQL，不使用 JSON 文件存储。
 
 ## 7. 双层陪伴与 DSH 接入
 
@@ -80,7 +80,7 @@ src/index.ts（启动包装）
 1. **真实后端适配器**：`mc_get` 的 `getExecutor`、live 容器读取器、`mc_craft`/`mc_smelt` 的真实后端适配器尚未在入口默认接通，调用可能返回 `GET_PORT_UNAVAILABLE` / `CAPABILITY_UNAVAILABLE`；`mc_search` 的持久索引/仓库可用，但真实扫描与取物仍缺。
 2. **感知、反射与空闲自主**：协议轮询桥、`reflex` 与 `idle` 已自动挂到 `SessionRuntime`（idle 受 `options.idle` 控制）；`game-event-bridge` 已转发 raw 游戏事件给 Companion/reflex/idle；仍缺协议感知事件 push、idle 部分行为端口（采集/容器/熔炉/睡眠/脚本）实现与真实联调。
 3. **地图**：Atlas cells 的 terrain 投影已接入 `MapService`，并有 `atlas-terrain-writer.ts` 写入协议方块采样；页面无 SSE 实时更新。
-4. **E2E 收尾**：`test/e2e/stdio-smoke.mjs` 仍引用旧 stdio 入口（新 CLI 已移除 `--stdio`），需确认删除或重新接入。
+4. **实机验证**：关键链路需结合真实服务器与客户端完成端到端复核。
 5. **联调**：DSH 插件重写版无真实宿主/游戏联调记录。
 
 > 上述缺口意味着新入口可以启动并提供工具/地图/层 API，但部分进阶工具与被动感知链路尚未达到“真实游戏后端全量可用”。以 [architecture-redesign.md](architecture-redesign.md) 的完成度表与 `npm run verify` / `npm test` 结果为准。

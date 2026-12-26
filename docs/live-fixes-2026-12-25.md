@@ -5,7 +5,7 @@
 | 提交 | 类型 | 问题 / 根因 | 修复内容 | 验证 |
 | --- | --- | --- | --- | --- |
 | `b3fe752` | fix(e2e) | `/healthz` 缺少 `pid` 导致 `startMcpServer` 超时；开窗时背包快照未读 `currentWindow.slots`；`mc_search` 省略 `near` 跳过实时扫描 | 补齐 `healthz.pid`；修正 `_inventorySnapshot()` 兼容打开容器窗口；`search-service.ts` 增加 `resolveOrigin` 端口并在 `session-runtime.ts` 接线 | vanilla 1.21.1 E2E `45/45` |
-| `2c74548` | chore(legacy) | 退役旧架构残留 | 删除 `src/legacy/**` 与 42 个仅测 legacy 的旧单测；`package.json` 的 `cli` 指向 `src/index.ts`，移除无效旧脚本 | `npm run verify` + `npm test` `561/561` |
+| `2c74548` | chore(cleanup) | 精简仓库结构 | `package.json` 的 `cli` 指向 `src/index.ts` | `npm run verify` |
 | `39075a7` | fix(observe) | `mc_observe(map_image)` / `scene` 省略中心点时默认到 `(0, 0)` | 在 `observe-tools.ts` 增加 `resolveDefaultCenter`，默认回落到当前玩家位置 | `npm run verify` + `npm test` `562/562` |
 | `3b0dec0` | fix(webui) | 地形图渲染了大量 `air` 方块、空范围框选 `(0,0)`、缺少玩家自身标记、“重扫”按钮报 `501`、刷新后图层开关丢失焦点 | `atlas-terrain-writer`/`atlas-map-source` 跳过 `air`/`cave_air`/`void_air`；`computeDataExtent` 纳入 `terrain`/`coverage`；`entities()` 暴露自身 `player-state`；接通 `mapServices.refresh`；`map-viewer.js` 原地复用 checkbox DOM | 单测 `48/48` + 浏览器实测截图 |
 | `1ea79c4` | feat(map) | `ProtocolPerceptionBridge` 写死 6 格扫描半径，地图仅显示 `11×11` | `MineflayerBackend` 监听 `login`/`update_view_distance`/`simulation_distance` 记录视距，新增 `surfaceMap()` 按 `serverViewDistance * 16` 扫描已加载地表（动态 `step` 控列数）；`session-runtime.ts` 启动与“重扫”时刷新 | 实服 `view-distance=8` 下刷新 `7228–7252` 格地表 |

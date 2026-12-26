@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [MCP 工具参考](tools.md) · [系统架构与路由](architecture.md) · [HeadlessMC 客户端](headlessmc.md)
 
-> **历史文档**：本页大部分内容描述已删除的旧 CLI 入口（`MC_AGENT_TOOLSETS`、JSON 记忆与旧工具行为），仅供历史查阅。新入口的启动方式为 `npm run db:start && npm start`（`node src/index.ts serve`，默认 `127.0.0.1:8767`），数据库由 `MC_AGENT_DATABASE_URL` 配置（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`，连接失败即退出）；当前工具面见 [tools.md](tools.md)，新环境变量以 [README](../README.md) 与 [architecture.md](architecture.md) 为准。
+> 本页包含部分早期 CLI 与工具参数说明。当前启动方式为 `npm run db:start && npm start`（`node src/index.ts serve`，默认 `127.0.0.1:8767`），数据库由 `MC_AGENT_DATABASE_URL` 配置（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`）；当前工具面见 [tools.md](tools.md)，环境变量以 [README](../README.md) 与 [architecture.md](architecture.md) 为准。
 
 ## 1. HTTP 服务与 CLI 委托
 

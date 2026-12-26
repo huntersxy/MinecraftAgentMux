@@ -25,7 +25,7 @@
 | [scripts/](scripts/) | `local-postgres.mjs`（`db:*`）、`check-architecture.ts`、启停脚本等 |
 | [test/unit/](test/unit/) · [test/e2e/](test/e2e/) | 无游戏服单元/集成测试与端到端脚本 |
 | [servers/](servers/README.md) · [playground/](playground/README.md) | 本地测试服模板与 Playground 脚本（勿全量扫描，见 AGENTS.md） |
-| [docs/](docs/) | 架构、工具、重构设计与历史文档（历史文档页首有标注） |
+| [docs/](docs/) | 架构、工具与模块设计文档 |
 
 ---
 
@@ -90,13 +90,8 @@ npm test
 
 - 最近基线：`npm run verify` 通过（架构检查 12/12 模块）；`npm test` 910 项：907 pass、3 skip（旧 DSH runtime 测试标记跳过）、0 fail。
 - **端到端测试（`test/e2e/`）** 依赖本地 Minecraft 服务端、Java、模组与固定端口，不在普通调试中全量运行；确需实测时按 [servers/README.md](servers/README.md) 启动场景，只跑对应脚本（并先获得明确授权）。
-- CLI 入口仅提供 HTTP 服务（`npm start` / `npm run mcp:http`）；旧 `src/legacy/index.js` 已删除。
+- CLI 入口仅提供 HTTP 服务（`npm start` / `npm run mcp:http`）。
 - 修改架构规则（模块白名单、导入边界、禁止模式）时，必须同步更新 `scripts/check-architecture.ts`、它的回归测试与 `docs/architecture.md`。新增/删除模块会改变 `verify` 输出的模块计数（当前 12/12）。
-
-### 3.6 历史文档说明
-
-- `src/legacy/**` 已删除，低层 `MineflayerBackend`/`HeadlessMcBackend` 已迁入 `src/backends/` 严格 TS 实现，`SessionManager` 直接引用它们。
-- 旧文档（[configuration.md](docs/configuration.md)、[navigation.md](docs/navigation.md)、[lua.md](docs/lua.md)、[flowchart.md](docs/flowchart.md) 等）仅供历史参考，页首已标注；新行为以新架构文档与 `docs/tools.md` 为准。
 
 ---
 

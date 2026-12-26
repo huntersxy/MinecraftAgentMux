@@ -108,7 +108,7 @@ config:
     maxThreads: 4
 ```
 
-状态文件只保存本地 Chat Session ID、双流游标与上次服务端 pid（pid 变化时重置游标）。插件卸载时停止双流/释放子代理，不再调用旧 configure 接口。旧的插件内嵌 `lib/companion-bridge.js` 已移除，插件只依赖新的 `lib/layer-client.js`。
+状态文件只保存本地 Chat Session ID、双流游标与上次服务端 pid（pid 变化时重置游标）。插件卸载时停止双流并释放子代理，只依赖 `lib/layer-client.js`。
 
 ## 8. 托管运行时与管理接口
 
