@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [系统架构与路由](architecture.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
-> **历史/legacy 图（旧入口与旧工具面）**：本页及 [flowchart.svg](flowchart.svg) 绘制的是重构前 `McAgent` + 47 工具的链路（`mc_companion`/`mc_assist`/旧队列/旧记忆存储等），不代表当前实现。当前分层与请求流见 [architecture.md](architecture.md) 与 [agent-architecture.md](agent-architecture.md)；新工具面见 [tools.md](tools.md)。
+> 当前分层与请求流见 [architecture.md](architecture.md) 与 [agent-architecture.md](agent-architecture.md)；工具面见 [tools.md](tools.md)。
 
 本页用 Mermaid 流程图梳理 MinecraftAgentMux 当前实现的关键链路。图中节点标注了核心模块或源码位置，便于从图反查代码；文档中的实线表示调用或数据流，虚线表示事件、上下文或异步反馈。
 
@@ -18,11 +18,11 @@ flowchart TB
         direction LR
         MCP["MCP 客户端<br/>Streamable HTTP /mcp · stdio"]
         HTTP["HTTP 服务与 WebUI<br/>/ui · /api/* · /api/companion/*"]
-        CLI["CLI（历史）<br/>旧入口已移除"]
+        CLI["CLI<br/>serve"]
         HOST["陪伴宿主插件<br/>DSH 插件"]
     end
 
-    REG["工具定义与统一校验（历史）<br/>旧 registry · Zod"]
+    REG["工具定义与统一校验<br/>registry · Zod"]
     AGENT["McAgent 会话中枢<br/>单一活动会话 · dispatch<br/>ToolMonitor · TaskRuntime"]
 
     subgraph CONTROL["编排与决策"]
@@ -97,13 +97,13 @@ style GAME fill:#fffbeb,stroke:#fde68a,color:#713f12
 
 - `adapted:<id>` 仍由 `MineflayerBackend` 执行，只是附加适配器配置与兼容钩子；只有 `headlessmc` 会启动真实客户端 JVM。
 - `CompanionController`、`IdleController`、`MemoryHub` 围绕同一个 `McAgent` 协作，不各自维护独立游戏连接。
-- 宿主插件（当前实现为 `integrations/dsh-companion-plugin`）通过 REST + 双路 SSE 接入（原 `integrations/companion-bridge` 已删除），不直接操作游戏协议。
+- 宿主插件（`integrations/dsh-companion-plugin`）通过 REST + 双路 SSE 接入，不直接操作游戏协议。
 
 ---
 
 ## 2. 连接与自动路由流程
 
-历史实现说明：旧 `src/legacy/core/{agent,probe,router,adapters,backend-registry}.js` 已删除，现行实现位于 `src/app/session-manager.ts` 与 `src/runtime/session/`。
+现行实现位于 `src/app/session-manager.ts` 与 `src/runtime/session/`。
 
 ```mermaid
 flowchart TD
@@ -145,7 +145,7 @@ flowchart TD
 
 ## 3. 工具调用与异步任务编排
 
-历史实现说明：旧 `src/legacy/mcp/tools.js` 与 `src/legacy/core/{agent,task-runtime,goal-manager}.js` 已删除，现行工具与任务层位于 `src/tools/` 与 `src/runtime/tools/`。
+现行工具与任务层位于 `src/tools/` 与 `src/runtime/tools/`。
 
 ```mermaid
 flowchart TD
@@ -193,7 +193,7 @@ flowchart TD
 
 ## 4. 双层陪伴与闲置控制
 
-历史实现说明：旧 `src/legacy/core/companion*.js`、`src/legacy/core/idle/` 与 `integrations/companion-bridge/` 已删除，现行实现位于 `src/modules/{companion,idle}/` 与 [integrations/dsh-companion-plugin/](../integrations/dsh-companion-plugin/)。
+现行实现位于 `src/modules/{companion,idle}/` 与 [integrations/dsh-companion-plugin/](../integrations/dsh-companion-plugin/)。
 
 ### 4.1 Chat 层 + Worker 层协作
 
@@ -254,7 +254,7 @@ style WORKER fill:#faf5ff,stroke:#d8b4fe,color:#4c1d95
 3. **事件驱动而非轮询**：Worker 派发异步任务后即可休眠；`owner_directive`、`goal_*`、`queue_*`、`task_*`、`danger_critical` 等事件经 SSE / Webhook / MCP 通知唤醒，正在连续调用工具时则从 MCP 返回体的 `_pendingDirectives` 随路获知新指令。
 4. **双层闲置**：Layer A 的进食、重生避险、溺水自救、危险撤离与遇袭自卫默认常驻，独立于闲置开关；Layer B 的 7 套姿态预设或 Worker 自定义 `IdlePlan` 负责主动闲置，静默 3 分钟（`inactivityWakeupMs`）、背包快满或无活可干时发 `idle_opportunity` 唤醒 Worker 重新设计。
 
-当前宿主实现见 [integrations/dsh-companion-plugin/README.md](../integrations/dsh-companion-plugin/README.md)：DSH 主会话作为 Chat 层，Worker 按任务启动一次性子代理（原 `integrations/companion-bridge` 已删除）。
+当前宿主实现见 [integrations/dsh-companion-plugin/README.md](../integrations/dsh-companion-plugin/README.md)：DSH 主会话作为 Chat 层，Worker 按任务启动一次性子代理。
 
 ### 4.2 双层闲置控制
 
@@ -282,7 +282,7 @@ style IDLE fill:#f8fafc,stroke:#cbd5e1,color:#0f172a
 
 ## 5. 记忆与学习闭环
 
-历史实现说明：旧 `src/legacy/core/memory/` 与 `*memory.js` 已删除，现行实现位于 `src/modules/memory/` 与 `src/runtime/storage/`。
+现行实现位于 `src/modules/memory/` 与 `src/runtime/storage/`。
 
 ```mermaid
 flowchart LR

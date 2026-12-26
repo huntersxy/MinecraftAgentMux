@@ -2,13 +2,13 @@
 
 [返回首页](../README.md) · [MCP 工具参考](tools.md) · [HeadlessMC 客户端](headlessmc.md)
 
-> **历史/legacy 文档**：本页描述旧 `mc_goto`/`mc_nav_action`/`mc_mine`/`mc_sequence`/`mc_script` 等工具面的导航与矿井能力，旧工具不再属于当前 MCP 工具面。导航模块（`src/modules/navigation/`）现已迁移为严格 TS 会话服务，新入口通过 `mc_goto`/`mc_follow`（一次性到达/持续跟随）与领域/预设调用它；`mc_path`、`mc_nav_config`、`mc_nav_action`、`mc_waypoint`、`mc_mine` 等已移除。仍有效的行为规则以新 [工具契约](tools.md) 与 [架构](architecture.md) 为准，本文仅作设计/行为参考。
+> 导航模块位于 [src/modules/navigation/](../src/modules/navigation/index.ts)，对外通过 `mc_goto`/`mc_follow` 与领域预设调用，具体契约以 [工具契约](tools.md) 与 [架构](architecture.md) 为准。
 
-协议端（Mineflayer 和适配模式）与 HeadlessMC 的导航逻辑已迁入 [src/modules/navigation/](../src/modules/navigation/index.ts)（旧 `src/legacy/` 实现已删除）。每个连接独立保存配置、当前任务和最近 20 个任务。移动、视角、方块读取与交互由当前后端完成。
+协议端（Mineflayer 和适配模式）与 HeadlessMC 共用该导航服务。每个连接独立保存配置、当前任务和最近 20 个任务。移动、视角、方块读取与交互由当前后端完成。
 
 ### 如何验证运行中的引擎
 
-1. 连接后用空参数调用 `mc_nav_config`，确认 `engine` 为 `mcagent-a-star`。历史配置 `mineflayer-pathfinder`、`unified`、`custom` 和 `a-star` 均使用同一个引擎。
+1. 连接后确认导航引擎为 `mcagent-a-star`；各配置名均指向同一个引擎。
 2. 以 `waitMs=0` 启动导航，记录返回的 `taskId`。`mc_path` 可按这个 ID 查询 `task.state`、`task.progress`、`task.result` 和 `task.error`。指定已结束的 ID 调用 `mc_stop` 不会打断新任务。
 3. 同一时刻一个会话只能运行一个导航任务。暂停在动作之间生效，超时仍按实际时间计算。恢复使用 `mc_nav_action` 的 `resume`，采矿失败或取消后可用 `resumeTaskId` 续作。
 

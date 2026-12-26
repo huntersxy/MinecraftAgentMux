@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件为在本仓库（**MinecraftAgentMux**）中工作的 AI Agent 提供项目规则、目录边界与开发验证指南。新架构以严格 TypeScript 分层为核心（旧 `src/legacy/**` 已退役删除）。
+本文件为在本仓库（**MinecraftAgentMux**）中工作的 AI Agent 提供项目规则、目录边界与开发验证指南，架构以严格 TypeScript 分层为核心。
 
 ---
 
@@ -44,7 +44,7 @@
 | `client-mods/baritone-bridge/` | 真实客户端 Baritone 桥接模组 |
 | `integrations/dsh-companion-plugin/` | 已重写的 DSH 双层插件：`mc_layers` 原生控制、`mc_worker_report`/`mc_worker_ack`、分层控制台页面 + 共享地图 iframe |
 | `scripts/` | `local-postgres.mjs`（`db:start|stop|status|migrate|url`）、`check-architecture.ts`、`start-mcp.mjs`/`stop-mcp.mjs`、测试服辅助脚本 |
-| `docs/` | 架构、工具契约、重构设计与历史文档（历史文档在页首有标注） |
+| `docs/` | 架构、工具契约与模块设计文档 |
 | `config/` | 公开示例配置 `servers.example.json`；本地 `config/servers.json` 已被 git 忽略 |
 
 ---
@@ -64,7 +64,7 @@
   - 只能依赖 `src/shared/**`、`src/ports/**`、其他模块的 `index.ts` 或白名单 npm 包；模块依赖图不得有环；必须为 `.ts` 且经各模块 `index.ts` 对外。
   - 以上由 `npm run check:arch`（`scripts/check-architecture.ts`）与 ESLint 强制检查。
 - **按职责边界修改**：
-  - **新增/修改工具**：先改 `src/tools/definitions/` 的声明（Zod 入参、描述、annotations、requirements、audiences、toolsets、执行策略），处理器在 `src/runtime/tools/` 绑定或由 `service-adapters.ts`/`observe-tools.ts` 适配；服务能力放进对应 `src/modules/<domain>/` 并经端口注入；同步更新 `docs/tools.md`，并通过真实使用确认功能。旧 47 工具/`mc_assist`/`mc_companion` 不属于新工具面。
+  - **新增/修改工具**：先改 `src/tools/definitions/` 的声明（Zod 入参、描述、annotations、requirements、audiences、toolsets、执行策略），处理器在 `src/runtime/tools/` 绑定或由 `service-adapters.ts`/`observe-tools.ts` 适配；服务能力放进对应 `src/modules/<domain>/` 并经端口注入；同步更新 `docs/tools.md`，并通过真实使用确认功能。
   - **新增/修改模块**：放在 `src/modules/<name>/`，通过构造函数/工厂显式接收依赖；跨模块只能 import 对方 `index.ts`；对外类型与工厂从 `index.ts` 导出；在 `src/app/` 组合根接线；同步文档，并通过 `npm run check:arch` 与真实使用验证。
   - **新增/修改端口或适配器**：端口放 `src/ports/`（或模块自己的 `ports.ts` 且可被组合根注入），实现放 `src/runtime/`；会话配置/探测/自动路由/适配器/缓存/后端注册表使用 `src/runtime/session/**` 的 TS 实现。
   - **会话级与进程级分清**：需要世界/后端连接的模块属于会话级（`SessionRuntime`，断开/切换时销毁重建）；`knowledge`、`memory`、预设注册表、DB、atlas 仓库等属于进程级（`ProcessCore`）。调用级取消/超时/identity 通过 `ActionContext` 显式传递，不存隐式全局“当前会话”。
@@ -82,7 +82,7 @@
 
 ### 验证原则与边界
 
-- **禁止编写任何测试**：不得新增或编写任何测试文件、测试用例或测试脚本（包括单元测试、集成测试、端到端测试等）；既有测试目录已删除。
+- **禁止编写任何测试**：不得新增或编写任何测试文件、测试用例或测试脚本（包括单元测试、集成测试、端到端测试等）。
 - **通过真实使用验证**：一切功能的落地与修复验证，都必须通过真实使用来确认（结合 `npm run verify` 进行类型检查、ESLint 与架构守卫校验）。
 - **禁止随意启停本地游戏服**：本地 Minecraft 服务端、Java 与模组耗时长且会干扰运行中的环境；除非用户明确要求或任务需要实机使用验证，否则不要自行启停本地测试服。
 - **数据库环境**：真实运行使用 PostgreSQL，需先 `npm run db:start` 并配置数据库连接（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`）：
@@ -122,7 +122,7 @@ npm start
 ## 6. 作为玩家 Agent 使用本项目的提示
 
 - 先调 `mc_status`；已在线则直接复用会话，任务结束**不要调用 `mc_disconnect`**，仅在主人明确要求退出时断开。
-- 工具面是 **21 个原语/进阶工具 + 动态领域入口 `mc_<category>`**：先读 `mc_<domain>({})` 返回的 skill 手册，再用 `preset`/`args`/`config` 执行；不要调用已移除的 `mc_assist`、`mc_companion`、`mc_obtain` 等旧工具。
+- 工具面是 **21 个原语/进阶工具 + 动态领域入口 `mc_<category>`**：先读 `mc_<domain>({})` 返回的 skill 手册，再用 `preset`/`args`/`config` 执行。
 - 遇到 `CAPABILITY_UNAVAILABLE` / `GET_PORT_UNAVAILABLE` 不要循环重试：说明当前后端适配器未接通，改用 `mc_status` 查看能力或走未受影响的工具。
 - DSH Chat 层使用 `mc_layers`，Worker 使用 `mc_worker_report` / `mc_worker_ack`；Worker 不得调用 `mc_chat`、`mc_connect`、`mc_disconnect`。
 

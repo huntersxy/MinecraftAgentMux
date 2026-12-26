@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [配置与排错](configuration.md) · [客户端桥接模组](../client-mods/baritone-bridge/README.md)
 
-> **历史文档（连接方式仍有效，工具示例为旧工具面）**：HeadlessMC 真实客户端 + 客户端桥仍是新 `SessionManager` 的 `headlessmc` 路由后端（现已迁入 [src/backends/headlessmc.ts](../src/backends/headlessmc.ts) 严格 TS 实现）。安装/Profile/桥接模组配置可继续参考；文中的 `mc_interact`、`mc_press_key`、`mc_set_text`、`mc_backend_raw`、`mc_screenshot`、`mc_game_command`、`mc_state` 等旧工具在新工具面中已不存在，新契约以 [tools.md](tools.md) 为准。
+> HeadlessMC 真实客户端 + 客户端桥是 `SessionManager` 的 `headlessmc` 路由后端（实现位于 [src/backends/headlessmc.ts](../src/backends/headlessmc.ts)）。安装/Profile/桥接模组配置见下文；当前工具契约以 [tools.md](tools.md) 为准。
 
 仅使用 Mineflayer 或服务端适配模式（`adapted:*`）时无需配置本页。以下以 Windows x64、Minecraft 1.21.1 与 NeoForge 为例。真实客户端需要额外内存、磁盘与网络，首次启动会自动下载游戏依赖。
 

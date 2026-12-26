@@ -2,10 +2,9 @@
 
 [返回首页](../README.md) · [四层代理架构](agent-architecture.md) · [MCP 工具参考](tools.md)
 
-> **历史计划文档**：本文的“服务端标准协议契约”描述旧的 `/api/companion/*`、`mc_companion`、`_pendingDirectives` 随路附带、`MC_AGENT_TOOLSETS` 与 `mc_assist` 等旧工具面，**已不是当前实现**。现行 Chat + Worker 双层集成以 [dsh-layered-integration.md](dsh-layered-integration.md) 与 [integrations/dsh-companion-plugin/README.md](../integrations/dsh-companion-plugin/README.md) 为准（`/api/layers/*`、`/api/context/pack`、原生 `mc_layers`/`mc_worker_report`/`mc_worker_ack`、共享地图 iframe）。
+> 现行 Chat + Worker 双层集成以 [dsh-layered-integration.md](dsh-layered-integration.md) 与 [integrations/dsh-companion-plugin/README.md](../integrations/dsh-companion-plugin/README.md) 为准（`/api/layers/*`、`/api/context/pack`、原生 `mc_layers`/`mc_worker_report`/`mc_worker_ack`、共享地图 iframe）。
 
-> **定位说明**：本文档定义面向主流 Agent Harness（DeepSeek Harness / DSH、OpenCode、Antigravity、Claude Code、Codex CLI / App、OpenClaw / Orca、VS Code / Cursor / Windsurf / Cline 等）的**统一双层陪伴架构（Chat 层 + Worker 层）**。
-> - **历史阶段记录**：旧共享 SDK `@mc-agent/companion-bridge`（`integrations/companion-bridge/`）已删除；DSH 插件已切换至新的 `lib/layer-client.js`。**所有插件的 Worker 模型均由宿主 Harness 提供，不额外引入第三方 API Key。**
+> **定位说明**：本文档定义面向主流 Agent Harness（DeepSeek Harness / DSH、OpenCode、Antigravity、Claude Code、Codex CLI / App、OpenClaw / Orca、VS Code / Cursor / Windsurf / Cline 等）的**统一双层陪伴架构（Chat 层 + Worker 层）**。**所有插件的 Worker 模型均由宿主 Harness 提供，不额外引入第三方 API Key。**
 
 ---
 
@@ -84,9 +83,9 @@
 | `death` | `both` | `urgent` | Worker 负责恢复止损；Chat 层第一时间知情并告知主人 |
 | `disconnected` | `chat` | `urgent` | 仅意外掉线：通知 Chat 告知主人并等待明确指示，不唤醒 Worker、不自动重连；显式 `mc_disconnect` 属于有意断开，不产生恢复唤醒 |
 
-### 2.3 旧共享客户端桥接 SDK（已移除）
+### 2.3 共享客户端接口
 
-原 `integrations/companion-bridge/`（`@mc-agent/companion-bridge`）已随旧协议退役删除；现行 DSH 插件直接通过 `integrations/dsh-companion-plugin/lib/layer-client.js` 接入 `/api/layers/*` 与 SSE。
+现行 DSH 插件通过 `integrations/dsh-companion-plugin/lib/layer-client.js` 接入 `/api/layers/*` 与 SSE。
 
 ---
 

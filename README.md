@@ -2,7 +2,7 @@
 
 > 面向 AI Agent 的 Minecraft Java 版控制中枢：一个本地 HTTP 服务同时提供 **MCP Streamable HTTP、REST API、2D 地图控制台**，并为 DeepSeek Harness（DSH）提供 **Chat + Worker 双层陪伴** 插件。
 
-当前入口为 `src/index.ts`（`serve` 子命令）；新架构由严格 TypeScript 领域模块、注入端口、会话级运行时、严格 TS 后端（`src/backends/`）与新的工具面组成，持久化落在本地 PostgreSQL。连接编排位于 `src/runtime/session/`（配置、探测、路由、适配器、缓存、后端注册表与默认 connector）。旧 `src/legacy/**` 已退役删除。
+当前入口为 `src/index.ts`（`serve` 子命令）；架构由严格 TypeScript 领域模块、注入端口、会话级运行时、严格 TS 后端（`src/backends/`）与当前工具面组成，持久化落在本地 PostgreSQL。连接编排位于 `src/runtime/session/`（配置、探测、路由、适配器、缓存、后端注册表与默认 connector）。
 
 主要验证环境：Windows + Node.js ≥ 22.18 + Minecraft 1.21.1。连接服务器前请确认对方允许自动化客户端接入。
 
@@ -56,7 +56,7 @@ npm run start:watch     # 开发热更新：监听 src/config/migrations，变�
 }
 ```
 
-当前仅支持 MCP Streamable HTTP，旧的 stdio 入口已移除。默认调用角色是 `worker`，可查看 `mc_status` 和操作已连接的角色。首次连接请使用 `POST /api/session/connect`，或由 Chat 层带上请求头 `x-mc-audience: chat` 调用 `mc_connect`。角色用于区分工具权限，不能替代网络鉴权。
+当前仅支持 MCP Streamable HTTP。默认调用角色是 `worker`，可查看 `mc_status` 和操作已连接的角色。首次连接请使用 `POST /api/session/connect`，或由 Chat 层带上请求头 `x-mc-audience: chat` 调用 `mc_connect`。角色用于区分工具权限，不能替代网络鉴权。
 
 ---
 
@@ -80,7 +80,7 @@ npm run start:watch     # 开发热更新：监听 src/config/migrations，变�
 
 ## 工具面：21 个工具 + 动态领域入口
 
-新工具面不再保留旧的 47 个业务 `mc_*` 工具、`mc_assist`、`mc_companion` 或旧 `mc_script`/`mc_custom_tool` 等入口。完整契约见 [docs/tools.md](docs/tools.md)。
+完整工具契约见 [docs/tools.md](docs/tools.md)。
 
 | 类别 | 工具 |
 | --- | --- |
@@ -100,13 +100,13 @@ npm run start:watch     # 开发热更新：监听 src/config/migrations，变�
 - **分层与注入**：`src/modules/{knowledge,memory,inventory,perception,navigation,building,acquisition,combat,reflex,idle,companion,automation}` 全部为严格 TypeScript、零 `agent`/Node 内置导入；端口在 `src/ports/`，平台/存储/渲染/工具绑定在 `src/runtime/`，组合根在 `src/app/`，HTTP/MCP 在 `src/interfaces/http/`。
 - **会话生命周期**：`SessionManager` 负责连接、幂等复用、切换与断开，使用 `src/runtime/session/**` 的新 TS 配置/探测/路由/适配器/缓存/后端注册表，并直接构造 `src/backends/` 下的严格 TS `MineflayerBackend`/`HeadlessMcBackend`；`SessionRuntime` 按连接装配 host、navigation、search、world、map、context、passive 与 tool runtime；`CompanionRuntime` 为进程级，按当前会话动态取上下文。关闭顺序为 app → companion → manager → core。
 - **双后端统一**：`mineflayer` / `adapted:<id>`（服务端 compat-mod）与 `headlessmc`（真实无头客户端 + 客户端桥）共用同一工具契约，后端差异通过能力声明暴露。
-- **DSH Chat + Worker 双层**：Chat 是唯一面向玩家发言的层（`mc_chat`）；Worker 为任务级一次性子代理，通过非破坏性指令邮箱接收 steer 并回报。插件原生控制工具为 `mc_layers`，汇报/回执为 `mc_worker_report` / `mc_worker_ack`，不再调用旧 `mc_companion`/`mc_assist`。插件页面已重写为分层控制台并嵌入共享地图 iframe；**尚未与真实 DSH 宿主和真实游戏会话完成联调**。
+- **DSH Chat + Worker 双层**：Chat 是唯一面向玩家发言的层（`mc_chat`）；Worker 为任务级一次性子代理，通过非破坏性指令邮箱接收 steer 并回报。插件原生控制工具为 `mc_layers`，汇报/回执为 `mc_worker_report` / `mc_worker_ack`。插件页面为分层控制台并嵌入共享地图 iframe；**尚未与真实 DSH 宿主和真实游戏会话完成联调**。
 
 ---
 
 ## 已知限制与非目标（如实）
 
-- **CLI 入口**：当前仅提供 HTTP `serve` CLI（旧 `src/legacy/**` 已删除，不再提供 stdio MCP 或 legacy 子命令）。
+- **CLI 入口**：当前仅提供 HTTP `serve` CLI。
 - **协议感知/反射/闲置自主/游戏事件接线**：协议轮询桥（自身状态/样本/邻近敌对实体）已默认喂入 `WorldModel` 与威胁信号；`game-event-bridge` 订阅 raw backend 的 `gameEvent`/`disconnected`（Mineflayer）或轮询 HeadlessMC bridge，把聊天/受击/死亡/重生/断线**即时 push** 进 `WorldModel`（`protocol-observed` 信号；受击者若为敌对生物还会写入 `hostile-entity` 威胁并通知订阅者），同时转发给 Companion（`startApplication` 已接 `companion.publishEvent`，`mc_chat` 成功调用 `noteOutgoingChat` 防回显）；`reflex` 已通过 `reflex-runtime-adapter` 默认随 `SessionRuntime` 启动（周期 1s 自保 + 订阅协议威胁）；`idle` 已通过 `idle-runtime-adapter` 默认挂到有 raw backend 的 `SessionRuntime`（`options.idle: false` 可关闭，默认预设 `survival_chill`；`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep` 与 `gather_nearby` 已接通——采集由 `createIdleMiningPort` 执行 findBlocks→导航→`interact dig_block` 并只统计确认破坏的方块；`collect_drops` 的掉落物收集仍由 idle 自身行为处理）。周期状态/方块/实体采样仍为低频轮询，真实游戏联调待做。
 - **进阶工具后端适配器**：`src/runtime/backends/acquisition-runtime-adapter.ts` 已把 `mc_craft`、`mc_smelt`、`mc_search` 的 live 容器扫描与 `mc_get` 的 `getExecutor` 接到 raw backend（有 raw 后端时由 `SessionRuntime` 默认装配）；仍待真实游戏联调。未实现可选 `InventoryService` 组合、同步 `MemoryPort`、`smelt` 的 `collectDrops`、工作站放置注入与 LOS 重试；这些能力缺失时会返回明确错误/降级。
 - **地图**：Atlas `cells` 的 terrain 投影已接入 `MapService`（`src/runtime/adapters/atlas-map-source.ts`）；`SessionRuntime` 在存在 atlas 仓库时用 `atlas-terrain-writer.ts` 把协议方块采样按最高方块/列写入 terrain cells；实时层（玩家/实体/威胁）未持久化。
@@ -116,32 +116,24 @@ npm run start:watch     # 开发热更新：监听 src/config/migrations，变�
 
 ## 文档索引
 
-**当前有效**
-
 | 主题 | 文档 |
 | --- | --- |
 | 架构总览 / 代理层与记忆陪伴 | [docs/architecture.md](docs/architecture.md) · [docs/agent-architecture.md](docs/agent-architecture.md) |
 | MCP 工具契约 | [docs/tools.md](docs/tools.md) |
-| 重构状态、模块表与剩余 TODO | [docs/architecture-redesign.md](docs/architecture-redesign.md) |
-| 工具层重设计（已实现与差异） | [docs/tool-layer-redesign.md](docs/tool-layer-redesign.md) |
-| 感知、上下文与持久 2D 地图（已实现与差异） | [docs/perception-context-atlas-design.md](docs/perception-context-atlas-design.md) |
-| DSH Chat + Worker 集成（已实现与限制） | [docs/dsh-layered-integration.md](docs/dsh-layered-integration.md) |
+| 架构设计与模块表 | [docs/architecture-redesign.md](docs/architecture-redesign.md) |
+| 工具层设计 | [docs/tool-layer-redesign.md](docs/tool-layer-redesign.md) |
+| 感知、上下文与持久 2D 地图 | [docs/perception-context-atlas-design.md](docs/perception-context-atlas-design.md) |
+| DSH Chat + Worker 集成 | [docs/dsh-layered-integration.md](docs/dsh-layered-integration.md) |
 | Codex Minecraft Companion | [docs/codex-companion.md](docs/codex-companion.md) · [integrations/codex-plugin/README.md](integrations/codex-plugin/README.md) |
 | DSH 插件 README | [integrations/dsh-companion-plugin/README.md](integrations/dsh-companion-plugin/README.md) |
 | 开发、验证与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
-| Agent 辅助规则 | [AGENTS.md](AGENTS.md) |
-| 地图前端模块 | [src/web/README.md](src/web/README.md)（新入口已挂载 `/ui/`，见本页服务地址） |
+| 地图前端模块 | [src/web/README.md](src/web/README.md) |
 | 服务端 compat-mod（含 `/context/v1/*`） | [compat-mod/README.md](compat-mod/README.md) |
 | 客户端 Baritone 桥 | [client-mods/baritone-bridge/README.md](client-mods/baritone-bridge/README.md) |
 | 独立辅助工具 | [tools/README.md](tools/README.md) |
-
-**历史 / legacy 参考**（描述旧入口、旧工具面或旧存储，迁移完成前仅供查阅）
-
-| 主题 | 文档 |
-| --- | --- |
-| 旧配置、环境变量与排错 | [docs/configuration.md](docs/configuration.md) |
-| 旧导航、矿井与高阶技能 | [docs/navigation.md](docs/navigation.md) |
-| HeadlessMC 真实客户端 | [docs/headlessmc.md](docs/headlessmc.md)（连接方式仍有效，操作示例为旧工具面） |
-| 旧 Lua 查询脚本 `mc_lua` | [docs/lua.md](docs/lua.md) |
-| 旧全景流程图与 SVG | [docs/flowchart.md](docs/flowchart.md) · [docs/flowchart.svg](docs/flowchart.svg) |
-| 旧陪伴模式插件计划 / 旧 MCP 兼容层 | [docs/companion-harness-plugins-plan.md](docs/companion-harness-plugins-plan.md) · [docs/mcpfabric-parity.md](docs/mcpfabric-parity.md) |
+| 配置、环境变量与排错 | [docs/configuration.md](docs/configuration.md) |
+| 导航、矿井与高阶技能 | [docs/navigation.md](docs/navigation.md) |
+| HeadlessMC 真实客户端 | [docs/headlessmc.md](docs/headlessmc.md) |
+| Lua 查询脚本 | [docs/lua.md](docs/lua.md) |
+| 流程图与 SVG | [docs/flowchart.md](docs/flowchart.md) · [docs/flowchart.svg](docs/flowchart.svg) |
+| 陪伴模式插件计划 / MCP 参考设计 | [docs/companion-harness-plugins-plan.md](docs/companion-harness-plugins-plan.md) · [docs/mcpfabric-parity.md](docs/mcpfabric-parity.md) |
