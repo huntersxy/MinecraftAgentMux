@@ -2,10 +2,11 @@
 /**
  * Local development PostgreSQL manager for MinecraftAgentMux.
  *
- * Uses the portable PostgreSQL distribution under .local/pg (ignored by git):
- *   .local/pg/dist/pgsql/bin  binaries
- *   .local/pg/data            cluster data directory
- *   .local/pg/postgres.log    server log
+ * Uses the portable PostgreSQL distribution under .local/pg by default
+ * (override with MC_AGENT_PG_ROOT or --pg-root <dir>, e.g. an ASCII path on Windows):
+ *   <PG_ROOT>/dist/pgsql/bin  binaries
+ *   <PG_ROOT>/data            cluster data directory
+ *   <PG_ROOT>/postgres.log    server log
  *
  * Commands: download | start | stop | status | migrate | url
  */
@@ -19,7 +20,33 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PG_ROOT = path.join(ROOT, '.local', 'pg');
+
+function parseCliArgs(argv) {
+  let cliPgRoot = null;
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--pg-root') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Missing value for --pg-root');
+      }
+      cliPgRoot = next;
+      i += 1;
+    } else if (arg.startsWith('--pg-root=')) {
+      const value = arg.slice('--pg-root='.length);
+      if (!value) throw new Error('Missing value for --pg-root');
+      cliPgRoot = value;
+    } else {
+      positional.push(arg);
+    }
+  }
+  const rawRoot = cliPgRoot || (process.env.MC_AGENT_PG_ROOT || '').trim();
+  const pgRoot = rawRoot ? path.resolve(rawRoot) : path.join(ROOT, '.local', 'pg');
+  return { pgRoot, command: positional[0] || 'status' };
+}
+
+const { pgRoot: PG_ROOT, command } = parseCliArgs(process.argv.slice(2));
 const DIST = path.join(PG_ROOT, 'dist', 'pgsql');
 const BIN = path.join(DIST, 'bin');
 const DATA = path.join(PG_ROOT, 'data');
@@ -41,9 +68,16 @@ function run(file, args, options = {}) {
   return result;
 }
 
+function hasNonAscii(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) return true;
+  }
+  return false;
+}
+
 function checkBinaries() {
   if (!existsSync(exe('initdb')) || !existsSync(exe('pg_ctl'))) {
-    console.error('Portable PostgreSQL is not installed under .local/pg/dist/pgsql.');
+    console.error(`Portable PostgreSQL is not installed under ${DIST}.`);
     console.error('Run: node scripts/local-postgres.mjs download');
     process.exit(1);
   }
@@ -90,8 +124,22 @@ function initCluster() {
   console.log('Initializing PostgreSQL cluster...');
   const result = run(exe('initdb'), ['-D', DATA, '-U', USER, '-A', 'trust', '-E', 'UTF8', '--locale=C'], { capture: true });
   if (result.status !== 0) {
-    console.error(result.stdout || '');
-    console.error(result.stderr || '');
+    const stdout = result.stdout || '';
+    const stderr = result.stderr || '';
+    if (stdout) console.error(stdout);
+    if (stderr) console.error(stderr);
+    const combined = `${stdout}\n${stderr}`;
+    if (
+      process.platform === 'win32'
+      && (hasNonAscii(PG_ROOT) || /invalid byte sequence for encoding "UTF8"/i.test(combined))
+    ) {
+      console.error(
+        `\nHint: On Windows, PostgreSQL initdb can fail with a UTF8 error when the portable root path contains non-ASCII characters (${PG_ROOT}).`,
+      );
+      console.error(
+        'Set MC_AGENT_PG_ROOT (or pass --pg-root <ascii-dir>, e.g. C:\\pg-mcagent) to a pure ASCII directory and run download + start, or point MC_AGENT_DATABASE_URL to an existing PostgreSQL instance.',
+      );
+    }
     throw new Error('initdb failed');
   }
 }
@@ -177,7 +225,6 @@ function status() {
   console.log(ready() ? `running at ${HOST}:${PORT}` : 'not running');
 }
 
-const command = process.argv[2] || 'status';
 try {
   if (command === 'download') {
     await download(PG_URL, ZIP);
