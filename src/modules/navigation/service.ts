@@ -11,7 +11,7 @@
 import type { ClockPort, IdPort, LoggerPort } from '../../ports/index.ts';
 import type { ActionContext, SessionIdentity } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
-import { isSafeBuildingBlockItem, isSolidSupportBlock } from '../knowledge/index.ts';
+import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock } from '../knowledge/index.ts';
 import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
@@ -63,6 +63,7 @@ import type {
   NavigationPosition,
   NavigationResolution,
   NavigationSleep,
+  NavigationUseBlockResult,
   NavigationVerification,
   NavigationWorldPort,
   NavigationWorldState,
@@ -2153,6 +2154,7 @@ export class NavigationService {
       allowPlace: options.allowPlace,
       allowParkour: this.config.allowParkour,
       allowSprint: this.config.allowSprint,
+      canOpenDoors: this.config.canOpenDoors && typeof this.deps.blockOps?.useBlock === 'function',
       maxFallHeight: this.config.maxFallHeight,
       avoidHazards: this.config.avoidHazards,
       avoidHostileMobs: this.config.avoidHostileMobs,
@@ -2485,6 +2487,12 @@ export class NavigationService {
         if (breakOutcome !== true) return breakOutcome;
         if (!this.checkpoint(task)) return null;
       }
+      const openPositions = next.edge?.openPositions ?? [];
+      for (const door of openPositions) {
+        const openOutcome = await this.applyOpen(task, door, next, currentState);
+        if (openOutcome !== true) return openOutcome;
+        if (!this.checkpoint(task)) return null;
+      }
       const step = await this.moveOne(task, prevPosition, effectivePrevFloor, next, options);
       if (step === null) return null;
       if (!step.ok) {
@@ -2615,6 +2623,72 @@ export class NavigationService {
     }
     task.blocksPlaced += 1;
     return true;
+  }
+
+  private async applyOpen(
+    task: TaskRecord,
+    door: { readonly x: number; readonly y: number; readonly z: number; readonly name: string },
+    targetNode: PathNode,
+    currentState: NavigationWorldState,
+  ): Promise<true | ExecutePathResult> {
+    const blockOps = this.deps.blockOps;
+    if (!this.config.canOpenDoors || typeof blockOps?.useBlock !== 'function') {
+      return {
+        ok: false,
+        reason: NAV_REASONS.STUCK,
+        message: `Cannot open ${door.name} at ${door.x},${door.y},${door.z} (door interaction unavailable)`,
+        state: currentState,
+        next: { x: targetNode.x, y: targetNode.y, z: targetNode.z },
+      };
+    }
+    let before: NormalizedBlockRecord | null = null;
+    try {
+      before = await this.readBlockAt(door.x, door.y, door.z);
+    } catch (error) {
+      this.deps.logger?.debug('navigation door pre-check read failed', { error: messageOf(error) });
+    }
+    if (before && before.known && (before.isAir || !before.solid || isBlockOpen(before))) {
+      return true;
+    }
+    let used: NavigationUseBlockResult | null | undefined;
+    try {
+      used = await blockOps.useBlock({
+        x: door.x,
+        y: door.y,
+        z: door.z,
+        taskId: task.taskId,
+        signal: task.controller.signal,
+      });
+    } catch (error) {
+      task.failedMoves += 1;
+      return {
+        ok: false,
+        reason: NAV_REASONS.STUCK,
+        message: `Failed to open ${door.name}: ${messageOf(error)}`,
+        state: currentState,
+        details: { code: errorCodeOf(error, CODES.ACTION_FAILED), door },
+        next: { x: targetNode.x, y: targetNode.y, z: targetNode.z },
+      };
+    }
+    if (used?.opened === true) return true;
+    let after: NormalizedBlockRecord | null = null;
+    try {
+      after = await this.readBlockAt(door.x, door.y, door.z);
+    } catch (error) {
+      this.deps.logger?.debug('navigation door verification read failed', { error: messageOf(error) });
+    }
+    if (after && after.known && (after.isAir || !after.solid || isBlockOpen(after))) {
+      return true;
+    }
+    task.failedMoves += 1;
+    return {
+      ok: false,
+      reason: NAV_REASONS.STUCK,
+      message: used?.message ?? used?.reason ?? `${door.name} at ${door.x},${door.y},${door.z} did not open`,
+      state: currentState,
+      details: { door },
+      next: { x: targetNode.x, y: targetNode.y, z: targetNode.z },
+    };
   }
 
   private async applyBreak(

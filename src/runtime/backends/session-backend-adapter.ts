@@ -47,6 +47,8 @@ import type {
   NavigationMoverPort,
   NavigationPlaceBlockRequest,
   NavigationPlaceBlockResult,
+  NavigationUseBlockRequest,
+  NavigationUseBlockResult,
   NavigationPosition,
   NavigationService,
   NavigationServiceDeps,
@@ -665,6 +667,31 @@ function normalizePlaceResult(result: unknown): NavigationPlaceBlockResult | nul
   };
 }
 
+function normalizeUseBlockResult(result: unknown): NavigationUseBlockResult | null {
+  if (result === null || result === undefined) return null;
+  if (!isRecord(result)) {
+    throw new AgentError(CODES.BACKEND_ERROR, 'Raw backend useBlock result is not an object', {
+      action: 'blockOps.useBlock',
+    });
+  }
+  const ok = toBoolean(result['ok']);
+  const used = toBoolean(result['used']);
+  const opened = toBoolean(result['opened']);
+  const block = result['block'];
+  const reason = result['reason'];
+  const message = result['message'];
+  return {
+    ...(ok !== null ? { ok } : {}),
+    ...(used !== null ? { used } : {}),
+    ...(opened !== null ? { opened } : {}),
+    ...(typeof block === 'string' ? { block } : block === null ? { block: null } : {}),
+    ...(result['properties'] !== undefined ? { properties: result['properties'] } : {}),
+    ...(typeof reason === 'string' ? { reason } : reason === null ? { reason: null } : {}),
+    ...(typeof message === 'string' ? { message } : message === null ? { message: null } : {}),
+    ...(result['details'] !== undefined ? { details: result['details'] } : {}),
+  };
+}
+
 function ensureHostResult(action: string, result: RawBackendResult): unknown {
   if (result === undefined || result === null) {
     throw new AgentError(CODES.BACKEND_ERROR, `Raw backend ${action} returned no result`, { action });
@@ -1150,6 +1177,22 @@ export function createNavigationPorts(backendInput: unknown): NavigationPorts {
       const result = await runRawAction('navigation.blockOps.placeBlock', request.signal, () =>
         interact.call(raw, args));
       return normalizePlaceResult(result);
+    },
+
+    async useBlock(request: NavigationUseBlockRequest): Promise<NavigationUseBlockResult | null> {
+      const interact = raw.interact;
+      if (interact === undefined) throw unsupportedCapability('navigation.blockOps.useBlock', 'interact');
+      const args: RawBackendArgs = {
+        action: 'use_block',
+        x: request.x,
+        y: request.y,
+        z: request.z,
+        ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      };
+      const result = await runRawAction('navigation.blockOps.useBlock', request.signal, () =>
+        interact.call(raw, args));
+      return normalizeUseBlockResult(result);
     },
   };
 

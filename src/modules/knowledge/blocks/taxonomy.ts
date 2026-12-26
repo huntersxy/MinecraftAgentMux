@@ -206,6 +206,27 @@ export function isOpenableBlock(blockOrName: unknown): boolean {
   return OPENABLE_NAME_RE.test(path);
 }
 
+/** True when a block's `open` state property is currently truthy. */
+export function isBlockOpen(blockOrName: unknown): boolean {
+  const properties = blockPropertiesOf(blockOrName);
+  if (!properties) return false;
+  const open = properties['open'];
+  return open === true || open === 'true';
+}
+
+/**
+ * True when a block is a hand-openable passage (door, fence gate, or trapdoor)
+ * from vanilla or mods. Excludes redstone-only iron doors/trapdoors and
+ * unrelated blocks that merely carry an `open` property (such as barrels).
+ */
+export function isHandOpenablePassage(blockOrName: unknown): boolean {
+  if (!blockOrName) return false;
+  const path = blockPathName(blockNameOf(blockOrName));
+  if (!OPENABLE_NAME_RE.test(path)) return false;
+  if (/^iron_(?:door|trapdoor)$/.test(path)) return false;
+  return true;
+}
+
 export function isCropBlock(blockOrName: unknown): boolean {
   if (!blockOrName) return false;
   const name = blockNameOf(blockOrName);

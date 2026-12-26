@@ -141,7 +141,7 @@ export function installModdedBlockCompat(botValue: unknown): ModdedBlockCompatHa
       b['shapes'] = [[0, 0, 0, 1, 1, 1]];
     }
     const blockName = typeof b['name'] === 'string' ? b['name'] : '';
-    if (/_door$/i.test(blockName)) {
+    if (/(?:_door|_fence_gate)$/i.test(blockName)) {
       let properties: unknown = null;
       const getProps = b['getProperties'];
       try {

@@ -9,7 +9,9 @@
 import type { ClockPort } from '../../ports/index.ts';
 import {
   AIR_BLOCK_NAMES,
+  isBlockOpen,
   isFallingBlockName,
+  isHandOpenablePassage,
   isHazardBlockName,
   isHostileEntityName,
   isLiquidBlockName,
@@ -80,9 +82,17 @@ export interface PathBreakPosition {
   readonly name: string;
 }
 
+export interface PathOpenPosition {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly name: string;
+}
+
 export interface PathEdge {
   readonly cost: number;
   readonly breakPositions: PathBreakPosition[];
+  readonly openPositions?: PathOpenPosition[];
   readonly place?: PathPlacement;
 }
 
@@ -98,6 +108,8 @@ export interface PathfinderConfig {
   readonly allowPlace: boolean;
   readonly allowParkour: boolean;
   readonly allowSprint: boolean;
+  readonly canOpenDoors: boolean;
+  readonly openDoorCost?: number;
   readonly maxFallHeight: number;
   readonly avoidHazards: boolean;
   readonly avoidHostileMobs: boolean;
@@ -129,6 +141,8 @@ export const DEFAULT_PATHFINDER_CONFIG: Readonly<PathfinderConfig> = Object.free
   allowPlace: false,
   allowParkour: true,
   allowSprint: true,
+  canOpenDoors: true,
+  openDoorCost: 1.5,
   maxFallHeight: 3,
   avoidHazards: true,
   avoidHostileMobs: true,
@@ -199,6 +213,7 @@ interface PathEdgeCandidate {
   readonly node: PathPosition;
   readonly cost: number;
   readonly breakPositions: PathBreakPosition[];
+  readonly openPositions: PathOpenPosition[];
   readonly place: PathPlacement | null;
 }
 
@@ -261,15 +276,19 @@ export function normalizeBlockRecord(record: unknown = {}): NormalizedBlockRecor
     && !readField(record, 'unknown')
     && !readField(record, 'missing');
   const isAir = known && (readField(record, 'isAir') === true || AIR_BLOCK_NAMES.has(name) || name === '');
+  const isOpenDoorOrGate = /(?:_door|_fence_gate)$/.test(name) && isBlockOpen(record);
   const inferredNonSolid = isAir
     || readField(record, 'boundingBox') === 'empty'
+    || isOpenDoorOrGate
     || isReplaceableBlock(record)
     || isSoftObstructionBlock(record);
   const rawSolid = readField(record, 'solid');
   const properties = readField(record, 'properties');
-  const solid = rawSolid === undefined
-    ? !inferredNonSolid
-    : Boolean(rawSolid) && !isAir && !isReplaceableBlock(record);
+  const solid = isOpenDoorOrGate
+    ? false
+    : rawSolid === undefined
+      ? !inferredNonSolid
+      : Boolean(rawSolid) && !isAir && !isReplaceableBlock(record);
   return {
     x: Math.floor(x),
     y: Math.floor(y),
@@ -485,6 +504,25 @@ function isSupport(block: NormalizedBlockRecord | undefined, config: PathfinderC
   return true;
 }
 
+function canOpenDoor(block: NormalizedBlockRecord | undefined, config: PathfinderConfig): boolean {
+  if (!config.canOpenDoors || !block || !block.known || block.isAir) return false;
+  return isHandOpenablePassage(block) && !isBlockOpen(block);
+}
+
+function addOpenPosition(list: PathOpenPosition[], block: NormalizedBlockRecord): void {
+  // Collapse upper/lower halves of the same double-block door so execution only toggles it once.
+  const isTwoBlockDoor = block.name.endsWith('_door');
+  if (isTwoBlockDoor) {
+    const existing = list.findIndex((item) => item.x === block.x && item.z === block.z && item.name === block.name && Math.abs(item.y - block.y) === 1);
+    if (existing !== -1) {
+      const prev = list[existing];
+      if (prev && block.y < prev.y) list[existing] = { x: block.x, y: block.y, z: block.z, name: block.name };
+      return;
+    }
+  }
+  list.push({ x: block.x, y: block.y, z: block.z, name: block.name });
+}
+
 function canBreak(
   block: NormalizedBlockRecord | undefined,
   config: PathfinderConfig,
@@ -613,13 +651,22 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       }
       if (config.isRisky?.(next)) continue;
       const breakPositions: PathBreakPosition[] = [];
+      const openPositions: PathOpenPosition[] = [];
       if (!isFree(sideA)) {
-        if (!sideA || !config.allowBreak || !canBreak(sideA, config, avoidSet)) continue;
-        breakPositions.push({ x: next.x, y: next.y, z: next.z, name: sideA.name });
+        if (sideA && canOpenDoor(sideA, config)) {
+          addOpenPosition(openPositions, sideA);
+        } else {
+          if (!sideA || !config.allowBreak || !canBreak(sideA, config, avoidSet)) continue;
+          breakPositions.push({ x: next.x, y: next.y, z: next.z, name: sideA.name });
+        }
       }
       if (!isFree(sideB)) {
-        if (!sideB || !config.allowBreak || !canBreak(sideB, config, avoidSet)) continue;
-        breakPositions.push({ x: next.x, y: next.y + 1, z: next.z, name: sideB.name });
+        if (sideB && canOpenDoor(sideB, config)) {
+          addOpenPosition(openPositions, sideB);
+        } else {
+          if (!sideB || !config.allowBreak || !canBreak(sideB, config, avoidSet)) continue;
+          breakPositions.push({ x: next.x, y: next.y + 1, z: next.z, name: sideB.name });
+        }
       }
       if (breakPositions.length > 0 && (place !== null || breakPositions.some((cell) => {
         const above = blocks.get(blockKey(cell.x, cell.y + 1, cell.z));
@@ -631,9 +678,12 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       const drop = node.y - next.y;
       const mobPenalty = entityPenalty(next, entities, config);
       if (!Number.isFinite(mobPenalty)) continue;
+      const openDoorCost = Math.max(0.1, numberOr(config.openDoorCost, 1.5));
       const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7
-        + breakPositions.length * Math.max(0.1, numberOr(config.digCost, 3)) + mobPenalty;
-      out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, place });
+        + breakPositions.length * Math.max(0.1, numberOr(config.digCost, 3))
+        + openPositions.length * openDoorCost
+        + mobPenalty;
+      out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, openPositions, place });
     }
   }
   return out;
@@ -789,6 +839,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
         edge: {
           cost: edge.cost,
           breakPositions: edge.breakPositions,
+          ...(edge.openPositions.length > 0 ? { openPositions: edge.openPositions } : {}),
           ...(edge.place ? { place: edge.place } : {}),
         },
       });

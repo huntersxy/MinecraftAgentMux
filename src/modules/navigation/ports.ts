@@ -155,11 +155,34 @@ export interface NavigationPlaceBlockResult {
   readonly details?: unknown;
 }
 
+export interface NavigationUseBlockRequest {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly taskId?: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface NavigationUseBlockResult {
+  readonly ok?: boolean;
+  readonly used?: boolean;
+  readonly opened?: boolean;
+  readonly block?: string | null;
+  readonly properties?: unknown;
+  readonly reason?: string | null;
+  readonly message?: string | null;
+  readonly details?: unknown;
+}
+
 export interface NavigationBlockOpsPort {
   dig(request: NavigationDigRequest): Promise<NavigationDigResult | null | undefined> | NavigationDigResult | null | undefined;
   placeBlock(
     request: NavigationPlaceBlockRequest,
   ): Promise<NavigationPlaceBlockResult | null | undefined> | NavigationPlaceBlockResult | null | undefined;
+  /** Optional block interaction used for opening doors, fence gates, and trapdoors during navigation. */
+  useBlock?(
+    request: NavigationUseBlockRequest,
+  ): Promise<NavigationUseBlockResult | null | undefined> | NavigationUseBlockResult | null | undefined;
 }
 
 /* -------------------------------- inventory -------------------------------- */
