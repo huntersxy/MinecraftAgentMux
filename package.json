@@ -16,6 +16,7 @@
   "scripts": {
     "dev": "node src/index.ts serve",
     "start": "node src/index.ts serve",
+    "start:watch": "node scripts/watch-mcp.mjs",
     "build": "npm run typecheck",
     "mcp:http": "node src/index.ts serve",
     "cli": "node src/index.ts",
