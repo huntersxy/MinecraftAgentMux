@@ -70,6 +70,33 @@ export async function applyPostgresMigrations(
   return newlyApplied;
 }
 
+/**
+ * Creates a no-op in-memory `PgPool` double used when no PostgreSQL instance
+ * is reachable (e.g. stateless preview environments). Reads return empty result
+ * sets and writes succeed without persisting data.
+ */
+export function createMockPostgresPool(): PgPool {
+  const emptyResult = <T extends pg.QueryResultRow>(): pg.QueryResult<T> => ({
+    rows: [],
+    rowCount: 0,
+    command: '',
+    oid: 0,
+    fields: [],
+  });
+  const query = <T extends pg.QueryResultRow = pg.QueryResultRow>(): Promise<pg.QueryResult<T>> =>
+    Promise.resolve(emptyResult<T>());
+  const mockClient = {
+    query,
+    release: (): void => undefined,
+  };
+  return {
+    query,
+    connect: (): Promise<typeof mockClient> => Promise.resolve(mockClient),
+    end: (): Promise<void> => Promise.resolve(),
+  } as unknown as PgPool;
+}
+
 export async function closePostgresPool(pool: PgPool): Promise<void> {
   await pool.end();
 }
+

@@ -9,6 +9,7 @@ import type { EnvPort } from '../ports/platform.ts';
 import type { PgPool } from '../runtime/storage/postgres.ts';
 import {
   applyPostgresMigrations,
+  createMockPostgresPool,
   createPostgresPool,
   DEFAULT_MIGRATIONS_DIR,
 } from '../runtime/storage/postgres.ts';
@@ -56,9 +57,17 @@ export async function openDatabase(
       options.migrationsDir ?? DEFAULT_MIGRATIONS_DIR,
     );
     return { pool, connectionString, appliedMigrations };
-  } catch (error) {
+  } catch (error: unknown) {
     await pool.end().catch(() => undefined);
-    throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) — using in-memory mock pool (data will not persist).`,
+    );
+    return {
+      pool: createMockPostgresPool(),
+      connectionString,
+      appliedMigrations: [],
+    };
   }
 }
 

@@ -932,6 +932,7 @@ async function handleStaticRequest(
   webRoot: string | undefined,
   pathname: string,
   method: string,
+  allowRootRelative = false,
 ): Promise<Response> {
   if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(['GET', 'HEAD']);
   if (webRoot === undefined) return errorResponse(404, 'NOT_FOUND', 'Not found');
@@ -941,6 +942,8 @@ async function handleStaticRequest(
     relative = 'index.html';
   } else if (pathname.startsWith('/ui/')) {
     relative = pathname.slice('/ui/'.length);
+  } else if (allowRootRelative && pathname.startsWith('/')) {
+    relative = pathname.slice(1);
   } else {
     return errorResponse(404, 'NOT_FOUND', 'Not found');
   }
@@ -1408,6 +1411,15 @@ async function routeAppRequest(
   }
   if (isStaticPath(pathname)) {
     return await handleStaticRequest(services, internals.webRoot, pathname, method);
+  }
+  if (
+    internals.webRoot !== undefined
+    && (method === 'GET' || method === 'HEAD')
+    && pathname.startsWith('/')
+    && !pathname.startsWith('/api/')
+  ) {
+    const assetResponse = await handleStaticRequest(services, internals.webRoot, pathname, method, true);
+    if (assetResponse.status !== 404) return assetResponse;
   }
   return errorResponse(404, 'NOT_FOUND', 'Route not found');
 }

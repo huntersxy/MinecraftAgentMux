@@ -14,7 +14,9 @@
     "mc-agent": "src/index.ts"
   },
   "scripts": {
-    "start": "node src/index.ts serve",
+    "dev": "node src/index.ts serve --host 0.0.0.0 --port 3000",
+    "start": "node src/index.ts serve --host 0.0.0.0 --port 3000",
+    "build": "npm run typecheck",
     "mcp:http": "node src/index.ts serve --port 8767",
     "cli": "node src/index.ts",
     "db:start": "node scripts/local-postgres.mjs start",
