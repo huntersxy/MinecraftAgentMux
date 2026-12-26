@@ -117,10 +117,12 @@ function start() {
   checkBinaries();
   initCluster();
   if (!ready()) {
-    const result = run(exe('pg_ctl'), ['-D', DATA, '-l', LOG, '-o', `-p ${PORT} -c listen_addresses=${HOST}`, 'start'], { capture: true });
+    // On Windows, postgres can inherit pg_ctl's output pipes. spawnSync then
+    // waits for EOF until the server exits, blocking database creation.
+    // Leave stdio unpiped for this long-lived child; -l records server output.
+    const result = run(exe('pg_ctl'), ['-D', DATA, '-l', LOG, '-o', `-p ${PORT} -c listen_addresses=${HOST}`, 'start']);
     if (result.status !== 0) {
-      console.error(result.stdout || '');
-      console.error(result.stderr || '');
+      if (result.error) console.error(result.error.message);
       console.error('See', LOG);
       throw new Error('pg_ctl start failed');
     }
