@@ -12,7 +12,8 @@
     "CheckFeatureFlagsMixin",
     "ConnectionMixin",
     "DataComponentPatchMixin",
-    "SynchedEntityDataValueMixin"
+    "SynchedEntityDataValueMixin",
+    "ServerPlayerViewDistanceMixin"
   ],
   "injectors": {
     "defaultRequire": 1

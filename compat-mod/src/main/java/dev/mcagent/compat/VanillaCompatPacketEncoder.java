@@ -71,13 +71,19 @@ public class VanillaCompatPacketEncoder<T extends PacketListener> extends Messag
                 }
             }
 
-            if (CompatConfig.sanitizeVanillaPackets()) {
-                if (effective instanceof ClientboundLevelParticlesPacket particlesPacket
-                        && !VanillaCompatSanitizer.isVanillaParticle(particlesPacket.getParticle())) {
+            if (effective instanceof ClientboundLevelParticlesPacket particlesPacket) {
+                if (CompatConfig.dropParticlesForVanillaClients()) {
                     CompatState.recordDroppedCustomParticle(VanillaCompatSanitizer.particleIdOf(particlesPacket.getParticle()));
                     ProtocolSwapHandler.handleOutboundTerminalPacket(ctx, packet);
                     return;
                 }
+                if (CompatConfig.sanitizeVanillaPackets() && !VanillaCompatSanitizer.isVanillaParticle(particlesPacket.getParticle())) {
+                    CompatState.recordDroppedCustomParticle(VanillaCompatSanitizer.particleIdOf(particlesPacket.getParticle()));
+                    ProtocolSwapHandler.handleOutboundTerminalPacket(ctx, packet);
+                    return;
+                }
+            }
+            if (CompatConfig.sanitizeVanillaPackets()) {
                 if (effective instanceof ClientboundUpdateRecipesPacket recipesPacket) {
                     effective = (Packet<T>) VanillaCompatSanitizer.sanitizeRecipesPacket(recipesPacket);
                 }

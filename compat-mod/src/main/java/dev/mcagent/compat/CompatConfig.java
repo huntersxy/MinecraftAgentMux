@@ -18,6 +18,8 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue IGNORE_CUSTOM_FEATURE_FLAGS;
     private static final ModConfigSpec.BooleanValue ISOLATE_VANILLA_PIPELINE;
     private static final ModConfigSpec.BooleanValue SANITIZE_VANILLA_PACKETS;
+    private static final ModConfigSpec.BooleanValue DROP_PARTICLES_VANILLA;
+    private static final ModConfigSpec.IntValue VANILLA_VIEW_DISTANCE;
     private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
     private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
     private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
@@ -62,6 +64,12 @@ public final class CompatConfig {
         SANITIZE_VANILLA_PACKETS = b
                 .comment("For vanilla-protocol PLAY connections, strip non-vanilla DataComponentTypes (added and removed), clamp extended Rarity enum ordinals, omit non-vanilla EntityDataSerializers and ParticleTypes, and filter non-vanilla RecipeSerializers/custom Ingredients on the wire. World saves and real NeoForge clients are unaffected.")
                 .define("sanitizeVanillaPackets", true);
+        DROP_PARTICLES_VANILLA = b
+                .comment("For vanilla-protocol (bot) connections, drop all ClientboundLevelParticlesPacket (both vanilla and modded) on the wire. Headless protocol bots cannot render particles; real NeoForge clients are unaffected.")
+                .define("dropParticlesForVanillaClients", true);
+        VANILLA_VIEW_DISTANCE = b
+                .comment("Cap chunk view distance sent to vanilla-protocol (bot) connections (0 = use server view-distance). 5 chunks = 80 blocks radius (-58% loaded/sent chunks vs 8) while real NeoForge clients keep full server view-distance.")
+                .defineInRange("vanillaClientViewDistance", 5, 0, 32);
         ANNOUNCE_MARKER = b
                 .comment("Append the [minecraftagentmux:adapter=<adapterId>] marker to the SLP MOTD at server start so MinecraftAgentMux auto-routing detects this mod. MinecraftAgentMux also recognizes the legacy [mc-agent:adapter=<id>] marker.")
                 .define("announceAdapterMarker", true);
@@ -149,6 +157,20 @@ public final class CompatConfig {
 
     public static boolean sanitizeVanillaPackets() {
         return get(SANITIZE_VANILLA_PACKETS, true);
+    }
+
+    public static boolean dropParticlesForVanillaClients() {
+        return get(DROP_PARTICLES_VANILLA, true);
+    }
+
+    public static int vanillaClientViewDistance() {
+        try {
+            Integer v = VANILLA_VIEW_DISTANCE.get();
+            if (v != null && v >= 0 && v <= 32) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 5;
     }
 
     public static boolean announceAdapterMarker() {

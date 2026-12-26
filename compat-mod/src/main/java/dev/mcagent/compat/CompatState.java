@@ -635,6 +635,8 @@ public final class CompatState {
         m.put("ignoreCustomFeatureFlags", CompatConfig.ignoreCustomFeatureFlags());
         m.put("isolateVanillaPipeline", CompatConfig.isolateVanillaPipeline());
         m.put("sanitizeVanillaPackets", CompatConfig.sanitizeVanillaPackets());
+        m.put("dropParticlesForVanillaClients", CompatConfig.dropParticlesForVanillaClients());
+        m.put("vanillaClientViewDistance", CompatConfig.vanillaClientViewDistance());
         m.put("announceAdapterMarker", CompatConfig.announceAdapterMarker());
         m.put("adapterId", CompatConfig.adapterId());
         m.put("logSkippedPayloads", CompatConfig.logSkippedPayloads());
