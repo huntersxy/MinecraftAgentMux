@@ -900,6 +900,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     lastExplicitWorkAt = clock.nowMs();
     const controller = idleRuntime?.controller ?? null;
     if (controller !== null) {
+      // Explicit work owns the session until the caller explicitly enables idle
+      // again. Merely incrementing the busy counter used to let the saved idle
+      // plan resume as soon as the tool released its gate, which repeatedly
+      // pulled workers back to their home waypoint during mining/building.
+      if (busyOptions?.preempt !== false) {
+        await controller.disable({ reason: 'Idle disabled for explicit work' });
+      }
       await controller.beginBusy(busyOptions);
     }
   };
