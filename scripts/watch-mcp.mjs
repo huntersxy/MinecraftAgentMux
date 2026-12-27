@@ -2,12 +2,12 @@
 /**
  * Development supervisor for MinecraftAgentMux.
  *
- * Watches source/configuration files and restarts the HTTP/MCP child after a
- * debounced change. The child is shut down through the normal HTTP lifecycle
- * first, so active sessions get the same cleanup path as `stop-mcp.mjs`.
+ * Supervises the HTTP/MCP child. The child owns in-process hot reload for
+ * request-bound modules, so this supervisor never restarts it for source
+ * changes and never tears down an active Minecraft session.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, closeSync, writeFileSync, rmSync, watch } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,18 +21,11 @@ function get(name, fallback) {
 
 const host = get('host', process.env.MC_AGENT_HOST || '127.0.0.1');
 const port = Number(get('port', process.env.MC_AGENT_PORT || 8767));
-const debounceMs = Math.max(100, Number(get('debounce-ms', 500)) || 500);
 const healthTimeoutMs = Math.max(5000, Number(get('health-timeout-ms', 30000)) || 30000);
-const watchedDirs = ['src', 'config', 'migrations']
-  .map((relative) => path.join(ROOT, relative))
-  .filter((directory) => existsSync(directory));
 const pidFile = path.join(ROOT, 'run', 'pids', 'mcp-watch.json');
 
 let child = null;
 let stopping = false;
-let restartTimer = null;
-let restarting = false;
-const watchers = [];
 
 function log(message) {
   process.stdout.write(`[mc-agent:watch] ${message}\n`);
@@ -123,48 +116,12 @@ async function startChild() {
   }
 }
 
-async function restart(reason) {
-  if (stopping || restarting) return;
-  restarting = true;
-  try {
-    log(`检测到变更（${reason}），重启服务`);
-    await stopChild();
-    await startChild();
-  } catch (error) {
-    log(`热更新失败：${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    restarting = false;
-  }
-}
-
-function scheduleRestart(reason) {
-  if (stopping) return;
-  if (restartTimer) clearTimeout(restartTimer);
-  restartTimer = setTimeout(() => {
-    restartTimer = null;
-    void restart(reason);
-  }, debounceMs);
-}
-
 async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
-  if (restartTimer) clearTimeout(restartTimer);
-  for (const watcher of watchers) watcher.close();
   await stopChild();
   try { rmSync(pidFile, { force: true }); } catch { /* best effort */ }
   log(`已停止 (${signal})`);
-}
-
-for (const directory of watchedDirs) {
-  try {
-    watchers.push(watch(directory, { recursive: true }, (_event, filename) => {
-      scheduleRestart(filename ? String(filename) : path.basename(directory));
-    }));
-    log(`监听 ${path.relative(ROOT, directory)}/`);
-  } catch (error) {
-    log(`无法监听 ${path.relative(ROOT, directory)}/：${error instanceof Error ? error.message : String(error)}`);
-  }
 }
 
 mkdirSync(path.dirname(pidFile), { recursive: true });

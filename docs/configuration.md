@@ -13,7 +13,7 @@ npm run db:start
 npm start
 ```
 
-开发热更新（监听 `src/`、`config/`、`migrations/` 并自动重启）：
+开发热更新（进程内重载 `src/`、`config/`、`migrations/`，不重启服务）：
 
 ```sh
 npm run start:watch

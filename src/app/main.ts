@@ -16,7 +16,7 @@
  * The CLI helpers (`parseCliArgs`, `formatCliHelp`, `runCli`) live here so the
  * executable `src/index.ts` stays a thin wrapper and the parser is unit-testable.
  */
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, watch } from 'node:fs';
 import path from 'node:path';
 import { clearInterval as nodeClearInterval, setInterval as nodeSetInterval } from 'node:timers';
 import { fileURLToPath } from 'node:url';
@@ -512,6 +512,8 @@ export interface StartApplicationOptions {
   readonly owner?: string;
   /** `MC_AGENT_SERVERS_FILE` override passed to the session manager. */
   readonly configPath?: string;
+  /** Watch non-connection source files and reload request-bound modules in place. */
+  readonly hotReload?: boolean;
   /** Pre-built process core (owned by the application: `close()` closes it). */
   readonly core?: ProcessCore;
   /** Injectable core factory for tests/alternate hosts. */
@@ -587,6 +589,9 @@ export async function startApplication(
   let manager: SessionManager | null = null;
   let app: AppServer | null = null;
   let closePromise: Promise<void> | null = null;
+  const hotReloadWatchers: { close: () => void }[] = [];
+  let hotReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let hotReloadRunning = false;
   const signalHandlers: { readonly signal: NodeJS.Signals; readonly listener: NodeJS.SignalsListener }[] = [];
 
   const removeSignalHandlers = (): void => {
@@ -613,6 +618,11 @@ export async function startApplication(
   const close = (): Promise<void> => {
     closePromise ??= (async (): Promise<void> => {
       removeSignalHandlers();
+      if (hotReloadTimer !== null) {
+        clearTimeout(hotReloadTimer);
+        hotReloadTimer = null;
+      }
+      for (const watcher of hotReloadWatchers.splice(0)) watcher.close();
       await closeStep('app server', async (): Promise<void> => {
         if (app !== null) await app.close();
       });
@@ -915,6 +925,49 @@ export async function startApplication(
     const server = await createServer(services, { host, port });
     app = server;
     const address = await server.listen();
+
+    if (options.hotReload !== false) {
+      const watchedDirectories = ['src', 'config', 'migrations']
+        .map((relative) => path.resolve(relative))
+        .filter((directory) => {
+          try {
+            return statSync(directory).isDirectory();
+          } catch {
+            return false;
+          }
+        });
+      const scheduleHotReload = (reason: string): void => {
+        if (closePromise !== null || hotReloadRunning) return;
+        if (hotReloadTimer !== null) clearTimeout(hotReloadTimer);
+        hotReloadTimer = setTimeout((): void => {
+          hotReloadTimer = null;
+          if (closePromise !== null || hotReloadRunning) return;
+          hotReloadRunning = true;
+          void server.reload(reason).then((result): void => {
+            logSafely(logger, result.ok ? 'info' : 'warn', result.ok
+              ? 'hot reload applied without closing game session'
+              : 'hot reload failed', result);
+          }).catch((error: unknown): void => {
+            logSafely(logger, 'warn', 'hot reload failed', { error: errorText(error), reason });
+          }).finally((): void => {
+            hotReloadRunning = false;
+          });
+        }, 350);
+      };
+      for (const directory of watchedDirectories) {
+        try {
+          hotReloadWatchers.push(watch(directory, { recursive: true }, (_event, filename) => {
+            scheduleHotReload(filename ?? path.basename(directory));
+          }));
+        } catch (error: unknown) {
+          logSafely(logger, 'warn', 'hot reload watcher unavailable', {
+            directory,
+            error: errorText(error),
+          });
+        }
+      }
+      logSafely(logger, 'info', 'hot reload enabled', { directories: watchedDirectories });
+    }
     companion.start();
 
     if (options.handleSignals !== false) {
@@ -965,6 +1018,7 @@ export interface ParsedCliArgs {
   readonly quiet?: boolean;
   readonly help: boolean;
   readonly version: boolean;
+  readonly hotReload?: boolean;
 }
 
 function parsePortValue(raw: string, label: string): number {
@@ -992,6 +1046,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let quiet = false;
   let help = false;
   let version = false;
+  let hotReload = true;
   let index = 0;
 
   const requireValue = (flag: string): string => {
@@ -1061,6 +1116,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         if (inline !== undefined) throw new AgentError(CODES.INVALID_ARGS, '--version does not take a value');
         version = true;
         break;
+      case '--no-hot-reload':
+        if (inline !== undefined) throw new AgentError(CODES.INVALID_ARGS, '--no-hot-reload does not take a value');
+        hotReload = false;
+        break;
       default:
         throw new AgentError(CODES.INVALID_ARGS, `Unknown option "${raw}"`);
     }
@@ -1074,6 +1133,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(quiet ? { quiet: true } : {}),
     help,
     version,
+    ...(hotReload ? {} : { hotReload: false }),
   };
 }
 
@@ -1147,6 +1207,7 @@ export async function runCli(
       port,
       ...(parsed.webRoot !== undefined ? { webRoot: parsed.webRoot } : {}),
       handleSignals: true,
+      ...(parsed.hotReload !== undefined ? { hotReload: parsed.hotReload } : {}),
       ...(parsed.quiet === true ? { logger: createStderrLogger({ quiet: true }) } : {}),
     });
     if (parsed.quiet !== true) {

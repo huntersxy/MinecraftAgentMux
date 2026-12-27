@@ -175,8 +175,18 @@ export interface AppServer {
   /** Bound `http://host:port` URL; `undefined` before `listen()` / after `close()`. */
   readonly url: string | undefined;
   listen(port?: number, host?: string): Promise<AppServerAddress>;
+  /** Reloads request-bound non-connection handlers without closing the server. */
+  reload(reason?: string): Promise<AppServerReloadResult>;
   /** Idempotent; closes MCP transports and all sockets, releasing the port. */
   close(): Promise<void>;
+}
+
+export interface AppServerReloadResult {
+  readonly ok: boolean;
+  readonly reason: string;
+  readonly reloadedAt: number;
+  readonly modules: readonly string[];
+  readonly error?: string;
 }
 
 /** Node request listener returned by {@link createAppHandler}. */
@@ -1307,6 +1317,17 @@ interface AppHandlerInternals {
   readonly droneHandler: ((request: Request) => Promise<Response>) | undefined;
   readonly webRoot: string | undefined;
   readonly startedAt: number;
+  reload?: () => Promise<AppServerReloadResult>;
+}
+
+function createAppHandlerInternals(services: AppServerServices): AppHandlerInternals {
+  return {
+    mapHandler: services.map !== undefined ? createMapApiHandler(services.map) : undefined,
+    layerHandler: services.layer !== undefined ? createLayerApiHandler(services.layer) : undefined,
+    droneHandler: services.drone !== undefined ? createDroneApiHandler(services.drone) : undefined,
+    webRoot: resolveWebRoot(services.webRoot),
+    startedAt: Date.now(),
+  };
 }
 
 function isLayerPath(pathname: string): boolean {
@@ -1393,6 +1414,13 @@ async function routeAppRequest(
     case '/api/shutdown': {
       if (method !== 'POST') return methodNotAllowed(['POST']);
       return handleShutdownRequest(services);
+    }
+    case '/api/reload': {
+      if (method !== 'POST') return methodNotAllowed(['POST']);
+      if (internals.reload === undefined) {
+        return errorResponse(503, 'RELOAD_UNAVAILABLE', 'In-process hot reload is not configured');
+      }
+      return jsonResponse(200, await internals.reload());
     }
     case '/mcp':
       return jsonRpcErrorResponse(405, -32000, 'Method not allowed: use POST', { allow: 'POST' });
@@ -1541,13 +1569,7 @@ async function handleNodeRequest(
  * resolved web root, start time) is captured per call; no module-level state.
  */
 export function createAppHandler(services: AppServerServices): AppRequestHandler {
-  const internals: AppHandlerInternals = {
-    mapHandler: services.map !== undefined ? createMapApiHandler(services.map) : undefined,
-    layerHandler: services.layer !== undefined ? createLayerApiHandler(services.layer) : undefined,
-    droneHandler: services.drone !== undefined ? createDroneApiHandler(services.drone) : undefined,
-    webRoot: resolveWebRoot(services.webRoot),
-    startedAt: Date.now(),
-  };
+  const internals = createAppHandlerInternals(services);
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     await handleNodeRequest(services, internals, req, res);
   };
@@ -1567,7 +1589,10 @@ export function createAppServer(
   services: AppServerServices,
   options: AppServerOptions = {},
 ): Promise<AppServer> {
-  const handler = createAppHandler(services);
+  let internals = createAppHandlerInternals(services);
+  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    await handleNodeRequest(services, internals, req, res);
+  };
   const server = http.createServer((req, res) => {
     void handler(req, res);
   });
@@ -1579,7 +1604,58 @@ export function createAppServer(
   let bound: AppServerAddress | undefined;
   let listenPromise: Promise<AppServerAddress> | null = null;
   let closePromise: Promise<void> | null = null;
+  let reloadPromise: Promise<AppServerReloadResult> | null = null;
   let closed = false;
+
+  const reload = (reason = 'automatic file change'): Promise<AppServerReloadResult> => {
+    if (closed) {
+      return Promise.resolve({
+        ok: false,
+        reason,
+        reloadedAt: Date.now(),
+        modules: [],
+        error: 'App server has been closed',
+      });
+    }
+    if (reloadPromise !== null) return reloadPromise;
+    reloadPromise = (async (): Promise<AppServerReloadResult> => {
+      const cacheBust = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      try {
+        // These handlers are request-bound and do not own the Minecraft
+        // transport. Replacing them keeps the SessionManager and its backend
+        // connection alive while loading the changed HTTP implementation.
+        const [mapModule, layerModule, droneModule] = await Promise.all([
+          import(new URL(`./map-api.ts?hot=${cacheBust}`, import.meta.url).href),
+          import(new URL(`./layer-api.ts?hot=${cacheBust}`, import.meta.url).href),
+          import(new URL(`./drone-api.ts?hot=${cacheBust}`, import.meta.url).href),
+        ]) as [{ createMapApiHandler: typeof createMapApiHandler }, { createLayerApiHandler: typeof createLayerApiHandler }, { createDroneApiHandler: typeof createDroneApiHandler }];
+        internals = {
+          ...internals,
+          mapHandler: services.map !== undefined ? mapModule.createMapApiHandler(services.map) : undefined,
+          layerHandler: services.layer !== undefined ? layerModule.createLayerApiHandler(services.layer) : undefined,
+          droneHandler: services.drone !== undefined ? droneModule.createDroneApiHandler(services.drone) : undefined,
+        };
+        return {
+          ok: true,
+          reason,
+          reloadedAt: Date.now(),
+          modules: ['map-api', 'layer-api', 'drone-api'],
+        };
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          reason,
+          reloadedAt: Date.now(),
+          modules: [],
+          error: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        reloadPromise = null;
+      }
+    })();
+    return reloadPromise;
+  };
+  internals.reload = reload;
 
   const listen = (port?: number, host?: string): Promise<AppServerAddress> => {
     if (closed) {
@@ -1642,6 +1718,7 @@ export function createAppServer(
       return bound?.url;
     },
     listen,
+    reload,
     close,
   };
   return Promise.resolve(app);
