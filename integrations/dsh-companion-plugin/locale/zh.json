@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Minecraft 陪伴模式",
-    "description": "DeepSeek Harness 的双层 Minecraft 陪伴插件（Chat 层 + 任务级一次性 Worker 子代理），完全通过自然对话交互（不提供斜杠指令）。在对话中邀请一起玩 Minecraft 或提出游戏内行动需求即可；助手会调用原生 mc_layers 工具把当前对话本地绑定为 Chat 层，订阅新的 /api/layers/stream（chat 与 worker 受众）SSE 唤醒，按受众注入 ContextPacket，并通过 /api/layers/directives 发送非破坏性指令。任务级 Worker 使用全新的 Minecraft 工具面（基础 15 + 进阶 6 + 动态领域入口如 mc_fishing），硬性禁止 mc_chat/mc_connect/mc_disconnect，并通过 Worker 专属原生工具 mc_worker_report 与 mc_worker_ack 汇报和回执；不再调用已移除的旧陪伴 MCP 工具或旧 companion HTTP 接口。插件在左侧栏提供 Minecraft 标签，进入遵循 DSH 主题的分层控制台（Chat/Worker 状态、插件 ContextPacket、指令、最新报告、预设，以及通过 owner 代理内嵌的共享 /ui 地图页），并在 DSH 设置中加入“Minecraft 陪伴”页用于运行环境托管、自动启动与自更新。页面通过 owner 代理轮询新的 layer/context/preset/map API。首次使用时插件可自动下载安装并启动 MinecraftAgentMux（从仓库链接安装时直接使用本地仓库，否则安装到 DSH_HOME 下的托管目录），无需手动配置 MCP 或启动服务；随附的 MCP 客户端行按需加载新 Minecraft 工具。",
-    "detail": "docs/DETAIL.zh.md"
-  }
-}

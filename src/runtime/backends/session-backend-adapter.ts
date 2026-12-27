@@ -54,6 +54,7 @@ import type {
   NavigationUseBlockRequest,
   NavigationUseBlockResult,
   NavigationPosition,
+  NavigationPlannerPort,
   NavigationService,
   NavigationServiceDeps,
   NavigationSleep,
@@ -208,6 +209,7 @@ export interface AdapterNavigationServiceOptions {
   readonly protectedBlocks?: (position: NavigationPosition) => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
   readonly taskHistoryLimit?: number;
+  readonly planner?: NavigationPlannerPort;
 }
 
 export interface SessionBackendAdapter {
@@ -245,6 +247,7 @@ export interface CreateNavigationServiceForBackendOptions {
   readonly protectedBlocks?: (position: NavigationPosition) => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
   readonly taskHistoryLimit?: number;
+  readonly planner?: NavigationPlannerPort;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1277,6 +1280,7 @@ export function createNavigationServiceForBackend(
     ...(options.protectedBlocks !== undefined ? { protectedBlocks: options.protectedBlocks } : {}),
     ...(options.onTaskFinished !== undefined ? { onTaskFinished: options.onTaskFinished } : {}),
     ...(options.taskHistoryLimit !== undefined ? { taskHistoryLimit: options.taskHistoryLimit } : {}),
+    ...(options.planner !== undefined ? { planner: options.planner } : {}),
   });
 }
 
@@ -2165,6 +2169,7 @@ export function createSessionBackendAdapter(
         ...(overrides.protectedBlocks !== undefined ? { protectedBlocks: overrides.protectedBlocks } : {}),
         ...(overrides.onTaskFinished !== undefined ? { onTaskFinished: overrides.onTaskFinished } : {}),
         ...(overrides.taskHistoryLimit !== undefined ? { taskHistoryLimit: overrides.taskHistoryLimit } : {}),
+        ...(overrides.planner !== undefined ? { planner: overrides.planner } : {}),
       });
       navigationServices.add(service);
       return service;

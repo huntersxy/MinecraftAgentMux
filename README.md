@@ -18,13 +18,13 @@ node scripts/local-postgres.mjs download  # Windows 首次使用便携版 Postgr
 npm run db:start        # 启动本地 PostgreSQL（127.0.0.1:55432 / 库 mcagent）
 npm run db:status       # 查看状态；db:migrate / db:stop / db:url 同样可用
 npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1:8767
-npm run start:watch     # 开发热更新：监听 src/config/migrations，变更后自动重启服务
+npm run start:watch     # 开发热更新监督器（进程内重载，不断开游戏会话）
 ```
 
 - 启动时会连接数据库并自动执行 `migrations/postgres/*.sql`。如果连接或迁移失败，服务会输出 `using in-memory repositories` 警告并改用内存仓库，**重启后数据会丢失**。需要保存地图或记忆时，请先确认数据库启动成功，再启动服务。
 - 数据库地址默认为 `postgresql://postgres@127.0.0.1:55432/mcagent`，可用 `MC_AGENT_DATABASE_URL`（或 `DATABASE_URL`）覆盖，示例见 [`.env.example`](.env.example)。
 - `npm start`、`npm run dev` 和 `npm run mcp:http` 共用 `node src/index.ts serve`。命令行参数优先于环境变量 `MC_AGENT_HOST`、`MC_AGENT_PORT`，未指定时使用下方默认地址。
-- `npm run start:watch` 是开发/运维监督器：监听 `src/`、`config/`、`migrations/`，检测到代码或迁移变化后通过 `/api/shutdown` 优雅重启并等待 `/healthz` 就绪。它会中断当前 MCP 进程和游戏会话，生产环境请使用 DSH 托管运行时的 `autoUpdate`，不要在游玩期间开启。
+- `mc_goto` uses the sampled voxel planner and checks each movement against the live world before interacting. If the current standing cell is blocked, it can clear a safe obstruction or place a support block when `allowBreak` or `allowPlace` is enabled. For long routes, it executes safe partial paths and replans from the reached position.
 
 ### 服务地址
 
@@ -88,7 +88,7 @@ npm run start:watch     # 开发热更新：监听 src/config/migrations，变�
 | 进阶语义捷径（6） | `mc_search`, `mc_get`, `mc_craft`, `mc_smelt`, `mc_goto`, `mc_follow` |
 | 动态领域入口 | `mc_<category>`，内置 `mc_fishing`（随仓库预设 `mc_fishing_default`、`mc_fishing_patience`）；自定义预设如 `mc_fishing_1` 保存在 PostgreSQL |
 
-- `mc_observe` 是只读感知/地图入口：`state`、`scene`（默认）、`features`、`blocks`、`hotspots`、`inspect`、`legend`、`map_image`（PNG 图片内容块 + 图例/热点编号/坐标变换）。
+- `mc_observe` 的 `views` 动作列出可用视图。用 `map_image` 取 2D 地图 PNG，用 `drone` 取实时 3D 体素，导航受阻时用 `drone_image` 直接取带切面的四视图 PNG。
 - 领域入口调用：`mc_fishing({})` 或 `action:"skill"` 读取 skill 手册；`{ preset, args?, config? }` 执行预设；`list/get/validate/save/delete/enable/disable/export/import` 管理自定义预设。Chat/plugin 调用为只读，写动作返回 `PRESET_READ_ONLY`。
 - 工具按 audience 生成 profile（chat / worker / plugin / admin），由 `src/tools/definitions/profiles.ts` 的声明式元数据导出，不手写白名单；Worker 硬性禁止 `mc_chat`、`mc_connect`、`mc_disconnect`。
 - 工具可用性取决于会话是否接入了对应服务：见“已知限制”。

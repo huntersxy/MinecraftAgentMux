@@ -9,7 +9,7 @@
  */
 import type { LoggerPort } from '../../ports/platform.ts';
 import type { SessionIdentity } from '../../ports/session.ts';
-import type { PathBounds } from './pathfinder.ts';
+import type { PathBounds, PathResult, PlanUnifiedPathOptions } from './pathfinder.ts';
 
 export interface NavigationPosition {
   readonly x: number;
@@ -293,3 +293,8 @@ export interface NavigationEventSinkPort {
 
 /** Narrow logger facade so tests can inject silence without Node/console. */
 export type NavigationLoggerPort = LoggerPort;
+
+/** Async planner seam. Implementations may use a worker thread or a local planner. */
+export interface NavigationPlannerPort {
+  plan(options: PlanUnifiedPathOptions, signal?: AbortSignal): Promise<PathResult>;
+}
