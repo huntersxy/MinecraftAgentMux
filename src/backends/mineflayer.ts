@@ -3416,7 +3416,8 @@ export class MineflayerBackend extends EventEmitter {
         }
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
         let face: Vec3Like | undefined;
-        for (let attempt = 0; attempt < 4; attempt += 1) {
+        const clearedOccluders = new Set<string>();
+        for (let attempt = 0; attempt < 16; attempt += 1) {
           try {
             face = this._digFace(bot, target);
             break;
@@ -3429,6 +3430,9 @@ export class MineflayerBackend extends EventEmitter {
             const bz = Number(blocker['z']);
             if (![bx, by, bz].every(Number.isFinite)) throw error;
             const blockerPos = new Vec3(Math.floor(bx), Math.floor(by), Math.floor(bz));
+            const blockerKey = `${blockerPos.x},${blockerPos.y},${blockerPos.z}`;
+            if (clearedOccluders.has(blockerKey)) throw error;
+            clearedOccluders.add(blockerKey);
             const blockerBlock = bot.blockAt(blockerPos);
             if (!blockerBlock || blockerBlock.name === 'air' || isStructureBlockName(blockerBlock)) throw error;
             this._checkReach(bot, blockerPos.offset(0.5, 0.5, 0.5));
@@ -3438,7 +3442,7 @@ export class MineflayerBackend extends EventEmitter {
               bot.stopDigging?.();
               throw error;
             }
-            await this._waitTicks(1).catch((): void => undefined);
+            await this._waitTicks(2).catch((): void => undefined);
           }
         }
         if (face === undefined) {
