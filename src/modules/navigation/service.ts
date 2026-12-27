@@ -15,6 +15,7 @@ import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock, isStructureB
 import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
+  isHostileEntity,
   normalizeBlockName,
   normalizeBlockRecord,
   planUnifiedPath,
@@ -68,6 +69,7 @@ import type {
   NavigationVerification,
   NavigationWorldPort,
   NavigationWorldState,
+  NavigationPlannerPort,
   PlaceResolveQuery,
   PlaceResolverPort,
   WaypointResolveQuery,
@@ -270,6 +272,8 @@ export interface NavigationServiceDeps {
   readonly protectedBlocks?: (position: NavigationPosition) => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
   readonly taskHistoryLimit?: number;
+  /** Optional asynchronous planner used for Baritone-style look-ahead. */
+  readonly planner?: NavigationPlannerPort;
 }
 
 /* ------------------------------- internal types ----------------------------- */
@@ -316,6 +320,7 @@ interface PlanAheadRecord {
   readonly start: NavigationPosition;
   readonly goalKey: string;
   readonly promise: Promise<PlanSegmentResult | null>;
+  readonly controller: AbortController;
 }
 
 interface TaskOutcome {
@@ -437,6 +442,15 @@ interface GoalRunResult {
 interface PlanSegmentResult {
   readonly result: PathResult;
   readonly segment: PlannerGoal;
+  readonly worldVersion: string;
+}
+
+interface PlannerSample {
+  readonly bounds: PathBounds;
+  readonly blocks: readonly unknown[];
+  readonly entities: readonly unknown[];
+  readonly blockedNodes: ReadonlySet<string>;
+  readonly worldVersion: string;
 }
 
 type ExecutePathResult =
@@ -852,6 +866,12 @@ export class NavigationService {
   }
 
   /* ------------------------------- public API ------------------------------ */
+
+  /** Includes admissions before a task has an ID and movement cleanup after it ends. */
+  async isBusy(): Promise<boolean> {
+    await this.releasePromise;
+    return this.admissionPending || this.activeTask() !== null;
+  }
 
   async goto(args: GotoArgs, ctx: ActionContext): Promise<NavigationTaskResult> {
     const validated = validateGotoArgs(args);
@@ -1280,6 +1300,7 @@ export class NavigationService {
         ...(outcome.errorDetails !== undefined ? { details: outcome.errorDetails } : {}),
       };
     }
+    task.planAhead = null;
     task.controller.abort();
     if (this.activeTaskId === task.taskId) this.activeTaskId = null;
     const snapshot = this.snapshot(task);
@@ -2169,13 +2190,18 @@ export class NavigationService {
     const goalKey = JSON.stringify(goal);
     const cached = task.planAhead;
     task.planAhead = null;
-    let planned = cached?.goalKey === goalKey
-      && blockKey(cached.start.x, cached.start.y, cached.start.z) === blockKey(start.x, start.y, start.z)
-      ? await cached.promise
-      : await this.calculateSegment(task, current, goal, options);
-    if (planned !== null && !planned.result.ok && cached !== null) {
-      planned = await this.calculateSegment(task, current, goal, options);
+    const segment = this.planForSegment(current, goal, options);
+    let planned: PlanSegmentResult | null = null;
+    let sample: PlannerSample | undefined;
+    if (cached?.goalKey === goalKey && blockKey(cached.start.x, cached.start.y, cached.start.z) === blockKey(start.x, start.y, start.z)) {
+      sample = await this.sampleForSegment(task, current, segment, true);
+      const ready = await cached.promise;
+      if (ready?.result.ok === true && ready.worldVersion === sample.worldVersion) planned = ready;
+    } else {
+      cached?.controller.abort();
     }
+    if (!this.checkpoint(task)) return null;
+    planned ??= await this.calculateSegment(task, current, segment, options, task.controller.signal, sample);
     if (planned === null || !this.checkpoint(task)) return null;
     this.publishPlan(task, current, planned.result);
     return planned;
@@ -2194,12 +2220,15 @@ export class NavigationService {
       return;
     }
     const start = { x: nextStart.x, y: nextStart.y, z: nextStart.z };
-    const goalKey = JSON.stringify(goal);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([task.controller.signal, controller.signal]);
+    const segment = this.planForSegment(start, goal, options);
     task.planAhead = {
       start,
-      goalKey,
-      promise: this.calculateSegment(task, start, goal, options).catch((error: unknown) => {
-        this.deps.logger?.debug('navigation next segment precomputation failed', { error: messageOf(error) });
+      goalKey: JSON.stringify(goal),
+      controller,
+      promise: this.calculateSegment(task, start, segment, options, signal, undefined, true).catch((error: unknown) => {
+        if (!signal.aborted) this.deps.logger?.debug('navigation next segment precomputation failed', { error: messageOf(error) });
         return null;
       }),
     };
@@ -2224,21 +2253,37 @@ export class NavigationService {
     });
   }
 
+  private async sampleForSegment(
+    task: TaskRecord,
+    current: NavigationPosition,
+    segment: PlannerGoal,
+    versioned: boolean,
+  ): Promise<PlannerSample> {
+    const startBlock = floorPosition(current);
+    const target = floorPosition(segment);
+    const region = await this.readRegion(startBlock, target, null, segment.kind === 'xz' || segment.intermediate === true);
+    const entities = await this.readPlannerEntities();
+    const blockedNodes = new Set(task.blockedNodes);
+    // Compare the terrain, hostile positions and blocked nodes used by this segment.
+    const worldVersion = versioned ? JSON.stringify({
+      segment,
+      blocks: region.blocks.map((block) => normalizeBlockRecord(block)),
+      hostiles: entities.filter(isHostileEntity).map((entity) => readField(entity, 'position') ?? entity),
+      blockedNodes: [...blockedNodes].sort((a, b) => a.localeCompare(b)),
+    }) : '';
+    return { ...region, entities, blockedNodes, worldVersion };
+  }
+
   private async calculateSegment(
     task: TaskRecord,
     current: NavigationPosition,
-    goal: PlannerGoal,
+    segment: PlannerGoal,
     options: RunToGoalOptions,
+    signal: AbortSignal,
+    sample?: PlannerSample,
+    versioned = false,
   ): Promise<PlanSegmentResult | null> {
-    const startBlock = floorPosition(current);
-    const segment = this.planForSegment(current, goal, options);
-    const target: NavigationPosition = {
-      x: Math.floor(segment.x),
-      y: Math.floor(segment.y),
-      z: Math.floor(segment.z),
-    };
-    const region = await this.readRegion(startBlock, target, null, segment.kind === 'xz' || segment.intermediate === true);
-    const entities = await this.readPlannerEntities();
+    const region = sample ?? await this.sampleForSegment(task, current, segment, versioned);
     if (!this.checkpoint(task)) return null;
     const protectedBlocks = this.deps.protectedBlocks;
     const baseConfig: PathfinderConfigInput = {
@@ -2270,28 +2315,29 @@ export class NavigationService {
         }
         : {}),
     };
-    const planWith = (config: PathfinderConfigInput): PathResult => {
+    const planWith = async (config: PathfinderConfigInput): Promise<PathResult> => {
       const planOptions: PlanUnifiedPathOptions = {
         start: current,
         goal: { kind: segment.kind, x: segment.x, y: segment.y, z: segment.z, range: segment.range },
         blocks: region.blocks,
-        entities,
+        entities: region.entities,
         config,
         bounds: region.bounds,
-        blockedNodes: task.blockedNodes,
+        blockedNodes: region.blockedNodes,
         clock: this.deps.clock,
       };
+      if (this.deps.planner !== undefined) return await this.deps.planner.plan(planOptions, signal);
       return planUnifiedPath(planOptions);
     };
-    let result = planWith(baseConfig);
+    let result = await planWith(baseConfig);
     if (!result.ok && options.allowPlace && this.deps.inventory && this.deps.blockOps) {
       const scaffold = await this.findScaffoldMaterial();
       if (scaffold !== null) {
-        result = planWith({ ...baseConfig, scaffold });
+        result = await planWith({ ...baseConfig, scaffold });
       }
     }
-    if (!this.checkpoint(task)) return null;
-    return { result, segment };
+    if (signal.aborted || !this.checkpoint(task)) return null;
+    return { result, segment, worldVersion: region.worldVersion };
   }
 
   private async findScaffoldMaterial(): Promise<string | null> {

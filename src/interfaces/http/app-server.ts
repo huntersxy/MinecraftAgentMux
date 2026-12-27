@@ -53,6 +53,7 @@ import { z } from 'zod';
 import type { LoggerPort } from '../../ports/platform.ts';
 import type { SessionIdentity } from '../../ports/session.ts';
 import { AgentError, toAgentError } from '../../shared/errors.ts';
+import { createVersionedModuleImporter } from '../../runtime/versioned-module-import.ts';
 import { getAudienceToolNames } from '../../tools/definitions/profiles.ts';
 import type { ToolRegistry } from '../../tools/core/registry.ts';
 import type { ToolRuntime } from '../../tools/core/runtime.ts';
@@ -66,9 +67,12 @@ import type {
   ToolCallResult,
 } from '../../tools/core/types.ts';
 import { createLayerApiHandler } from './layer-api.ts';
+import type * as LayerApiModule from './layer-api.ts';
 import type { LayerApiServices } from './layer-types.ts';
 import { createDroneApiHandler, type DroneApiServices } from './drone-api.ts';
+import type * as DroneApiModule from './drone-api.ts';
 import { createMapApiHandler } from './map-api.ts';
+import type * as MapApiModule from './map-api.ts';
 import type { MapApiServices } from './map-types.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -157,6 +161,14 @@ export interface AppServerServices {
    * first and invokes the hook asynchronously so the response can be flushed.
    */
   readonly shutdown?: () => Awaitable<unknown>;
+  /** Rebuilds non-connection runtime modules while preserving the backend connection. */
+  readonly reloadRuntime?: (reason: string) => Awaitable<{
+    readonly ok: boolean;
+    readonly preservedConnection: boolean;
+    readonly modules: readonly string[];
+    readonly deferred?: boolean;
+    readonly error?: string;
+  }>;
 }
 
 export interface AppServerOptions {
@@ -186,6 +198,8 @@ export interface AppServerReloadResult {
   readonly reason: string;
   readonly reloadedAt: number;
   readonly modules: readonly string[];
+  readonly preservedConnection?: boolean;
+  readonly deferred?: boolean;
   readonly error?: string;
 }
 
@@ -1619,27 +1633,29 @@ export function createAppServer(
     }
     if (reloadPromise !== null) return reloadPromise;
     reloadPromise = (async (): Promise<AppServerReloadResult> => {
-      const cacheBust = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let importer: ReturnType<typeof createVersionedModuleImporter> | undefined;
       try {
-        // These handlers are request-bound and do not own the Minecraft
-        // transport. Replacing them keeps the SessionManager and its backend
-        // connection alive while loading the changed HTTP implementation.
+        importer = createVersionedModuleImporter();
         const [mapModule, layerModule, droneModule] = await Promise.all([
-          import(new URL(`./map-api.ts?hot=${cacheBust}`, import.meta.url).href),
-          import(new URL(`./layer-api.ts?hot=${cacheBust}`, import.meta.url).href),
-          import(new URL(`./drone-api.ts?hot=${cacheBust}`, import.meta.url).href),
-        ]) as [{ createMapApiHandler: typeof createMapApiHandler }, { createLayerApiHandler: typeof createLayerApiHandler }, { createDroneApiHandler: typeof createDroneApiHandler }];
-        internals = {
+          importer.importModule<typeof MapApiModule>(new URL('./map-api.ts', import.meta.url)),
+          importer.importModule<typeof LayerApiModule>(new URL('./layer-api.ts', import.meta.url)),
+          importer.importModule<typeof DroneApiModule>(new URL('./drone-api.ts', import.meta.url)),
+        ]);
+        const nextInternals = {
           ...internals,
           mapHandler: services.map !== undefined ? mapModule.createMapApiHandler(services.map) : undefined,
           layerHandler: services.layer !== undefined ? layerModule.createLayerApiHandler(services.layer) : undefined,
           droneHandler: services.drone !== undefined ? droneModule.createDroneApiHandler(services.drone) : undefined,
         };
+        const runtimeReload = await services.reloadRuntime?.(reason);
+        if (runtimeReload?.ok === false) return { ...runtimeReload, reason, reloadedAt: Date.now() };
+        internals = nextInternals;
         return {
           ok: true,
           reason,
           reloadedAt: Date.now(),
-          modules: ['map-api', 'layer-api', 'drone-api'],
+          modules: [...(runtimeReload?.modules ?? []), 'map-api', 'layer-api', 'drone-api'],
+          ...(runtimeReload !== undefined ? { preservedConnection: runtimeReload.preservedConnection } : {}),
         };
       } catch (error: unknown) {
         return {
@@ -1650,6 +1666,7 @@ export function createAppServer(
           error: error instanceof Error ? error.message : String(error),
         };
       } finally {
+        importer?.close();
         reloadPromise = null;
       }
     })();

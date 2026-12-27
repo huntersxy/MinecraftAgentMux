@@ -81,7 +81,9 @@ type FollowTarget =
 | `action` | 输入 | 输出 |
 | --- | --- | --- |
 | `state` | 无（可带 `dimension`） | 自身/世界状态（委托会话 host） |
-| `scene`（默认） | 查询范围/图层 | `WorldModel` 的 places/threats/features/landmarks + `MapService` 投影场景 +（可用时）host 的实时 `state` 快照 |
+| `scene`（默认） | 查询范围/图层 | 世界模型、2D 地图场景、实时角色状态与可用视图列表 |
+| `views` | 无 | 列出 2D 地图、实时 3D 体素和四视图的可用状态及对应动作 |
+| `drone` | `radius?` | 角色周围的实时 3D 体素、实体和坐标，可用于读取地形结构 |
 | `features` | `bounds?`、`level?`、`limit?` | LOD 语义特征/地点摘要与投影热点 |
 | `blocks` | `radius?`、`center?`/`bounds?`、`blockTypes?`、`limit?` | 附近方块查询（优先 host 读取；无 host 时回退到感知结果） |
 | `hotspots` | `hotspotTypes?`、`includeStale?`、`limit?` 等 | 实时 `MapService` 热点与 Atlas 持久热点合并（live 优先），带来源/新鲜度元数据；持久记录不会因时间被隐藏 |

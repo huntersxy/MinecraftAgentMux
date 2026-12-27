@@ -512,7 +512,7 @@ export interface StartApplicationOptions {
   readonly owner?: string;
   /** `MC_AGENT_SERVERS_FILE` override passed to the session manager. */
   readonly configPath?: string;
-  /** Watch non-connection source files and reload request-bound modules in place. */
+  /** Watch TypeScript source and reload the session runtime and API handlers in place. */
   readonly hotReload?: boolean;
   /** Pre-built process core (owned by the application: `close()` closes it). */
   readonly core?: ProcessCore;
@@ -592,6 +592,7 @@ export async function startApplication(
   const hotReloadWatchers: { close: () => void }[] = [];
   let hotReloadTimer: ReturnType<typeof setTimeout> | null = null;
   let hotReloadRunning = false;
+  let hotReloadQueuedReason: string | null = null;
   const signalHandlers: { readonly signal: NodeJS.Signals; readonly listener: NodeJS.SignalsListener }[] = [];
 
   const removeSignalHandlers = (): void => {
@@ -908,7 +909,7 @@ export async function startApplication(
         serverName: 'minecraft-agent-mux',
         serverVersion: APP_VERSION,
         instructions:
-          'Minecraft companion control plane. Call mc_status first; call mc_connect (admin audience) to open a game session, then use the domain tools.',
+          'Call mc_status first. Inspect terrain with mc_observe: views lists visual tools, map_image returns the 2D map, drone returns live 3D voxels, and drone_image returns a four-panel image with a cutaway. If navigation is stuck, inspect drone_image before choosing a new route.',
       },
       resolveCaller,
       shutdown: () => {
@@ -917,6 +918,7 @@ export async function startApplication(
           void close();
         }, 25);
       },
+      reloadRuntime: (reason) => sessionManager.reloadRuntime(reason),
       ...(webRoot !== undefined ? { webRoot } : {}),
       ...(ownerFallback !== undefined ? { ownerIdentity: ownerFallback } : {}),
       version: APP_VERSION,
@@ -927,7 +929,7 @@ export async function startApplication(
     const address = await server.listen();
 
     if (options.hotReload !== false) {
-      const watchedDirectories = ['src', 'config', 'migrations']
+      const watchedDirectories = ['src']
         .map((relative) => path.resolve(relative))
         .filter((directory) => {
           try {
@@ -936,14 +938,21 @@ export async function startApplication(
             return false;
           }
         });
-      const scheduleHotReload = (reason: string): void => {
-        if (closePromise !== null || hotReloadRunning) return;
+      const scheduleHotReload = (reason: string, delayMs = 350): void => {
+        if (closePromise !== null) return;
+        if (hotReloadRunning) {
+          hotReloadQueuedReason = reason;
+          return;
+        }
         if (hotReloadTimer !== null) clearTimeout(hotReloadTimer);
         hotReloadTimer = setTimeout((): void => {
           hotReloadTimer = null;
           if (closePromise !== null || hotReloadRunning) return;
           hotReloadRunning = true;
+          let deferred = false;
           void server.reload(reason).then((result): void => {
+            deferred = result.deferred === true;
+            if (deferred) return;
             logSafely(logger, result.ok ? 'info' : 'warn', result.ok
               ? 'hot reload applied without closing game session'
               : 'hot reload failed', result);
@@ -951,13 +960,17 @@ export async function startApplication(
             logSafely(logger, 'warn', 'hot reload failed', { error: errorText(error), reason });
           }).finally((): void => {
             hotReloadRunning = false;
+            const queuedReason = hotReloadQueuedReason;
+            hotReloadQueuedReason = null;
+            if (queuedReason !== null) scheduleHotReload(queuedReason);
+            else if (deferred) scheduleHotReload(reason, 2_000);
           });
-        }, 350);
+        }, delayMs);
       };
       for (const directory of watchedDirectories) {
         try {
           hotReloadWatchers.push(watch(directory, { recursive: true }, (_event, filename) => {
-            scheduleHotReload(filename ?? path.basename(directory));
+            if (filename?.endsWith('.ts') === true) scheduleHotReload(filename);
           }));
         } catch (error: unknown) {
           logSafely(logger, 'warn', 'hot reload watcher unavailable', {

@@ -192,6 +192,8 @@ export interface PlanUnifiedPathOptions {
    * production callers should inject the session `ClockPort`.
    */
   readonly clock?: PathClock | null;
+  /** Cooperative cancellation hook checked at bounded search checkpoints. */
+  readonly shouldCancel?: () => boolean;
 }
 
 interface ResolvedGoal {
@@ -747,12 +749,14 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
   const entities = options.entities ?? [];
   const blockedNodes = options.blockedNodes ?? null;
   const clock = options.clock ?? ZERO_CLOCK;
+  const shouldCancel = options.shouldCancel ?? (() => false);
   const startedAt = clock.nowMs();
   const rawStartX = isRecord(start) ? Number(start['x']) : NaN;
   const rawStartY = isRecord(start) ? Number(start['y']) : NaN;
   const rawStartZ = isRecord(start) ? Number(start['z']) : NaN;
   let s = normalizedPosition(start);
   if (!s) return { ok: false, reason: 'INVALID_START', expanded: 0, path: [] };
+  if (shouldCancel()) return { ok: false, reason: 'CANCELLED', expanded: 0, path: [] };
   const g = resolveGoal(goal, s);
   if (!g) return { ok: false, reason: 'INVALID_GOAL', expanded: 0, path: [] };
   const cfg: PathfinderConfig = { ...DEFAULT_PATHFINDER_CONFIG, ...(config ?? {}) };
@@ -919,6 +923,17 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     candidate: null as BestNode | null,
   }));
   while (open.size > 0 && expanded < maxExpansions && clock.nowMs() - startedAt <= budgetMs) {
+    if (shouldCancel()) {
+      return {
+        ok: false,
+        reason: 'CANCELLED',
+        path: [],
+        expanded,
+        durationMs: clock.nowMs() - startedAt,
+        bounds: box,
+        sampled: map.size,
+      };
+    }
     const current = open.pop();
     if (!current || closed.has(current.key)) continue;
     closed.add(current.key);
