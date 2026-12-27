@@ -2425,6 +2425,40 @@ export class NavigationService {
         };
       }
       const current = state.position ?? task.position ?? { x: 0, y: 0, z: 0 };
+      // When already swimming, steer directly toward the goal and let the
+      // backend surface-aware swimmer carry us across the water. A* treats
+      // open water as an obstacle, which otherwise traps a swimmer before it
+      // can reach a valid land cell.
+      if (state.inWater === true && state.inLava !== true) {
+        const swimDx = goal.x - current.x;
+        const swimDz = goal.z - current.z;
+        if (Math.hypot(swimDx, swimDz) > 0.05) {
+          await this.deps.mover.look({ yaw: yawForDirection(swimDx, swimDz), pitch: 0 });
+        }
+        const swim = await this.deps.mover.move({
+          forward: 1,
+          jump: true,
+          allowWater: true,
+          durationMs: 900,
+          signal: task.controller.signal,
+        });
+        task.moves += 1;
+        if (swim?.ok === false) {
+          return {
+            ok: false,
+            reason: swim.reason ?? NAV_REASONS.STUCK,
+            message: swim.message ?? 'Swimming movement failed',
+            ...(swim.state ? (() => { const nextState = this.normalizeRawState(swim.state); return nextState?.position ? { position: nextState.position } : {}; })()
+              : state.position ? { position: state.position } : {}),
+            details: swim,
+          };
+        }
+        const swimState = swim?.state ? this.normalizeRawState(swim.state) : await this.readState();
+        if (swimState === null) return { ok: false, reason: NAV_REASONS.DISCONNECTED, message: 'World state unavailable after swimming' };
+        task.position = swimState.position ?? current;
+        await this.deps.sleep(40);
+        continue;
+      }
       const cell = blockKey(current.x, current.y, current.z);
       if (lastCell !== cell) {
         lastCell = cell;
@@ -2474,6 +2508,15 @@ export class NavigationService {
             plannerReason: result.reason,
             closest: result.closest,
             closestDistance: result.closestDistance,
+            retryTarget: result.closest !== undefined
+              ? {
+                kind: 'position',
+                x: result.closest.x,
+                y: result.closest.y,
+                z: result.closest.z,
+                range: Math.max(goal.range, result.closestDistance ?? goal.range),
+              }
+              : undefined,
             sampled: result.sampled,
             recoveryTool: 'mc_observe',
             recoveryAction: 'drone_image',

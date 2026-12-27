@@ -44,6 +44,7 @@ import {
   isLiquidBlockName,
   isOpenableBlock,
   isReplaceableBlock,
+  isStructureBlockName,
   isWorkstationBlockName,
   normalizeItemName,
   planDigTool,
@@ -2853,7 +2854,9 @@ export class MineflayerBackend extends EventEmitter {
         }
         const ridingVehicle = Boolean(bot.vehicle);
         const allowWaterHere = allowWater || ridingVehicle;
-        if (water && allowWaterHere && typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
+        const headSubmerged = isWaterBlockName(headBlock?.name);
+        if (water && allowWaterHere && headSubmerged
+          && typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
           safetyAbort = {
             reason: 'DANGER_DROWNING',
             message: 'Low oxygen; stop horizontal movement and surface',
@@ -3414,7 +3417,41 @@ export class MineflayerBackend extends EventEmitter {
           throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is already air`);
         }
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
-        const face = this._digFace(bot, target);
+        let face: Vec3Like | undefined;
+        let resolved = false;
+        const clearedOccluders = new Set<string>();
+        for (let attempt = 0; attempt < 16; attempt += 1) {
+          try {
+            face = this._digFace(bot, target);
+            resolved = true;
+            break;
+          } catch (error: unknown) {
+            const details = isRecord(error) ? asRecord(error['details']) : {};
+            const blocker = isRecord(details['blocker']) ? details['blocker'] : null;
+            if (!blocker || isStructureBlockName(blocker)) throw error;
+            const bx = Number(blocker['x']);
+            const by = Number(blocker['y']);
+            const bz = Number(blocker['z']);
+            if (![bx, by, bz].every(Number.isFinite)) throw error;
+            const blockerPos = new Vec3(Math.floor(bx), Math.floor(by), Math.floor(bz));
+            const blockerKey = `${blockerPos.x},${blockerPos.y},${blockerPos.z}`;
+            if (clearedOccluders.has(blockerKey)) throw error;
+            clearedOccluders.add(blockerKey);
+            const blockerBlock = bot.blockAt(blockerPos);
+            if (!blockerBlock || blockerBlock.name === 'air' || isStructureBlockName(blockerBlock)) throw error;
+            this._checkReach(bot, blockerPos.offset(0.5, 0.5, 0.5));
+            await this._ensureAutoDigTool(bot, blockerBlock);
+            const timeoutMs = clampInt(Math.max(5000, Math.ceil(bot.digTime?.(blockerBlock) ?? 0) + 2500), 500, 60000, 30000);
+            if (!(await finishWithin(bot.dig(blockerBlock, true), timeoutMs))) {
+              bot.stopDigging?.();
+              throw error;
+            }
+            await this._waitTicks(2).catch((): void => undefined);
+          }
+        }
+        if (!resolved) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Could not resolve a visible dig face', { reason: 'LINE_OF_SIGHT_BLOCKED' });
+        }
         if (args['expectedBlock'] && normalizeItemName(block.name) !== normalizeItemName(args['expectedBlock'])) {
           throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', {
             reason: 'TARGET_CHANGED',
