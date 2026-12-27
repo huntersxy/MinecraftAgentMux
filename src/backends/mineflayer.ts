@@ -3416,10 +3416,12 @@ export class MineflayerBackend extends EventEmitter {
         }
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
         let face: Vec3Like | undefined;
+        let resolved = false;
         const clearedOccluders = new Set<string>();
         for (let attempt = 0; attempt < 16; attempt += 1) {
           try {
             face = this._digFace(bot, target);
+            resolved = true;
             break;
           } catch (error: unknown) {
             const details = isRecord(error) ? asRecord(error['details']) : {};
@@ -3445,7 +3447,7 @@ export class MineflayerBackend extends EventEmitter {
             await this._waitTicks(2).catch((): void => undefined);
           }
         }
-        if (face === undefined) {
+        if (!resolved) {
           throw new AgentError(CODES.ACTION_FAILED, 'Could not resolve a visible dig face', { reason: 'LINE_OF_SIGHT_BLOCKED' });
         }
         if (args['expectedBlock'] && normalizeItemName(block.name) !== normalizeItemName(args['expectedBlock'])) {
