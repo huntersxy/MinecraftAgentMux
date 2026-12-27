@@ -313,6 +313,17 @@ export function createWorld3DViewer(options) {
   renderer.domElement.setAttribute('aria-label', '实时可旋转 3D Minecraft 世界模型：左键拖动旋转，右键平移，滚轮缩放');
   mountEl.appendChild(renderer.domElement);
 
+  // Older app-server processes can already expose the drone PNG endpoint
+  // while predating the voxel JSON route. Keep the live view useful during a
+  // rolling update by showing that same-session image until the voxel route
+  // becomes available again.
+  const fallbackImage = document.createElement('img');
+  fallbackImage.className = 'world3d-fallback-image';
+  fallbackImage.alt = '实时无人机世界视图';
+  fallbackImage.hidden = true;
+  fallbackImage.setAttribute('aria-hidden', 'true');
+  mountEl.appendChild(fallbackImage);
+
   // Scene & Environment
   const scene = new THREE.Scene();
   const bgDay = new THREE.Color(0x0f1b2d);
@@ -470,6 +481,8 @@ export function createWorld3DViewer(options) {
   let lastRenderTime = performance.now();
   let lastRaycastAt = 0;
   let fetching = false;
+  let voxelApiUnavailable = false;
+  let lastVoxelProbeAt = 0;
 
   // Software-WebGL fence pacing + On-Demand coalesced render loop
   function afterDraw(cb) {
@@ -568,8 +581,9 @@ export function createWorld3DViewer(options) {
   resizeObserver?.observe(mountEl);
   window.addEventListener('resize', resize);
 
-  function setStatusOverlay(title, detail = '', show = false) {
+  function setStatusOverlay(title, detail = '', show = false, hint = false) {
     if (!stateEl) return;
+    stateEl.classList.toggle('is-hint', hint);
     stateEl.hidden = !show;
     if (!show) return;
     while (stateEl.firstChild) stateEl.removeChild(stateEl.firstChild);
@@ -583,6 +597,33 @@ export function createWorld3DViewer(options) {
       d.textContent = detail;
       stateEl.appendChild(d);
     }
+  }
+
+  function showImageFallback(detail) {
+    const query = new URLSearchParams({
+      radius: String(scanRadius),
+      yBelow: '8',
+      yAbove: '12',
+      mode: 'quad',
+      width: '960',
+      height: '640',
+      label: 'LIVE',
+      t: String(Date.now()),
+    });
+    fallbackImage.src = `/api/drone/image?${query.toString()}`;
+    fallbackImage.hidden = false;
+    setStatusOverlay(
+      '3D 实时视图已接管',
+      detail,
+      true,
+      true,
+    );
+  }
+
+  function hideImageFallback() {
+    fallbackImage.hidden = true;
+    fallbackImage.removeAttribute('src');
+    setStatusOverlay('', '', false);
   }
 
   function clearEntities() {
@@ -783,6 +824,12 @@ export function createWorld3DViewer(options) {
 
   async function fetchLiveVoxels() {
     if (destroyed || fetching) return;
+    const now = Date.now();
+    if (voxelApiUnavailable && now - lastVoxelProbeAt < 10_000) {
+      showImageFallback('服务端正在加载体素接口，当前显示同一会话的实时无人机画面');
+      return;
+    }
+    lastVoxelProbeAt = now;
     fetching = true;
     try {
       const qs = new URLSearchParams({
@@ -794,6 +841,11 @@ export function createWorld3DViewer(options) {
         headers: { accept: 'application/json' },
       });
       const data = await res.json().catch(() => null);
+      if (res.status === 404 && data?.error?.message === 'Drone route not found') {
+        voxelApiUnavailable = true;
+        showImageFallback('服务端尚未加载体素接口，实时画面已自动接管，接口恢复后会自动切回可旋转体素视图');
+        return;
+      }
       if (!res.ok || !data?.ok || !data?.snapshot) {
         setStatusOverlay(
           '3D 实时世界待命',
@@ -802,9 +854,10 @@ export function createWorld3DViewer(options) {
         );
         return;
       }
+      voxelApiUnavailable = false;
       const isFirst = latestSnapshot === null;
       latestSnapshot = data.snapshot;
-      setStatusOverlay('', '', false);
+      hideImageFallback();
       syncCutawayRange(latestSnapshot);
       rebuildVoxels(latestSnapshot);
       if (isFirst) {
@@ -812,7 +865,7 @@ export function createWorld3DViewer(options) {
       }
     } catch {
       if (!latestSnapshot) {
-        setStatusOverlay('3D 实时流重连中…', '等待服务端体素数据响应', true);
+        showImageFallback('体素接口暂时无响应，正在自动重试实时画面');
       }
     } finally {
       fetching = false;
@@ -978,6 +1031,7 @@ export function createWorld3DViewer(options) {
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       clearEntities();
+      fallbackImage.remove();
       opaqueGeo.dispose();
       opaqueMat.dispose();
       waterGeo.dispose();
