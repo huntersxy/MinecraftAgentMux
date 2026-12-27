@@ -2854,7 +2854,9 @@ export class MineflayerBackend extends EventEmitter {
         }
         const ridingVehicle = Boolean(bot.vehicle);
         const allowWaterHere = allowWater || ridingVehicle;
-        if (water && allowWaterHere && typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
+        const headSubmerged = isWaterBlockName(headBlock?.name);
+        if (water && allowWaterHere && headSubmerged
+          && typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
           safetyAbort = {
             reason: 'DANGER_DROWNING',
             message: 'Low oxygen; stop horizontal movement and surface',
