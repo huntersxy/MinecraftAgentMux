@@ -63,6 +63,8 @@ import type {
   WorkerTaskStatus,
 } from './types.ts';
 import { COMPANION_ERROR_CODES } from './types.ts';
+import { CompanionAffectEngine, normalizeCompanionAffect } from './affect.ts';
+import type { CompanionAffectEvent } from './affect.ts';
 import {
   CompanionEventRouter,
   CompanionRelationshipPolicy,
@@ -301,6 +303,7 @@ export function parsePersistedCompanionState(raw: unknown, fallbackNowMs = 0): C
       : fallbackNowMs;
   const updatedAt = typeof raw['updatedAt'] === 'string' ? raw['updatedAt'] : '';
   const lastActivityAt = typeof raw['lastActivityAt'] === 'string' ? raw['lastActivityAt'] : '';
+  const affect = raw['affect'];
   return {
     version: 1,
     updatedAt,
@@ -313,6 +316,7 @@ export function parsePersistedCompanionState(raw: unknown, fallbackNowMs = 0): C
     frames,
     lastActivityMs,
     lastActivityAt,
+    ...(affect === undefined ? {} : { affect: normalizeCompanionAffect(affect) }),
   };
 }
 
@@ -470,6 +474,7 @@ export class CompanionController {
   #loadPromise: Promise<void> | null = null;
   #disposed = false;
   #unsubscribeEvents: (() => void) | null = null;
+  readonly #affect: CompanionAffectEngine;
 
   constructor(deps: CompanionControllerDeps) {
     this.#clock = deps.clock;
@@ -491,6 +496,7 @@ export class CompanionController {
     });
     this.#mailbox = new DirectiveMailbox({ clock: deps.clock, ids: deps.ids });
     this.#reports = new CompanionReportService({ clock: deps.clock });
+    this.#affect = new CompanionAffectEngine(deps.clock);
     this.#lastActivityMs = deps.clock.nowMs();
     this.#lastActivityAt = deps.clock.nowIso();
 
@@ -658,6 +664,7 @@ export class CompanionController {
     await this.#ensureLoaded();
     if (this.#disposed) return { routed: false, reason: 'disposed' };
     this.#touch();
+    this.#updateAffect(event);
 
     let idleOwned = false;
     if (isRecord(event)) {
@@ -1412,6 +1419,7 @@ export class CompanionController {
         this.#nextFrameId = Math.max(1, parsed.frames.nextId);
         this.#lastActivityMs = parsed.lastActivityMs;
         this.#lastActivityAt = parsed.lastActivityAt;
+        this.#affect.restore(parsed.affect);
       }
     }
     try {
@@ -1447,6 +1455,7 @@ export class CompanionController {
       frames: { nextId: this.#nextFrameId, entries: this.#frames.map((item) => ({ ...item })) },
       lastActivityMs: this.#lastActivityMs,
       lastActivityAt: this.#lastActivityAt,
+      affect: this.#affect.snapshot(),
     };
     try {
       await store.save(state);
@@ -1481,6 +1490,7 @@ export class CompanionController {
       latestFrameId: Math.max(0, this.#nextFrameId - 1),
       lastActivityAt: this.#lastActivityAt,
       updatedAt: this.#clock.nowIso(),
+      affect: this.#affect.snapshot(),
     };
   }
 
@@ -1623,6 +1633,7 @@ export class CompanionController {
     nowMs: number,
   ): ContextItem[] {
     const items: ContextItem[] = [];
+    items.push(contextItem('affect', this.#affect.render(), 72, nowMs, this.#affect.snapshot()));
     const includeTaskDetails = audience !== 'chat' && audience !== 'reflex';
     if (includeTaskDetails && seed.directive !== undefined) {
       items.push(
@@ -1707,11 +1718,15 @@ export class CompanionController {
       try {
         const packet = await port.build(query);
         if (packet.items.length > 0) {
-          if (packet.audience === audience) return packet;
+          const affectItem = this.#affectContextItem(nowMs);
+          const hasAffect = packet.items.some((item) => item.kind === 'affect');
+          const budgetFull = packet.budget?.maxItems !== undefined && packet.items.length >= packet.budget.maxItems;
+          const items = hasAffect || budgetFull ? packet.items : [affectItem, ...packet.items];
+          if (packet.audience === audience) return { ...packet, items };
           return createContextPacket({
             audience,
             generatedAt: packet.generatedAt,
-            items: packet.items,
+            items,
             truncated: packet.truncated,
             ...(packet.scope === undefined ? {} : { scope: packet.scope }),
             ...(packet.budget === undefined ? {} : { budget: packet.budget }),
@@ -1738,6 +1753,36 @@ export class CompanionController {
       items: this.#fallbackItems(audience, seed, pending, nowMs),
       metadata: { fallbackItems: true },
     });
+  }
+
+  #updateAffect(event: unknown): void {
+    if (!isRecord(event)) return;
+    const type = typeof event['type'] === 'string' ? event['type'] : '';
+    const data = isRecord(event['data']) ? event['data'] : {};
+    let affectEvent: CompanionAffectEvent | null = null;
+    if (type === 'under_attack' || type === 'health_low' || type === 'death') {
+      const attacker = firstTrimmed(data, ['attacker', 'source', 'lastDamageSource']);
+      if (attacker !== null && this.#config.owner !== null && attacker.toLowerCase() === this.#config.owner.toLowerCase()) affectEvent = 'hurt_by_owner';
+      else if (attacker !== null) affectEvent = 'hurt_by_stranger';
+      else affectEvent = 'hurt_by_world';
+    } else if (type === 'chat') {
+      const text = firstTrimmed(data, ['text', 'message', 'body']);
+      const sender = firstTrimmed(data, ['sender', 'username', 'player']);
+      if (text !== null && sender !== null && this.#config.owner !== null && sender.toLowerCase() === this.#config.owner.toLowerCase()) {
+        const lower = text.toLowerCase();
+        if (/(sorry|apolog|my fault|对不起|抱歉|我错了)/.test(lower)) affectEvent = 'owner_apology';
+        else if (/(good job|well done|good girl|做得好|辛苦|乖)/.test(lower)) affectEvent = 'owner_praise';
+        else if (/[?？]$/.test(text)) affectEvent = 'owner_question';
+        else affectEvent = 'owner_message';
+      }
+    } else if (type === 'owner_feed') affectEvent = 'owner_feed';
+    else if (type === 'owner_praise') affectEvent = 'owner_praise';
+    if (affectEvent !== null) this.#affect.apply(affectEvent);
+    else if (type === 'idle_opportunity') this.#affect.recover();
+  }
+
+  #affectContextItem(nowMs: number): ContextItem {
+    return contextItem('affect', this.#affect.render(), 72, nowMs, this.#affect.snapshot());
   }
 
   async #emitWakeup(
