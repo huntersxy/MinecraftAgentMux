@@ -1,0 +1,780 @@
+/**
+ * Pure, deterministic Recipe / Bill-of-Materials / Acquire Decision Planner.
+ *
+ * Migrated from the legacy craft planner with identical candidate evaluation,
+ * sub-craft allocation, smelting feasibility and option ranking. All inputs
+ * are snapshots (inventory counts, indexed containers, recipes, workstations)
+ * and every result is plain JSON-serializable data; there is no I/O here.
+ */
+import {
+  chooseFuel,
+  gatherHintFor,
+  getDynamicModdedLogs,
+  getDynamicModdedPlanks,
+  normalizeItemName,
+} from '../knowledge/index.ts';
+import type {
+  AcquirePlan,
+  AcquireOption,
+  BuildAcquirePlanInput,
+  ContainerEntry,
+  ContainerMaterialUse,
+  CountMap,
+  CraftingRecipe,
+  EvaluatedRecipe,
+  IngredientBreakdown,
+  MaterialUse,
+  MissingMaterial,
+  ReadyContainerMatch,
+  RecipeEvaluation,
+  RecipeIngredient,
+  SmeltingOption,
+  SmeltingRecipeInput,
+  SubCraftStep,
+  SubRecipe,
+  SubRecipesMap,
+  Vec3,
+  WithdrawPlanEntry,
+  WorkstationRef,
+} from './types.ts';
+
+const OVERWORLD_WOODS: readonly string[] = [
+  'oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry',
+];
+
+const VANILLA_PLANKS: readonly string[] = Object.freeze([
+  'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks',
+  'dark_oak_planks', 'mangrove_planks', 'cherry_planks', 'bamboo_planks',
+  'crimson_planks', 'warped_planks',
+]);
+
+const VANILLA_PLANK_SET: ReadonlySet<string> = new Set(VANILLA_PLANKS);
+
+const STICK_PLANK_CHOICES: readonly string[] = [...VANILLA_PLANKS];
+
+function buildBuiltinSubRecipes(): Record<string, readonly SubRecipe[]> {
+  const recipes: Record<string, readonly SubRecipe[]> = {
+    gold_ingot: [
+      { resultCount: 9, requiresTable: false, ingredients: [{ choices: ['gold_block'], count: 1 }] },
+      { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['gold_nugget'], count: 9 }] },
+    ],
+    iron_ingot: [
+      { resultCount: 9, requiresTable: false, ingredients: [{ choices: ['iron_block'], count: 1 }] },
+      { resultCount: 1, requiresTable: true, ingredients: [{ choices: ['iron_nugget'], count: 9 }] },
+    ],
+    diamond: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['diamond_block'], count: 1 }] }],
+    emerald: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['emerald_block'], count: 1 }] }],
+    coal: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['coal_block'], count: 1 }] }],
+    redstone: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['redstone_block'], count: 1 }] }],
+    lapis_lazuli: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['lapis_block'], count: 1 }] }],
+    copper_ingot: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['copper_block'], count: 1 }] }],
+    wheat: [{ resultCount: 9, requiresTable: false, ingredients: [{ choices: ['hay_block'], count: 1 }] }],
+    stick: [
+      {
+        resultCount: 4,
+        requiresTable: false,
+        ingredients: [{ choices: STICK_PLANK_CHOICES, count: 2 }],
+      },
+    ],
+  };
+  for (const wood of OVERWORLD_WOODS) {
+    recipes[`${wood}_planks`] = [
+      {
+        resultCount: 4,
+        requiresTable: false,
+        ingredients: [{ choices: [`${wood}_log`, `stripped_${wood}_log`, `${wood}_wood`], count: 1 }],
+      },
+    ];
+  }
+  return recipes;
+}
+
+const BUILTIN_SUB_RECIPES: Readonly<Record<string, readonly SubRecipe[]>> = buildBuiltinSubRecipes();
+
+interface WorkingContainer {
+  readonly pos: Vec3;
+  readonly block: string;
+  readonly distance: number | null;
+  counts: Record<string, number>;
+}
+
+interface MaterialAllocation {
+  readonly remaining: number;
+  readonly usedFromInv: MaterialUse[];
+  readonly usedFromContainers: ContainerMaterialUse[];
+}
+
+interface AllocationPlan {
+  readonly withdrawPlan: WithdrawPlanEntry[];
+  readonly subCraftSteps: SubCraftStep[];
+  readonly ingredients: IngredientBreakdown[];
+  readonly missingMaterials: MissingMaterial[];
+}
+
+interface EvaluateRecipeArgs {
+  readonly recipe: CraftingRecipe;
+  readonly desiredCount: number;
+  readonly inventoryCounts: CountMap;
+  readonly containerEntries: readonly ContainerEntry[];
+  readonly allowSubCraft: boolean;
+  readonly subRecipesMap: SubRecipesMap | null | undefined;
+}
+
+/** First truthy string, matching legacy `value || fallback` without coercing non-strings. */
+function truthyString(value: string | null | undefined, fallback: string): string {
+  if (value) return value;
+  return fallback;
+}
+
+/** Legacy `value || null` for optional text fields. */
+function truthyTextOrNull(value: string | null | undefined): string | null {
+  if (value) return value;
+  return null;
+}
+
+/** Legacy `value || null` for optional timestamps. */
+function truthyTimestampOrNull(value: string | number | null | undefined): string | number | null {
+  if (value) return value;
+  return null;
+}
+
+function cloneCounts(obj: CountMap | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(obj ?? {})) {
+    const n = Number(value) || 0;
+    if (n > 0) out[normalizeItemName(key)] = n;
+  }
+  return out;
+}
+
+function cloneContainers(list: readonly ContainerEntry[] | null | undefined): WorkingContainer[] {
+  return (list ?? []).map((c) => ({
+    pos: { x: Math.floor(c.pos.x), y: Math.floor(c.pos.y), z: Math.floor(c.pos.z) },
+    block: normalizeItemName(truthyString(c.block, 'chest')),
+    distance: c.distance ?? null,
+    counts: cloneCounts(c.counts),
+  }));
+}
+
+/**
+ * Allocate `need` units of any item in `choices` from `inv` first, then from
+ * `containers`. Mutates `inv`, `containers` and appends to `withdrawals`.
+ */
+function allocateMaterial(
+  choices: readonly string[],
+  need: number,
+  inv: Record<string, number>,
+  containers: readonly WorkingContainer[] | null | undefined,
+  withdrawals: ContainerMaterialUse[],
+): MaterialAllocation {
+  let remaining = need;
+  const usedFromInv: MaterialUse[] = [];
+  const usedFromContainers: ContainerMaterialUse[] = [];
+
+  for (const choice of choices) {
+    if (remaining <= 0) break;
+    const have = inv[choice] ?? 0;
+    if (have > 0) {
+      const take = Math.min(have, remaining);
+      inv[choice] = have - take;
+      remaining -= take;
+      usedFromInv.push({ item: choice, count: take });
+    }
+  }
+
+  if (remaining > 0 && containers) {
+    for (const c of containers) {
+      if (remaining <= 0) break;
+      for (const choice of choices) {
+        if (remaining <= 0) break;
+        const have = c.counts[choice] ?? 0;
+        if (have > 0) {
+          const take = Math.min(have, remaining);
+          c.counts[choice] = have - take;
+          remaining -= take;
+          usedFromContainers.push({
+            item: choice,
+            count: take,
+            pos: c.pos,
+            block: c.block,
+            distance: c.distance,
+          });
+          withdrawals.push({
+            pos: c.pos,
+            block: c.block,
+            distance: c.distance,
+            item: choice,
+            count: take,
+          });
+        }
+      }
+    }
+  }
+
+  return { remaining, usedFromInv, usedFromContainers };
+}
+
+function groupWithdrawals(list: readonly ContainerMaterialUse[]): WithdrawPlanEntry[] {
+  const byPos = new Map<
+    string,
+    { readonly pos: Vec3; readonly block: string; readonly distance: number | null; readonly items: Record<string, number> }
+  >();
+  for (const w of list) {
+    const key = `${w.pos.x},${w.pos.y},${w.pos.z}`;
+    let bucket = byPos.get(key);
+    if (!bucket) {
+      bucket = { pos: w.pos, block: w.block, distance: w.distance, items: {} };
+      byPos.set(key, bucket);
+    }
+    bucket.items[w.item] = (bucket.items[w.item] ?? 0) + w.count;
+  }
+  return [...byPos.values()].map((b) => ({
+    pos: b.pos,
+    block: b.block,
+    distance: b.distance,
+    items: Object.entries(b.items).map(([item, count]) => ({ item, count })),
+  }));
+}
+
+function collectDynamicWoodSets(
+  inventoryCounts: CountMap,
+  containerEntries: readonly ContainerEntry[] | null | undefined,
+): { readonly planks: string[]; readonly logs: string[] } {
+  const planks = new Set<string>([...VANILLA_PLANKS, ...getDynamicModdedPlanks()]);
+  const logs = new Set<string>(getDynamicModdedLogs());
+  const scan = (counts: CountMap | null | undefined): void => {
+    for (const raw of Object.keys(counts ?? {})) {
+      const n = normalizeItemName(raw);
+      if (n.endsWith('_planks')) planks.add(n);
+      if (n.endsWith('_log') || n.endsWith('_stem')) logs.add(n);
+    }
+  };
+  scan(inventoryCounts);
+  for (const c of containerEntries ?? []) scan(c.counts);
+  return { planks: [...planks], logs: [...logs] };
+}
+
+function logSourcesForPlank(plankName: string): string[] {
+  if (plankName === 'crimson_planks') return ['crimson_stem', 'stripped_crimson_stem', 'crimson_hyphae'];
+  if (plankName === 'warped_planks') return ['warped_stem', 'stripped_warped_stem', 'warped_hyphae'];
+  if (plankName === 'bamboo_planks') return ['bamboo_block', 'stripped_bamboo_block'];
+  const log = plankName.replace(/_planks$/, '_log');
+  const wood = plankName.replace(/_planks$/, '_wood');
+  const namespaceIndex = plankName.indexOf(':');
+  const stripped = namespaceIndex >= 0
+    ? `${plankName.slice(0, namespaceIndex + 1)}stripped_${plankName.slice(namespaceIndex + 1).replace(/_planks$/, '_log')}`
+    : `stripped_${log}`;
+  return [log, stripped, wood];
+}
+
+function buildDynamicSubRecipes(
+  subRecipesMap: SubRecipesMap | null | undefined,
+  inventoryCounts: CountMap,
+  containerEntries: readonly ContainerEntry[] | null | undefined,
+): { readonly subRecipes: SubRecipesMap; readonly planks: string[]; readonly logs: string[] } {
+  const { planks, logs } = collectDynamicWoodSets(inventoryCounts, containerEntries);
+  const out: Record<string, readonly SubRecipe[] | undefined> = {
+    ...BUILTIN_SUB_RECIPES,
+    ...(subRecipesMap ?? {}),
+  };
+  out['stick'] = [
+    { resultCount: 4, requiresTable: false, ingredients: [{ choices: planks, count: 2 }] },
+  ];
+  for (const p of planks) {
+    if (!out[p] && p.endsWith('_planks')) {
+      out[p] = [
+        { resultCount: 4, requiresTable: false, ingredients: [{ choices: logSourcesForPlank(p), count: 1 }] },
+      ];
+    }
+  }
+  return { subRecipes: out, planks, logs };
+}
+
+function isRecipeIngredientArray(value: unknown): value is readonly RecipeIngredient[] {
+  return Array.isArray(value);
+}
+
+function expandIngredientWoodChoices(
+  ing: RecipeIngredient,
+  allPlanks: readonly string[],
+  allLogs: readonly string[],
+): { readonly ingredient: RecipeIngredient; readonly changed: boolean } {
+  const ch = (ing.choices ?? []).map(normalizeItemName).filter(Boolean);
+  const vanillaPlankHits = ch.filter((c) => VANILLA_PLANK_SET.has(c)).length;
+  if (vanillaPlankHits >= 3) {
+    return { ingredient: { ...ing, choices: [...new Set([...ch, ...allPlanks])] }, changed: true };
+  }
+  const logHits = ch.filter((c) => c.endsWith('_log')).length;
+  if (logHits >= 3 && allLogs.length > 0) {
+    return { ingredient: { ...ing, choices: [...new Set([...ch, ...allLogs])] }, changed: true };
+  }
+  return { ingredient: ing, changed: false };
+}
+
+function expandRecipeWoodChoices(
+  recipe: CraftingRecipe,
+  allPlanks: readonly string[],
+  allLogs: readonly string[],
+): CraftingRecipe {
+  const rawIngredients = recipe.ingredients;
+  if (!isRecipeIngredientArray(rawIngredients)) return recipe;
+  const expanded = rawIngredients.map((ing) => expandIngredientWoodChoices(ing, allPlanks, allLogs));
+  if (!expanded.some((entry) => entry.changed)) return recipe;
+  return { ...recipe, ingredients: expanded.map((entry) => entry.ingredient) };
+}
+
+function evaluateOneRecipe({
+  recipe,
+  desiredCount,
+  inventoryCounts,
+  containerEntries,
+  allowSubCraft,
+  subRecipesMap,
+}: EvaluateRecipeArgs): RecipeEvaluation {
+  const resultCount = Math.max(1, Number(recipe.resultCount) || 1);
+  const craftOps = Math.ceil(desiredCount / resultCount);
+  const ingredients = (recipe.ingredients ?? []).map((ing, index) => ({
+    index,
+    choices: [...new Set((ing.choices ?? []).map(normalizeItemName).filter(Boolean))],
+    need: (Number(ing.count) || 1) * craftOps,
+  }));
+  // Reserve constrained ingredients before flexible tags (e.g. oak + any planks).
+  ingredients.sort((a, b) => a.choices.length - b.choices.length);
+
+  const allocate = (entries: readonly ContainerEntry[]): AllocationPlan => {
+    let inv = cloneCounts(inventoryCounts);
+    let containers = cloneContainers(entries);
+    const withdrawals: ContainerMaterialUse[] = [];
+    const subCraftSteps: SubCraftStep[] = [];
+    const missingMaterials: MissingMaterial[] = [];
+    const breakdown: IngredientBreakdown[] = [];
+
+    for (const { index, choices, need } of ingredients) {
+      // Flexible modded ingredients often list a namespaced substitute before
+      // the vanilla item. Report the choice that was actually available, then
+      // fall back to the vanilla-looking choice for a useful gather hint.
+      const item = choices.find((choice) => !choice.includes(':')) ?? choices[0] ?? 'unknown';
+      const alloc = allocateMaterial(choices, need, inv, containers, withdrawals);
+      let missing = alloc.remaining;
+      if (missing > 0 && allowSubCraft) {
+        for (const choice of choices) {
+          if (missing <= 0) break;
+          const subList = subRecipesMap?.[choice] ?? BUILTIN_SUB_RECIPES[choice] ?? [];
+          for (const sub of subList) {
+            if (missing <= 0) break;
+            const subIngredients = sub.ingredients;
+            if (!subIngredients?.length) break;
+            const yieldCount = Math.max(1, Number(sub.resultCount) || 1);
+            let ops = Math.ceil(missing / yieldCount);
+            // Bound the trial by available stock. Several wood types can
+            // contribute to one flexible ingredient without claiming the same log twice.
+            for (const si of subIngredients) {
+              let available = 0;
+              for (const key of si.choices.map(normalizeItemName)) {
+                available += inv[key] ?? 0;
+                for (const c of containers) available += c.counts[key] ?? 0;
+              }
+              ops = Math.min(ops, Math.floor(available / (Number(si.count) || 1)));
+              if (!ops) break;
+            }
+            if (!ops) continue;
+            const trial = cloneCounts(inv);
+            const chests = cloneContainers(containers);
+            const take: ContainerMaterialUse[] = [];
+            const possible = subIngredients.every((si) =>
+              allocateMaterial(
+                si.choices.map(normalizeItemName),
+                (Number(si.count) || 1) * ops,
+                trial,
+                chests,
+                take,
+              ).remaining === 0,
+            );
+            if (!possible) continue;
+            inv = trial;
+            containers = chests;
+            withdrawals.push(...take);
+            const produces = ops * yieldCount;
+            subCraftSteps.push({
+              item: choice,
+              craftOps: ops,
+              produces,
+              requiresTable: Boolean(sub.requiresTable),
+            });
+            if (produces > missing) inv[choice] = (inv[choice] ?? 0) + produces - missing;
+            missing = Math.max(0, missing - produces);
+          }
+        }
+      }
+      const fromInventory = alloc.usedFromInv.reduce((sum, use) => sum + use.count, 0);
+      const fromContainers = alloc.usedFromContainers.reduce((sum, use) => sum + use.count, 0);
+      const reportedItem = alloc.usedFromInv[0]?.item ?? alloc.usedFromContainers[0]?.item ?? item;
+      breakdown[index] = {
+        item: reportedItem,
+        choices,
+        need,
+        fromInventory,
+        fromContainers,
+        missing,
+      };
+      if (missing > 0) {
+        missingMaterials.push({
+          item: reportedItem,
+          choices,
+          need,
+          haveInInventory: fromInventory,
+          haveInContainers: fromContainers,
+          missing,
+          gatherHint: gatherHintFor(reportedItem),
+        });
+      }
+    }
+    return {
+      withdrawPlan: groupWithdrawals(withdrawals),
+      subCraftSteps,
+      ingredients: breakdown,
+      missingMaterials,
+    };
+  };
+
+  let plan = allocate([]);
+  const canCraftFromInventory = ingredients.length > 0 && plan.missingMaterials.length === 0;
+  if (!canCraftFromInventory && containerEntries.length > 0) plan = allocate(containerEntries);
+  return {
+    id: truthyTextOrNull(recipe.id),
+    result: normalizeItemName(recipe.result),
+    resultCount,
+    craftOps,
+    station: truthyTextOrNull(recipe.station),
+    processing: recipe.processing === true,
+    willProduce: craftOps * resultCount,
+    requiresTable: Boolean(recipe.requiresTable) || plan.subCraftSteps.some((step) => step.requiresTable),
+    canCraftFromInventory,
+    canCraftWithContainers: ingredients.length > 0 && plan.missingMaterials.length === 0,
+    ...plan,
+  };
+}
+
+function evaluateSmelting(
+  recipes: readonly SmeltingRecipeInput[] | null | undefined,
+  desiredCount: number,
+  inventory: CountMap,
+  entries: readonly ContainerEntry[],
+  furnaces: readonly WorkstationRef[],
+): SmeltingOption | null {
+  const options: SmeltingOption[] = [];
+  for (const recipe of recipes ?? []) {
+    const inputs = [...new Set((recipe.inputs ?? []).map(normalizeItemName).filter(Boolean))];
+    const station = truthyString(recipe.station, 'furnace');
+    const nearestFurnace = furnaces.find((f) => truthyString(f.name, 'furnace') === station) ?? null;
+    const count = Math.ceil(desiredCount / Math.max(1, Number(recipe.resultCount) || 1));
+    for (const input of inputs) {
+      // Never combine different smelting inputs in the same slot, or
+      // count the same log as both input and fuel.
+      const inv = cloneCounts(inventory);
+      const containers = cloneContainers(entries);
+      const take: ContainerMaterialUse[] = [];
+      const { remaining } = allocateMaterial([input], count, inv, containers, take);
+      const fuel = chooseFuel(count, inv, containers);
+      if (fuel) allocateMaterial([fuel.fuel], fuel.fuelCount, inv, containers, take);
+      options.push({
+        station,
+        inputs,
+        input,
+        count,
+        ...(fuel ? { fuel: fuel.fuel, fuelCount: fuel.fuelCount } : {}),
+        hasEnoughInput: remaining === 0,
+        inputMissing: remaining,
+        hasFuel: fuel !== null,
+        hasNearbyFurnace: nearestFurnace !== null,
+        nearestFurnace,
+        withdrawPlan: groupWithdrawals(take),
+      });
+    }
+  }
+  const ready = (option: SmeltingOption): boolean =>
+    option.hasEnoughInput && option.hasFuel && option.hasNearbyFurnace;
+  options.sort((a, b): number =>
+    Number(ready(b)) - Number(ready(a))
+    || a.inputMissing - b.inputMissing
+    || Number(b.hasFuel) - Number(a.hasFuel)
+    || a.withdrawPlan.length - b.withdrawPlan.length
+    || (a.nearestFurnace?.distance ?? Infinity) - (b.nearestFurnace?.distance ?? Infinity));
+  return options[0] ?? null;
+}
+
+/**
+ * Build a complete acquisition & crafting decision plan for acquiring `count`
+ * additional units of `item` (delta semantics). Existing inventory does not
+ * suppress the plan: asking for 64 planks while holding 128 planks still plans
+ * and executes crafting 64 more instead of returning already_have.
+ */
+export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
+  const targetItem = normalizeItemName(input.item);
+  const desiredCount = Math.max(1, Math.floor((input.count ?? 1) || 1));
+  const inv = cloneCounts(input.inventoryCounts);
+  const alreadyInInventory = inv[targetItem] ?? 0;
+  const containerEntries = input.containerEntries ?? [];
+  const unindexedContainers = input.unindexedContainers ?? [];
+  const craftingRecipes = input.craftingRecipes ?? [];
+  const smeltingRecipes = input.smeltingRecipes ?? [];
+  const nearbyWorkstations = input.nearbyWorkstations ?? {};
+  const allowSubCraft = input.allowSubCraft === undefined ? true : Boolean(input.allowSubCraft);
+  const allowPlaceCraftingTable = input.allowPlaceCraftingTable === undefined
+    ? true
+    : Boolean(input.allowPlaceCraftingTable);
+  const subRecipesMap = input.subRecipesMap ?? null;
+
+  // 1) Ready-made items in known nearby containers
+  const readyMatches: ReadyContainerMatch[] = [];
+  let readyTotalInContainers = 0;
+  for (const c of containerEntries) {
+    const have = c.counts?.[targetItem] ?? 0;
+    if (have > 0) {
+      readyTotalInContainers += have;
+      readyMatches.push({
+        pos: c.pos,
+        block: c.block,
+        title: truthyTextOrNull(c.title),
+        count: have,
+        distance: c.distance ?? null,
+        lastInspectedAt: truthyTimestampOrNull(c.lastInspectedAt),
+      });
+    }
+  }
+  readyMatches.sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999));
+
+  // 2) Crafting table & furnace availability
+  const nearestCraftingTable = nearbyWorkstations.craftingTable ?? null;
+  const hasCraftingTableInInventory = (inv['crafting_table'] ?? 0) > 0;
+  const nearestFurnace = nearbyWorkstations.furnace ?? null;
+
+  // 3) Evaluate all crafting recipes (with dynamic modded planks/logs support)
+  const {
+    subRecipes: dynSubRecipes,
+    planks: allPlanks,
+    logs: allLogs,
+  } = buildDynamicSubRecipes(subRecipesMap, inv, containerEntries);
+  const evaluatedRecipes: EvaluatedRecipe[] = craftingRecipes.map((rawRecipe, index) => {
+    const recipe = expandRecipeWoodChoices(rawRecipe, allPlanks, allLogs);
+    return {
+      recipeIndex: index,
+      ...evaluateOneRecipe({
+        recipe,
+        desiredCount,
+        inventoryCounts: inv,
+        containerEntries,
+        allowSubCraft,
+        subRecipesMap: dynSubRecipes,
+      }),
+    };
+  });
+
+  const ready = (recipe: EvaluatedRecipe): boolean =>
+    !recipe.processing
+    && recipe.canCraftWithContainers
+    && (!recipe.requiresTable
+      || nearestCraftingTable !== null
+      || (allowPlaceCraftingTable && hasCraftingTableInInventory));
+  evaluatedRecipes.sort((a, b): number => {
+    if (ready(a) !== ready(b)) return ready(a) ? -1 : 1;
+    if (a.canCraftFromInventory !== b.canCraftFromInventory) return a.canCraftFromInventory ? -1 : 1;
+    if (a.canCraftWithContainers !== b.canCraftWithContainers) return a.canCraftWithContainers ? -1 : 1;
+    const missA = a.missingMaterials.reduce((sum, m) => sum + m.missing, 0);
+    const missB = b.missingMaterials.reduce((sum, m) => sum + m.missing, 0);
+    if (missA !== missB) return missA - missB;
+    return a.withdrawPlan.length - b.withdrawPlan.length
+      || a.subCraftSteps.length - b.subCraftSteps.length
+      || Number(a.requiresTable) - Number(b.requiresTable);
+  });
+
+  const bestRecipe = evaluatedRecipes[0] ?? null;
+
+  // 4) Evaluate smelting availability
+  const smeltPlan = evaluateSmelting(
+    smeltingRecipes,
+    desiredCount,
+    inv,
+    containerEntries,
+    nearbyWorkstations.furnaces ?? (nearestFurnace ? [nearestFurnace] : []),
+  );
+
+  // 5) Build structured actionable options for the AI. `count` is the
+  // incremental quantity to acquire in this request, so a stocked inventory
+  // does not short-circuit the plan with "already_have".
+  const options: AcquireOption[] = [];
+
+  if (readyTotalInContainers > 0) {
+    const nearestReady = readyMatches[0];
+    if (nearestReady) {
+      const takeCount = Math.min(desiredCount, readyTotalInContainers);
+      options.push({
+        id: 'take_ready',
+        label: `Take ready-made ${targetItem} (${takeCount}/${desiredCount}) from nearby chest`,
+        feasible: true,
+        partial: readyTotalInContainers < desiredCount,
+        summary: `Found ${readyTotalInContainers}x ready ${targetItem} across ${readyMatches.length} chest(s); nearest at (${nearestReady.pos.x},${nearestReady.pos.y},${nearestReady.pos.z}).`,
+        suggestedCall: {
+          tool: 'mc_craft',
+          args: { item: targetItem, count: takeCount, mode: 'execute', strategy: 'take_ready' },
+        },
+      });
+    }
+  }
+
+  if (bestRecipe?.processing) {
+    const station = truthyString(bestRecipe.station, 'machine');
+    options.push({
+      id: 'processing',
+      feasible: false,
+      station,
+      label: 'Use ' + station,
+      summary: 'Machine processing required. Inspect the station and mod guide before handling ingredients.',
+    });
+  }
+  if (bestRecipe?.canCraftFromInventory && !bestRecipe.processing) {
+    const tableReady = ready(bestRecipe);
+    const summary = bestRecipe.requiresTable
+      ? (nearestCraftingTable
+          ? `All ingredients in inventory; craft at nearby crafting_table (${nearestCraftingTable.x},${nearestCraftingTable.y},${nearestCraftingTable.z}).`
+          : hasCraftingTableInInventory
+            ? 'All ingredients in inventory; place crafting_table from inventory and craft.'
+            : 'All ingredients in inventory, but a crafting_table is required (none nearby or in inventory).')
+      : 'All ingredients in inventory; craft in 2x2 inventory grid.';
+    options.push({
+      id: 'craft_direct',
+      label: `Craft ${desiredCount}x ${targetItem} directly from inventory`,
+      feasible: tableReady,
+      summary,
+      suggestedCall: {
+        tool: 'mc_craft',
+        args: {
+          item: targetItem,
+          count: desiredCount,
+          mode: 'execute',
+          strategy: 'craft_direct',
+          recipeIndex: bestRecipe.recipeIndex,
+        },
+      },
+    });
+  }
+
+  if (bestRecipe?.canCraftWithContainers && !bestRecipe.canCraftFromInventory && !bestRecipe.processing) {
+    const tableReady = ready(bestRecipe);
+    const tableSuffix = bestRecipe.requiresTable
+      ? (nearestCraftingTable
+          ? ` and craft at crafting_table (${nearestCraftingTable.x},${nearestCraftingTable.y},${nearestCraftingTable.z})`
+          : ' (needs a crafting_table)')
+      : '';
+    options.push({
+      id: 'withdraw_and_craft',
+      label: `Withdraw materials from ${bestRecipe.withdrawPlan.length} chest(s) and craft ${desiredCount}x ${targetItem}`,
+      feasible: tableReady,
+      summary: `Withdraw needed materials from nearby container(s)${tableSuffix}.`,
+      withdrawPlan: bestRecipe.withdrawPlan,
+      suggestedCall: {
+        tool: 'mc_craft',
+        args: {
+          item: targetItem,
+          count: desiredCount,
+          mode: 'execute',
+          strategy: 'withdraw_and_craft',
+          recipeIndex: bestRecipe.recipeIndex,
+        },
+      },
+    });
+  }
+
+  if (smeltPlan?.hasEnoughInput && smeltPlan.hasFuel) {
+    const furnacePos = smeltPlan.nearestFurnace;
+    const summary = smeltPlan.hasNearbyFurnace && furnacePos
+      ? `Inputs and fuel available; smelt at furnace (${furnacePos.x},${furnacePos.y},${furnacePos.z}).`
+      : 'Inputs and fuel available, but no nearby furnace found.';
+    options.push({
+      id: 'smelt',
+      label: `Smelt ${desiredCount}x ${targetItem} in ${smeltPlan.station}`,
+      feasible: smeltPlan.hasNearbyFurnace,
+      summary,
+      suggestedCall: {
+        tool: 'mc_craft',
+        args: { mode: 'execute', strategy: 'smelt', item: targetItem, count: desiredCount },
+      },
+    });
+  }
+
+  if (unindexedContainers.length > 0 && !options.some((option) => option.feasible)) {
+    options.push({
+      id: 'inspect_more_chests',
+      label: `Inspect ${unindexedContainers.length} unindexed nearby container(s)`,
+      feasible: true,
+      summary: `${unindexedContainers.length} nearby container(s) have not been opened yet; inspecting them may reveal ready ${targetItem} or ingredients.`,
+      suggestedCall: {
+        tool: 'mc_container',
+        args: { action: 'inspect', limit: Math.min(6, unindexedContainers.length) },
+      },
+    });
+  }
+
+  if (bestRecipe && !bestRecipe.canCraftWithContainers) {
+    const missingSummary = bestRecipe.missingMaterials.map((m) => `${m.missing}x ${m.item}`).join(', ');
+    const firstMissing = bestRecipe.missingMaterials[0];
+    let suggestedCall: AcquireOption['suggestedCall'] = null;
+    if (firstMissing && firstMissing.gatherHint.mineBlocks.length > 0) {
+      suggestedCall = {
+        tool: 'mc_mine',
+        args: { block: firstMissing.gatherHint.mineBlocks, count: firstMissing.missing },
+      };
+    }
+    options.push({
+      id: 'gather_missing',
+      label: `Gather missing materials (${missingSummary})`,
+      feasible: true,
+      summary: `Missing ${missingSummary}. Follow gatherHints (mine / smelt / collect) then re-run mc_craft.`,
+      missingMaterials: bestRecipe.missingMaterials,
+      suggestedCall,
+    });
+  }
+
+  options.push({
+    id: 'cancel',
+    label: `Cancel acquiring ${targetItem}`,
+    feasible: true,
+    summary: 'Do nothing and keep current state.',
+    suggestedCall: null,
+  });
+
+  const recommended = options.find(
+    (option) => option.feasible && !option.partial && option.id !== 'cancel' && option.id !== 'gather_missing',
+  )?.id
+    ?? options.find((option) => option.feasible && option.id !== 'cancel')?.id
+    ?? 'cancel';
+
+  return {
+    ok: true,
+    mode: 'plan',
+    item: targetItem,
+    requestedCount: desiredCount,
+    inventory: {
+      readyCount: alreadyInInventory,
+      shortfall: desiredCount,
+      countMode: 'delta',
+    },
+    containers: {
+      knownCount: containerEntries.length,
+      unindexedCount: unindexedContainers.length,
+      unindexedPositions: unindexedContainers.slice(0, 12),
+      readyTotalCount: readyTotalInContainers,
+      readyMatches,
+    },
+    workstations: {
+      nearestCraftingTable,
+      hasCraftingTableInInventory,
+      nearestFurnace,
+    },
+    bestRecipe,
+    recipes: evaluatedRecipes.slice(0, 5),
+    smeltPlan,
+    recommendedOption: recommended,
+    options,
+  };
+}

@@ -1,0 +1,54 @@
+{
+  "name": "minecraft-agent-mux",
+  "version": "0.1.0",
+  "description": "MinecraftAgentMux: unified Minecraft agent with one MCP/CLI entry that merges Mineflayer protocol bots, server-adapted protocol bots and HeadlessMC real headless clients with smart per-server mode routing.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.18"
+  },
+  "main": "src/index.ts",
+  "bin": {
+    "minecraft-agent-mux": "src/index.ts",
+    "mc-agent": "src/index.ts"
+  },
+  "scripts": {
+    "dev": "node src/index.ts serve",
+    "start": "node src/index.ts serve",
+    "start:watch": "node scripts/watch-mcp.mjs",
+    "build": "npm run typecheck",
+    "mcp:http": "node src/index.ts serve",
+    "cli": "node src/index.ts",
+    "db:start": "node scripts/local-postgres.mjs start",
+    "db:stop": "node scripts/local-postgres.mjs stop",
+    "db:status": "node scripts/local-postgres.mjs status",
+    "db:migrate": "node scripts/local-postgres.mjs migrate",
+    "db:url": "node scripts/local-postgres.mjs url",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "check:arch": "node scripts/check-architecture.ts",
+    "verify": "npm run typecheck && npm run lint && npm run check:arch",
+    "build:baritone-bridge": "node client-mods/baritone-bridge/build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "minecraft-data": "3.120.0",
+    "minecraft-protocol": "1.68.0",
+    "mineflayer": "4.39.1",
+    "mineflayer-pathfinder": "2.4.5",
+    "pg": "^8.23.1",
+    "prismarine-chat": "1.13.0",
+    "prismarine-item": "1.18.0",
+    "protodef": "1.19.0",
+    "vec3": "0.2.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.17.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}
