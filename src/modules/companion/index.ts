@@ -14,3 +14,4 @@ export * from './router.ts';
 export * from './directives.ts';
 export * from './reports.ts';
 export * from './controller.ts';
+export * from './affect.ts';

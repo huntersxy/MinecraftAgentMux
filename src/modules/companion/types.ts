@@ -8,6 +8,7 @@
  */
 import type { ClockPort, IdPort, LoggerPort } from '../../ports/platform.ts';
 import type { ContextAudience, ContextPacket, WorldSignalScope } from '../perception/index.ts';
+import type { CompanionAffectState } from './affect.ts';
 
 export type { ContextAudience, ContextPacket, WorldSignalScope };
 
@@ -728,6 +729,7 @@ export interface CompanionSummary {
   readonly latestFrameId?: number;
   readonly lastActivityAt: string;
   readonly updatedAt: string;
+  readonly affect: CompanionAffectState;
 }
 
 export interface CompanionPersistedState {
@@ -742,6 +744,7 @@ export interface CompanionPersistedState {
   readonly frames: { readonly nextId: number; readonly entries: readonly CompanionStreamFrame[] };
   readonly lastActivityMs: number;
   readonly lastActivityAt: string;
+  readonly affect?: CompanionAffectState;
 }
 
 /* ---------------------------- Controller results --------------------------- */
