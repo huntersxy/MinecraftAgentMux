@@ -2474,6 +2474,15 @@ export class NavigationService {
             plannerReason: result.reason,
             closest: result.closest,
             closestDistance: result.closestDistance,
+            retryTarget: result.closest !== undefined
+              ? {
+                kind: 'position',
+                x: result.closest.x,
+                y: result.closest.y,
+                z: result.closest.z,
+                range: Math.max(goal.range, result.closestDistance ?? goal.range),
+              }
+              : undefined,
             sampled: result.sampled,
             recoveryTool: 'mc_observe',
             recoveryAction: 'drone_image',
