@@ -1,0 +1,44 @@
+# Local setup and credentials
+node_modules/
+.env
+.env.*
+!.env.example
+/config/servers.json
+/config/*.local.json
+
+# Agent state, downloaded tools and diagnostics
+/run/
+/cache/
+/.hmc-home/
+/.tmp/
+/dist/
+/evidence/
+*.log
+javac.*.args
+
+# JDK / Gradle outputs (keep the Gradle wrapper)
+.gradle/
+.gradle-home/
+build/
+*.jar
+!compat-mod/gradle/wrapper/gradle-wrapper.jar
+
+# Test servers are local installations. Only share instructions and templates.
+/servers/*
+!/servers/templates/
+!/servers/README.md
+
+# Playground installations, metadata reports and captures
+/playground/client/
+/playground/server/
+/playground/server-*/
+/playground/downloads/
+/playground/run/
+/playground/tmp/
+/playground/evidence/
+/playground/mod-metadata.json
+/playlog
+/scripts/minecraft-chat-bridge.mjs
+
+# Local PostgreSQL runtime (binaries, data, logs)
+/.local/

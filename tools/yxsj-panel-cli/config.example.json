@@ -1,0 +1,11 @@
+{
+  "baseUrl": "https://www.yxsjcloud.com",
+  "apiKey": "REPLACE_WITH_PANEL_CLIENT_API_KEY",
+  "defaultServer": "REPLACE_WITH_SERVER_IDENTIFIER",
+  "sftp": {
+    "host": "your-node.example.com",
+    "port": 2423,
+    "username": "your-sftp-username",
+    "password": "your-sftp-password"
+  }
+}

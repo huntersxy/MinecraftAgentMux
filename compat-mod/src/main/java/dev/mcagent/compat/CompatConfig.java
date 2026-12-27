@@ -1,0 +1,357 @@
+package dev.mcagent.compat;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import net.minecraft.resources.ResourceLocation;
+import net.neoforged.neoforge.common.ModConfigSpec;
+
+/**
+ * COMMON config (config/minecraftagentmux_compat-common.toml).
+ * Every accessor falls back to its default when the spec is not loaded yet (the mixins can
+ * run before the config thread finishes loading in unusual setups).
+ */
+public final class CompatConfig {
+    public static final ModConfigSpec SPEC;
+    private static final ModConfigSpec.BooleanValue ENABLED;
+    private static final ModConfigSpec.BooleanValue ADMIT_VANILLA;
+    private static final ModConfigSpec.BooleanValue DROP_CLIENTBOUND;
+    private static final ModConfigSpec.BooleanValue IGNORE_SERVERBOUND;
+    private static final ModConfigSpec.BooleanValue IGNORE_MANDATORY_DATA_MAPS;
+    private static final ModConfigSpec.BooleanValue IGNORE_EXTENDED_ENUMS;
+    private static final ModConfigSpec.BooleanValue IGNORE_CUSTOM_FEATURE_FLAGS;
+    private static final ModConfigSpec.BooleanValue ISOLATE_VANILLA_PIPELINE;
+    private static final ModConfigSpec.BooleanValue SANITIZE_VANILLA_PACKETS;
+    private static final ModConfigSpec.BooleanValue DROP_PARTICLES_VANILLA;
+    private static final ModConfigSpec.IntValue VANILLA_VIEW_DISTANCE;
+    private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
+    private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
+    private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
+    private static final ModConfigSpec.ConfigValue<List<? extends String>> OPTIONAL_NETWORK_CHANNELS;
+    private static final ModConfigSpec.BooleanValue REGISTRY_HTTP_ENABLED;
+    private static final ModConfigSpec.ConfigValue<String> REGISTRY_HTTP_BIND;
+    private static final ModConfigSpec.IntValue REGISTRY_HTTP_PORT;
+    private static final ModConfigSpec.BooleanValue REGISTRY_WRITE_FILE;
+    private static final ModConfigSpec.ConfigValue<String> LUA_PLAYER;
+    private static final ModConfigSpec.BooleanValue LUA_ALLOW_REMOTE;
+    private static final ModConfigSpec.BooleanValue CONTEXT_ENABLED;
+    private static final ModConfigSpec.BooleanValue CONTEXT_EXPOSE_INVENTORY;
+    private static final ModConfigSpec.ConfigValue<String> CONTEXT_ALLOW_PLAYERS;
+    private static final ModConfigSpec.IntValue CONTEXT_EVENT_BUFFER_SIZE;
+
+    static {
+        ModConfigSpec.Builder b = new ModConfigSpec.Builder();
+        b.push("compat");
+        ENABLED = b
+                .comment("Master switch for the vanilla-protocol admission layer. When false, NeoForge's stock checks apply unchanged.")
+                .define("enabled", true);
+        ADMIT_VANILLA = b
+                .comment("Admit vanilla-protocol connections even when server mods registered required (non-optional) network payload channels. Skipped required channels are recorded and exposed via /mcagent payloads.")
+                .define("admitVanillaClients", true);
+        DROP_CLIENTBOUND = b
+                .comment("For vanilla-protocol connections, drop clientbound mod payloads the client did not negotiate and record them instead of letting NeoForge throw / crash the server.")
+                .define("dropUnsupportedClientboundPayloads", true);
+        IGNORE_SERVERBOUND = b
+                .comment("For vanilla-protocol connections, ignore inbound modded payloads (instead of disconnecting) and record them.")
+                .define("ignoreUnsupportedServerboundPayloads", true);
+        IGNORE_MANDATORY_DATA_MAPS = b
+                .comment("For vanilla-protocol connections, skip NeoForge's mandatory registry data map rejection (e.g. Mekanism chemical_attribute_* data maps) and record each skipped data map id/registry. Real NeoForge clients still negotiate data maps. Disable to restore the stock rejection.")
+                .define("ignoreMandatoryRegistryDataMaps", true);
+        IGNORE_EXTENDED_ENUMS = b
+                .comment("For vanilla-protocol connections, skip NeoForge's rejection when clientbound extensible enums are extended on the server and record the affected enum classes. Real NeoForge clients still run the stock enum check. Disable to restore the stock rejection.")
+                .define("ignoreExtendedClientboundEnums", true);
+        IGNORE_CUSTOM_FEATURE_FLAGS = b
+                .comment("For vanilla-protocol connections, skip NeoForge's rejection when custom (modded) feature flags exist and record the flag ids. Real NeoForge clients still run the stock flag check. Disable to restore the stock rejection.")
+                .define("ignoreCustomFeatureFlags", true);
+        ISOLATE_VANILLA_PIPELINE = b
+                .comment("For vanilla-protocol PLAY connections, install an isolated vanilla packet encoder in place of stock PacketEncoder so third-party PacketEncoder mixin rewriters (e.g. BandwidthOptimizer transparent transport) cannot wrap or corrupt unnegotiated vanilla connections. Real NeoForge clients keep the stock encoder pipeline untouched.")
+                .define("isolateVanillaPipeline", true);
+        SANITIZE_VANILLA_PACKETS = b
+                .comment("For vanilla-protocol PLAY connections, strip non-vanilla DataComponentTypes (added and removed), clamp extended Rarity enum ordinals, omit non-vanilla EntityDataSerializers and ParticleTypes, and filter non-vanilla RecipeSerializers/custom Ingredients on the wire. World saves and real NeoForge clients are unaffected.")
+                .define("sanitizeVanillaPackets", true);
+        DROP_PARTICLES_VANILLA = b
+                .comment("For vanilla-protocol (bot) connections, drop all ClientboundLevelParticlesPacket (both vanilla and modded) on the wire. Headless protocol bots cannot render particles; real NeoForge clients are unaffected.")
+                .define("dropParticlesForVanillaClients", true);
+        VANILLA_VIEW_DISTANCE = b
+                .comment("Cap chunk view distance sent to vanilla-protocol (bot) connections (0 = use server view-distance). 5 chunks = 80 blocks radius (-58% loaded/sent chunks vs 8) while real NeoForge clients keep full server view-distance.")
+                .defineInRange("vanillaClientViewDistance", 5, 0, 32);
+        ANNOUNCE_MARKER = b
+                .comment("Append the [minecraftagentmux:adapter=<adapterId>] marker to the SLP MOTD at server start so MinecraftAgentMux auto-routing detects this mod. MinecraftAgentMux also recognizes the legacy [mc-agent:adapter=<id>] marker.")
+                .define("announceAdapterMarker", true);
+        ADAPTER_ID = b
+                .comment("Adapter id announced in the SLP marker and reported by /mcagent status.")
+                .define("adapterId", McAgentCompatMod.DEFAULT_ADAPTER_ID);
+        LOG_SKIPPED = b
+                .comment("Log the first time each skipped payload / required channel is observed (subsequent hits are counted silently to avoid log spam).")
+                .define("logSkippedPayloads", true);
+        OPTIONAL_NETWORK_CHANNELS = b
+                .comment("Mod network channel ids or namespace wildcards (e.g. \"modid:*\" or \"modid:channel\") treated as optional during NeoForge client negotiation. Clients that have the mod still negotiate and use those channels normally; clients without it can join, and unnegotiated clientbound payloads on those channels are silently dropped instead of throwing. Empty = stock NeoForge negotiation.")
+                .defineListAllowEmpty("optionalNetworkChannels", List.of(), o -> o instanceof String s && !s.isBlank());
+        REGISTRY_HTTP_ENABLED = b
+                .comment("Expose a lightweight read-only HTTP bridge (/registry/snapshot, /registry/summary) so protocol bots (Mineflayer) can dynamically load all modded blocks, items, entities, foods, armor, tools and recipes.")
+                .define("registryHttpEnabled", true);
+        REGISTRY_HTTP_BIND = b
+                .comment("Bind address for the modded registry HTTP bridge (default 0.0.0.0; set 127.0.0.1 for local-only).")
+                .define("registryHttpBind", "0.0.0.0");
+        REGISTRY_HTTP_PORT = b
+                .comment("TCP port for the modded registry HTTP bridge (default 25595; set 0 to auto-pick serverPort + 30). Automatically falls back to the next free port (+1..+5) if already in use (e.g. by RCON).")
+                .defineInRange("registryHttpPort", 25595, 0, 65535);
+        REGISTRY_WRITE_FILE = b
+                .comment("Also write mcagent-registry-snapshot.json in the server directory at startup as a zero-network local fallback.")
+                .define("registryWriteFile", true);
+        LUA_PLAYER = b
+                .comment("Player name allowed to call the read-only /lua endpoint (must match the bot username). Empty falls back to the MC_AGENT_LUA_PLAYER environment variable.")
+                .define("luaPlayer", "");
+        LUA_ALLOW_REMOTE = b
+                .comment("Allow /lua requests from non-loopback addresses. The endpoint is protected only by network isolation and the player/serverPort match, so keep the HTTP bridge behind a firewall or trusted network. Set false to restrict /lua to loopback callers.")
+                .define("luaAllowRemote", true);
+        CONTEXT_ENABLED = b
+                .comment("Expose the read-only player/world context API (/context/v1/capabilities, /context/v1/players/{uuidOrName}/snapshot, /context/v1/events) on the existing registry HTTP bridge. No separate port is opened; disabled returns HTTP 503 context_disabled and stops event collection.")
+                .define("contextEnabled", true);
+        CONTEXT_EXPOSE_INVENTORY = b
+                .comment("Expose full non-empty inventory/armor/offhand stacks in player snapshots (inventory.slots when summaryOnly=false). When false, snapshots expose only inventory summary counts plus heldItem/armor/offhand brief items.")
+                .define("contextExposeInventory", false);
+        CONTEXT_ALLOW_PLAYERS = b
+                .comment("Comma/semicolon/whitespace separated player names or UUIDs allowed through the context API (snapshots and events). Empty allows all online players; * explicitly allows all. Events and snapshots for other players are filtered/denied.")
+                .define("contextAllowPlayers", "");
+        CONTEXT_EVENT_BUFFER_SIZE = b
+                .comment("In-memory ring buffer capacity (number of most recent events kept) for /context/v1/events. Changes require a server restart.")
+                .defineInRange("contextEventBufferSize", 2048, 64, 65536);
+        b.pop();
+        SPEC = b.build();
+    }
+
+    private static final class OptionalChannelRules {
+        static final OptionalChannelRules EMPTY = new OptionalChannelRules(List.of(), Set.of(), Set.of());
+        final List<String> raw;
+        final Set<String> exactIds;
+        final Set<String> namespaces;
+
+        OptionalChannelRules(List<String> raw, Set<String> exactIds, Set<String> namespaces) {
+            this.raw = raw;
+            this.exactIds = exactIds;
+            this.namespaces = namespaces;
+        }
+
+        boolean isEmpty() {
+            return exactIds.isEmpty() && namespaces.isEmpty();
+        }
+
+        boolean matches(ResourceLocation id) {
+            if (id == null) return false;
+            return namespaces.contains(id.getNamespace()) || exactIds.contains(id.toString());
+        }
+    }
+
+    private static volatile OptionalChannelRules optionalChannelRules = OptionalChannelRules.EMPTY;
+
+    private CompatConfig() {}
+
+    public static void refreshOptionalNetworkChannels() {
+        List<? extends String> entries;
+        try {
+            entries = OPTIONAL_NETWORK_CHANNELS.get();
+        } catch (Throwable ignored) {
+            optionalChannelRules = OptionalChannelRules.EMPTY;
+            return;
+        }
+        if (entries == null || entries.isEmpty()) {
+            optionalChannelRules = OptionalChannelRules.EMPTY;
+            return;
+        }
+        Set<String> exact = new HashSet<>();
+        Set<String> namespaces = new HashSet<>();
+        List<String> normalized = new java.util.ArrayList<>(entries.size());
+        for (String raw : entries) {
+            if (raw == null) continue;
+            String s = raw.trim().toLowerCase(Locale.ROOT);
+            if (s.isEmpty()) continue;
+            if (s.endsWith(":*")) {
+                String ns = s.substring(0, s.length() - 2);
+                if (!ns.isEmpty() && !"minecraft".equals(ns)) {
+                    namespaces.add(ns);
+                    normalized.add(ns + ":*");
+                }
+            } else if (s.indexOf(':') < 0) {
+                if (!"minecraft".equals(s)) {
+                    namespaces.add(s);
+                    normalized.add(s + ":*");
+                }
+            } else if (!s.startsWith("minecraft:")) {
+                exact.add(s);
+                normalized.add(s);
+            }
+        }
+        if (exact.isEmpty() && namespaces.isEmpty()) {
+            optionalChannelRules = OptionalChannelRules.EMPTY;
+        } else {
+            optionalChannelRules = new OptionalChannelRules(List.copyOf(normalized), Set.copyOf(exact), Set.copyOf(namespaces));
+        }
+    }
+
+    public static boolean hasOptionalNetworkChannels() {
+        return !optionalChannelRules.isEmpty();
+    }
+
+    public static boolean isOptionalNetworkChannel(ResourceLocation id) {
+        OptionalChannelRules rules = optionalChannelRules;
+        return !rules.isEmpty() && rules.matches(id);
+    }
+
+    public static List<String> optionalNetworkChannels() {
+        return optionalChannelRules.raw;
+    }
+
+    private static boolean get(ModConfigSpec.BooleanValue value, boolean def) {
+        try {
+            return Boolean.TRUE.equals(value.get());
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    public static boolean enabled() {
+        return get(ENABLED, true);
+    }
+
+    public static boolean admitVanillaClients() {
+        return get(ADMIT_VANILLA, true);
+    }
+
+    public static boolean dropUnsupportedClientboundPayloads() {
+        return get(DROP_CLIENTBOUND, true);
+    }
+
+    public static boolean ignoreUnsupportedServerboundPayloads() {
+        return get(IGNORE_SERVERBOUND, true);
+    }
+
+    public static boolean ignoreMandatoryRegistryDataMaps() {
+        return get(IGNORE_MANDATORY_DATA_MAPS, true);
+    }
+
+    public static boolean ignoreExtendedClientboundEnums() {
+        return get(IGNORE_EXTENDED_ENUMS, true);
+    }
+
+    public static boolean ignoreCustomFeatureFlags() {
+        return get(IGNORE_CUSTOM_FEATURE_FLAGS, true);
+    }
+
+    public static boolean isolateVanillaPipeline() {
+        return get(ISOLATE_VANILLA_PIPELINE, true);
+    }
+
+    public static boolean sanitizeVanillaPackets() {
+        return get(SANITIZE_VANILLA_PACKETS, true);
+    }
+
+    public static boolean dropParticlesForVanillaClients() {
+        return get(DROP_PARTICLES_VANILLA, true);
+    }
+
+    public static int vanillaClientViewDistance() {
+        try {
+            Integer v = VANILLA_VIEW_DISTANCE.get();
+            if (v != null && v >= 0 && v <= 32) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 5;
+    }
+
+    public static boolean announceAdapterMarker() {
+        return get(ANNOUNCE_MARKER, true);
+    }
+
+    public static boolean logSkippedPayloads() {
+        return get(LOG_SKIPPED, true);
+    }
+
+    public static boolean registryHttpEnabled() {
+        return get(REGISTRY_HTTP_ENABLED, true);
+    }
+
+    public static String registryHttpBind() {
+        try {
+            String s = REGISTRY_HTTP_BIND.get();
+            if (s != null && !s.isBlank()) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return "0.0.0.0";
+    }
+
+    public static int registryHttpPort() {
+        try {
+            Integer v = REGISTRY_HTTP_PORT.get();
+            if (v != null && v >= 0 && v <= 65535) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 25595;
+    }
+
+    public static boolean registryWriteFile() {
+        return get(REGISTRY_WRITE_FILE, true);
+    }
+
+    public static String luaPlayer() {
+        try {
+            String s = LUA_PLAYER.get();
+            if (s != null && !s.isBlank()) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback to environment */
+        }
+        String env = System.getenv("MC_AGENT_LUA_PLAYER");
+        return env != null ? env.trim() : "";
+    }
+
+    public static boolean luaAllowRemote() {
+        return get(LUA_ALLOW_REMOTE, true);
+    }
+
+    public static boolean contextEnabled() {
+        return get(CONTEXT_ENABLED, true);
+    }
+
+    public static boolean contextExposeInventory() {
+        return get(CONTEXT_EXPOSE_INVENTORY, false);
+    }
+
+    public static String contextAllowPlayers() {
+        try {
+            String s = CONTEXT_ALLOW_PLAYERS.get();
+            if (s != null) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback to empty (all online players) */
+        }
+        return "";
+    }
+
+    public static int contextEventBufferSize() {
+        try {
+            Integer v = CONTEXT_EVENT_BUFFER_SIZE.get();
+            if (v != null && v >= 64 && v <= 65536) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 2048;
+    }
+
+    public static String adapterId() {
+        try {
+            String id = ADAPTER_ID.get();
+            if (id != null && id.matches("[a-z0-9][a-z0-9_.-]*")) return id;
+        } catch (Throwable ignored) {
+            // fall through to default
+        }
+        return McAgentCompatMod.DEFAULT_ADAPTER_ID;
+    }
+
+    public static String marker() {
+        return "[minecraftagentmux:adapter=" + adapterId() + "]";
+    }
+}

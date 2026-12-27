@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "127.0.0.1:25565": {
+      "mode": "auto",
+      "username": "AgentBot"
+    },
+    "modded.example.org:25565": {
+      "mode": "headlessmc",
+      "headlessmcProfile": "modded-example",
+      "clientMods": [
+        "cache/mods/example.jar"
+      ]
+    }
+  }
+}
