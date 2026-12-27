@@ -104,7 +104,7 @@ npm run start:watch     # 开发热更新监督器（进程内重载，不断开
 
 ---
 
-## 已知限制与非目标（如实）
+## 已知限制与非目标
 
 - **CLI 入口**：当前仅提供 HTTP `serve` CLI。
 - **协议感知/反射/闲置自主/游戏事件接线**：协议轮询桥（自身状态/样本/邻近敌对实体）已默认喂入 `WorldModel` 与威胁信号；`game-event-bridge` 订阅 raw backend 的 `gameEvent`/`disconnected`（Mineflayer）或轮询 HeadlessMC bridge，把聊天/受击/死亡/重生/断线**即时 push** 进 `WorldModel`（`protocol-observed` 信号；受击者若为敌对生物还会写入 `hostile-entity` 威胁并通知订阅者），同时转发给 Companion（`startApplication` 已接 `companion.publishEvent`，`mc_chat` 成功调用 `noteOutgoingChat` 防回显）；`reflex` 已通过 `reflex-runtime-adapter` 默认随 `SessionRuntime` 启动（周期 1s 自保 + 订阅协议威胁）；`idle` 已通过 `idle-runtime-adapter` 默认挂到有 raw backend 的 `SessionRuntime`（`options.idle: false` 可关闭，默认预设 `survival_chill`；`inspect_chest`、`collect_furnace`、沙箱 `script`/declarative steps、`auto_sleep` 与 `gather_nearby` 已接通——采集由 `createIdleMiningPort` 执行 findBlocks→导航→`interact dig_block` 并只统计确认破坏的方块；`collect_drops` 的掉落物收集仍由 idle 自身行为处理）。周期状态/方块/实体采样仍为低频轮询，真实游戏联调待做。
