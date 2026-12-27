@@ -25,9 +25,10 @@ import type {
   PlatformPorts,
   SessionIdentity,
 } from '../ports/index.ts';
-import { AgentError } from '../shared/errors.ts';
+import { AgentError, CODES } from '../shared/errors.ts';
 import type { DroneVoxelSnapshot } from '../runtime/render/drone-png.ts';
 import { DroneReplayRecorder } from '../runtime/render/drone-replay.ts';
+import { AsyncPathPlanner } from '../runtime/navigation/async-path-planner.ts';
 import type {
   PresetExecutionDeps,
   PresetRegistry,
@@ -161,6 +162,7 @@ export interface SessionOwnerRef {
  * (optionally `stop`).
  */
 export interface SessionNavigationOverride extends NavigationToolService {
+  isBusy?(): Promise<boolean>;
   stop?(taskId?: string, cancelReason?: string): unknown;
   status?(taskId?: string): unknown;
 }
@@ -305,6 +307,8 @@ export interface SessionRuntimeOptions {
   readonly gameEvents?: SessionGameEventsOptions | false;
   /** Service override bag; takes precedence over top-level convenience fields. */
   readonly services?: SessionServiceOverrides;
+  /** Keep recorded frames and video IDs when replacing the runtime in place. */
+  readonly droneRecorder?: DroneReplayRecorder;
 }
 
 /** Optional overrides for the raw backend -> companion/reflex game event bridge. */
@@ -396,11 +400,16 @@ export interface SessionRuntime {
   listProfiles(): ToolProfileMap;
   getToolProfiles(): ToolProfileMap;
   /** Start passive polling when a scheduler + adapter/threat source exist. */
-  start(): boolean;
+  start(options?: { readonly startIdle?: boolean }): boolean;
   /** Run one manual protocol perception tick (null without a raw backend bridge). */
   refreshPerception(ctx?: ActionContext): Promise<ProtocolPerceptionTickResult | null>;
   /** Stop passive polling, navigation tasks and adapter waits (idempotent). */
   stop(): Promise<void>;
+  isBusyForReload(): Promise<boolean>;
+  /** Prepare an idle runtime for replacement. Returns false while game work is active. */
+  stopForReload(): Promise<boolean>;
+  /** Dispose an unactivated replacement without touching the shared backend controls. */
+  discardForReload(): Promise<void>;
   /** Idempotent teardown; never closes the process core, DB/pool or memory module. */
   dispose(): Promise<void>;
 }
@@ -576,6 +585,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     });
   }
 
+  const asyncPlanner = backendAdapter !== null ? new AsyncPathPlanner() : null;
+
   /* 1b. Navigation: override or adapter-backed real NavigationService. */
   let navigation: SessionNavigationOverride | null;
   if (overrides.navigation !== undefined) {
@@ -583,7 +594,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   } else if (options.navigation !== undefined) {
     navigation = options.navigation;
   } else if (backendAdapter !== null) {
-    navigation = backendAdapter.createNavigationService();
+    navigation = backendAdapter.createNavigationService({ ...(asyncPlanner !== null ? { planner: asyncPlanner } : {}) });
   } else {
     navigation = null;
   }
@@ -621,7 +632,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       return 0;
     }
   };
-  const droneRecorder = new DroneReplayRecorder({ maxFrames: 360 });
+  const droneRecorder = options.droneRecorder ?? new DroneReplayRecorder({ maxFrames: 360 });
   let droneTimer: ReturnType<typeof setInterval> | null = null;
   const captureDroneSnapshot = (options?: {
     readonly radius?: number;
@@ -887,6 +898,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   const EXPLICIT_WORK_BUSY_GRACE_MS = 5_000;
   let explicitWorkCount = 0;
   let lastExplicitWorkAt = -Infinity;
+  let retiring = false;
+  let activeCalls = 0;
   const isExplicitWorkBusy = (): boolean => (
     explicitWorkCount > 0 || (clock.nowMs() - lastExplicitWorkAt) < EXPLICIT_WORK_BUSY_GRACE_MS
   );
@@ -896,6 +909,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   let idleRuntime: IdleRuntimeServices | null = null;
 
   const beginExplicitWork = async (busyOptions?: { readonly preempt?: boolean }): Promise<void> => {
+    if (retiring) throw new AgentError(CODES.CANCELLED, 'Session runtime is switching to a new revision');
     explicitWorkCount += 1;
     lastExplicitWorkAt = clock.nowMs();
     const controller = idleRuntime?.controller ?? null;
@@ -1070,6 +1084,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       mapService,
       ...(atlasRepository !== null ? { atlas: atlasRepository } : {}),
       clock,
+      ...(typeof (rawBackend as { voxelRegion?: unknown } | null)?.voxelRegion === 'function'
+        ? { captureDrone: captureDroneSnapshot }
+        : {}),
     },
     presetRegistry,
     gate: toolExecutionGate,
@@ -1158,7 +1175,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   let stopPromise: Promise<void> | null = null;
   let disposePromise: Promise<void> | null = null;
 
-  const stop = (): Promise<void> => {
+  const stop = (keepBackend = false): Promise<void> => {
     if (stopPromise !== null) return stopPromise;
     stopPromise = (async (): Promise<void> => {
       try {
@@ -1198,6 +1215,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           });
         }
       }
+      if (keepBackend) return;
       if (navigation?.stop !== undefined) {
         try {
           await navigation.stop(undefined, 'session runtime stopped');
@@ -1220,14 +1238,39 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     return stopPromise;
   };
 
-  const dispose = (): Promise<void> => {
+  const isBusyForReload = async (): Promise<boolean> => {
+    const navigating = await navigation?.isBusy?.() ?? false;
+    return navigating || activeCalls > 0 || explicitWorkCount > 0;
+  };
+
+  const stopForReload = async (): Promise<boolean> => {
+    retiring = true;
+    try {
+      if (await isBusyForReload()) {
+        retiring = false;
+        return false;
+      }
+      await stop(true);
+      return true;
+    } catch (error: unknown) {
+      retiring = false;
+      throw error;
+    }
+  };
+
+  const dispose = (keepBackend = false): Promise<void> => {
     disposed = true;
     if (droneTimer !== null) {
       clearInterval(droneTimer);
       droneTimer = null;
     }
     disposePromise ??= (async (): Promise<void> => {
-      await stop();
+      await stop(keepBackend);
+      try {
+        await asyncPlanner?.dispose();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: async planner dispose failed', { error: errorMessage(error) });
+      }
       try {
         protocolPerceptionBridge?.dispose();
       } catch (error: unknown) {
@@ -1262,8 +1305,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     return disposePromise;
   };
 
-  const start = (): boolean => {
+  const start = (startOptions?: { readonly startIdle?: boolean }): boolean => {
     if (disposed) return false;
+    retiring = false;
+    stopPromise = null;
     let passiveStarted = false;
     if (passiveRuntime !== null) {
       try {
@@ -1297,17 +1342,16 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         droneTimer.unref();
       }
     }
-    let reflexStarted = false;
     if (reflexRuntime !== null) {
       try {
-        reflexStarted = reflexRuntime.start();
+        reflexRuntime.start();
       } catch (error: unknown) {
         logWarning(logger, 'session-runtime: reflex runtime start failed', {
           error: errorMessage(error),
         });
       }
     }
-    if (idleRuntime !== null) {
+    if (idleRuntime !== null && startOptions?.startIdle !== false) {
       try {
         const initialPosture = idleOptions?.resolveInitialPosture?.() ?? null;
         const normalizedPosture = initialPosture?.posture.trim().toLowerCase() ?? '';
@@ -1354,10 +1398,6 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         });
       }
     }
-    // A successful (re)start re-arms stop() so a later stop/dispose cancels it again.
-    if (passiveStarted || protocolStarted || reflexStarted || idleRuntime !== null || gameEventBridge !== null) {
-      stopPromise = null;
-    }
     return passiveRuntime !== null ? passiveStarted : protocolStarted;
   };
 
@@ -1373,6 +1413,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         { tool: name, reason: 'SESSION_RUNTIME_DISPOSED' },
       );
     }
+    if (retiring) throw new AgentError(CODES.CANCELLED, 'Session runtime is switching to a new revision');
     const audience: ToolAudience = callCtx.audience ?? callCtx.caller?.audience ?? 'worker';
     const callContext: ToolCallContext = {
       audience,
@@ -1382,7 +1423,12 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ...(callCtx.deadlineMs !== undefined ? { deadlineMs: callCtx.deadlineMs } : {}),
       ...(callCtx.signal !== undefined ? { signal: callCtx.signal } : {}),
     };
-    return await bound.runtime.invoke(name, rawArgs, callContext);
+    activeCalls += 1;
+    try {
+      return await bound.runtime.invoke(name, rawArgs, callContext);
+    } finally {
+      activeCalls -= 1;
+    }
   };
 
   const refreshPerception = async (
@@ -1424,7 +1470,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     getToolProfiles: (): ToolProfileMap => profiles,
     start,
     refreshPerception,
-    stop,
-    dispose,
+    stop: () => stop(),
+    isBusyForReload,
+    stopForReload,
+    discardForReload: () => dispose(true),
+    dispose: () => dispose(),
   };
 }

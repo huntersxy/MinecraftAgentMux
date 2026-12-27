@@ -53,6 +53,7 @@ import {
 import type { ToolCallContext, ToolCallResult } from '../../tools/core/index.ts';
 import type { MapImageResult } from '../render/map-png.ts';
 import { renderMapImage } from '../render/map-png.ts';
+import { renderDronePng, type DroneVoxelSnapshot } from '../render/drone-png.ts';
 import type { HostObserveArgs, SessionToolHost } from './session-tool-host.ts';
 import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
 
@@ -60,7 +61,7 @@ import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
 /* Public types                                                               */
 /* -------------------------------------------------------------------------- */
 
-export type ObserveAction = 'state' | 'scene' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend';
+export type ObserveAction = 'state' | 'scene' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend' | 'views' | 'drone' | 'drone_image';
 
 export interface ObserveArgs {
   readonly action?: ObserveAction;
@@ -91,6 +92,8 @@ export interface ObserveToolOptions {
   readonly clock?: ClockPort;
   /** Optional renderer override (defaults to the real PNG renderer). */
   readonly renderer?: ObserveRenderer;
+  /** Optional live 3D voxel source. */
+  readonly captureDrone?: (options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string }) => DroneVoxelSnapshot | null;
 }
 
 export interface ObserveHandlerDependencies extends ObserveToolOptions {
@@ -432,6 +435,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     }
     const defaultCenter = await resolveDefaultCenter(args, ctx, rawState);
     snapshot['map'] = mapService !== undefined ? mapService.scene(sceneRequestFromArgs(args, defaultCenter)) : null;
+    snapshot['views'] = availableViews();
     return snapshot;
   }
 
@@ -601,6 +605,41 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     };
   }
 
+  function availableViews(): readonly Record<string, unknown>[] {
+    const hasVoxels = deps.captureDrone !== undefined;
+    return [
+      { id: 'map_2d', available: mapService !== undefined, action: 'map_image', endpoint: '/api/map/scene' },
+      { id: 'world_3d', available: hasVoxels, action: 'drone', endpoint: '/api/drone/voxels' },
+      { id: 'drone_quad', available: hasVoxels, action: 'drone_image', endpoint: '/api/drone/image?mode=quad' },
+    ];
+  }
+
+  function captureDrone(action: 'drone' | 'drone_image', args: ObserveArgs): DroneVoxelSnapshot {
+    if (deps.captureDrone === undefined) throw bindingUnavailable(
+      `mc_observe action="${action}"`, 'backend voxel capture',
+    );
+    const snapshot = deps.captureDrone(args.radius === undefined ? undefined : { radius: args.radius });
+    if (snapshot === null) throw bindingUnavailable(`mc_observe action="${action}"`, 'live in-world voxel data');
+    return snapshot;
+  }
+
+  function handleDroneImage(args: ObserveArgs): ToolCallResult {
+    const snapshot = captureDrone('drone_image', args);
+    const rendered = renderDronePng(snapshot, { mode: 'quad' });
+    const metadata = {
+      ok: true, action: 'drone_image', dimension: snapshot.dimension, capturedAt: snapshot.capturedAt,
+      self: snapshot.self, origin: snapshot.origin, radius: snapshot.radius, yMin: snapshot.yMin, yMax: snapshot.yMax,
+      width: rendered.width, height: rendered.height, voxelCount: snapshot.voxels.length,
+    };
+    return {
+      content: [
+        { type: 'text', text: JSON.stringify(metadata) },
+        { type: 'image', data: rendered.png.toString('base64'), mimeType: 'image/png' },
+      ],
+      structured: metadata,
+    };
+  }
+
   function assertNeverAction(action: never): never {
     throw new AgentError(CODES.INVALID_ARGS, `Unsupported observe action "${String(action)}"`, {
       action: String(action),
@@ -633,6 +672,14 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
         return await handleMapImage(args, view);
       case 'legend':
         return handleLegend(args, view);
+      case 'views':
+        return { ok: true, action, dimension: normalizeDimensionText(view.identity.dimension), views: availableViews() };
+      case 'drone': {
+        const snapshot = captureDrone(action, args);
+        return { ok: true, action, dimension: snapshot.dimension, snapshot };
+      }
+      case 'drone_image':
+        return handleDroneImage(args);
       default:
         return assertNeverAction(action);
     }

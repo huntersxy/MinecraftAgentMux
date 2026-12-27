@@ -71,6 +71,8 @@ export type {
 
 import { HeadlessMcBackend } from '../backends/headlessmc.ts';
 import { MineflayerBackend } from '../backends/mineflayer.ts';
+import type * as SessionRuntimeModule from './session-runtime.ts';
+import { createVersionedModuleImporter } from '../runtime/versioned-module-import.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public contracts                                                           */
@@ -201,6 +203,18 @@ export interface SessionManager {
   shutdown(): Promise<void>;
   /** Subscribe to lifecycle changes; returns an unsubscribe function. */
   onChange(listener: (event: SessionChangeEvent) => void): () => void;
+  /** Rebuilds connection-scoped services while retaining the connected backend. */
+  reloadRuntime(reason?: string): Promise<SessionRuntimeReloadResult>;
+}
+
+export interface SessionRuntimeReloadResult {
+  readonly ok: boolean;
+  readonly reason: string;
+  readonly reloadedAt: number;
+  readonly preservedConnection: boolean;
+  readonly modules: readonly string[];
+  readonly deferred?: boolean;
+  readonly error?: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -439,7 +453,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     createMineflayerBackend: (backendOptions) => new MineflayerBackend(backendOptions),
     createHeadlessMcBackend: (backendOptions) => new HeadlessMcBackend(backendOptions),
   });
-  const createRuntimeFn = options.createRuntime ?? createSessionRuntime;
+  let createRuntimeFn = options.createRuntime ?? createSessionRuntime;
   const optionConfigOwner = options.config !== undefined && isRecord(options.config)
     ? ownerFromConfigRecord(options.config)
     : undefined;
@@ -781,6 +795,61 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     return active === null ? null : snapshotOf(active);
   }
 
+  function reloadRuntime(reason = 'automatic file change'): Promise<SessionRuntimeReloadResult> {
+    return enqueue(async (): Promise<SessionRuntimeReloadResult> => {
+      const session = active;
+      const previous = session?.runtime;
+      const report = (result: Pick<SessionRuntimeReloadResult, 'ok' | 'modules' | 'error' | 'deferred'>): SessionRuntimeReloadResult => ({
+        ...result, reason, reloadedAt: Date.now(), preservedConnection: session !== null && backendLooksReady(session.backend),
+      });
+      const deferred = (): SessionRuntimeReloadResult => report({ ok: false, modules: [], deferred: true });
+      if (shuttingDown) return report({ ok: false, modules: [], error: 'Session manager is shutting down' });
+      if (options.createRuntime !== undefined) return report({ ok: true, modules: [] });
+      let replacement: SessionRuntime | null = null;
+      let paused = false;
+      let startIdle = false;
+      let importer: ReturnType<typeof createVersionedModuleImporter> | undefined;
+      try {
+        if (await previous?.isBusyForReload()) return deferred();
+        importer = createVersionedModuleImporter();
+        const module = await importer.importModule<typeof SessionRuntimeModule>(new URL('./session-runtime.ts', import.meta.url));
+        if (session !== null && previous !== undefined) {
+          if (await previous.isBusyForReload()) return deferred();
+          replacement = await module.createSessionRuntime({
+            ...buildRuntimeOptions({ core, runtimeOptions, backend: session.backend, identity: session.identity,
+              owner: session.owner, username: session.username, logger }),
+            droneRecorder: previous.droneRecorder,
+          });
+          startIdle = previous.idleController?.summary().active === true;
+          paused = await previous.stopForReload();
+          if (!paused) return deferred();
+          replacement.start({ startIdle });
+          if (onRuntimeCreated !== undefined) await onRuntimeCreated(replacement, session.identity);
+          active = { ...session, runtime: replacement };
+          replacement = null;
+          await previous.discardForReload();
+          await notifyDisposed(previous, session.identity);
+          emitChange({ type: 'connected', snapshot: snapshotOf(active), reused: true, reason });
+        }
+        createRuntimeFn = module.createSessionRuntime;
+        return report({ ok: true, modules: session === null ? ['session-runtime-factory'] : [
+          'session-runtime', 'navigation', 'perception', 'building', 'acquisition', 'combat', 'reflex', 'idle', 'automation', 'tool-registry',
+        ] });
+      } catch (error: unknown) {
+        safeLog(logger, 'warn', 'session-manager: hot runtime reload failed', { reason, error: errorMessage(error) });
+        return report({ ok: false, modules: [], error: errorMessage(error) });
+      } finally {
+        if (replacement !== null) {
+          await replacement.discardForReload().catch((error: unknown) => {
+            safeLog(logger, 'warn', 'session-manager: candidate runtime cleanup failed', { error: errorMessage(error) });
+          });
+        }
+        if (paused && active === session) previous?.start({ startIdle });
+        importer?.close();
+      }
+    });
+  }
+
   function bindServerHooks(): SessionControlHooks {
     return {
       status: (): Promise<Record<string, unknown>> => status(),
@@ -825,5 +894,6 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     bindServerHooks,
     shutdown,
     onChange,
+    reloadRuntime,
   };
 }

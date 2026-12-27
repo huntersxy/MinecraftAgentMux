@@ -188,7 +188,7 @@ export const gotoTool = defineTool({
   category: 'advanced',
   title: 'Go to a position, block, entity, place or waypoint',
   description:
-    'One-shot arrival at a target using the navigation service: verifies arrival within range and handles obstacles/doors under existing safety rules. Targets: position, block (nearest), entity (player/id/type), perceived place/hotspot (placeId/placeType/label) or saved waypoint. Digging/placing blocks is disabled unless allowBreak/allowPlace is true. With default build protection, breaking also excludes structural blocks. Never travels across dimensions; stale/missing targets return structured failures. Use mc_follow for a moving target and mc_move only for local input.',
+    'One-shot arrival at a position, block, entity, place or waypoint in the current dimension. If stuck or no safe path is found, call mc_observe with action drone_image to inspect the terrain and cutaway. Enable allowBreak or allowPlace only when terrain changes are authorized. Build protection still applies. Use mc_follow for a moving target and mc_move for local input.',
   inputSchema: z.object({
     target: gotoTargetSchema.describe('Destination: position | block | entity | place | waypoint'),
     range: z.number().min(0).max(32).optional().describe('Arrival tolerance in blocks (default: navigation default)'),
