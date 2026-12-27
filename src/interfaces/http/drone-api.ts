@@ -109,6 +109,14 @@ export function createDroneApiHandler(
       });
     }
 
+    if (path === '/api/drone/voxels' && method === 'GET') {
+      const snap = services.captureLive(parseCaptureOptions(url));
+      if (!snap) {
+        return jsonResponse(503, { ok: false, error: { code: 'NO_ACTIVE_SESSION', message: 'No active in-world session for 3D voxel stream' } });
+      }
+      return jsonResponse(200, { ok: true, snapshot: snap });
+    }
+
     if (path === '/api/drone/frames' && method === 'GET') {
       const recorder = services.getRecorder();
       if (!recorder) {

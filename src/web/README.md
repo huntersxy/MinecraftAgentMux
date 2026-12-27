@@ -1,6 +1,6 @@
-# WebUI 2D 持久地图（`src/web/`）
+# WebUI 地图、遥测与实时 3D 视图（`src/web/`）
 
-WebUI 的静态地图页面与可复用前端模块，消费 `/api/map/*` HTTP 接口（见 `src/interfaces/http/map-api.ts`），供 WebUI 与 DSH 插件页共同复用。不依赖打包器、框架、外部字体或 CDN，离线可用。
+WebUI 提供持久 2D 地图、遥测面板和实时 3D 体素视图。2D 地图消费 `/api/map/*` HTTP 接口，3D 视图通过 `/api/drone/voxels` 读取当前会话的体素快照。页面与 three.js 资源均由本地静态目录提供，不依赖外部 CDN。
 
 ## 文件
 
@@ -11,6 +11,8 @@ WebUI 的静态地图页面与可复用前端模块，消费 `/api/map/*` HTTP �
 | `map-viewer.js` | 浏览器 UI 模块：`createMapViewer(rootEl, options)` / `initMapPage(options)`；并重新导出 API 客户端与纯几何函数。 |
 | `map-api-client.js` | 无 DOM 依赖的 `/api/map/*` 客户端（`createMapApiClient`、`fetchScopes`、`fetchScene`、`fetchHotspots`、`fetchHotspotDetail`、`fetchLegend`、`fetchImageMeta`、`imageUrl`、`requestMapRefresh` 等），可在 Node 中直接单测。 |
 | `map-geometry.js` | 无 DOM 依赖的坐标映射/视图/命中辅助（`mapScenePointToViewport`、`viewportPointToScenePoint`、`mapWorldToScenePixel`、`mapScenePixelToWorld`、`mapWorldPointToViewport`、`mapViewportPointToWorld`、`clampViewPan`、`zoomViewStateAt`、`hitTestHotspots`、`scenePixelRequest` 等）。 |
+| `world-3d-viewer.js` | 基于 three.js 的实时体素视图，支持视角控制、实体标记与高度剖切。 |
+| `vendor/three/` | 本地 three.js ES modules 及轨道控制器、环境贴图模块。 |
 | `README.md` | 本说明。 |
 
 ## 启动与静态挂载
@@ -18,7 +20,9 @@ WebUI 的静态地图页面与可复用前端模块，消费 `/api/map/*` HTTP �
 页面是完全静态的资源，没有构建步骤。入口 `src/app/main.ts` 已把本目录作为 `createAppServer` 的 `webRoot`，默认通过 `/ui/`（以及 `/`）提供。URL 布局：
 
 - 将 `src/web/` 挂载到 `/ui/` 或 `/web/`（例如 `GET /ui/` → `index.html`，以及 `styles.css`、`map-viewer.js` 等同目录静态文件）；
-- 同源提供 `/api/map/*`（`createMapApiHandler` / `handleMapRequest`）。
+- 同源提供 `/api/map/*`（`createMapApiHandler` / `handleMapRequest`）和 `/api/drone/voxels`（`createDroneApiHandler`）。实时 3D 视图需要当前会话后端支持 `voxelRegion`，无活动会话时显示待命状态。
+
+3D 体素视图每两秒读取一次快照，默认扫描半径为 16 格，并允许在控制栏选择 12、16 或 20 格。采样范围由后端 `voxelRegion` 参数约束。
 
 由于 `index.html` 使用相对路径 `./styles.css`、`./map-viewer.js`（以及模块内部的相对导入），把本目录挂到站点根 `/` 或其他前缀下也能正常工作。页面不需要服务端模板。
 
