@@ -79,6 +79,13 @@
           </select>
         </label>
 
+        <div class="mc-stage-switch" role="group" aria-label="地图显示模式">
+          <button type="button" class="mc-seg-pill is-active" data-stage-mode="split" title="同屏实时显示 2D 与 3D 世界">双屏</button>
+          <button type="button" class="mc-seg-pill" data-stage-mode="2d" title="仅展开 2D 地图">2D</button>
+          <button type="button" class="mc-seg-pill" data-stage-mode="3d" title="仅展开 3D 交互世界">3D</button>
+          <button type="button" class="mc-seg-pill" data-mc-role="wide-stage-btn" aria-pressed="false" title="折叠左右遥测栏，全宽大屏显示">大屏</button>
+        </div>
+
         <div class="action-group">
           <button
             type="button"
@@ -101,8 +108,8 @@
           <a
             href="/ui/drone.html"
             class="btn"
-            title="打开 3D 第三人称无人机视角与历史回放"
-          >3D 无人机</a>
+            title="打开 3D 历史回放与 MP4 导出工作台"
+          >录像回放</a>
           <button
             type="button"
             class="btn btn-icon"
@@ -159,7 +166,7 @@
               <dd data-mc-role="block-coord">(—, —, —)</dd>
             </div>
             <div class="mc-kv-row">
-              <dt>合速率 / 矢量</dt>
+              <dt>速度矢量</dt>
               <dd><span data-mc-role="speed-val">—</span> · <span class="mc-muted-mono" data-mc-role="vel-vec">v(—, —, —)</span></dd>
             </div>
             <div class="mc-kv-row">
@@ -302,39 +309,79 @@
         </section>
       </aside>
 
-      <!-- CENTER STAGE: 2D World Atlas + Bottom Multi-Channel Telemetry Dock -->
+      <!-- CENTER STAGE: Dual Big-Screen (2D World Atlas + Interactive 3D World Model) + Bottom Telemetry Dock -->
       <div class="mc-center-stage">
-        <section class="panel map-panel" aria-label="2D 世界地图">
-          <div class="map-toolbar">
-            <div class="zoom-controls" role="group" aria-label="缩放控制">
-              <button type="button" class="btn btn-icon" data-map-role="zoom-out" aria-label="缩小地图" title="缩小（-）">−</button>
-              <span class="zoom-level" data-map-role="zoom-level" aria-live="off">100%</span>
-              <button type="button" class="btn btn-icon" data-map-role="zoom-in" aria-label="放大地图" title="放大（+）">+</button>
-              <button type="button" class="btn" data-map-role="zoom-reset" title="重置视图（0）">重置</button>
+        <div class="mc-dual-stage" data-mc-role="dual-stage" data-mode="split">
+          <!-- Left Viewport: Live 2D World Atlas -->
+          <section class="panel map-panel" aria-label="2D 世界地图">
+            <div class="map-toolbar">
+              <div class="zoom-controls" role="group" aria-label="缩放控制">
+                <span class="mc-view-tag">2D 图集</span>
+                <button type="button" class="btn btn-icon btn-xs" data-map-role="zoom-out" aria-label="缩小地图" title="缩小（-）">−</button>
+                <span class="zoom-level" data-map-role="zoom-level" aria-live="off">100%</span>
+                <button type="button" class="btn btn-icon btn-xs" data-map-role="zoom-in" aria-label="放大地图" title="放大（+）">+</button>
+                <button type="button" class="btn btn-xs" data-map-role="zoom-reset" title="重置视图（0）">重置</button>
+              </div>
+              <div class="map-summary" data-map-role="scene-summary">等待地图数据…</div>
             </div>
-            <div class="map-summary" data-map-role="scene-summary">等待地图数据…</div>
-          </div>
 
-          <div
-            class="map-viewport"
-            id="map-viewport"
-            data-map-role="viewport"
-            tabindex="0"
-            role="region"
-            aria-label="2D 世界地图：拖动平移，滚轮缩放，Tab 选择热点标记"
-            aria-describedby="map-help"
-          >
-            <canvas class="map-canvas" data-map-role="canvas" aria-hidden="true"></canvas>
-            <div class="map-overlay" data-map-role="markers"></div>
-            <div class="map-fallback-chip" data-map-role="fallback-notice" hidden>底图不可用 · 本地矢量绘制</div>
-            <div class="map-state" data-map-role="map-state" role="status" hidden></div>
-          </div>
+            <div
+              class="map-viewport"
+              id="map-viewport"
+              data-map-role="viewport"
+              tabindex="0"
+              role="region"
+              aria-label="2D 世界地图：拖动平移，滚轮缩放，Tab 选择热点标记"
+              aria-describedby="map-help"
+            >
+              <canvas class="map-canvas" data-map-role="canvas" aria-hidden="true"></canvas>
+              <div class="map-overlay" data-map-role="markers"></div>
+              <div class="map-fallback-chip" data-map-role="fallback-notice" hidden>底图不可用 · 本地矢量绘制</div>
+              <div class="map-state" data-map-role="map-state" role="status" hidden></div>
+            </div>
 
-          <div class="map-footer">
-            <span class="map-help" id="map-help">拖动平移 · 滚轮缩放 · 点击热点查看详情 · 键盘 +/−/0 与方向键</span>
-            <span class="cursor-coords" data-map-role="cursor-coords" aria-hidden="true">X — · Z —</span>
-          </div>
-        </section>
+            <div class="map-footer">
+              <span class="map-help" id="map-help">拖动平移 · 滚轮缩放 · 点击热点</span>
+              <span class="cursor-coords" data-map-role="cursor-coords" aria-hidden="true">X — · Z —</span>
+            </div>
+          </section>
+
+          <!-- Right Viewport: Live Interactive Rotatable 3D Voxel World Model -->
+          <section class="panel world3d-panel" aria-label="3D 实时交互世界模型">
+            <div class="world3d-toolbar">
+              <div class="world3d-controls">
+                <span class="mc-view-tag mc-view-tag-3d">3D 实时世界</span>
+                <button type="button" class="btn btn-xs is-active" data-mc-role="w3d-follow" aria-pressed="true" title="自动保持视角中心跟随角色移动">跟随</button>
+                <button type="button" class="btn btn-xs" data-mc-role="w3d-iso" title="3/4 等轴俯视">等轴</button>
+                <button type="button" class="btn btn-xs" data-mc-role="w3d-top" title="垂直俯视">俯视</button>
+                <button type="button" class="btn btn-xs" data-mc-role="w3d-low" title="低角平视">平视</button>
+                <button type="button" class="btn btn-xs" data-mc-role="w3d-reset" title="重置 3D 视角">重置</button>
+              </div>
+              <div class="world3d-controls">
+                <select class="mc-select-xs" data-mc-role="w3d-radius" aria-label="3D 体素扫描半径" title="3D 体素扫描半径">
+                  <option value="12">R12</option>
+                  <option value="16" selected>R16</option>
+                  <option value="20">R20</option>
+                </select>
+                <label class="world3d-cut-field" title="实时水平剖切（透视室内/地下）">
+                  <input type="checkbox" data-mc-role="w3d-cut-enable" />
+                  <span>剖切</span>
+                  <input type="range" class="world3d-cut-slider" data-mc-role="w3d-cut-slider" min="40" max="100" value="72" disabled aria-label="剖切高度 Y" />
+                  <span class="mc-muted-mono" data-mc-role="w3d-cut-val">关闭</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="world3d-viewport" data-mc-role="world3d-mount">
+              <div class="map-state" data-mc-role="world3d-state" role="status"></div>
+            </div>
+
+            <div class="map-footer">
+              <span class="world3d-hover" data-mc-role="world3d-hover">左键旋转 · 右键平移 · 滚轮缩放</span>
+              <span class="world3d-summary" data-mc-role="world3d-summary">等待 3D 体素…</span>
+            </div>
+          </section>
+        </div>
 
         <!-- Bottom Multi-Channel Telemetry Dock -->
         <section class="mc-dock" data-mc-role="telemetry-dock" aria-label="多通道实时遥测舱">

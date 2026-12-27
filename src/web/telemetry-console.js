@@ -15,6 +15,7 @@ import {
   renderAttitudeCompassSvg,
   renderDaylightArcSvg,
 } from './telemetry-charts.js';
+import { createWorld3DViewer } from './world-3d-viewer.js';
 
 const MAX_SAMPLES = 90;
 const MAX_LOGS = 180;
@@ -279,7 +280,76 @@ export function initTelemetryConsole() {
     presetsCount: q('presets-count'),
     presetsSearch: q('presets-search'),
     presetsList: q('presets-list'),
+
+    // Dual-Stage (2D + Interactive 3D World)
+    dualStage: q('dual-stage'),
+    stageModeBtns: root.querySelectorAll('[data-stage-mode]'),
+    wideStageBtn: q('wide-stage-btn'),
+    world3dMount: q('world3d-mount'),
+    world3dSummary: q('world3d-summary'),
+    world3dHover: q('world3d-hover'),
+    world3dState: q('world3d-state'),
+    w3dFollow: q('w3d-follow'),
+    w3dIso: q('w3d-iso'),
+    w3dTop: q('w3d-top'),
+    w3dLow: q('w3d-low'),
+    w3dReset: q('w3d-reset'),
+    w3dRadius: q('w3d-radius'),
+    w3dCutEnable: q('w3d-cut-enable'),
+    w3dCutSlider: q('w3d-cut-slider'),
+    w3dCutVal: q('w3d-cut-val'),
   };
+
+  /* ------------------------------------------------------------------------ */
+  /* Live Interactive 3D Voxel World Model & Dual-Stage Switcher              */
+  /* ------------------------------------------------------------------------ */
+
+  const world3d = els.world3dMount
+    ? createWorld3DViewer({
+        mountEl: els.world3dMount,
+        summaryEl: els.world3dSummary,
+        hoverEl: els.world3dHover,
+        stateEl: els.world3dState,
+        cutEnableEl: els.w3dCutEnable,
+        cutSliderEl: els.w3dCutSlider,
+        cutValEl: els.w3dCutVal,
+        radiusSelectEl: els.w3dRadius,
+        followBtnEl: els.w3dFollow,
+        presetIsoBtnEl: els.w3dIso,
+        presetTopBtnEl: els.w3dTop,
+        presetLowBtnEl: els.w3dLow,
+        resetBtnEl: els.w3dReset,
+      })
+    : null;
+
+  function triggerStageResize() {
+    requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+      world3d?.resize();
+      if (!state.dockCollapsed && state.activeDockTab === 'oscilloscope') osc.redraw();
+    });
+  }
+
+  for (const btn of els.stageModeBtns) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.stageMode || 'split';
+      if (els.dualStage) els.dualStage.dataset.mode = mode;
+      for (const b of els.stageModeBtns) {
+        b.classList.toggle('is-active', b.dataset.stageMode === mode);
+      }
+      triggerStageResize();
+    });
+  }
+
+  if (els.wideStageBtn) {
+    els.wideStageBtn.addEventListener('click', () => {
+      const next = !root.classList.contains('is-wide-stage');
+      root.classList.toggle('is-wide-stage', next);
+      els.wideStageBtn.classList.toggle('is-active', next);
+      els.wideStageBtn.setAttribute('aria-pressed', String(next));
+      triggerStageResize();
+    });
+  }
 
   /* ------------------------------------------------------------------------ */
   /* Mission Event Log                                                        */
@@ -546,7 +616,7 @@ export function initTelemetryConsole() {
       s?.blockPosition ? `(${s.blockPosition.x}, ${s.blockPosition.y}, ${s.blockPosition.z})` : '(—, —, —)',
     );
     const spd = vectorSpeed(s?.velocity);
-    setText(els.speedVal, spd !== null ? `${spd.toFixed(3)} b/t` : '—');
+    setText(els.speedVal, spd !== null ? spd.toFixed(3) : '—');
     setText(
       els.velVec,
       s?.velocity ? `(${fmtNum(s.velocity.x, 2)},${fmtNum(s.velocity.y, 2)},${fmtNum(s.velocity.z, 2)})` : '(—,—,—)',
@@ -1319,7 +1389,15 @@ export function initTelemetryConsole() {
       const val = Number(els.pollRate.value);
       state.pollIntervalMs = Number.isFinite(val) ? val : 2000;
       schedulePoller();
+      world3d?.setPollInterval(state.pollIntervalMs);
       pushLog('SYS', 'info', state.pollIntervalMs > 0 ? `遥测轮询周期设为 ${state.pollIntervalMs / 1000}s` : '遥测轮询已暂停');
+    });
+  }
+
+  const mapRefreshBtn = root.querySelector('[data-map-role="refresh-button"]');
+  if (mapRefreshBtn) {
+    mapRefreshBtn.addEventListener('click', () => {
+      world3d?.refresh();
     });
   }
 
@@ -1360,6 +1438,7 @@ export function initTelemetryConsole() {
       if (state.sse) state.sse.close();
       window.removeEventListener('resize', onResize);
       themeObserver?.disconnect();
+      world3d?.destroy();
       osc.destroy();
     },
   };
