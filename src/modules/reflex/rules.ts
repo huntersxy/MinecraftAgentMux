@@ -936,8 +936,8 @@ export function planDrowningAfterBuoyancy(
   if (normalized.oxygen === null || normalized.oxygen > DROWNING_OXYGEN_THRESHOLD) {
     return { mode: 'none', oxygen: normalized.oxygen };
   }
-  if (options.canSurface) return { mode: 'surface', oxygen: normalized.oxygen };
   if (options.canMove) return { mode: 'jump', oxygen: normalized.oxygen };
+  if (options.canSurface) return { mode: 'surface', oxygen: normalized.oxygen };
   return { mode: 'none', oxygen: normalized.oxygen };
 }
 

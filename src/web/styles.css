@@ -2154,3 +2154,98 @@ a { color: inherit; }
     transition-duration: 0.001ms !important;
   }
 }
+
+/* --------------------------------------------------------------------------
+   Active & Passive Zone Marking Panel
+   -------------------------------------------------------------------------- */
+
+.mc-zone-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.mc-zone-row {
+  display: flex;
+  gap: 6px;
+}
+.mc-zone-row > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mc-zone-coords {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 5px;
+  align-items: center;
+}
+.mc-zone-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mc-zone-actions .mc-muted-mono {
+  margin-left: auto;
+}
+.mc-zone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mc-zone-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  background: var(--instrument-bg);
+}
+.mc-zone-kind-public_building { border-left-color: #10b981; }
+.mc-zone-kind-mine { border-left-color: #f59e0b; }
+.mc-zone-kind-player_build { border-left-color: #f43f5e; }
+.mc-zone-kind-base { border-left-color: #0ea5e9; }
+.mc-zone-kind-farm { border-left-color: #84cc16; }
+.mc-zone-kind-protected { border-left-color: #a855f7; }
+.mc-zone-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mc-zone-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-zone-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-soft);
+  background: rgba(148, 163, 184, 0.12);
+}
+.mc-zone-card-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mc-zone-card-policy {
+  font-size: 11px;
+  color: var(--text-soft);
+  line-height: 1.35;
+}
+.mc-zone-card-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}

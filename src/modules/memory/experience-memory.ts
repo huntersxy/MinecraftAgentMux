@@ -16,7 +16,7 @@ import {
 import { embeddingConfig, type EmbeddingOptions } from './embedding-config.ts';
 import type { EpisodeMemory } from './episodes.ts';
 import type { MemoryRepository } from './repository.ts';
-import { normalizeScope, sameScope, scopeKey } from './scope.ts';
+import { matchesScopeFamily, normalizeScope, sameScope, scopeKey, type MemoryScopeMatchMode } from './scope.ts';
 import type {
   EpisodeRecord,
   ExperienceRecord,
@@ -103,6 +103,7 @@ export interface ExperienceSearchOptions {
   query?: unknown;
   limit?: unknown;
   allScopes?: boolean;
+  scopeMode?: MemoryScopeMatchMode;
 }
 
 export interface ExperienceSearchItem extends PublicExperienceRecord {
@@ -125,6 +126,8 @@ export interface ExperienceListOptions {
   scope?: Partial<MemoryScope> | null;
   limit?: unknown;
   allScopes?: boolean;
+  scopeMode?: MemoryScopeMatchMode;
+  includeHistory?: boolean;
 }
 
 export interface ExperienceListResult extends JsonRecord {
@@ -291,9 +294,16 @@ export class ExperienceMemory {
     this.embeddingTimeoutMs = settings.timeoutMs;
   }
 
-  async listEntries(scope: Partial<MemoryScope> | null = null): Promise<ExperienceRecord[]> {
+  async listEntries(
+    scope: Partial<MemoryScope> | null = null,
+    scopeMode: MemoryScopeMatchMode = 'exact',
+  ): Promise<ExperienceRecord[]> {
     if (!scope) return this.repository.listExperiences(null);
     const normalized = normalizeScope(scope);
+    if (scopeMode === 'server') {
+      const rows = await this.repository.listExperiences(null);
+      return rows.filter((entry) => matchesScopeFamily(entry.scope, normalized, 'server'));
+    }
     const rows = await this.repository.listExperiences(scopeKey(normalized));
     return rows.filter((entry) => sameScope(entry.scope, normalized));
   }
@@ -567,9 +577,9 @@ export class ExperienceMemory {
     const q = options.query === null || options.query === undefined || options.query === ''
       ? '' : toText(options.query).trim();
     const allScopes = options.allScopes === true;
+    const scopeMode = options.scopeMode ?? 'server';
     const queryTokens = [...tokenize(q)];
-    let entries = await this.listEntries(allScopes ? null : normalizedScope);
-    if (!allScopes) entries = entries.filter((entry) => sameScope(entry.scope, normalizedScope));
+    const entries = await this.listEntries(allScopes ? null : normalizedScope, allScopes ? 'exact' : scopeMode);
     if (!entries.length) {
       return {
         ok: true,
@@ -624,7 +634,7 @@ export class ExperienceMemory {
         semantic = Math.max(0, cosineSimilarity(queryVector, entry.embedding));
       }
       let score = semanticUsed && semantic > 0 ? lexical * 0.65 + semantic * 0.35 : lexical;
-      if (allScopes && !sameScope(entry.scope, normalizedScope)) score *= 0.9;
+      if (!sameScope(entry.scope, normalizedScope) && (allScopes || scopeMode === 'server')) score *= 0.9;
       return { entry, score, lexical, semantic };
     }).filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score
@@ -657,15 +667,20 @@ export class ExperienceMemory {
   async list(options: ExperienceListOptions = {}): Promise<ExperienceListResult> {
     const normalizedScope = options.scope ? normalizeScope(options.scope) : null;
     const allScopes = options.allScopes === true;
-    let entries = await this.listEntries(allScopes || !normalizedScope ? null : normalizedScope);
-    if (!allScopes && normalizedScope) {
+    const scopeMode = options.scopeMode ?? 'exact';
+    let entries = await this.listEntries(allScopes || !normalizedScope ? null : normalizedScope, scopeMode);
+    if (!allScopes && normalizedScope && scopeMode === 'exact') {
       entries = entries.filter((entry) => sameScope(entry.scope, normalizedScope));
     }
     entries = [...entries].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
     const max = Math.max(1, Math.min(200, Number(options.limit) || 20));
     const experiences: JsonRecord[] = [];
+    const includeHistory = options.includeHistory !== false;
     for (const entry of entries.slice(0, max)) {
-      experiences.push({ ...publicEntry(entry), history: await this.episodes.history(entry.id) });
+      experiences.push({
+        ...publicEntry(entry),
+        ...(includeHistory ? { history: await this.episodes.history(entry.id) } : {}),
+      });
     }
     return {
       ok: true,
@@ -684,7 +699,7 @@ export class ExperienceMemory {
     const id = rawId.trim();
     const scope = options.scope ?? null;
     const entry = await this.repository.getExperience(id);
-    if (!entry || (scope && !sameScope(entry.scope, scope))) {
+    if (!entry || (scope && !matchesScopeFamily(entry.scope, scope, 'server'))) {
       return { ok: false, action: 'forget_experience', removed: 0 };
     }
     const removed = await this.repository.deleteExperiences([id]);
@@ -766,6 +781,7 @@ export class ExperienceMemory {
         query: pickText(args['query'], args['text'], args['task']),
         limit: args['limit'] ?? 5,
         allScopes: args['allScopes'] === true,
+        scopeMode: args['strictScope'] === true ? 'exact' : 'server',
       });
     }
     if (['experiences', 'experience_list', 'list_experiences', 'recent_experiences'].includes(action)) {

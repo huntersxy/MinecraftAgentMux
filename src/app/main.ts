@@ -16,32 +16,26 @@
  * The CLI helpers (`parseCliArgs`, `formatCliHelp`, `runCli`) live here so the
  * executable `src/index.ts` stays a thin wrapper and the parser is unit-testable.
  */
-import { readFileSync, statSync, watch } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { clearInterval as nodeClearInterval, setInterval as nodeSetInterval } from 'node:timers';
 import { fileURLToPath } from 'node:url';
-import type { ZodError } from 'zod';
 
 import type { EnvPort, LoggerPort, PlatformPorts } from '../ports/index.ts';
 import { AgentError, CODES } from '../shared/errors.ts';
-import type { ContextPacket, PassiveSchedulerPort } from '../modules/perception/index.ts';
+import type { PassiveSchedulerPort } from '../modules/perception/index.ts';
 import type { CompanionPosturePort, CompanionStatusSnapshot } from '../modules/companion/index.ts';
 import { getIdlePreset } from '../modules/idle/index.ts';
-import { createDomainToolDefinitionsFromRegistry } from '../runtime/tools/index.ts';
-import { ALL_TOOL_DEFINITIONS, connectTool, disconnectTool } from '../tools/definitions/index.ts';
-import { ToolRegistry, TOOL_ERROR_CODES } from '../tools/core/index.ts';
-import type { ToolAudience, ToolCallContext, ToolCallResult, ToolRuntime } from '../tools/core/index.ts';
 import { createProcessCore } from './runtime-core.ts';
 import type { ProcessCore, ProcessCoreOptions } from './runtime-core.ts';
 import { createSessionManager } from './session-manager.ts';
 import type {
   ConnectRequest,
-  ConnectResult,
-  DisconnectOptions,
-  DisconnectResult,
   SessionManager,
   SessionManagerOptions,
   SessionRuntimeOverrides,
+  SessionRuntimeReloadResult,
 } from './session-manager.ts';
 import { createCompanionRuntime } from './companion-runtime.ts';
 import type {
@@ -51,19 +45,144 @@ import type {
 } from './companion-runtime.ts';
 import { createAppServer, DEFAULT_APP_HOST, DEFAULT_APP_PORT } from '../interfaces/http/app-server.ts';
 import type {
-  AppCallerResolver,
   AppServer,
   AppServerAddress,
   AppServerOptions,
   AppServerServices,
+  HotReloadStatusSnapshot,
 } from '../interfaces/http/app-server.ts';
-import type { LayerApiServices, LayerContextPackBuilder } from '../interfaces/http/layer-types.ts';
-import type { DroneApiServices } from '../interfaces/http/drone-api.ts';
-import type { MapApiServices } from '../interfaces/http/map-types.ts';
 import { nodePlatform } from '../runtime/platform/node.ts';
 import type { GameEventEnvelope } from '../runtime/backends/index.ts';
-import { normalizeChatArgs } from '../shared/text-encoding.ts';
+import {
+  createVersionedModuleImporter,
+  type VersionedModuleImporter,
+} from '../runtime/versioned-module-import.ts';
 import { createStderrLogger } from './app-logger.ts';
+import {
+  buildAppWiringServices,
+  createDynamicToolRuntime,
+  createStaticToolRegistry,
+  normalizeToolName,
+  refreshBuiltinPresets,
+  type AppWiringDeps,
+} from './app-wiring.ts';
+import type * as AppWiringModule from './app-wiring.ts';
+
+export { createDynamicToolRuntime, createStaticToolRegistry, normalizeToolName };
+
+export const HOT_RESTART_EXIT_CODE = 75;
+const HOT_RESTART_STATE_FILE = path.resolve('run', 'hot-restart-session.json');
+const HOT_RESTART_MAX_AGE_MS = 90_000;
+
+export type HotReloadClassification = 'in-process' | 'process-restart' | 'ignore';
+
+/**
+ * Classifies a changed path (relative to `src/`) into:
+ * - `'in-process'`: safe to reload inside the running process without dropping
+ *   the Minecraft connection (backend instances keep their live socket and get
+ *   prototype methods swapped from the freshly imported class);
+ * - `'process-restart'`: touches process shell/storage bootstrap files that own
+ *   closures over global manager state; reconnects via session snapshot;
+ * - `'ignore'`: static web assets (served fresh per request) or non-TS files.
+ */
+export function classifyHotReloadFile(filename: string): HotReloadClassification {
+  const posix = filename.replace(/\\/g, '/');
+  const srcIdx = posix.lastIndexOf('/src/');
+  const rel = srcIdx >= 0
+    ? posix.slice(srcIdx + 5)
+    : posix.replace(/^\.?\//, '').replace(/^src\//, '');
+  if (rel.startsWith('web/')) return 'ignore';
+  if (!rel.endsWith('.ts')) return 'ignore';
+  if (
+    rel === 'index.ts'
+    || rel === 'app/main.ts'
+    || rel === 'app/session-manager.ts'
+    || rel === 'app/database.ts'
+    || rel === 'app/runtime-core.ts'
+    || rel.startsWith('runtime/storage/')
+  ) {
+    return 'process-restart';
+  }
+  return 'in-process';
+}
+
+interface RestartSessionSnapshot {
+  readonly savedAt: number;
+  readonly reason: string;
+  readonly connect: ConnectRequest;
+}
+
+function saveRestartSessionSnapshot(
+  manager: SessionManager | null,
+  reason: string,
+  logger: LoggerPort | undefined,
+): void {
+  const active = manager?.current();
+  if (active === null || active === undefined) return;
+  const snapshot: RestartSessionSnapshot = {
+    savedAt: Date.now(),
+    reason,
+    connect: {
+      host: active.host,
+      port: active.port,
+      username: active.username,
+      ...(active.mode !== '' ? { mode: active.mode } : {}),
+    },
+  };
+  try {
+    mkdirSync(path.dirname(HOT_RESTART_STATE_FILE), { recursive: true });
+    writeFileSync(HOT_RESTART_STATE_FILE, JSON.stringify(snapshot, null, 2), 'utf8');
+  } catch (error: unknown) {
+    logSafely(logger, 'warn', 'hot restart: failed to save session snapshot', {
+      error: errorText(error),
+    });
+  }
+}
+
+function consumeRestartSessionSnapshot(logger: LoggerPort | undefined): ConnectRequest | undefined {
+  let rawText: string;
+  try {
+    rawText = readFileSync(HOT_RESTART_STATE_FILE, 'utf8');
+  } catch {
+    return undefined;
+  }
+  try {
+    rmSync(HOT_RESTART_STATE_FILE, { force: true });
+  } catch {
+    // Best-effort cleanup.
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawText);
+    if (!isRecord(parsed)) return undefined;
+    const savedAt = parsed['savedAt'];
+    if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return undefined;
+    if (Date.now() - savedAt > HOT_RESTART_MAX_AGE_MS) return undefined;
+    const connectRaw = parsed['connect'];
+    if (!isRecord(connectRaw)) return undefined;
+    const host = typeof connectRaw['host'] === 'string' ? connectRaw['host'].trim() : '';
+    if (host === '') return undefined;
+    const port = typeof connectRaw['port'] === 'number' && Number.isInteger(connectRaw['port'])
+      ? connectRaw['port']
+      : undefined;
+    const username = typeof connectRaw['username'] === 'string' && connectRaw['username'].trim() !== ''
+      ? connectRaw['username'].trim()
+      : undefined;
+    const mode = typeof connectRaw['mode'] === 'string' && connectRaw['mode'].trim() !== ''
+      ? connectRaw['mode'].trim()
+      : undefined;
+    return {
+      host,
+      ...(port !== undefined ? { port } : {}),
+      ...(username !== undefined ? { username } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+    };
+  } catch (error: unknown) {
+    logSafely(logger, 'warn', 'hot restart: invalid session snapshot ignored', {
+      error: errorText(error),
+    });
+    return undefined;
+  }
+}
 
 /* -------------------------------------------------------------------------- */
 /* Constants and small helpers                                                */
@@ -123,240 +242,6 @@ function normalizeOwner(value: string | null | undefined): string | undefined {
 
 function envValue(env: EnvPort, name: string): string | undefined {
   return normalizeOwner(env.get(name));
-}
-
-/* -------------------------------------------------------------------------- */
-/* Tool registry + dynamic tool runtime                                       */
-/* -------------------------------------------------------------------------- */
-
-/** Builds the registry of all static base/advanced tool definitions. */
-export function createStaticToolRegistry(): ToolRegistry {
-  const registry = new ToolRegistry();
-  for (const definition of ALL_TOOL_DEFINITIONS) registry.register(definition);
-  return registry;
-}
-
-/** Normalizes `mc_`-prefixed / short tool names to their short form. */
-export function normalizeToolName(rawName: string): string {
-  const trimmed = rawName.trim();
-  return trimmed.startsWith('mc_') ? trimmed.slice(3) : trimmed;
-}
-
-interface ValidationIssue {
-  readonly path: readonly (string | number)[];
-  readonly code: string;
-  readonly message: string;
-}
-
-function validationIssues(error: ZodError): readonly ValidationIssue[] {
-  return error.issues.slice(0, 8).map((issue): ValidationIssue => ({
-    path: issue.path.map((segment): string | number => (typeof segment === 'number' ? segment : String(segment))),
-    code: issue.code,
-    message: issue.message,
-  }));
-}
-
-function zodInputError(tool: string, error: ZodError): AgentError {
-  const issues = validationIssues(error);
-  const first = issues[0];
-  const pathText = first === undefined || first.path.length === 0 ? 'args' : first.path.join('.');
-  const detail = first === undefined ? 'invalid arguments' : first.message;
-  return new AgentError(CODES.INVALID_ARGS, `${tool} ${pathText}: ${detail}`, { tool, issues });
-}
-
-function parseConnectArgs(rawArgs: unknown): ConnectRequest {
-  const parsed = connectTool.inputSchema.safeParse(rawArgs ?? {});
-  if (!parsed.success) throw zodInputError('mc_connect', parsed.error);
-  const data = parsed.data;
-  let host = data.host?.trim();
-  let port = data.port;
-  if (data.hostPort !== undefined) {
-    const separator = data.hostPort.lastIndexOf(':');
-    const hostPart = separator > 0 ? data.hostPort.slice(0, separator).trim() : '';
-    const portPart = separator > 0 ? Number(data.hostPort.slice(separator + 1)) : Number.NaN;
-    if (host === undefined || host === '') host = hostPart;
-    if (port === undefined && Number.isInteger(portPart)) port = portPart;
-  }
-  if (host === undefined || host === '') {
-    throw new AgentError(CODES.INVALID_ARGS, 'mc_connect requires host or hostPort (host:port)', {
-      tool: 'mc_connect',
-    });
-  }
-  return {
-    host,
-    ...(port !== undefined ? { port } : {}),
-    ...(data.username !== undefined ? { username: data.username } : {}),
-    ...(data.mode !== undefined ? { mode: data.mode } : {}),
-    ...(data.version !== undefined ? { version: data.version } : {}),
-    ...(data.auth !== undefined ? { auth: data.auth } : {}),
-    ...(data.reconnect === true ? { reconnect: true } : {}),
-    ...(data.forceProbe === true ? { forceProbe: true } : {}),
-    ...(data.timeoutMs !== undefined ? { timeoutMs: data.timeoutMs } : {}),
-  };
-}
-
-function parseDisconnectArgs(rawArgs: unknown): DisconnectOptions {
-  const parsed = disconnectTool.inputSchema.safeParse(rawArgs ?? {});
-  if (!parsed.success) throw zodInputError('mc_disconnect', parsed.error);
-  const rawRecord = isRecord(rawArgs) ? rawArgs : {};
-  const force = rawRecord['force'];
-  if (force !== undefined && typeof force !== 'boolean') {
-    throw new AgentError(CODES.INVALID_ARGS, 'mc_disconnect force: expected boolean', {
-      tool: 'mc_disconnect',
-    });
-  }
-  return {
-    ...(parsed.data.keepClient !== undefined ? { keepClient: parsed.data.keepClient } : {}),
-    ...(force === true ? { force: true } : {}),
-  };
-}
-
-function copyJsonField(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (value === undefined) return;
-  try {
-    const text = JSON.stringify(value);
-    target[key] = JSON.parse(text) as unknown;
-  } catch {
-    // Optional non-serializable routing details are dropped from the summary.
-  }
-}
-
-function summarizeConnectResult(result: ConnectResult): Record<string, unknown> {
-  const summary: Record<string, unknown> = {
-    ok: true,
-    connected: true,
-    reused: result.reused,
-    identity: result.identity,
-    scopeKey: result.scopeKey,
-    mode: result.mode,
-    backend: result.backend,
-    host: result.host,
-    port: result.port,
-    username: result.username,
-    connectedAt: result.connectedAt,
-  };
-  if (result.owner !== undefined) summary['owner'] = result.owner;
-  if (result.fromCache === true) summary['fromCache'] = true;
-  copyJsonField(summary, 'probe', result.probe);
-  copyJsonField(summary, 'decision', result.decision);
-  return summary;
-}
-
-function summarizeDisconnectResult(result: DisconnectResult): Record<string, unknown> {
-  return {
-    ok: result.ok,
-    disconnected: result.disconnected,
-    wasConnected: result.wasConnected,
-    ...(result.mode !== undefined ? { mode: result.mode } : {}),
-    ...(result.backend !== undefined ? { backend: result.backend } : {}),
-    ...(result.error !== undefined ? { error: result.error } : {}),
-  };
-}
-
-/** JSON round-trip helper keeping lifecycle payloads free of non-serializable objects. */
-function jsonSafeRecord(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) return {};
-  try {
-    const text = JSON.stringify(value);
-    const parsed = JSON.parse(text) as unknown;
-    return isRecord(parsed) ? { ...parsed } : {};
-  } catch {
-    return {};
-  }
-}
-
-function wrapToolResult(summary: Record<string, unknown>): ToolCallResult {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(summary) }],
-    structured: summary,
-  };
-}
-
-function notConnectedError(rawName: string): AgentError {
-  return new AgentError(CODES.NOT_CONNECTED, 'No active game session; call mc_connect first.', {
-    tool: rawName,
-  });
-}
-
-function enforceToolAudience(
-  definition: { readonly audiences: readonly ToolAudience[] },
-  ctx: ToolCallContext,
-  rawName: string,
-): void {
-  const audience = ctx.audience ?? ctx.caller?.audience;
-  if (audience === undefined || definition.audiences.includes(audience)) return;
-  const tool = `mc_${normalizeToolName(rawName)}`;
-  throw new AgentError(
-    TOOL_ERROR_CODES.AUDIENCE_FORBIDDEN,
-    `${tool} is not available to audience "${audience}"`,
-    { tool, audience, allowedAudiences: [...definition.audiences] },
-  );
-}
-
-/**
- * Builds the stable `toolRuntime` service for the HTTP app server.
- *
- * Lifecycle tools (`connect` / `status` when disconnected / `disconnect`) are
- * executed against the session manager directly (with the same Zod schemas and
- * audience guards as the declarative definitions). Every other tool is
- * forwarded to the *current* session runtime, preserving audience/caller and
- * cancellation fields; the runtime keeps its own identity and any image content
- * blocks it returns are passed through untouched.
- */
-export function createDynamicToolRuntime(
-  getManager: () => SessionManager | null,
-  options: { readonly onOutgoingChat?: (message: string) => void } = {},
-): Pick<ToolRuntime, 'invoke'> {
-  return {
-    async invoke(
-      name: string,
-      rawArgs?: unknown,
-      ctx: ToolCallContext = {},
-    ): Promise<ToolCallResult> {
-      const shortName = normalizeToolName(name);
-      const manager = getManager();
-      if (shortName === 'connect' || shortName === 'disconnect') {
-        if (manager === null) throw notConnectedError(name);
-        if (shortName === 'connect') {
-          enforceToolAudience(connectTool, ctx, name);
-          const result = await manager.connect(parseConnectArgs(rawArgs));
-          return wrapToolResult(jsonSafeRecord(summarizeConnectResult(result)));
-        }
-        enforceToolAudience(disconnectTool, ctx, name);
-        const result = await manager.disconnect(parseDisconnectArgs(rawArgs));
-        return wrapToolResult(jsonSafeRecord(summarizeDisconnectResult(result)));
-      }
-
-      const active = manager?.current() ?? null;
-      if (active === null) {
-        if (shortName === 'status') {
-          if (manager === null) throw notConnectedError(name);
-          return wrapToolResult(jsonSafeRecord(await manager.status()));
-        }
-        throw notConnectedError(name);
-      }
-
-      const audience: ToolAudience = ctx.audience ?? ctx.caller?.audience ?? 'worker';
-      const result = await active.runtime.invokeTool(shortName, rawArgs, {
-        audience,
-        ...(ctx.caller !== undefined ? { caller: ctx.caller } : {}),
-        ...(ctx.traceId !== undefined ? { traceId: ctx.traceId } : {}),
-        ...(ctx.deadlineMs !== undefined ? { deadlineMs: ctx.deadlineMs } : {}),
-        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-      });
-      if (shortName === 'chat' && options.onOutgoingChat !== undefined && isRecord(rawArgs)) {
-        try {
-          const message = typeof rawArgs['message'] === 'string'
-            ? rawArgs['message']
-            : normalizeChatArgs(rawArgs).message;
-          options.onOutgoingChat(message);
-        } catch {
-          // Echo suppression is best-effort; the chat itself already succeeded.
-        }
-      }
-      return result;
-    },
-  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -515,6 +400,8 @@ export interface StartApplicationOptions {
   readonly configPath?: string;
   /** Watch TypeScript source and reload the session runtime and API handlers in place. */
   readonly hotReload?: boolean;
+  /** Automatically restart the process when non-hot-reloadable core/backend files change. */
+  readonly hotReloadAutoRestart?: boolean;
   /** Pre-built process core (owned by the application: `close()` closes it). */
   readonly core?: ProcessCore;
   /** Injectable core factory for tests/alternate hosts. */
@@ -593,7 +480,35 @@ export async function startApplication(
   const hotReloadWatchers: { close: () => void }[] = [];
   let hotReloadTimer: ReturnType<typeof setTimeout> | null = null;
   let hotReloadRunning = false;
-  let hotReloadQueuedReason: string | null = null;
+  let hotReloadRestartPending = false;
+  const pendingChangedFiles = new Set<string>();
+  const supervised = envValue(env, 'MC_AGENT_SUPERVISED') === '1';
+  // Watcher-triggered reloads stay in-process by default (fs.watch on Windows emits
+  // phantom sibling filenames; process restarts must only be explicitly requested).
+  const allowAutoRestart = options.hotReloadAutoRestart === true
+    || envValue(env, 'MC_AGENT_HOT_AUTO_RESTART') === '1';
+  const hotReloadState: {
+    enabled: boolean;
+    revision: number;
+    supervised: boolean;
+    lastReloadAt: number | null;
+    lastReason: string | null;
+    lastOk: boolean | null;
+    lastModules: readonly string[];
+    lastError: string | null;
+    lastMode: 'in-process' | 'process-restart' | null;
+  } = {
+    enabled: options.hotReload !== false,
+    revision: 0,
+    supervised,
+    lastReloadAt: null,
+    lastReason: null,
+    lastOk: null,
+    lastModules: [],
+    lastError: null,
+    lastMode: null,
+  };
+  const getHotReloadStatus = (): HotReloadStatusSnapshot => ({ ...hotReloadState });
   const signalHandlers: { readonly signal: NodeJS.Signals; readonly listener: NodeJS.SignalsListener }[] = [];
 
   const removeSignalHandlers = (): void => {
@@ -807,76 +722,6 @@ export async function startApplication(
     });
     const sessionManager = manager;
 
-    /* Stable dynamic services: every getter reads `manager.current()` per request. */
-    const staticRegistry = createStaticToolRegistry();
-    // Clients often cache tools/list before a player has joined the world.
-    if (processCore.presetRegistry) {
-      for (const definition of createDomainToolDefinitionsFromRegistry(processCore.presetRegistry)) {
-        staticRegistry.register(definition);
-      }
-    }
-    const toolRuntime = createDynamicToolRuntime(
-      (): SessionManager | null => manager,
-      { onOutgoingChat: (message: string): void => { companion.companion.noteOutgoingChat(message); } },
-    );
-
-    const dynamicContext: LayerContextPackBuilder = async (query): Promise<ContextPacket> => {
-      const broker = manager?.current()?.runtime.contextBroker;
-      if (broker === undefined) {
-        throw new AgentError(CODES.NOT_CONNECTED, 'No active game session context');
-      }
-      return await broker.build({
-        audience: query.audience,
-        ...(query.query !== undefined ? { query: query.query } : {}),
-        ...(query.scope !== undefined ? { scope: query.scope } : {}),
-      });
-    };
-    const layerServices: LayerApiServices = companion.layerServices({
-      context: dynamicContext,
-      identity: () => manager?.current()?.identity ?? null,
-      ...(processCore.presetRegistry !== null ? { presets: processCore.presetRegistry } : {}),
-      clock: processCore.platform.clock,
-      logger,
-      stream: { heartbeatMs: 15_000 },
-    });
-
-    const mapServices: MapApiServices = {
-      clock: processCore.platform.clock,
-      logger,
-      ...(processCore.atlasRepository !== null ? { atlas: processCore.atlasRepository } : {}),
-      getMapService: () => manager?.current()?.runtime.mapService,
-      session: {
-        currentScope: () => manager?.current()?.identity ?? null,
-        identity: () => manager?.current()?.identity ?? null,
-      },
-      listScopes: () => {
-        const active = manager?.current();
-        return active === null || active === undefined ? [] : [active.scopeKey];
-      },
-      refresh: {
-        refresh: async () => {
-          const runtime = manager?.current()?.runtime;
-          if (runtime === undefined) {
-            return { accepted: false, reason: 'NO_ACTIVE_SESSION', message: 'No active session perception bridge to refresh' };
-          }
-          const bridge = runtime.protocolPerceptionBridge;
-          if (bridge !== null) await bridge.refresh();
-          const scanned = runtime.refreshSurfaceMap();
-          return {
-            accepted: true,
-            message: scanned > 0
-              ? `Refreshed surface map (${String(scanned)} cells following server view-distance)`
-              : 'Protocol perception refreshed',
-          };
-        },
-      },
-    };
-
-    const resolveCaller: AppCallerResolver = () => {
-      const active = manager?.current();
-      return active === null || active === undefined ? {} : { session: active.identity };
-    };
-
     const webRoot = resolveWebRootPath(options.webRoot);
     if (webRoot === undefined && options.webRoot !== undefined) {
       logSafely(logger, 'warn', 'web root does not exist or is not a directory; WebUI disabled', {
@@ -884,63 +729,108 @@ export async function startApplication(
       });
     }
 
-    const droneServices: DroneApiServices = {
-      getRecorder: () => manager?.current()?.runtime.droneRecorder ?? null,
-      captureLive: (captureOptions) => manager?.current()?.runtime.captureDroneSnapshot(captureOptions) ?? null,
+    const requestProcessRestart = async (reason: string): Promise<void> => {
+      if (closePromise !== null) return;
+      hotReloadState.lastMode = 'process-restart';
+      hotReloadState.lastReason = reason;
+      hotReloadState.lastReloadAt = Date.now();
+      saveRestartSessionSnapshot(sessionManager, reason, logger);
+      logSafely(logger, 'info', 'hot reload: performing clean process restart for core/backend change', {
+        reason,
+        supervised,
+      });
+      await close();
+      if (supervised) {
+        process.exit(HOT_RESTART_EXIT_CODE);
+      }
+      const child = spawn(process.execPath, process.argv.slice(1), {
+        cwd: process.cwd(),
+        env: process.env,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      process.exit(0);
     };
 
-    const services: AppServerServices = {
-      toolRuntime,
-      toolRegistry: staticRegistry,
-      getToolRegistry: () => manager?.current()?.runtime.toolRegistry ?? staticRegistry,
-      map: mapServices,
-      layer: layerServices,
-      drone: droneServices,
-      build: async (input, signal) => {
-        const active = manager?.current();
-        const building = active?.runtime.buildingService;
-        if (active === null || active === undefined || building === null || building === undefined) {
-          throw new AgentError(CODES.NOT_CONNECTED, 'No active session building service');
+    const reloadRuntimeWithBuiltins = async (reason: string): Promise<SessionRuntimeReloadResult> => {
+      // Refresh built-in presets/categories first so the newly built SessionRuntime
+      // registers updated domain presets immediately without a process restart.
+      if (processCore.presetRegistry !== null) {
+        const presetImporter = createVersionedModuleImporter();
+        try {
+          const freshWiring = await presetImporter.importModule<typeof AppWiringModule>(
+            new URL('./app-wiring.ts', import.meta.url),
+          );
+          freshWiring.refreshBuiltinPresets(processCore);
+        } catch (error: unknown) {
+          logSafely(logger, 'warn', 'hot reload: builtin preset refresh failed', {
+            reason,
+            error: errorText(error),
+          });
+        } finally {
+          presetImporter.close();
         }
-        return await building.handle(input, {
-          identity: active.identity,
-          ...(signal !== undefined ? { signal } : {}),
-        });
-      },
-      idle: async (input) => {
-        const active = sessionManager.current();
-        const idleController = active?.runtime.idleController;
-        if (idleController === null || idleController === undefined) {
-          return { ok: false, error: 'NO_ACTIVE_SESSION' };
-        }
-        return await idleController.handle(input);
-      },
-      session: sessionManager.bindServerHooks(),
-      status: () => sessionManager.status(),
+      }
+      return await sessionManager.reloadRuntime(reason);
+    };
+
+    const baseWiringDeps: AppWiringDeps = {
+      core: processCore,
+      companion,
+      manager: sessionManager,
       logger,
-      mcp: {
-        enabled: true,
-        // Standalone MCP clients send no `x-mc-audience` header and need
-        // lifecycle tools (`mc_connect`/`mc_disconnect`/`mc_chat`). Layered
-        // Chat/Worker plugins explicitly send `x-mc-audience: chat|worker`
-        // to stay strictly isolated.
-        audience: 'admin',
-        serverName: 'minecraft-agent-mux',
-        serverVersion: APP_VERSION,
-        instructions:
-          'Check mc_status for connection. Prefer mc_survival for multi-step work. Submit one async script with loops and inventory checks or use preset mc_survival_iron. For long runs set background:true and check action status by taskId. Use mc_observe drone_image for blocked routes.',
-      },
-      resolveCaller,
+      version: APP_VERSION,
+      ...(webRoot !== undefined ? { webRoot } : {}),
+      ...(ownerFallback !== undefined ? { ownerIdentity: ownerFallback } : {}),
       shutdown: () => {
-        // The HTTP layer answers first; we close after it has had time to flush.
         setTimeout((): void => {
           void close();
         }, 25);
       },
-      reloadRuntime: (reason) => sessionManager.reloadRuntime(reason),
-      ...(webRoot !== undefined ? { webRoot } : {}),
-      ...(ownerFallback !== undefined ? { ownerIdentity: ownerFallback } : {}),
-      version: APP_VERSION,
+      reloadRuntime: reloadRuntimeWithBuiltins,
+      getHotReloadStatus,
+      requestProcessRestart,
+    };
+
+    const recordReloadResult = (result: {
+      readonly ok: boolean;
+      readonly reason: string;
+      readonly reloadedAt: number;
+      readonly modules: readonly string[];
+      readonly deferred?: boolean;
+      readonly error?: string;
+    }): void => {
+      if (result.deferred === true) return;
+      hotReloadState.lastReloadAt = result.reloadedAt;
+      hotReloadState.lastReason = result.reason;
+      hotReloadState.lastOk = result.ok;
+      hotReloadState.lastModules = result.modules;
+      hotReloadState.lastError = result.error ?? null;
+      hotReloadState.lastMode = 'in-process';
+      if (result.ok) hotReloadState.revision += 1;
+    };
+
+    const rebuildServices = async (
+      importer: VersionedModuleImporter,
+    ): Promise<AppServerServices> => {
+      const freshWiring = await importer.importModule<typeof AppWiringModule>(
+        new URL('./app-wiring.ts', import.meta.url),
+      );
+      freshWiring.refreshBuiltinPresets(processCore);
+      return {
+        ...freshWiring.buildAppWiringServices(baseWiringDeps),
+        rebuildServices,
+        onReload: recordReloadResult,
+      };
+    };
+
+    refreshBuiltinPresets(processCore);
+    const services: AppServerServices = {
+      ...buildAppWiringServices(baseWiringDeps),
+      rebuildServices,
+      onReload: recordReloadResult,
     };
 
     const server = await createServer(services, { host, port });
@@ -957,17 +847,45 @@ export async function startApplication(
             return false;
           }
         });
-      const scheduleHotReload = (reason: string, delayMs = 350): void => {
+      const scheduleHotReload = (changedFile: string, delayMs = 800): void => {
         if (closePromise !== null) return;
-        if (hotReloadRunning) {
-          hotReloadQueuedReason = reason;
-          return;
-        }
+        const classification = classifyHotReloadFile(changedFile);
+        if (classification === 'ignore') return;
+        pendingChangedFiles.add(changedFile.replace(/\\/g, '/'));
+        if (classification === 'process-restart') hotReloadRestartPending = true;
+        if (hotReloadRunning) return;
         if (hotReloadTimer !== null) clearTimeout(hotReloadTimer);
         hotReloadTimer = setTimeout((): void => {
           hotReloadTimer = null;
           if (closePromise !== null || hotReloadRunning) return;
+          const files = [...pendingChangedFiles];
+          pendingChangedFiles.clear();
+          const needsRestart = hotReloadRestartPending;
+          hotReloadRestartPending = false;
+          const reason = files.length > 0 ? files.slice(0, 5).join(', ') : 'automatic file change';
           hotReloadRunning = true;
+
+          if (needsRestart && allowAutoRestart) {
+            void (async (): Promise<void> => {
+              const busy = await sessionManager.current()?.runtime.isBusyForReload() ?? false;
+              if (busy) {
+                logSafely(logger, 'info', 'hot reload: deferring process restart until active task finishes', { reason });
+                hotReloadRestartPending = true;
+                for (const file of files) pendingChangedFiles.add(file);
+                hotReloadRunning = false;
+                scheduleHotReload(files[0] ?? 'src/app/main.ts', 2_000);
+                return;
+              }
+              await requestProcessRestart(reason);
+            })().catch((error: unknown): void => {
+              hotReloadRunning = false;
+              hotReloadState.lastOk = false;
+              hotReloadState.lastError = errorText(error);
+              logSafely(logger, 'warn', 'hot restart failed', { error: errorText(error), reason });
+            });
+            return;
+          }
+
           let deferred = false;
           void server.reload(reason).then((result): void => {
             deferred = result.deferred === true;
@@ -976,20 +894,31 @@ export async function startApplication(
               ? 'hot reload applied without closing game session'
               : 'hot reload failed', result);
           }).catch((error: unknown): void => {
+            recordReloadResult({
+              ok: false,
+              reason,
+              reloadedAt: Date.now(),
+              modules: [],
+              error: errorText(error),
+            });
             logSafely(logger, 'warn', 'hot reload failed', { error: errorText(error), reason });
           }).finally((): void => {
             hotReloadRunning = false;
-            const queuedReason = hotReloadQueuedReason;
-            hotReloadQueuedReason = null;
-            if (queuedReason !== null) scheduleHotReload(queuedReason);
-            else if (deferred) scheduleHotReload(reason, 2_000);
+            if (pendingChangedFiles.size > 0 || hotReloadRestartPending) {
+              const nextFile = pendingChangedFiles.values().next().value ?? 'src/app/app-wiring.ts';
+              scheduleHotReload(nextFile, 250);
+            } else if (deferred) {
+              scheduleHotReload(files[0] ?? 'src/app/session-runtime.ts', 2_000);
+            }
           });
         }, delayMs);
       };
       for (const directory of watchedDirectories) {
         try {
           hotReloadWatchers.push(watch(directory, { recursive: true }, (_event, filename) => {
-            if (filename?.endsWith('.ts') === true) scheduleHotReload(filename);
+            if (typeof filename === 'string' && filename.endsWith('.ts')) {
+              scheduleHotReload(filename);
+            }
           }));
         } catch (error: unknown) {
           logSafely(logger, 'warn', 'hot reload watcher unavailable', {
@@ -998,7 +927,11 @@ export async function startApplication(
           });
         }
       }
-      logSafely(logger, 'info', 'hot reload enabled', { directories: watchedDirectories });
+      logSafely(logger, 'info', 'hot reload enabled', {
+        directories: watchedDirectories,
+        autoRestartOnCoreChange: allowAutoRestart,
+        supervised,
+      });
     }
     companion.start();
 
@@ -1234,14 +1167,27 @@ export async function runCli(
     const envPort = envValue(env, 'MC_AGENT_PORT');
     const port = parsed.port
       ?? (envPort !== undefined ? parsePortValue(envPort, 'MC_AGENT_PORT') : DEFAULT_APP_PORT);
+    const cliLogger = parsed.quiet === true ? createStderrLogger({ quiet: true }) : undefined;
+    const restoreConnect = consumeRestartSessionSnapshot(cliLogger);
     const running = await startApplication({
       host,
       port,
       ...(parsed.webRoot !== undefined ? { webRoot: parsed.webRoot } : {}),
       handleSignals: true,
       ...(parsed.hotReload !== undefined ? { hotReload: parsed.hotReload } : {}),
-      ...(parsed.quiet === true ? { logger: createStderrLogger({ quiet: true }) } : {}),
+      ...(cliLogger !== undefined ? { logger: cliLogger } : {}),
     });
+    if (restoreConnect !== undefined) {
+      // Reconnect the previously active Minecraft session asynchronously so
+      // HTTP/MCP is immediately ready while the game client rejoins.
+      void running.manager.connect(restoreConnect).catch((error: unknown) => {
+        logSafely(cliLogger ?? running.services.logger, 'warn', 'hot restart: auto-reconnect failed', {
+          host: restoreConnect.host,
+          port: restoreConnect.port,
+          error: errorText(error),
+        });
+      });
+    }
     if (parsed.quiet !== true) {
       writeOut(`minecraft-agent-mux ${APP_VERSION} listening on ${running.url}\n`);
       writeOut(`  WebUI  ${running.url}/ui/\n  MCP    ${running.url}/mcp\n  Health ${running.url}/healthz\n`);

@@ -28,6 +28,7 @@ export interface NavigationWorldState {
   readonly onGround?: boolean | null;
   readonly inLava?: boolean | null;
   readonly inWater?: boolean | null;
+  readonly headInWater?: boolean | null;
   readonly dead?: boolean | null;
   readonly flying?: boolean | null;
   readonly vehicle?: { readonly name?: unknown; readonly type?: unknown } | null;

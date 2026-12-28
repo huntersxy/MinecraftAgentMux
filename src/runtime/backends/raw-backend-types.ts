@@ -43,6 +43,8 @@ export interface RawGameBackend {
   readonly blocksAt?: (args: RawBackendArgs) => RawBackendResult;
   readonly blocksBox?: (args: RawBackendArgs) => RawBackendResult;
   readonly findBlocks?: (args: RawBackendArgs) => RawBackendResult;
+  readonly nearbySigns?: (args?: RawBackendArgs) => RawBackendResult;
+  readonly nearbyDrops?: (args?: RawBackendArgs) => RawBackendResult;
   readonly entities?: (args: RawBackendArgs) => RawBackendResult;
   readonly raycast?: (args: RawBackendArgs) => RawBackendResult;
 
@@ -80,6 +82,8 @@ export const RAW_BACKEND_METHOD_NAMES = Object.freeze([
   'blocksAt',
   'blocksBox',
   'findBlocks',
+  'nearbySigns',
+  'nearbyDrops',
   'entities',
   'raycast',
   'connect',

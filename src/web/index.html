@@ -539,6 +539,7 @@
         <section class="mc-block mc-inspector" aria-label="检查器">
           <div class="mc-tabs mc-side-tabs" role="tablist" aria-label="右侧检查器面板">
             <button type="button" class="mc-tab is-active" role="tab" aria-selected="true" data-side-tab="detail">热点详情</button>
+            <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="zones">区域标记</button>
             <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="layers">图层图例</button>
             <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="context">上下文包</button>
             <button type="button" class="mc-tab" role="tab" aria-selected="false" data-side-tab="presets">预设库</button>
@@ -552,6 +553,43 @@
                 <span class="panel-hint" data-map-role="detail-hint"></span>
               </div>
               <div class="detail-body" data-map-role="detail" aria-live="polite"></div>
+            </div>
+
+            <!-- Side Tab 2: Active & Passive Zone Marking -->
+            <div class="side-panel" data-side-panel="zones" role="tabpanel" hidden>
+              <form class="mc-zone-form" data-mc-role="zone-form">
+                <div class="mc-zone-row">
+                  <select class="mc-select-xs" data-mc-role="zone-kind" aria-label="区域类型">
+                    <option value="public_building" selected>公共建筑（可用/可放工具/周边禁采）</option>
+                    <option value="mine">矿区（优先深矿井采矿）</option>
+                    <option value="player_build">玩家建筑（严禁破坏与使用）</option>
+                    <option value="base">基地（自用/周边禁采）</option>
+                    <option value="farm">农田（可交互/周边禁采）</option>
+                    <option value="protected">保护区（严禁破坏）</option>
+                  </select>
+                </div>
+                <div class="mc-zone-row">
+                  <input type="text" class="mc-input" data-mc-role="zone-label" placeholder="区域名称，如 出生点公共屋 / 一号矿区" autocomplete="off" />
+                </div>
+                <div class="mc-zone-coords">
+                  <input type="number" class="mc-input" data-mc-role="zone-x" placeholder="X" step="1" />
+                  <input type="number" class="mc-input" data-mc-role="zone-y" placeholder="Y" step="1" />
+                  <input type="number" class="mc-input" data-mc-role="zone-z" placeholder="Z" step="1" />
+                  <button type="button" class="btn btn-xs" data-mc-role="zone-fill-pos" title="填入当前角色坐标">当前坐标</button>
+                </div>
+                <div class="mc-zone-coords">
+                  <input type="number" class="mc-input" data-mc-role="zone-radius" placeholder="半径" value="8" min="1" max="128" title="区域半径（格）" />
+                  <input type="number" class="mc-input" data-mc-role="zone-buffer" placeholder="禁采缓冲" min="0" max="128" title="禁采矿保护缓冲半径（留空按类型默认）" />
+                  <button type="submit" class="btn btn-primary btn-xs">标记区域</button>
+                </div>
+                <div class="mc-zone-actions">
+                  <button type="button" class="btn btn-xs" data-mc-role="zone-scan-btn">扫描附近建筑</button>
+                  <button type="button" class="btn btn-xs" data-mc-role="zone-refresh-btn">刷新列表</button>
+                  <span class="mc-muted-mono" data-mc-role="zone-count">0 个区域</span>
+                </div>
+                <div class="mc-cmd-feedback" data-mc-role="zone-feedback" aria-live="polite"></div>
+              </form>
+              <div class="mc-zone-list" data-mc-role="zone-list"></div>
             </div>
 
             <!-- Side Tab 2: Map Layers & Legend (owned by map-viewer.js) -->

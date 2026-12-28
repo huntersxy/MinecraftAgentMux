@@ -557,6 +557,7 @@ class DefaultCraftService implements CraftService {
         recipeId: string | null,
         outputTarget: number | null,
         yieldCount: number,
+        preferredIngredients?: readonly string[],
       ): Promise<CraftOpOutcome> => {
         const requestedOps = Math.max(1, craftOps > 0 ? craftOps : 1);
         const expectedOutput = outputTarget === null
@@ -647,6 +648,10 @@ class DefaultCraftService implements CraftService {
                 count: remainingOps,
                 tablePos: tableForCall,
                 recipeId,
+                expectedResultCount: Math.max(1, yieldCount > 0 ? yieldCount : 1),
+                ...(preferredIngredients !== undefined && preferredIngredients.length > 0
+                  ? { preferredIngredients }
+                  : {}),
               },
               ctx,
             );
@@ -722,6 +727,12 @@ class DefaultCraftService implements CraftService {
         }
       }
 
+      const mainPreferredIngredients = [...new Set(
+        recipe.ingredients
+          .flatMap((ing) => [ing.item, ...ing.choices])
+          .map((name) => normalizeItemName(name))
+          .filter((name) => name !== ''),
+      )];
       const mainResult = await executeCraftOp(
         targetItem,
         recipe.craftOps,
@@ -729,10 +740,13 @@ class DefaultCraftService implements CraftService {
         recipe.id,
         Math.max(0, count),
         recipe.resultCount || 1,
+        mainPreferredIngredients,
       );
       steps.push({
         step: 'craft',
         item: targetItem,
+        recipeId: recipe.id,
+        expectedResultCount: recipe.resultCount || 1,
         ops: recipe.craftOps,
         actualOps: mainResult.craftOperations,
         craftedCount: mainResult.craftedCount,

@@ -74,7 +74,7 @@ export const DEFAULT_NAV_CONFIG: Readonly<NavConfig> = Object.freeze({
   protectRoutes: true, // never mine or carve through a remembered route's floor/pillar/headroom
   legitMine: false,
   autoTool: true,
-  digCost: 3,
+  digCost: 8,
   placeCost: 20,
   // Keep the navigation default aligned with the direct-interaction guard.
   dangerHealth: DANGER_HEALTH,

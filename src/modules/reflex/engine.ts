@@ -197,6 +197,8 @@ export interface ReflexCycleOptions {
   readonly includeNightSafety?: boolean;
   readonly reflexOnly?: boolean;
   readonly followPlayer?: boolean;
+  /** Yield mob combat/flee preemption to explicit agent work; vitals/hazard/auto-eat stay on. */
+  readonly suppressMobPreemption?: boolean;
 }
 
 export interface ReflexUnderAttackOptions {
@@ -267,6 +269,11 @@ export class ReflexEngine {
   #lastEatFailed = false;
   #eatRetryMs = AUTO_EAT_COOLDOWN_MS;
   #epoch = 0;
+  #mobWorkBusyProbe: (() => boolean) | null = null;
+
+  setMobWorkBusyProbe(probe: (() => boolean) | null): void {
+    this.#mobWorkBusyProbe = probe;
+  }
   #lastDecision: ReflexDecision = noneDecision();
 
   constructor(deps: ReflexEngineDeps) {
@@ -425,6 +432,9 @@ export class ReflexEngine {
     }
     if (!this.#config.enabled || !this.#config.underAttackDefense) {
       return this.#decide(noneDecision(this.#config.enabled ? 'defense_disabled' : 'disabled'));
+    }
+    if (!isHazardThreatKind(threat.kind) && this.#mobWorkBusyProbe?.() === true) {
+      return this.#decide(noneDecision('mob_threat_yielded_to_explicit_work'));
     }
     this.#record('reflex_alert', {
       key: entry.key,
@@ -631,10 +641,14 @@ export class ReflexEngine {
       }
     }
     const reflexOnly = options.reflexOnly ?? true;
-    const defense = await this.#runSelfDefenseInternal(state, {
-      reflexOnly,
-      followPlayer: options.followPlayer === true,
-    }, false);
+    const suppressMob = options.suppressMobPreemption === true || this.#mobWorkBusyProbe?.() === true;
+    if (suppressMob && this.#defense.active) this.clearDefense('explicit_work_active');
+    const defense = suppressMob
+      ? noneDecision('mob_preemption_yielded_to_explicit_work')
+      : await this.#runSelfDefenseInternal(state, {
+        reflexOnly,
+        followPlayer: options.followPlayer === true,
+      }, false);
     if (defense.action !== 'none') {
       await this.#preemptIfNeeded(defense);
       return this.#decide(defense);
@@ -740,6 +754,9 @@ export class ReflexEngine {
         urgency: 'high',
         detail: { damageReason: damage.reason },
       });
+    }
+    if (this.#mobWorkBusyProbe?.() === true) {
+      return this.#decide(noneDecision('mob_attack_yielded_to_explicit_work'));
     }
     await this.#preempt({
       reason: 'Preempted by under_attack self-defense',
@@ -848,6 +865,7 @@ export class ReflexEngine {
     if (
       normalized.inWater
       && this.#defense.active
+      && this.#mobWorkBusyProbe?.() !== true
       && this.#config.drowningEscape
       && typeof this.#navigation?.move === 'function'
       && !this.#isOnCooldown('auto_oxygen', DROWNING_TRAPPED_RETRY_MS)
@@ -1283,9 +1301,11 @@ export class ReflexEngine {
     }
     const inventory = options.inventory !== undefined ? options.inventory : await this.#readInventory();
     if (epoch !== this.#epoch) return noneDecision('stale');
+    const reachableThreats = decisionThreats.filter((t) => !this.isTargetUnreachable(t.entity.id));
+    if (reachableThreats.length === 0) return noneDecision('all_threats_unreachable');
     const encounter = decideEncounterAction<ReflexEntityRecord>({
       state: { health: normalized.health, position: normalized.position },
-      threats: decisionThreats,
+      threats: reachableThreats,
       readiness: evaluateCombatReadiness(inventory),
       mode: reflexOnly ? 'free' : this.#policy.mode,
       preset: reflexOnly ? null : this.#policy.preset,

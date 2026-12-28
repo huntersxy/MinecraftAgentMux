@@ -40,6 +40,8 @@ import {
   createContextBroker,
   createMapService,
   createPassivePerception,
+  createZoneManager,
+  isNaturalMiningTarget,
   normalizePerceptionScope,
   perceptionScopeKey,
   WorldModel,
@@ -56,14 +58,18 @@ import {
   type NormalizedActionEvent,
   type NormalizedSnapshot,
   type OwnershipEvidence,
+  type PassiveIngestResult,
   type PassivePerceptionRuntime,
   type PassiveSchedulerPort,
   type PassiveThreatSource,
   type PassiveTickResult,
   type PerceivedPlace,
   type PlayerIdentityConfig,
+  type RawSignObservation,
   type ThreatSignal,
+  type Vec3,
   type WorldSignalScope,
+  type ZoneManager,
 } from '../modules/perception/index.ts';
 import {
   createSearchService,
@@ -356,6 +362,7 @@ export interface SessionRuntimeServices {
   readonly getExecutor?: GetItemExecutionPort | null;
   readonly world: WorldModel;
   readonly map: MapService;
+  readonly zones: ZoneManager;
 }
 
 /** One connection-scoped runtime assembled by {@link createSessionRuntime}. */
@@ -368,6 +375,9 @@ export interface SessionRuntime {
   readonly buildingService: BuildingService | null;
   readonly worldModel: WorldModel;
   readonly mapService: MapService;
+  readonly zoneManager: ZoneManager;
+  /** Triggers an immediate passive building scan around the current position (or center). */
+  scanZones(options?: { readonly center?: Vec3; readonly radius?: number }): Promise<PassiveIngestResult>;
   readonly passiveRuntime: PassivePerceptionRuntime | null;
   /** Protocol state/block/entity -> WorldModel bridge (null without a raw backend). */
   readonly protocolPerceptionBridge: ProtocolPerceptionBridge | null;
@@ -571,6 +581,34 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   const scopeKey = perceptionScopeKey(normalizedScope);
   const perceptionScope: WorldSignalScope = options.scope ?? identity;
 
+  /* 0. Session world model + zone manager (hydrated before backend/nav/tools). */
+  const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
+  const memory: MemoryModule | null = core.memory ?? null;
+  const worldModel = new WorldModel({ clock });
+  const zoneManager = createZoneManager({
+    clock,
+    world: worldModel,
+    atlas: atlasRepository,
+    scopeKey,
+    ...(logger !== undefined ? { logger } : {}),
+  });
+  await zoneManager.hydrateFromAtlas();
+  if (memory !== null) {
+    try {
+      const placements = await memory.world.findPlacements({
+        scope: {
+          serverKey: identity.serverKey,
+          dimension: identity.dimension,
+          ...(identity.worldId !== undefined ? { worldId: identity.worldId } : {}),
+        },
+        limit: 512,
+      });
+      zoneManager.recordSelfPlacements(placements.map((entry) => entry.pos));
+    } catch (error: unknown) {
+      logDebug(logger, 'session-runtime: self placement hydration failed', { error: errorMessage(error) });
+    }
+  }
+
   /* 1. Raw backend guard + adapter (never imports legacy, never owns lifecycle). */
   let rawBackend: RawGameBackend | null = null;
   let backendAdapter: SessionBackendAdapter | null = null;
@@ -581,15 +619,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clock,
       ids: platform.ids,
       identity,
+      zoneGuard: zoneManager,
       ...(logger !== undefined ? { logger } : {}),
       ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
     });
   }
 
   const asyncPlanner = backendAdapter !== null ? new AsyncPathPlanner() : null;
-
-  /* 1b. Session world model (created before navigation so place targets can resolve). */
-  const worldModel = new WorldModel({ clock });
 
   /* 1c. Navigation: override or adapter-backed real NavigationService. */
   let navigation: SessionNavigationOverride | null;
@@ -624,18 +660,27 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     navigation = backendAdapter.createNavigationService({
       ...(asyncPlanner !== null ? { planner: asyncPlanner } : {}),
       places: placeResolver,
+      protectedBlocks: (pos, blockName) => {
+        const action = blockName !== undefined && isNaturalMiningTarget(blockName) ? 'mine' : 'break';
+        return !zoneManager.checkAction(pos, action, blockName !== undefined ? { blockName } : {}).allowed;
+      },
+      checkEnter: (pos) => {
+        const res = zoneManager.checkAction(pos, 'enter');
+        return res.allowed ? { allowed: true } : { allowed: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
+      },
+      hasForbiddenEnter: () => zoneManager.hasNoEntryZones(),
     });
   } else {
     navigation = null;
   }
 
   /* 2. Map service (live world + persisted atlas hotspots). */
-  const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
   const atlasTerrainWriter = atlasRepository !== null
     ? createAtlasTerrainWriter({ atlas: atlasRepository, scopeKey, clock, ...(logger !== undefined ? { logger } : {}) })
     : null;
   const persistedAtlasMap = await loadPersistedAtlasMapData(atlasRepository, scopeKey, logger);
-  const persistedHotspots = persistedAtlasMap?.hotspots ?? [];
+  // Zone hotspots are owned live by zoneManager -> worldModel so mark/update/delete apply immediately.
+  const persistedHotspots = (persistedAtlasMap?.hotspots ?? []).filter((h) => !h.id.startsWith('zone:') && !h.subtype?.startsWith('zone:'));
   let liveSurfaceTerrain: MapTerrainInput | undefined;
   const refreshSurfaceMap = (): number => {
     if (rawBackend === null) return 0;
@@ -663,11 +708,15 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   };
   const droneRecorder = options.droneRecorder ?? new DroneReplayRecorder({ maxFrames: 360 });
   let droneTimer: ReturnType<typeof setInterval> | null = null;
+  let zoneScanTimer: ReturnType<typeof setInterval> | null = null;
   const captureDroneSnapshot = (options?: {
     readonly radius?: number;
     readonly yBelow?: number;
     readonly yAbove?: number;
     readonly label?: string;
+    readonly x?: number;
+    readonly y?: number;
+    readonly z?: number;
   }): DroneVoxelSnapshot | null => {
     if (rawBackend === null) return null;
     const fn = (rawBackend as { voxelRegion?: unknown }).voxelRegion;
@@ -677,6 +726,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         ...(options?.radius !== undefined ? { radius: options.radius } : {}),
         ...(options?.yBelow !== undefined ? { yBelow: options.yBelow } : {}),
         ...(options?.yAbove !== undefined ? { yAbove: options.yAbove } : {}),
+        ...(options?.x !== undefined ? { x: options.x } : {}),
+        ...(options?.y !== undefined ? { y: options.y } : {}),
+        ...(options?.z !== undefined ? { z: options.z } : {}),
       });
       if (typeof raw !== 'object' || raw === null) return null;
       const snap = raw as DroneVoxelSnapshot;
@@ -685,6 +737,113 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       logWarning(logger, 'session-runtime: drone voxel capture failed', { error: errorMessage(error) });
       return null;
     }
+  };
+  const scanLiveBlockSamples = async (
+    scanOptions: { readonly center?: Vec3; readonly radius?: number } = {},
+    ctx: ActionContext = { identity },
+  ): Promise<readonly BlockSample[]> => {
+    const clampedRadius = Math.max(4, Math.min(24, Math.floor(scanOptions.radius ?? 18)));
+    const snap = captureDroneSnapshot({
+      radius: clampedRadius,
+      yBelow: 6,
+      yAbove: 12,
+      ...(scanOptions.center !== undefined
+        ? { x: scanOptions.center.x, y: scanOptions.center.y, z: scanOptions.center.z }
+        : {}),
+    });
+    if (snap !== null) {
+      const samples: BlockSample[] = [];
+      for (const [vx, vy, vz, pIdx] of snap.voxels) {
+        const name = snap.palette[pIdx];
+        if (typeof name !== 'string' || name === '') continue;
+        samples.push({
+          position: { x: vx, y: vy, z: vz },
+          name,
+        });
+      }
+      return samples;
+    }
+    if (backendAdapter !== null) {
+      let center = scanOptions.center;
+      if (center === undefined) {
+        const obs = await backendAdapter.world.observeState(ctx);
+        center = obs.state?.position ?? undefined;
+      }
+      if (center !== undefined) {
+        const r = Math.min(8, clampedRadius);
+        const obs = await backendAdapter.world.readBlockSamples({
+          bounds: {
+            min: { x: Math.floor(center.x) - r, y: Math.floor(center.y) - 4, z: Math.floor(center.z) - r },
+            max: { x: Math.floor(center.x) + r, y: Math.floor(center.y) + 8, z: Math.floor(center.z) + r },
+          },
+        }, ctx);
+        return obs.samples;
+      }
+    }
+    return [];
+  };
+  const scanLiveSigns = async (
+    scanOptions: { readonly center?: Vec3; readonly radius?: number } = {},
+  ): Promise<readonly RawSignObservation[]> => {
+    if (rawBackend === null) return [];
+    const fn = rawBackend.nearbySigns;
+    if (typeof fn !== 'function') return [];
+    try {
+      const raw = await Promise.resolve(fn.call(rawBackend, {
+        ...(scanOptions.center !== undefined
+          ? { x: scanOptions.center.x, y: scanOptions.center.y, z: scanOptions.center.z }
+          : {}),
+        radius: Math.max(8, Math.min(64, Math.floor(scanOptions.radius ?? 32))),
+      }));
+      if (typeof raw !== 'object' || raw === null) return [];
+      const signsRaw = (raw as Record<string, unknown>)['signs'];
+      if (!Array.isArray(signsRaw)) return [];
+      const observations: RawSignObservation[] = [];
+      for (const entry of signsRaw) {
+        if (typeof entry !== 'object' || entry === null) continue;
+        const row = entry as Record<string, unknown>;
+        const x = Number(row['x']);
+        const y = Number(row['y']);
+        const z = Number(row['z']);
+        if (![x, y, z].every(Number.isFinite)) continue;
+        const frontLines = Array.isArray(row['frontLines'])
+          ? (row['frontLines'] as unknown[]).filter((s): s is string => typeof s === 'string')
+          : undefined;
+        const backLines = Array.isArray(row['backLines'])
+          ? (row['backLines'] as unknown[]).filter((s): s is string => typeof s === 'string')
+          : undefined;
+        const text = typeof row['text'] === 'string' ? row['text'] : undefined;
+        const block = typeof row['block'] === 'string' ? row['block'] : undefined;
+        observations.push({
+          position: { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) },
+          ...(block !== undefined ? { block } : {}),
+          ...(frontLines !== undefined ? { frontLines } : {}),
+          ...(backLines !== undefined ? { backLines } : {}),
+          ...(text !== undefined ? { text } : {}),
+        });
+      }
+      return observations;
+    } catch (error: unknown) {
+      logDebug(logger, 'session-runtime: nearbySigns scan failed', { error: errorMessage(error) });
+      return [];
+    }
+  };
+  const scanZones = async (
+    scanOptions: { readonly center?: Vec3; readonly radius?: number } = {},
+  ): Promise<PassiveIngestResult> => {
+    const samples = await scanLiveBlockSamples(scanOptions, { identity });
+    const blocksResult = await zoneManager.ingestBlockSamples(samples);
+    const rawSigns = await scanLiveSigns({
+      ...(scanOptions.center !== undefined ? { center: scanOptions.center } : {}),
+      radius: Math.max(24, scanOptions.radius ?? 32),
+    });
+    const signResult = await zoneManager.ingestSigns(rawSigns);
+    return {
+      created: [...blocksResult.created, ...signResult.createdZones],
+      updated: [...blocksResult.updated, ...signResult.updatedZones],
+      skippedByActive: blocksResult.skippedByActive,
+      totalZones: zoneManager.listZones().length,
+    };
   };
   const sessionTerrain = (): MapTerrainInput | undefined => {
     if (liveSurfaceTerrain !== undefined) return liveSurfaceTerrain;
@@ -727,6 +886,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       atlas: atlasRepository,
       ...(options.sleep !== undefined ? { wait: options.sleep } : {}),
       ...(overrides.containerReader !== undefined ? { readContainer: overrides.containerReader } : {}),
+      isContainerProtected: (pos: Vec3): boolean => !zoneManager.checkAction(pos, 'take').allowed,
       placeWorkstation: async (name: string, ctx: ActionContext): Promise<unknown> => {
         if (buildingServiceRef === null) {
           throw new AgentError(
@@ -741,7 +901,6 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     });
 
   /* 3. Process-level collaborators resolved through the narrow core view. */
-  const memory: MemoryModule | null = core.memory ?? null;
   const adapterContext: AdapterContextPort | null = core.adapterContext ?? null;
   const presetRegistry: PresetRegistry | null = overrides.presetRegistry !== undefined
     ? overrides.presetRegistry
@@ -768,16 +927,15 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         scope: perceptionScope,
         ...(logger !== undefined ? { logger } : {}),
         ...(owner !== undefined ? { owner } : {}),
-        ...(atlasTerrainWriter !== null
-          ? {
-              onBlockSamples: async (samples: Parameters<NonNullable<SessionProtocolPerceptionOptions['onBlockSamples']>>[0]): Promise<void> => {
-                if (protocolPerceptionOptions?.onBlockSamples !== undefined) {
-                  await protocolPerceptionOptions.onBlockSamples(samples);
-                }
-                await atlasTerrainWriter.recordBlockSamples(samples);
-              },
-            }
-          : {}),
+        onBlockSamples: async (samples: Parameters<NonNullable<SessionProtocolPerceptionOptions['onBlockSamples']>>[0]): Promise<void> => {
+          if (protocolPerceptionOptions?.onBlockSamples !== undefined) {
+            await protocolPerceptionOptions.onBlockSamples(samples);
+          }
+          if (atlasTerrainWriter !== null) {
+            await atlasTerrainWriter.recordBlockSamples(samples);
+          }
+          await zoneManager.ingestBlockSamples(samples);
+        },
       })
       : null;
 
@@ -804,9 +962,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ...(passive.intervalMs !== undefined ? { intervalMs: passive.intervalMs } : {}),
       ...(passive.snapshotTargets !== undefined ? { snapshotTargets: passive.snapshotTargets } : {}),
       ...(passive.threatSource !== undefined ? { threatSource: passive.threatSource } : {}),
-      ...(passive.onOwnershipEvidence !== undefined
-        ? { onOwnershipEvidence: passive.onOwnershipEvidence }
-        : {}),
+      onOwnershipEvidence: (evidence, placeIds): void => {
+        passive.onOwnershipEvidence?.(evidence, placeIds);
+        void zoneManager.ingestOwnershipEvidence(evidence);
+      },
       ...(passive.resolvePlaceIds !== undefined ? { resolvePlaceIds: passive.resolvePlaceIds } : {}),
       ...(passive.onEvent !== undefined ? { onEvent: passive.onEvent } : {}),
       ...(passive.onSnapshot !== undefined ? { onSnapshot: passive.onSnapshot } : {}),
@@ -824,13 +983,18 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ...(logger !== undefined ? { logger } : {}),
     })
     : [];
+  const zoneContextProvider = zoneManager.createContextProvider();
   const extraContextProviders = overrides.contextProviders ?? [];
   const protocolContextProviders: readonly ContextProvider[] = protocolPerceptionBridge === null
     ? []
     : createProtocolContextProviders(protocolPerceptionBridge).filter(
       (provider) => !extraContextProviders.some((existing) => existing.id === provider.id),
     );
-  const allContextProviders = [...extraContextProviders, ...protocolContextProviders];
+  const allContextProviders = [
+    ...extraContextProviders,
+    ...protocolContextProviders,
+    ...(!extraContextProviders.some((existing) => existing.id === zoneContextProvider.id) ? [zoneContextProvider] : []),
+  ];
   const contextBroker: ContextBroker = createContextBroker({
     clock,
     ...(logger !== undefined ? { logger } : {}),
@@ -1142,18 +1306,43 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     host,
     navigation,
     search: searchService,
+    dropPickup: backendAdapter,
     craft,
     smelt,
     inventory,
     observe: {
       world: worldModel,
       mapService,
+      zoneManager,
       ...(atlasRepository !== null ? { atlas: atlasRepository } : {}),
       clock,
       ...(typeof (rawBackend as { voxelRegion?: unknown } | null)?.voxelRegion === 'function'
         ? { captureDrone: captureDroneSnapshot }
         : {}),
     },
+    zone: {
+      zoneManager,
+      ...(rawBackend !== null ? { scanBlocks: scanLiveBlockSamples, scanSigns: scanLiveSigns } : {}),
+    },
+    ...(memory !== null
+      ? {
+        memory,
+        getIdentity: () => identity,
+        zoneManager,
+        readPosition: async () => {
+          const stateFn = (rawBackend as { state?: unknown } | null)?.state;
+          if (typeof stateFn !== 'function') return null;
+          const st: unknown = await (stateFn as () => Promise<unknown>).call(rawBackend).catch(() => null);
+          const pos = st && typeof st === 'object' && 'position' in st ? (st as { position?: unknown }).position : null;
+          if (!pos || typeof pos !== 'object') return null;
+          const rec = pos as { x?: unknown; y?: unknown; z?: unknown };
+          const x = Number(rec.x);
+          const y = Number(rec.y);
+          const z = Number(rec.z);
+          return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? { x, y, z } : null;
+        },
+      }
+      : {}),
     presetRegistry,
     gate: toolExecutionGate,
     capabilities: capabilitiesResolver,
@@ -1183,6 +1372,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         readContainer: acquisitionRuntime?.readContainer ?? null,
         scopeKey,
         smelt,
+        zoneGuard: zoneManager,
         scriptSandbox: core.presetSandbox ?? createPresetSandbox({}),
         scriptInvoker: deferredInvoker,
         scriptAllowedTools: bound.registry.list()
@@ -1214,6 +1404,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       },
       clock,
       ids: platform.ids,
+      zoneGuard: zoneManager,
       ...(logger !== undefined ? { logger } : {}),
       ...(options.sleep !== undefined ? { wait: options.sleep } : {}),
     });
@@ -1243,6 +1434,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     getExecutor,
     world: worldModel,
     map: mapService,
+    zones: zoneManager,
   };
 
   const hostsToStop: SessionToolHost[] = [];
@@ -1259,6 +1451,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     if (droneTimer !== null) {
       clearInterval(droneTimer);
       droneTimer = null;
+    }
+    if (zoneScanTimer !== null) {
+      clearInterval(zoneScanTimer);
+      zoneScanTimer = null;
     }
     if (stopPromise !== null && (keepBackend || stopIncludesBackend)) return stopPromise;
     const previousStop = stopPromise;
@@ -1351,6 +1547,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clearInterval(droneTimer);
       droneTimer = null;
     }
+    if (zoneScanTimer !== null) {
+      clearInterval(zoneScanTimer);
+      zoneScanTimer = null;
+    }
     disposePromise ??= (async (): Promise<void> => {
       await stop(keepBackend);
       try {
@@ -1418,7 +1618,12 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     }
     if (rawBackend !== null) {
       setTimeout(() => {
-        if (!disposed) refreshSurfaceMap();
+        if (!disposed) {
+          refreshSurfaceMap();
+          void scanZones({ radius: 18 }).catch((error: unknown) => {
+            logDebug(logger, 'session-runtime: initial passive zone scan failed', { error: errorMessage(error) });
+          });
+        }
       }, 1500).unref();
       if (droneTimer === null) {
         droneTimer = setInterval(() => {
@@ -1427,6 +1632,15 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           if (snap) droneRecorder.recordIfChanged(snap, 10_000);
         }, 1500);
         droneTimer.unref();
+      }
+      if (zoneScanTimer === null) {
+        zoneScanTimer = setInterval(() => {
+          if (disposed) return;
+          void scanZones({ radius: 18 }).catch((error: unknown) => {
+            logDebug(logger, 'session-runtime: periodic passive zone scan failed', { error: errorMessage(error) });
+          });
+        }, 15_000);
+        zoneScanTimer.unref();
       }
     }
     if (reflexRuntime !== null) {
@@ -1533,6 +1747,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     buildingService,
     worldModel,
     mapService,
+    zoneManager,
+    scanZones,
     passiveRuntime,
     protocolPerceptionBridge,
     reflexRuntime,

@@ -23,6 +23,11 @@ import type {
   MapLayerSelector,
   MapProjectionConfig,
   MapService,
+  MarkedZone,
+  MarkZoneInput,
+  ObservedSign,
+  PassiveIngestResult,
+  UpdateZoneInput,
   Vec2,
   Vec3,
 } from '../../modules/perception/index.ts';
@@ -105,6 +110,25 @@ export interface MapRefreshPort {
   refresh(request: MapRefreshRequest): MapRefreshResult | Promise<MapRefreshResult>;
 }
 
+export interface MapZonePort {
+  listZones(scopeKey: string): readonly MarkedZone[] | Promise<readonly MarkedZone[]>;
+  markZone(
+    scopeKey: string,
+    input: MarkZoneInput,
+  ): Promise<{
+    readonly zone: MarkedZone;
+    readonly promotedFromPassive: boolean;
+    readonly supersededPassiveIds: readonly string[];
+  }>;
+  updateZone(scopeKey: string, id: string, patch: UpdateZoneInput): Promise<MarkedZone | null>;
+  deleteZone(scopeKey: string, id: string): Promise<boolean>;
+  scanZones?(
+    scopeKey: string,
+    options?: { readonly center?: Vec3; readonly radius?: number },
+  ): Promise<PassiveIngestResult>;
+  listSigns?(scopeKey: string): readonly ObservedSign[] | Promise<readonly ObservedSign[]>;
+}
+
 /**
  * Injected services for the map HTTP layer.
  *
@@ -137,6 +161,8 @@ export interface MapApiServices {
   readonly listScopes?: MapScopeListProvider;
   /** Optional refresh implementation for `POST /api/map/refresh`. */
   readonly refresh?: MapRefreshPort;
+  /** Optional active/passive zone management port for `/api/map/zones*`. */
+  readonly zones?: MapZonePort;
   /** Optional projection config used when building the atlas-backed service. */
   readonly mapConfig?: Partial<MapProjectionConfig>;
 }

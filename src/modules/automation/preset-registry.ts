@@ -652,8 +652,8 @@ export class PresetRegistry {
   private readonly clock: ClockPort;
   private readonly ids: IdPort;
   private readonly logger: LoggerPort | undefined;
-  private readonly categories: ReadonlyMap<string, PresetCategoryManifest>;
-  private readonly builtinPresets: ReadonlyMap<string, PresetManifest>;
+  private categories: ReadonlyMap<string, PresetCategoryManifest>;
+  private builtinPresets: ReadonlyMap<string, PresetManifest>;
   private readonly execution: PresetExecutionDeps;
 
   constructor(options: PresetRegistryOptions) {
@@ -663,8 +663,37 @@ export class PresetRegistry {
     this.logger = options.logger;
     this.execution = options.execution ?? {};
 
+    const tables = PresetRegistry.buildBuiltinTables(
+      options.categories ?? BUILTIN_CATEGORIES,
+      options.builtinPresets ?? BUILTIN_PRESETS,
+    );
+    this.categories = tables.categories;
+    this.builtinPresets = tables.builtins;
+  }
+
+  /**
+   * Atomically replaces built-in categories and presets (used by in-process
+   * hot reload). Validation failures keep the previous tables intact.
+   */
+  reloadBuiltins(
+    rawCategories: readonly PresetCategoryManifest[],
+    rawBuiltins: readonly PresetManifest[],
+  ): { readonly categories: number; readonly presets: number } {
+    const tables = PresetRegistry.buildBuiltinTables(rawCategories, rawBuiltins);
+    this.categories = tables.categories;
+    this.builtinPresets = tables.builtins;
+    return { categories: tables.categories.size, presets: tables.builtins.size };
+  }
+
+  private static buildBuiltinTables(
+    rawCategories: readonly PresetCategoryManifest[],
+    rawBuiltins: readonly PresetManifest[],
+  ): {
+    readonly categories: ReadonlyMap<string, PresetCategoryManifest>;
+    readonly builtins: ReadonlyMap<string, PresetManifest>;
+  } {
     const categories = new Map<string, PresetCategoryManifest>();
-    for (const category of options.categories ?? BUILTIN_CATEGORIES) {
+    for (const category of rawCategories) {
       const parsed = parseCategoryManifest(category);
       if (parsed.category === null) {
         throw new AgentError(
@@ -678,10 +707,9 @@ export class PresetRegistry {
       }
       categories.set(parsed.category.category, deepFreezePresetValue(parsed.category));
     }
-    this.categories = categories;
 
     const builtins = new Map<string, PresetManifest>();
-    for (const entry of options.builtinPresets ?? BUILTIN_PRESETS) {
+    for (const entry of rawBuiltins) {
       const parsed = parsePresetManifest(entry, { allowBuiltinSource: true });
       if (parsed.manifest === null) {
         throw new AgentError(
@@ -720,7 +748,7 @@ export class PresetRegistry {
       }
       builtins.set(manifest.name, deepFreezePresetValue(manifest));
     }
-    this.builtinPresets = builtins;
+    return { categories, builtins };
   }
 
   /* ------------------------------ metadata ------------------------------- */

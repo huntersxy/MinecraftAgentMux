@@ -25,17 +25,28 @@ import {
   copyBounds,
   copyVec3,
   createMapService,
+  formatZonePolicySummary,
+  isMineShaftDirection,
+  isMineShaftStyle,
+  isZoneKind,
   perceptionScopeKey,
+  zoneFromAtlasHotspot,
 } from '../../modules/perception/index.ts';
 import type {
   AtlasHotspot,
   AtlasHotspotRecord,
   AtlasHotspotStatus,
+  Bounds3D,
   InspectHotspotOptions,
   MapCoverageInput,
   MapHotspot,
   MapService,
   MapTerrainInput,
+  MarkedZone,
+  MarkZoneInput,
+  UpdateZoneInput,
+  Vec3,
+  ZonePolicyOverrides,
 } from '../../modules/perception/index.ts';
 import { renderMapImage } from '../../runtime/render/map-png.ts';
 import { loadAtlasMapLayers } from '../../runtime/adapters/atlas-map-source.ts';
@@ -549,6 +560,256 @@ async function handleRefresh(
 }
 
 /* -------------------------------------------------------------------------- */
+/* Zone endpoints (/api/map/zones*)                                           */
+/* -------------------------------------------------------------------------- */
+
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function readJsonObjectBody(request: Request): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (text.trim() === '') return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new MapApiArgumentError('Request body must be valid JSON');
+  }
+  if (!isJsonRecord(parsed)) {
+    throw new MapApiArgumentError('Request body must be a JSON object');
+  }
+  return parsed;
+}
+
+function parseOptionalVec3(value: unknown, field: string): Vec3 | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isJsonRecord(value)) throw new MapApiArgumentError(`${field} must be an object with x, y, z`);
+  const x = Number(value['x']);
+  const y = Number(value['y']);
+  const z = Number(value['z']);
+  if (![x, y, z].every(Number.isFinite)) throw new MapApiArgumentError(`${field} requires finite x, y, z`);
+  return { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
+}
+
+function parseOptionalBounds3D(value: unknown): Bounds3D | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isJsonRecord(value)) throw new MapApiArgumentError('bounds must be an object with min and max');
+  const min = parseOptionalVec3(value['min'], 'bounds.min');
+  const max = parseOptionalVec3(value['max'], 'bounds.max');
+  if (min === undefined || max === undefined) throw new MapApiArgumentError('bounds requires min and max');
+  return { min, max };
+}
+
+function parseOptionalPolicy(value: unknown): ZonePolicyOverrides | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isJsonRecord(value)) throw new MapApiArgumentError('policy must be an object');
+  const out: {
+    allowEnter?: boolean;
+    allowBreak?: boolean;
+    allowMine?: boolean;
+    allowPlace?: boolean;
+    allowPlaceUtility?: boolean;
+    allowInteract?: boolean;
+    allowTake?: boolean;
+    allowStore?: boolean;
+    miningPreferred?: boolean;
+  } = {};
+  for (const key of ['allowEnter', 'allowBreak', 'allowMine', 'allowPlace', 'allowPlaceUtility', 'allowInteract', 'allowTake', 'allowStore', 'miningPreferred'] as const) {
+    if (value[key] !== undefined) {
+      if (typeof value[key] !== 'boolean') throw new MapApiArgumentError(`policy.${key} must be boolean`);
+      out[key] = value[key];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function formatZoneDto(zone: MarkedZone): Record<string, unknown> {
+  return {
+    ...zone,
+    policySummary: formatZonePolicySummary(zone),
+  };
+}
+
+async function handleZonesList(url: URL, request: Request, services: MapApiServices): Promise<Response> {
+  const scopeKey = await resolveRequestScopeKey(request, url, services);
+  let zones: readonly MarkedZone[];
+  if (services.zones !== undefined) {
+    zones = await services.zones.listZones(scopeKey);
+  } else if (services.atlas !== undefined) {
+    const records = await services.atlas.listHotspots(scopeKey, { type: 'place', status: 'active' });
+    zones = records
+      .filter((r) => r.scopeKey === scopeKey)
+      .map((r) => zoneFromAtlasHotspot(r))
+      .filter((z): z is MarkedZone => z !== null);
+  } else {
+    throw new MapApiUnavailableError('Zone data source is not configured');
+  }
+  const signs = services.zones?.listSigns !== undefined
+    ? await services.zones.listSigns(scopeKey)
+    : [];
+  return jsonResponse(200, {
+    ok: true,
+    scopeKey,
+    total: zones.length,
+    zones: zones.map(formatZoneDto),
+    signsCount: signs.length,
+    signs: signs.map((s) => ({
+      id: s.id,
+      position: s.position,
+      block: s.block,
+      text: s.text,
+      rule: s.parsed.summary,
+      noEntry: s.parsed.noEntry,
+      ...(s.linkedZoneId !== undefined ? { linkedZoneId: s.linkedZoneId } : {}),
+    })),
+  });
+}
+
+async function handleZoneCreate(url: URL, request: Request, services: MapApiServices): Promise<Response> {
+  if (services.zones === undefined) {
+    return errorResponse(501, 'NOT_IMPLEMENTED', 'Zone marking is not enabled on this server');
+  }
+  const scopeKey = await resolveRequestScopeKey(request, url, services);
+  const body = await readJsonObjectBody(request);
+  const kind = body['kind'];
+  if (!isZoneKind(kind)) {
+    throw new MapApiArgumentError('kind must be one of: player_build, public_building, mine, base, farm, protected');
+  }
+  const bounds = parseOptionalBounds3D(body['bounds']);
+  const center = parseOptionalVec3(body['center'], 'center');
+  const zoneId = typeof body['zoneId'] === 'string' && body['zoneId'].trim() !== '' ? body['zoneId'].trim() : undefined;
+  if (bounds === undefined && center === undefined && zoneId === undefined) {
+    throw new MapApiArgumentError('bounds, center, or zoneId is required');
+  }
+  const radius = body['radius'] !== undefined ? Number(body['radius']) : undefined;
+  if (radius !== undefined && (!Number.isFinite(radius) || radius < 1 || radius > 128)) {
+    throw new MapApiArgumentError('radius must be a finite number in 1..128');
+  }
+  const bufferRadius = body['bufferRadius'] !== undefined ? Number(body['bufferRadius']) : undefined;
+  if (bufferRadius !== undefined && (!Number.isFinite(bufferRadius) || bufferRadius < 0 || bufferRadius > 128)) {
+    throw new MapApiArgumentError('bufferRadius must be a finite number in 0..128');
+  }
+  const yMin = body['yMin'] !== undefined ? Number(body['yMin']) : undefined;
+  const yMax = body['yMax'] !== undefined ? Number(body['yMax']) : undefined;
+  const policy = parseOptionalPolicy(body['policy']);
+  const rawShaft = isJsonRecord(body['mineShaft']) ? body['mineShaft'] : undefined;
+  const parsedShaftEntry = rawShaft !== undefined ? parseOptionalVec3(rawShaft['entry'], 'mineShaft.entry') : undefined;
+  const mineShaft = rawShaft !== undefined
+    ? {
+        ...(parsedShaftEntry !== undefined ? { entry: parsedShaftEntry } : {}),
+        ...(isMineShaftDirection(rawShaft['direction']) ? { direction: rawShaft['direction'] } : {}),
+        ...(isMineShaftStyle(rawShaft['style']) ? { style: rawShaft['style'] } : {}),
+        ...(rawShaft['targetY'] !== undefined && Number.isFinite(Number(rawShaft['targetY']))
+          ? { targetY: Math.floor(Number(rawShaft['targetY'])) }
+          : {}),
+      }
+    : undefined;
+  const input: MarkZoneInput = {
+    kind,
+    ...(zoneId !== undefined ? { zoneId } : {}),
+    ...(typeof body['label'] === 'string' && body['label'].trim() !== '' ? { label: body['label'].trim() } : {}),
+    ...(bounds !== undefined ? { bounds } : {}),
+    ...(center !== undefined ? { center } : {}),
+    ...(radius !== undefined ? { radius } : {}),
+    ...(yMin !== undefined && Number.isFinite(yMin) ? { yMin: Math.floor(yMin) } : {}),
+    ...(yMax !== undefined && Number.isFinite(yMax) ? { yMax: Math.floor(yMax) } : {}),
+    ...(bufferRadius !== undefined ? { bufferRadius: Math.floor(bufferRadius) } : {}),
+    ...(policy !== undefined ? { policy } : {}),
+    ...(typeof body['ownerRef'] === 'string' && body['ownerRef'].trim() !== '' ? { ownerRef: body['ownerRef'].trim() } : {}),
+    ...(typeof body['note'] === 'string' && body['note'].trim() !== '' ? { note: body['note'].trim() } : {}),
+    ...(mineShaft !== undefined ? { mineShaft } : {}),
+  };
+  const result = await services.zones.markZone(scopeKey, input);
+  return jsonResponse(201, {
+    ok: true,
+    scopeKey,
+    zone: formatZoneDto(result.zone),
+    promotedFromPassive: result.promotedFromPassive,
+    supersededPassiveIds: result.supersededPassiveIds,
+  });
+}
+
+async function handleZoneUpdate(
+  segment: string,
+  url: URL,
+  request: Request,
+  services: MapApiServices,
+): Promise<Response> {
+  if (services.zones === undefined) {
+    return errorResponse(501, 'NOT_IMPLEMENTED', 'Zone editing is not enabled on this server');
+  }
+  const scopeKey = await resolveRequestScopeKey(request, url, services);
+  const id = decodePathHotspotId(segment);
+  const body = await readJsonObjectBody(request);
+  const kind = body['kind'];
+  if (kind !== undefined && !isZoneKind(kind)) {
+    throw new MapApiArgumentError('kind must be a valid zone kind');
+  }
+  const bounds = parseOptionalBounds3D(body['bounds']);
+  const bufferRadius = body['bufferRadius'] !== undefined ? Number(body['bufferRadius']) : undefined;
+  if (bufferRadius !== undefined && (!Number.isFinite(bufferRadius) || bufferRadius < 0 || bufferRadius > 128)) {
+    throw new MapApiArgumentError('bufferRadius must be in 0..128');
+  }
+  const policy = parseOptionalPolicy(body['policy']);
+  const patch: UpdateZoneInput = {
+    ...(kind !== undefined ? { kind } : {}),
+    ...(typeof body['label'] === 'string' && body['label'].trim() !== '' ? { label: body['label'].trim() } : {}),
+    ...(bounds !== undefined ? { bounds } : {}),
+    ...(bufferRadius !== undefined ? { bufferRadius: Math.floor(bufferRadius) } : {}),
+    ...(policy !== undefined ? { policy } : {}),
+    ...(typeof body['ownerRef'] === 'string' ? { ownerRef: body['ownerRef'] } : {}),
+    ...(typeof body['note'] === 'string' ? { note: body['note'] } : {}),
+  };
+  const updated = await services.zones.updateZone(scopeKey, id, patch);
+  if (updated === null) throw new MapApiNotFoundError('Zone not found');
+  return jsonResponse(200, { ok: true, scopeKey, zone: formatZoneDto(updated) });
+}
+
+async function handleZoneDelete(
+  segment: string,
+  url: URL,
+  request: Request,
+  services: MapApiServices,
+): Promise<Response> {
+  if (services.zones === undefined) {
+    return errorResponse(501, 'NOT_IMPLEMENTED', 'Zone deletion is not enabled on this server');
+  }
+  const scopeKey = await resolveRequestScopeKey(request, url, services);
+  const id = decodePathHotspotId(segment);
+  const removed = await services.zones.deleteZone(scopeKey, id);
+  if (!removed) throw new MapApiNotFoundError('Zone not found');
+  return jsonResponse(200, { ok: true, scopeKey, zoneId: id, removed: true });
+}
+
+async function handleZoneScan(url: URL, request: Request, services: MapApiServices): Promise<Response> {
+  if (services.zones?.scanZones === undefined) {
+    return errorResponse(501, 'NOT_IMPLEMENTED', 'Passive zone scan is not available');
+  }
+  const scopeKey = await resolveRequestScopeKey(request, url, services);
+  const body = await readJsonObjectBody(request);
+  const center = parseOptionalVec3(body['center'], 'center');
+  const radius = body['radius'] !== undefined ? Number(body['radius']) : undefined;
+  if (radius !== undefined && (!Number.isFinite(radius) || radius < 4 || radius > 24)) {
+    throw new MapApiArgumentError('radius must be in 4..24');
+  }
+  const result = await services.zones.scanZones(scopeKey, {
+    ...(center !== undefined ? { center } : {}),
+    ...(radius !== undefined ? { radius } : {}),
+  });
+  return jsonResponse(200, {
+    ok: true,
+    scopeKey,
+    createdCount: result.created.length,
+    updatedCount: result.updated.length,
+    skippedByActive: result.skippedByActive,
+    totalZones: result.totalZones,
+    created: result.created.map(formatZoneDto),
+    updated: result.updated.map(formatZoneDto),
+  });
+}
+
+/* -------------------------------------------------------------------------- */
 /* Routing                                                                    */
 /* -------------------------------------------------------------------------- */
 
@@ -561,40 +822,56 @@ type MapRouteKind =
   | 'inspect'
   | 'legend'
   | 'health'
-  | 'refresh';
+  | 'refresh'
+  | 'zones'
+  | 'zones_scan'
+  | 'zone_item';
 
 type MapRoute =
-  | { readonly kind: Exclude<MapRouteKind, 'hotspot'>; readonly allowedMethod: 'GET' | 'POST' }
-  | { readonly kind: 'hotspot'; readonly allowedMethod: 'GET'; readonly idSegment: string };
+  | { readonly kind: Exclude<MapRouteKind, 'hotspot' | 'zone_item' | 'zones'>; readonly allowedMethods: readonly ('GET' | 'POST' | 'PATCH' | 'DELETE')[] }
+  | { readonly kind: 'zones'; readonly allowedMethods: readonly ('GET' | 'POST')[] }
+  | { readonly kind: 'hotspot'; readonly allowedMethods: readonly ['GET']; readonly idSegment: string }
+  | { readonly kind: 'zone_item'; readonly allowedMethods: readonly ('PATCH' | 'DELETE')[]; readonly idSegment: string };
 
 function matchMapRoute(pathname: string): MapRoute | undefined {
   switch (pathname) {
     case '/api/map/scopes':
-      return { kind: 'scopes', allowedMethod: 'GET' };
+      return { kind: 'scopes', allowedMethods: ['GET'] };
     case '/api/map/scene':
     case '/api/map/snapshot':
-      return { kind: 'scene', allowedMethod: 'GET' };
+      return { kind: 'scene', allowedMethods: ['GET'] };
     case '/api/map/image':
     case '/api/map/image.png':
-      return { kind: 'image', allowedMethod: 'GET' };
+      return { kind: 'image', allowedMethods: ['GET'] };
     case '/api/map/hotspots':
-      return { kind: 'hotspots', allowedMethod: 'GET' };
+      return { kind: 'hotspots', allowedMethods: ['GET'] };
     case '/api/map/inspect':
-      return { kind: 'inspect', allowedMethod: 'GET' };
+      return { kind: 'inspect', allowedMethods: ['GET'] };
     case '/api/map/legend':
-      return { kind: 'legend', allowedMethod: 'GET' };
+      return { kind: 'legend', allowedMethods: ['GET'] };
     case '/api/map/health':
-      return { kind: 'health', allowedMethod: 'GET' };
+      return { kind: 'health', allowedMethods: ['GET'] };
     case '/api/map/refresh':
-      return { kind: 'refresh', allowedMethod: 'POST' };
+      return { kind: 'refresh', allowedMethods: ['POST'] };
+    case '/api/map/zones':
+      return { kind: 'zones', allowedMethods: ['GET', 'POST'] };
+    case '/api/map/zones/scan':
+      return { kind: 'zones_scan', allowedMethods: ['POST'] };
     default:
       break;
   }
-  const prefix = '/api/map/hotspots/';
-  if (pathname.startsWith(prefix)) {
-    const rest = pathname.slice(prefix.length);
+  const hotspotPrefix = '/api/map/hotspots/';
+  if (pathname.startsWith(hotspotPrefix)) {
+    const rest = pathname.slice(hotspotPrefix.length);
     if (rest !== '' && !rest.includes('/')) {
-      return { kind: 'hotspot', allowedMethod: 'GET', idSegment: rest };
+      return { kind: 'hotspot', allowedMethods: ['GET'], idSegment: rest };
+    }
+  }
+  const zonePrefix = '/api/map/zones/';
+  if (pathname.startsWith(zonePrefix)) {
+    const rest = pathname.slice(zonePrefix.length);
+    if (rest !== '' && !rest.includes('/')) {
+      return { kind: 'zone_item', allowedMethods: ['PATCH', 'DELETE'], idSegment: rest };
     }
   }
   return undefined;
@@ -608,9 +885,9 @@ async function routeMapRequest(
   const route = matchMapRoute(url.pathname);
   if (route === undefined) throw new MapApiNotFoundError('Route not found');
   const method = request.method.toUpperCase();
-  if (method !== route.allowedMethod) {
+  if (!(route.allowedMethods as readonly string[]).includes(method)) {
     return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', {
-      allow: route.allowedMethod,
+      allow: route.allowedMethods.join(', '),
     });
   }
   switch (route.kind) {
@@ -632,6 +909,16 @@ async function routeMapRequest(
       return handleHealth(services);
     case 'refresh':
       return handleRefresh(request, url, services);
+    case 'zones':
+      return method === 'POST'
+        ? handleZoneCreate(url, request, services)
+        : handleZonesList(url, request, services);
+    case 'zones_scan':
+      return handleZoneScan(url, request, services);
+    case 'zone_item':
+      return method === 'DELETE'
+        ? handleZoneDelete(route.idSegment, url, request, services)
+        : handleZoneUpdate(route.idSegment, url, request, services);
   }
 }
 

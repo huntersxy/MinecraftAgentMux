@@ -20,6 +20,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -97,8 +98,18 @@ public final class CompatEvents {
 
     @SubscribeEvent
     public static void onServerStopping(ServerStoppingEvent event) {
+        VanillaStarterItemCleaner.clearPending();
         CompatRegistryHttpServer.stop();
         LOG.info("[minecraftagentmux-compat] stopping; summary stats={}", CompatJson.toJson(CompatState.statsMap()));
+    }
+
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        try {
+            VanillaStarterItemCleaner.tick(event.getServer());
+        } catch (Throwable t) {
+            LOG.warn("[minecraftagentmux-compat] starter item cleanup tick failed: {}", t.toString());
+        }
     }
 
     @SubscribeEvent
@@ -109,6 +120,11 @@ public final class CompatEvents {
             } catch (Throwable t) {
                 LOG.warn("[minecraftagentmux-compat] onLogin tracking failed: {}", t.toString());
             }
+            try {
+                VanillaStarterItemCleaner.schedule(player);
+            } catch (Throwable t) {
+                LOG.warn("[minecraftagentmux-compat] starter item cleanup schedule failed: {}", t.toString());
+            }
             CompatContextEvents.record("player_joined", player, null, null, null);
         }
     }
@@ -116,6 +132,11 @@ public final class CompatEvents {
     @SubscribeEvent
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            try {
+                VanillaStarterItemCleaner.cancel(player);
+            } catch (Throwable ignored) {
+                // best effort
+            }
             try {
                 CompatState.onLogout(player);
             } catch (Throwable t) {

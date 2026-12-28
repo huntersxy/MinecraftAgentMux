@@ -462,6 +462,8 @@ export function createAcquisitionRuntimeServices(
       count: request.count,
       tablePos: request.tablePos,
       recipeId: request.recipeId,
+      ...(request.expectedResultCount !== undefined ? { expectedResultCount: request.expectedResultCount } : {}),
+      ...(request.preferredIngredients !== undefined ? { preferredIngredients: [...request.preferredIngredients] } : {}),
       ...contextArgs(ctx),
     };
     return await runGuarded('craft.craftAtMenu', ctx, clock, () => fn.call(raw, args));
@@ -536,21 +538,36 @@ export function createAcquisitionRuntimeServices(
   ): Promise<NavigationTaskResult | null> => {
     if (navigation === null) return null;
     assertActive('acquisition.goto', ctx, clock);
+    const target = {
+      kind: 'position' as const,
+      x: Math.floor(position.x),
+      y: Math.floor(position.y),
+      z: Math.floor(position.z),
+    };
     let result: NavigationTaskResult;
     try {
       result = await navigation.goto(
         {
-          target: {
-            kind: 'position',
-            x: Math.floor(position.x),
-            y: Math.floor(position.y),
-            z: Math.floor(position.z),
-          },
+          target,
           range: 3,
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         },
         ctx,
       );
+      // Fall back to zone-protected break/scaffold so hilly or enclosed stations
+      // remain reachable from pits and lower ledges.
+      if (!result.ok && result.reason !== 'CANCELLED' && result.state !== 'cancelled') {
+        result = await navigation.goto(
+          {
+            target,
+            range: 3,
+            allowBreak: true,
+            allowPlace: true,
+            timeoutMs: Math.max(timeoutMs ?? 0, 20000),
+          },
+          ctx,
+        );
+      }
     } catch (error: unknown) {
       throw normalizeOperationError('acquisition.goto', error);
     }
@@ -624,24 +641,84 @@ export function createAcquisitionRuntimeServices(
     const position = floorPosition(rawPosition);
     const timeoutMs = openOptions.timeoutMs ?? openTimeoutMs;
     assertActive('acquisition.openContainerAt', ctx, clock);
-    await gotoPosition(position, ctx, timeoutMs);
-    await closeQuietly(ctx);
-    await lookToward(position, ctx);
-    const useResult = await callInteract(
-      { action: 'use_block', x: position.x, y: position.y, z: position.z },
-      ctx,
-    );
-    const blockName = isRecord(useResult) && typeof useResult['block'] === 'string'
-      ? useResult['block']
-      : openOptions.block;
-    const view = await waitForOpen(timeoutMs, ctx);
-    if (view !== null) return view;
+    const openOnce = async (): Promise<{ view: MenuView | null; useResult: unknown; error?: unknown }> => {
+      await closeQuietly(ctx);
+      await lookToward(position, ctx);
+      try {
+        const useResult = await callInteract(
+          { action: 'use_block', x: position.x, y: position.y, z: position.z },
+          ctx,
+        );
+        const view = await waitForOpen(Math.min(timeoutMs, 4000), ctx);
+        return { view, useResult };
+      } catch (error: unknown) {
+        return { view: null, useResult: null, error };
+      }
+    };
+
+    let lastError: unknown = null;
+    let lastUseResult: unknown = null;
+    let approachedFirst = false;
+    try {
+      await gotoPosition(position, ctx, Math.min(timeoutMs, 25000));
+      approachedFirst = true;
+    } catch (error: unknown) {
+      lastError = error;
+    }
+    if (approachedFirst) {
+      const first = await openOnce();
+      if (first.view !== null) return first.view;
+      lastError = first.error ?? lastError;
+      lastUseResult = first.useResult;
+    }
+
+    if (navigation !== null) {
+      const bx = position.x;
+      const by = position.y;
+      const bz = position.z;
+      const offsets: readonly (readonly [number, number])[] = [
+        [0, 2], [0, -2], [2, 0], [-2, 0],
+        [2, 2], [-2, 2], [2, -2], [-2, -2],
+        [1, 2], [-1, 2], [1, -2], [-1, -2],
+      ];
+      for (const [dx, dz] of offsets) {
+        assertActive('acquisition.openContainerAt', ctx, clock);
+        let navOk = false;
+        try {
+          const navRes = await navigation.goto(
+            {
+              target: { kind: 'position', x: bx + dx, y: by, z: bz + dz },
+              range: 1.5,
+              allowBreak: false,
+              allowPlace: false,
+              timeoutMs: 7000,
+            },
+            ctx,
+          );
+          navOk = navRes.ok;
+        } catch {
+          navOk = false;
+        }
+        if (!navOk) continue;
+        const attempt = await openOnce();
+        if (attempt.view !== null) return attempt.view;
+        lastError = attempt.error ?? lastError;
+        lastUseResult = attempt.useResult ?? lastUseResult;
+      }
+    }
+
     const blocker = await blockedAbove(position, ctx);
+    if (lastError instanceof AgentError) throw lastError;
+    const useBlockName = isRecord(lastUseResult) && typeof lastUseResult['block'] === 'string'
+      ? lastUseResult['block']
+      : openOptions.block;
     throw new AgentError(
       CODES.ACTION_FAILED,
-      blocker !== null
-        ? `Container at (${position.x},${position.y},${position.z}) is blocked above by ${blocker}`
-        : `Container at (${position.x},${position.y},${position.z}) did not open (block=${blockName ?? 'unknown'})`,
+      lastError instanceof Error && lastError.message !== ''
+        ? `Could not open container at (${position.x},${position.y},${position.z}): ${lastError.message}`
+        : blocker !== null
+          ? `Container at (${position.x},${position.y},${position.z}) is blocked above by ${blocker}`
+          : `Container at (${position.x},${position.y},${position.z}) did not open (block=${useBlockName ?? 'unknown'})`,
       {
         action: 'acquisition.openContainerAt',
         reason: blocker !== null ? 'CONTAINER_BLOCKED_ABOVE' : 'CONTAINER_NOT_OPENED',
@@ -956,21 +1033,71 @@ export function createAcquisitionRuntimeServices(
 
   /* ---------------------------- workstation port ------------------------- */
 
+  const isLineOfSightBlocked = (error: unknown): boolean => {
+    if (!error || typeof error !== 'object') return false;
+    const err = error as { readonly reason?: unknown; readonly details?: unknown; readonly message?: unknown };
+    if (err.reason === 'LINE_OF_SIGHT_BLOCKED') return true;
+    if (err.details && typeof err.details === 'object' && (err.details as { reason?: unknown }).reason === 'LINE_OF_SIGHT_BLOCKED') return true;
+    return typeof err.message === 'string' && err.message.includes('LINE_OF_SIGHT_BLOCKED');
+  };
+
   const lineOfSight = async <T>(
     position: Vec3,
     interact: () => Promise<T>,
     ctx: ActionContext,
   ): Promise<T> => {
     let lastError: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      assertActive('acquisition.withLineOfSightRetry', ctx, clock);
+    try {
+      return await interact();
+    } catch (error: unknown) {
+      lastError = error;
+    }
+    assertActive('acquisition.withLineOfSightRetry', ctx, clock);
+    await lookToward(floorPosition(position), ctx);
+    await wait(100);
+    if (!isLineOfSightBlocked(lastError)) {
       try {
         return await interact();
       } catch (error: unknown) {
         lastError = error;
-        if (attempt === 2) break;
+      }
+    }
+    if (navigation !== null && isLineOfSightBlocked(lastError)) {
+      const bx = Math.floor(position.x);
+      const by = Math.floor(position.y);
+      const bz = Math.floor(position.z);
+      const offsets: readonly (readonly [number, number])[] = [
+        [2, 0], [-2, 0], [0, 2], [0, -2],
+        [2, 2], [-2, 2], [2, -2], [-2, -2],
+        [3, 0], [-3, 0], [0, 3], [0, -3],
+      ];
+      for (const [dx, dz] of offsets) {
+        assertActive('acquisition.withLineOfSightRetry', ctx, clock);
+        let navOk = false;
+        try {
+          const navRes = await navigation.goto(
+            {
+              target: { kind: 'position', x: bx + dx, y: by, z: bz + dz },
+              range: 1.6,
+              allowBreak: false,
+              allowPlace: false,
+              timeoutMs: 7000,
+            },
+            ctx,
+          );
+          navOk = navRes.ok;
+        } catch {
+          navOk = false;
+        }
+        if (!navOk) continue;
         await lookToward(floorPosition(position), ctx);
-        await wait(100);
+        await wait(120);
+        try {
+          return await interact();
+        } catch (error: unknown) {
+          lastError = error;
+          if (!isLineOfSightBlocked(error)) throw error;
+        }
       }
     }
     throw lastError instanceof AgentError
@@ -992,20 +1119,47 @@ export function createAcquisitionRuntimeServices(
         },
         ...(navigation !== null
           ? {
-            async approachBlock(position: Vec3, approachOptions: { readonly reach: number }, ctx: ActionContext): Promise<unknown> {
+            async approachBlock(
+              position: Vec3,
+              approachOptions: { readonly reach: number; readonly allowPlace?: boolean | undefined },
+              ctx: ActionContext,
+            ): Promise<unknown> {
               const range = Math.max(1, Math.min(8, Math.floor(approachOptions.reach)));
-              return await navigation.goto(
+              const target = {
+                kind: 'position' as const,
+                x: Math.floor(position.x),
+                y: Math.floor(position.y),
+                z: Math.floor(position.z),
+              };
+              let result = await navigation.goto(
                 {
-                  target: {
-                    kind: 'position' as const,
-                    x: Math.floor(position.x),
-                    y: Math.floor(position.y),
-                    z: Math.floor(position.z),
-                  },
+                  target,
                   range,
+                  allowPlace: approachOptions.allowPlace === true,
+                  allowBreak: false,
+                  timeoutMs: 15000,
                 },
                 ctx,
               );
+              if (!result.ok && result.reason !== 'CANCELLED' && result.state !== 'cancelled') {
+                result = await navigation.goto(
+                  {
+                    target,
+                    range,
+                    allowPlace: true,
+                    allowBreak: true,
+                    timeoutMs: 20000,
+                  },
+                  ctx,
+                );
+              }
+              if (!result.ok) {
+                throw new AgentError(CODES.ACTION_FAILED, result.message ?? 'Could not approach workstation', {
+                  reason: result.reason ?? 'NO_PATH',
+                  navResult: result,
+                });
+              }
+              return result;
             },
           }
           : {}),

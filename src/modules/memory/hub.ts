@@ -49,7 +49,7 @@ import {
   type RagStatsResult,
 } from './rag-engine.ts';
 import type { MemoryRepository } from './repository.ts';
-import { normalizeScope, sameScope, scopeKey } from './scope.ts';
+import { matchesScopeFamily, normalizeScope, sameScope, scopeKey, type MemoryScopeMatchMode } from './scope.ts';
 import type { JsonRecord, MemoryScope, Vec3 } from './types.ts';
 import { WorldMemory, type WorldSummary } from './world-memory.ts';
 
@@ -103,6 +103,7 @@ export interface HubSearchOptions {
   limit?: number | undefined;
   minScore?: number | undefined;
   useRemote?: boolean | undefined;
+  scopeMode?: MemoryScopeMatchMode;
 }
 
 export interface HubSearchResult extends JsonRecord {
@@ -125,6 +126,7 @@ export interface ContextPackOptions {
   position?: unknown;
   limit?: number | undefined;
   allScopes?: boolean;
+  scopeMode?: MemoryScopeMatchMode;
 }
 
 export interface ContextPackResult extends JsonRecord {
@@ -547,18 +549,24 @@ export class MemoryHub {
   async search(options: HubSearchOptions = {}): Promise<HubSearchResult> {
     const scope = options.scope ?? null;
     const allScopes = options.allScopes === true;
+    const scopeMode = options.scopeMode ?? 'server';
+    const familyPool = scopeMode === 'server' && scope !== null && !allScopes;
     const { domains: activeDomains, docs } = await this._collectDocuments({
       domains: options.domains,
-      scope: allScopes ? null : scope,
+      scope: allScopes || familyPool ? null : scope,
     });
-    const res = await this.rag.search(docs, {
+    const searchDocs = familyPool
+      ? docs.filter((doc) => matchesScopeFamily(doc.scope, scope, 'server'))
+      : docs;
+    const res = await this.rag.search(searchDocs, {
       query: options.query ?? '',
-      scope,
-      allScopes,
+      scope: familyPool ? null : scope,
+      allScopes: familyPool ? true : allScopes,
       position: toVec3(options.position),
       limit: options.limit ?? 10,
       minScore: options.minScore ?? 0.05,
       useRemote: options.useRemote,
+      scopeMode,
     });
     return {
       ok: true,
@@ -584,6 +592,7 @@ export class MemoryHub {
       position: options.position,
       limit: options.limit ?? 8,
       minScore: 0.05,
+      ...(options.scopeMode !== undefined ? { scopeMode: options.scopeMode } : {}),
     });
     const grouped: Record<MemoryDomain, RagHit[]> = { world: [], experience: [], incidents: [], chests: [] };
     for (const hit of res.hits) {

@@ -576,6 +576,9 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     && (!recipe.requiresTable
       || nearestCraftingTable !== null
       || (allowPlaceCraftingTable && hasCraftingTableInInventory));
+  const excessOutput = (recipe: EvaluatedRecipe): number => Math.max(0, recipe.willProduce - desiredCount);
+  const heavyOverproduction = (recipe: EvaluatedRecipe): boolean =>
+    recipe.willProduce > desiredCount && excessOutput(recipe) >= desiredCount;
   evaluatedRecipes.sort((a, b): number => {
     if (ready(a) !== ready(b)) return ready(a) ? -1 : 1;
     if (a.canCraftFromInventory !== b.canCraftFromInventory) return a.canCraftFromInventory ? -1 : 1;
@@ -583,8 +586,15 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     const missA = a.missingMaterials.reduce((sum, m) => sum + m.missing, 0);
     const missB = b.missingMaterials.reduce((sum, m) => sum + m.missing, 0);
     if (missA !== missB) return missA - missB;
-    return a.withdrawPlan.length - b.withdrawPlan.length
-      || a.subCraftSteps.length - b.subCraftSteps.length
+    if (a.withdrawPlan.length !== b.withdrawPlan.length) return a.withdrawPlan.length - b.withdrawPlan.length;
+    // Avoid picking bulk shortcut recipes (e.g. Quark 2 logs -> 16 sticks) when only a few items
+    // were requested and a low-waste recipe (e.g. 1 log -> 4 planks -> 4 sticks) is available.
+    const heavyA = heavyOverproduction(a);
+    const heavyB = heavyOverproduction(b);
+    if (heavyA !== heavyB) return heavyA ? 1 : -1;
+    const wasteDiff = excessOutput(a) - excessOutput(b);
+    if (wasteDiff !== 0) return wasteDiff;
+    return a.subCraftSteps.length - b.subCraftSteps.length
       || Number(a.requiresTable) - Number(b.requiresTable);
   });
 

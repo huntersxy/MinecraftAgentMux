@@ -271,6 +271,7 @@ interface MineflayerBotLike {
   activateBlock(block: MineflayerBlockLike, direction?: Vec3Like): Promise<void>;
   dig(block: MineflayerBlockLike, forceLook?: boolean, digFace?: Vec3Like): Promise<void>;
   digTime?: (block: MineflayerBlockLike) => number;
+  canHarvestBlock?: (block: MineflayerBlockLike) => boolean;
   stopDigging?: () => void;
   placeBlock(referenceBlock: MineflayerBlockLike, faceVector: Vec3Like): Promise<void>;
   _placeBlockWithOptions?: (
@@ -321,12 +322,6 @@ interface WorldIdentityRecord {
   readonly capturedAt: string;
 }
 
-interface SwimSurfaceMemo {
-  readonly bot: MineflayerBotLike;
-  readonly pos: Vec3Like;
-  readonly dimension: string | undefined;
-  readonly at: number;
-}
 
 interface TaskRuntimeLike {
   checkpoint(): Promise<void>;
@@ -548,7 +543,6 @@ export class MineflayerBackend extends EventEmitter {
   private _readyWindow: MineflayerWindowLike | null = null;
 
   private _ended = false;
-  private _swimSurface: SwimSurfaceMemo | null = null;
   private _lastDamage: UnknownRecord | null = null;
   private _lastDeath: UnknownRecord | null = null;
   private _pendingDeathMessage: { at: number; text: string } | null = null;
@@ -1366,16 +1360,18 @@ export class MineflayerBackend extends EventEmitter {
     const pos = ent?.position;
     const timeOfDay = bot.time?.timeOfDay ?? null;
     let inWater = Boolean(ent?.isInWater);
+    let headInWater = false;
     if (pos) {
       try {
         const feet = bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
         const head = bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 1), Math.floor(pos.z)));
         inWater = inWater || isWaterBlockName(feet?.name) || isWaterBlockName(head?.name);
+        headInWater = isWaterBlockName(head?.name);
       } catch {
         /* Keep Mineflayer's entity flag when block data is temporarily unavailable. */
       }
     }
-    const oxygen = inWater ? (bot.oxygenLevel ?? null) : null;
+    const oxygen = headInWater ? (bot.oxygenLevel ?? null) : null;
     const playersMap = bot.players ?? {};
     return {
       ...d,
@@ -1396,6 +1392,7 @@ export class MineflayerBackend extends EventEmitter {
       foodSaturation: bot.foodSaturation ?? null,
       oxygen,
       inWater,
+      headInWater,
       vehicle: bot.vehicle
         ? {
             id: bot.vehicle.id,
@@ -1455,7 +1452,7 @@ export class MineflayerBackend extends EventEmitter {
   async observe(args: UnknownRecord = {}): Promise<UnknownRecord> {
     const { bot } = this._requireInWorld();
     const blockQuery = args['action'] === 'blocks' ? args : undefined;
-    const radius = clampInt(args['radius'], blockQuery ? 1 : 2, 16, 8);
+    const radius = clampInt(args['radius'], blockQuery ? 1 : 2, blockQuery ? 32 : 16, 8);
     const entityRadius = clampInt(args['entityRadius'], 1, 64, 16);
     const includeBlocks = args['includeBlocks'] !== false;
     const includeEntities = args['includeEntities'] !== false;
@@ -1489,6 +1486,7 @@ export class MineflayerBackend extends EventEmitter {
     if (includeEntities) {
       nearbyEntities = this._listEntities(entityRadius, 30);
       out['nearbyEntities'] = nearbyEntities;
+      out['nearbyDrops'] = this._listDrops(entityRadius, undefined, 24);
     }
     if (includeInventory) out['inventory'] = this._inventorySnapshot();
     if (chatLimit > 0) out['chat'] = this.chatLog.slice(-chatLimit);
@@ -1537,6 +1535,7 @@ export class MineflayerBackend extends EventEmitter {
     counts: Record<string, number>;
     labels: Record<string, string>;
     nearest: Record<string, { x: number; y: number; z: number; distance: number }>;
+    positions: { name: string; x: number; y: number; z: number; distance: number }[];
     truncated: boolean;
   } {
     const { bot, entity } = this._requireInWorld();
@@ -1552,6 +1551,7 @@ export class MineflayerBackend extends EventEmitter {
     const counts: Record<string, number> = {};
     const nearest: Record<string, { x: number; y: number; z: number; distance: number }> = {};
     const nearestSq = new Map<string, number>();
+    const matchedPositions: { name: string; x: number; y: number; z: number; distance: number }[] = [];
     let scanned = 0;
     let unloaded = 0;
     let nonAir = 0;
@@ -1577,14 +1577,19 @@ export class MineflayerBackend extends EventEmitter {
           if (!name || name === 'air' || name === 'cave_air' || name === 'void_air') continue;
           nonAir += 1;
           counts[name] = (counts[name] ?? 0) + 1;
+          if (wanted && !wanted.has(normalizeItemName(name))) continue;
+          const distance = Math.round(Math.sqrt(d2) * 100) / 100;
           if (d2 < (nearestSq.get(name) ?? Infinity)) {
             nearestSq.set(name, d2);
             nearest[name] = {
               x: base.x + dx,
               y: base.y + dy,
               z: base.z + dz,
-              distance: Math.round(Math.sqrt(d2) * 100) / 100,
+              distance,
             };
+          }
+          if (matchedPositions.length < 512) {
+            matchedPositions.push({ name, x: base.x + dx, y: base.y + dy, z: base.z + dz, distance });
           }
         }
       }
@@ -1612,6 +1617,10 @@ export class MineflayerBackend extends EventEmitter {
       nearest: query
         ? Object.fromEntries(Object.entries(nearest).filter(([name]) => Object.hasOwn(sortedCounts, name)))
         : nearest,
+      positions: matchedPositions
+        .filter((entry) => !query || Object.hasOwn(sortedCounts, entry.name))
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, 128),
       truncated: matches.length > typeLimit,
     };
   }
@@ -2188,6 +2197,285 @@ export class MineflayerBackend extends EventEmitter {
     };
   }
 
+  nearbySigns(args: UnknownRecord = {}): UnknownRecord {
+    const { bot, entity } = this._requireInWorld();
+    const ox = Math.floor(typeof args['x'] === 'number' && Number.isFinite(args['x']) ? args['x'] : entity.position.x);
+    const oy = Math.floor(typeof args['y'] === 'number' && Number.isFinite(args['y']) ? args['y'] : entity.position.y);
+    const oz = Math.floor(typeof args['z'] === 'number' && Number.isFinite(args['z']) ? args['z'] : entity.position.z);
+    const radius = clampInt(args['radius'], 4, 64, 32);
+    const limit = clampInt(args['limit'], 1, 128, 32);
+
+    const extractComponentText = (raw: unknown): string => {
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed === '' || trimmed === '""' || trimmed === '{"text":""}') return '';
+        if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+          try {
+            return extractComponentText(JSON.parse(trimmed));
+          } catch {
+            return trimmed;
+          }
+        }
+        return trimmed;
+      }
+      if (Array.isArray(raw)) {
+        return raw.map((item) => extractComponentText(item)).join('');
+      }
+      if (!isRecord(raw)) return '';
+      if (typeof raw['type'] === 'string' && 'value' in raw) {
+        return extractComponentText(raw['value']);
+      }
+      let out = '';
+      if (typeof raw['text'] === 'string') out += raw['text'];
+      else if (isRecord(raw['text'])) out += extractComponentText(raw['text']);
+      if (typeof raw['translate'] === 'string' && out === '') out += raw['translate'];
+      if (Array.isArray(raw['extra'])) out += raw['extra'].map((item) => extractComponentText(item)).join('');
+      else if (isRecord(raw['extra'])) out += extractComponentText(raw['extra']);
+      return out;
+    };
+
+    const cleanLine = (line: string): string => line.replace(/§[0-9a-fk-or]/gi, '').replace(/\s+/g, ' ').trim();
+
+    const extractLinesFromNbtSide = (side: unknown): string[] => {
+      if (!isRecord(side)) return [];
+      const sideVal = isRecord(side['value']) ? side['value'] : side;
+      const messagesField = sideVal['messages'];
+      let list: unknown[] = [];
+      if (Array.isArray(messagesField)) {
+        list = messagesField;
+      } else if (isRecord(messagesField)) {
+        const mv = messagesField['value'];
+        if (Array.isArray(mv)) list = mv;
+        else if (isRecord(mv) && Array.isArray(mv['value'])) list = mv['value'];
+      }
+      return list.map((entry) => cleanLine(extractComponentText(entry))).filter((line) => line !== '');
+    };
+
+    const extractSignSides = (
+      tile: unknown,
+      block: unknown,
+    ): { readonly frontLines: string[]; readonly backLines: string[] } => {
+      let frontLines: string[] = [];
+      let backLines: string[] = [];
+      if (isRecord(tile)) {
+        const root = isRecord(tile['value']) ? tile['value'] : tile;
+        frontLines = extractLinesFromNbtSide(root['front_text']);
+        backLines = extractLinesFromNbtSide(root['back_text']);
+        if (frontLines.length === 0 && backLines.length === 0) {
+          const legacy: string[] = [];
+          for (const key of ['Text1', 'Text2', 'Text3', 'Text4']) {
+            if (root[key] !== undefined) {
+              const line = cleanLine(extractComponentText(root[key]));
+              if (line !== '') legacy.push(line);
+            }
+          }
+          frontLines = legacy;
+        }
+      }
+      if (frontLines.length === 0 && backLines.length === 0 && isRecord(block)) {
+        const getSignText = block['getSignText'];
+        if (typeof getSignText === 'function') {
+          try {
+            const rawSides = (getSignText as () => unknown).call(block);
+            if (Array.isArray(rawSides)) {
+              const rawFront = typeof rawSides[0] === 'string' ? rawSides[0] : '';
+              const rawBack = typeof rawSides[1] === 'string' ? rawSides[1] : '';
+              frontLines = rawFront.split(/\r?\n/).map(cleanLine).filter((line) => line !== '');
+              backLines = rawBack.split(/\r?\n/).map(cleanLine).filter((line) => line !== '');
+            }
+          } catch {
+            // Fallback to NBT-only extraction.
+          }
+        }
+      }
+      return { frontLines, backLines };
+    };
+
+    const getColumn = bot.world?.getColumn;
+    if (typeof getColumn !== 'function') {
+      return { ok: true, backend: 'mineflayer', origin: { x: ox, y: oy, z: oz }, radius, signs: [] };
+    }
+
+    const minCx = Math.floor((ox - radius) / 16);
+    const maxCx = Math.floor((ox + radius) / 16);
+    const minCz = Math.floor((oz - radius) / 16);
+    const maxCz = Math.floor((oz + radius) / 16);
+
+    const signs: {
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly block: string;
+      readonly frontLines: readonly string[];
+      readonly backLines: readonly string[];
+      readonly text: string;
+      readonly distance: number;
+    }[] = [];
+    const seen = new Set<string>();
+
+    for (let cx = minCx; cx <= maxCx; cx += 1) {
+      for (let cz = minCz; cz <= maxCz; cz += 1) {
+        const column: unknown = getColumn.call(bot.world, cx, cz);
+        if (!isRecord(column)) continue;
+        const blockEntities = column['blockEntities'];
+        if (!isRecord(blockEntities)) continue;
+        for (const [key, tile] of Object.entries(blockEntities)) {
+          const parts = key.split(',');
+          const lx = Number(parts[0]);
+          const ly = Number(parts[1]);
+          const lz = Number(parts[2]);
+          if (!Number.isInteger(lx) || !Number.isInteger(ly) || !Number.isInteger(lz)) continue;
+          const wx = cx * 16 + lx;
+          const wy = ly;
+          const wz = cz * 16 + lz;
+          const dist = Math.hypot(wx - ox, wy - oy, wz - oz);
+          if (dist > radius) continue;
+          const posId = `${wx},${wy},${wz}`;
+          if (seen.has(posId)) continue;
+          const block = bot.blockAt(new Vec3(wx, wy, wz), false);
+          const blockName = block?.name ?? '';
+          const tileRoot = isRecord(tile) && isRecord(tile['value']) ? tile['value'] : (isRecord(tile) ? tile : null);
+          const looksLikeSign = blockName.toLowerCase().includes('sign')
+            || (tileRoot !== null && ('front_text' in tileRoot || 'back_text' in tileRoot || 'Text1' in tileRoot));
+          if (!looksLikeSign) continue;
+          const { frontLines, backLines } = extractSignSides(tile, block);
+          const text = [...frontLines, ...backLines].join(' / ');
+          if (text === '') continue;
+          seen.add(posId);
+          signs.push({
+            x: wx,
+            y: wy,
+            z: wz,
+            block: blockName !== '' ? blockName : 'sign',
+            frontLines,
+            backLines,
+            text,
+            distance: Math.round(dist * 100) / 100,
+          });
+        }
+      }
+    }
+
+    signs.sort((a, b) => a.distance - b.distance);
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      origin: { x: ox, y: oy, z: oz },
+      radius,
+      total: signs.length,
+      signs: signs.slice(0, limit),
+    };
+  }
+
+  private _listDrops(
+    radius: number,
+    itemFilter?: string,
+    limit = 24,
+    center?: Vec3Like,
+  ): {
+    readonly radius: number;
+    readonly origin: { readonly x: number; readonly y: number; readonly z: number };
+    readonly total: number;
+    readonly totalCount: number;
+    readonly summaryByItem: Record<string, number>;
+    readonly drops: readonly {
+      readonly entityId: number;
+      readonly item: string;
+      readonly displayName: string;
+      readonly zhName?: string;
+      readonly count: number;
+      readonly position: { readonly x: number; readonly y: number; readonly z: number };
+      readonly distance: number;
+      readonly inWater: boolean;
+      readonly inLava: boolean;
+    }[];
+    readonly truncated: boolean;
+  } {
+    const { bot, entity: self } = this._requireInWorld();
+    const originVec = center ?? self.position;
+    const wanted = itemFilter !== undefined && itemFilter.trim() !== ''
+      ? normalizeItemName(itemFilter)
+      : null;
+    const wantedShort = wanted?.includes(':') ? wanted.slice(wanted.indexOf(':') + 1) : wanted;
+    const drops: {
+      readonly entityId: number;
+      readonly item: string;
+      readonly displayName: string;
+      readonly zhName?: string;
+      readonly count: number;
+      readonly position: { readonly x: number; readonly y: number; readonly z: number };
+      readonly distance: number;
+      readonly inWater: boolean;
+      readonly inLava: boolean;
+    }[] = [];
+    const summaryByItem: Record<string, number> = {};
+    let totalCount = 0;
+
+    for (const e of Object.values(bot.entities ?? {})) {
+      if (!e || e === self) continue;
+      const eName = normalizeItemName(e.name ?? e.displayName);
+      const droppedStack = entityItemStack(e);
+      if (!droppedStack && eName !== 'item' && eName !== 'item_stack') continue;
+      const dist = e.position.distanceTo(originVec);
+      if (!Number.isFinite(dist) || dist > radius) continue;
+      const serialized = droppedStack ? itemObj(droppedStack, bot.registry ?? null) : null;
+      const itemName = normalizeItemName(serialized?.name ?? 'item');
+      const itemShort = itemName.includes(':') ? itemName.slice(itemName.indexOf(':') + 1) : itemName;
+      if (wanted !== null && itemName !== wanted && itemShort !== wantedShort) continue;
+      const pos = posObj(e.position);
+      if (!pos) continue;
+      const count = serialized?.count ?? 1;
+      const bPos = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+      const bAt = bot.blockAt(bPos, false);
+      const bBelow = bot.blockAt(bPos.offset(0, -1, 0), false);
+      const inWater = isWaterBlockName(bAt?.name);
+      const inLava = isLavaBlockName(bAt?.name) || isLavaBlockName(bBelow?.name);
+      drops.push({
+        entityId: e.id,
+        item: itemName,
+        displayName: serialized?.displayName ?? itemName,
+        ...(serialized?.zhName ? { zhName: serialized.zhName } : {}),
+        count,
+        position: pos,
+        distance: Math.round(dist * 100) / 100,
+        inWater,
+        inLava,
+      });
+      summaryByItem[itemName] = (summaryByItem[itemName] ?? 0) + count;
+      totalCount += count;
+    }
+    drops.sort((a, b) => a.distance - b.distance);
+    const originPos = posObj(originVec) ?? { x: 0, y: 0, z: 0 };
+    return {
+      radius,
+      origin: originPos,
+      total: drops.length,
+      totalCount,
+      summaryByItem,
+      drops: drops.slice(0, limit),
+      truncated: drops.length > limit,
+    };
+  }
+
+  nearbyDrops(args: UnknownRecord = {}): UnknownRecord {
+    const { entity } = this._requireInWorld();
+    const radius = clampInt(args['radius'], 1, 64, 16);
+    const limit = clampInt(args['limit'], 1, 64, 24);
+    const itemFilter = typeof args['item'] === 'string' && args['item'].trim() !== ''
+      ? args['item'].trim()
+      : undefined;
+    const center = scanPoint(args['center']) ?? (
+      Number.isFinite(Number(args['x'])) && Number.isFinite(Number(args['y'])) && Number.isFinite(Number(args['z']))
+        ? new Vec3(Number(args['x']), Number(args['y']), Number(args['z']))
+        : entity.position
+    );
+    return {
+      ok: true,
+      backend: 'mineflayer',
+      ...this._listDrops(radius, itemFilter, limit, center),
+    };
+  }
+
   blocksAt(args: UnknownRecord = {}): Promise<UnknownRecord> {
     const { bot } = this._requireInWorld();
     const rawPositions = args['positions'];
@@ -2563,7 +2851,7 @@ export class MineflayerBackend extends EventEmitter {
       }
       const tableCenter = tableTarget.offset(0.5, 0.5, 0.5);
       const distance = this._checkReach(bot, tableCenter);
-      this._checkLineOfSight(bot, tableCenter, [tableTarget]);
+      this._checkAnyVisibleFaceLineOfSight(bot, tableTarget, [tableTarget]);
       this.logger.info('craft workstation access verified', {
         item: wanted,
         tablePos: { x: tableTarget.x, y: tableTarget.y, z: tableTarget.z },
@@ -2589,7 +2877,26 @@ export class MineflayerBackend extends EventEmitter {
         throw new AgentError(CODES.TIMEOUT, 'Inventory sync timed out during crafting');
       }
     };
+    const clearInvCraftGrid = async (): Promise<void> => {
+      if (!invWin || tableBlock) return;
+      let clearedAny = false;
+      for (let gridSlot = 1; gridSlot <= 4; gridSlot += 1) {
+        if (invWin.slots?.[gridSlot]) {
+          try {
+            await bot.clickWindow(gridSlot, 0, 1);
+            clearedAny = true;
+          } catch {
+            /* best effort cleanup */
+          }
+        }
+      }
+      if (clearedAny) {
+        await this._waitTicks(2).catch((): void => undefined);
+        await sync();
+      }
+    };
     await sync();
+    await clearInvCraftGrid();
     if (invWin?.selectedItem) {
       throw new AgentError(CODES.ACTION_FAILED, 'Empty the inventory cursor before crafting');
     }
@@ -2598,11 +2905,25 @@ export class MineflayerBackend extends EventEmitter {
     const prefix = `mineflayer:${wanted}:`;
     const recipeId = args['recipeId'];
     const isExactRecipeId = typeof recipeId === 'string' && recipeId.startsWith(prefix);
+    const rawExpectedResultCount = Number(args['expectedResultCount']);
+    const expectedResultCount = Number.isFinite(rawExpectedResultCount) && rawExpectedResultCount > 0
+      ? Math.floor(rawExpectedResultCount)
+      : null;
+    const rawPreferredIngredients = args['preferredIngredients'];
+    const preferredIngredients = Array.isArray(rawPreferredIngredients) && rawPreferredIngredients.length > 0
+      ? new Set(
+          rawPreferredIngredients
+            .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+            .map((entry) => normalizeItemName(entry)),
+        )
+      : null;
+
     const recipesAll = bot.recipesAll(itemDef.id, null, true);
     const selected = isExactRecipeId ? (recipesAll[Number(recipeId.slice(prefix.length))] ?? null) : null;
     const usableAtTable = (candidate: MineflayerRecipeLike | null | undefined): candidate is MineflayerRecipeLike =>
       Boolean(candidate && (!candidate.requiresTable || Boolean(tableBlock)));
     const recipesFor = bot.recipesFor(itemDef.id, null, 1, tableBlock);
+    const craftableSet = new Set<MineflayerRecipeLike>(recipesFor);
     const recipeCandidates: MineflayerRecipeLike[] = [];
     const addCandidate = (candidate: MineflayerRecipeLike | null | undefined): void => {
       if (candidate && !recipeCandidates.includes(candidate)) recipeCandidates.push(candidate);
@@ -2610,7 +2931,52 @@ export class MineflayerBackend extends EventEmitter {
     addCandidate(selected);
     for (const candidate of recipesFor) addCandidate(candidate);
     for (const candidate of recipesAll) addCandidate(candidate);
-    const initialRecipe = recipeCandidates.find(usableAtTable);
+
+    const candidateConsumedNames = (candidate: MineflayerRecipeLike): string[] => {
+      const names: string[] = [];
+      if (!Array.isArray(candidate.delta)) return names;
+      for (const d of candidate.delta) {
+        if (d.count >= 0) continue;
+        const defName = bot.registry?.items?.[d.id]?.name;
+        if (typeof defName === 'string' && defName !== '') {
+          names.push(normalizeItemName(defName));
+        }
+      }
+      return names;
+    };
+
+    const scoreCandidate = (candidate: MineflayerRecipeLike): number => {
+      let score = 0;
+      if (candidate === selected) score += 1000;
+      if (craftableSet.has(candidate)) score += 60;
+      const outCount = Math.max(1, candidate.result?.count ?? 1);
+      if (expectedResultCount !== null) {
+        if (outCount === expectedResultCount) score += 300;
+        else score -= 250 + Math.abs(outCount - expectedResultCount) * 5;
+      } else {
+        // Without an explicit expectedResultCount, mildly prefer smaller output batches over bulk shortcuts.
+        score -= outCount;
+      }
+      if (preferredIngredients !== null && preferredIngredients.size > 0) {
+        const consumed = candidateConsumedNames(candidate);
+        if (consumed.length > 0) {
+          const allMatch = consumed.every((name) => preferredIngredients.has(name));
+          const anyMatch = consumed.some((name) => preferredIngredients.has(name));
+          if (allMatch) score += 180;
+          else if (anyMatch) score += 40;
+          else score -= 140;
+        }
+      }
+      return score;
+    };
+
+    const rankedUsable = recipeCandidates
+      .filter(usableAtTable)
+      .map((candidate, idx) => ({ candidate, score: scoreCandidate(candidate), idx }))
+      .sort((a, b) => b.score - a.score || a.idx - b.idx)
+      .map((entry) => entry.candidate);
+
+    const initialRecipe = rankedUsable[0];
     if (!initialRecipe || (isExactRecipeId && !selected) || (initialRecipe.requiresTable && !tableBlock)) {
       throw new AgentError(
         CODES.ACTION_FAILED,
@@ -2620,11 +2986,12 @@ export class MineflayerBackend extends EventEmitter {
     let recipe: MineflayerRecipeLike = initialRecipe;
 
     let craftedOps = 0;
+    let desyncRetries = 0;
     for (let i = 0; i < times; i++) {
       const batch = tableBlock ? times : 1;
       let crafted = false;
       let lastCraftError: unknown = null;
-      const candidates: MineflayerRecipeLike[] = [recipe, ...recipeCandidates.filter((c): boolean => c !== recipe)].filter(usableAtTable);
+      const candidates: MineflayerRecipeLike[] = [recipe, ...rankedUsable.filter((c): boolean => c !== recipe)];
       for (const candidate of candidates) {
         try {
           await bot.craft(candidate, batch, tableBlock);
@@ -2633,6 +3000,7 @@ export class MineflayerBackend extends EventEmitter {
           break;
         } catch (error: unknown) {
           lastCraftError = error;
+          await clearInvCraftGrid().catch((): void => undefined);
         }
       }
       if (!crafted) {
@@ -2640,6 +3008,7 @@ export class MineflayerBackend extends EventEmitter {
         const recipeDiagnostics = candidates.map((candidate) => ({
           requiresTable: Boolean(candidate.requiresTable),
           result: candidate.result?.name ?? candidate.result?.displayName ?? wanted,
+          resultCount: candidate.result?.count ?? 1,
           delta: Array.isArray(candidate.delta)
             ? candidate.delta.map((d) => ({
                 id: d.id,
@@ -2656,7 +3025,7 @@ export class MineflayerBackend extends EventEmitter {
           recipeDiagnostics,
         });
       }
-      await this._waitTicks(2);
+      await this._waitTicks(3);
       await sync();
       const cursor = invWin?.selectedItem;
       if (invWin && cursor?.type === itemDef.id) {
@@ -2674,9 +3043,19 @@ export class MineflayerBackend extends EventEmitter {
           carried: itemObj(invWin.selectedItem),
         });
       }
+      await clearInvCraftGrid();
       const produced = (this._inventorySnapshot().counts[wanted] ?? 0) - beforeCount;
       const resultCount = Math.max(1, recipe.result?.count ?? 1);
       craftedOps = Math.floor(Math.max(0, produced) / resultCount);
+      if (craftedOps < i + 1 && !tableBlock && desyncRetries < 1) {
+        // Recover from NeoForge/1.21.1 stateId desync right after a preceding sub-craft.
+        desyncRetries += 1;
+        await this._waitTicks(4);
+        await sync();
+        await clearInvCraftGrid();
+        i -= 1;
+        continue;
+      }
       if (tableBlock || craftedOps < i + 1) break;
     }
 
@@ -2686,6 +3065,7 @@ export class MineflayerBackend extends EventEmitter {
       ok: craftedOps >= times,
       backend: 'mineflayer',
       item: wanted,
+      recipeResultCount: Math.max(1, recipe.result?.count ?? 1),
       craftOperations: craftedOps,
       beforeCount,
       afterCount,
@@ -2768,7 +3148,11 @@ export class MineflayerBackend extends EventEmitter {
     const { bot, entity } = this._requireInWorld();
     const { ticks, durationMs, controls } = movement(args);
     const { forward, strafe, jump, sprint, sneak } = controls;
-    const allowWater = args['allowWater'] === true;
+    const startFeet = entity.position.floored();
+    const startInWater = Boolean(entity.isInWater)
+      || isWaterBlockName(bot.blockAt(startFeet)?.name)
+      || isWaterBlockName(bot.blockAt(startFeet.offset(0, 1, 0))?.name);
+    const allowWater = args['allowWater'] === true || startInWater;
     const emergencyEscape = args['emergencyEscape'] === true;
     const signal = isRecord(args['signal']) ? (args['signal'] as { aborted?: boolean }) : undefined;
     if (
@@ -2801,30 +3185,10 @@ export class MineflayerBackend extends EventEmitter {
       if (sprint) set('sprint', true);
       if (sneak) set('sneak', true);
       let remaining = ticks;
-      const prior = this._swimSurface;
-      let lastBreath: Vec3Like | null = prior?.bot === bot
-        && prior.dimension === bot.game?.dimension
-        && Date.now() - prior.at < 10000
-        && prior.pos.distanceTo(start) < 6
-        ? prior.pos
-        : null;
       while (remaining > 0 && !signal?.aborted) {
         if (bot.health === 0 || !bot.entity) {
           safetyAbort = { reason: 'DEATH', message: 'Movement ended on death' };
           break;
-        }
-        if (allowWater && jump && bot.entity.isInWater) {
-          const feet = bot.entity.position.floored();
-          const head = bot.blockAt(feet.offset(0, 1, 0));
-          const overhead = bot.blockAt(feet.offset(0, 2, 0));
-          if (head && isAirBlockName(head) && overhead && isAirBlockName(overhead)) {
-            lastBreath = bot.entity.position.clone();
-            this._swimSurface = { bot, pos: lastBreath, dimension: bot.game?.dimension, at: Date.now() };
-          }
-          if (isWaterBlockName(head?.name) && overhead?.boundingBox === 'block') {
-            safetyAbort = { reason: 'DANGER_DROWNING', message: 'Blocked surface above swimmer' };
-            break;
-          }
         }
         const slice = Math.min(2, remaining);
         await this._waitTicks(slice);
@@ -2854,16 +3218,6 @@ export class MineflayerBackend extends EventEmitter {
         }
         const ridingVehicle = Boolean(bot.vehicle);
         const allowWaterHere = allowWater || ridingVehicle;
-        const headSubmerged = isWaterBlockName(headBlock?.name);
-        if (water && allowWaterHere && headSubmerged
-          && typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel <= 8) {
-          safetyAbort = {
-            reason: 'DANGER_DROWNING',
-            message: 'Low oxygen; stop horizontal movement and surface',
-            details: { oxygen: bot.oxygenLevel },
-          };
-          break;
-        }
         if (water && !allowWaterHere) {
           safetyAbort = {
             reason: 'DANGER_DROWNING',
@@ -2879,60 +3233,6 @@ export class MineflayerBackend extends EventEmitter {
             details: { health: bot.health },
           };
           break;
-        }
-      }
-      if (allowWater && safetyAbort?.reason === 'DANGER_DROWNING' && bot.health !== 0 && bot.entity) {
-        for (const key of ['forward', 'back', 'left', 'right', 'sneak', 'sprint']) set(key, false);
-        set('jump', true);
-        const findOpenSurface = (origin: Vec3Like): Vec3Like | null => {
-          const base = origin.floored();
-          let best: Vec3Like | null = null;
-          let bestDist = Infinity;
-          for (let dx = -4; dx <= 4; dx++) {
-            for (let dz = -4; dz <= 4; dz++) {
-              if (dx === 0 && dz === 0) continue;
-              for (let dy = 0; dy <= 2; dy++) {
-                const feet = base.offset(dx, dy, dz);
-                const feetB = bot.blockAt(feet);
-                const headB = bot.blockAt(feet.offset(0, 1, 0));
-                const overB = bot.blockAt(feet.offset(0, 2, 0));
-                if (!feetB || !headB || !overB) continue;
-                if (isLavaBlockName(feetB.name) || isLavaBlockName(headB.name)) continue;
-                if (feetB.boundingBox === 'block') continue;
-                if (!isAirBlockName(headB) || !isAirBlockName(overB)) continue;
-                const dist = Math.hypot(dx, dy, dz);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  best = feet.offset(0.5, 0, 0.5);
-                }
-              }
-            }
-          }
-          return best;
-        };
-        const curPos = bot.entity.position;
-        const usableLastBreath = lastBreath && Math.hypot(lastBreath.x - curPos.x, lastBreath.z - curPos.z) > 0.45
-          ? lastBreath
-          : null;
-        const retreat = usableLastBreath ?? findOpenSurface(curPos) ?? start;
-        for (let n = 0; n < 30 && !signal?.aborted && bot.health !== 0; n++) {
-          const curEnt = this._currentEntity();
-          if (!curEnt) break;
-          const p = curEnt.position;
-          const dx = retreat.x - p.x;
-          const dz = retreat.z - p.z;
-          const reverse = Math.hypot(dx, dz) > 0.45 && isWaterBlockName(bot.blockAt(p.floored().offset(0, 1, 0))?.name);
-          if (reverse) await this.look({ yaw: (Math.atan2(-dx, dz) * 180) / Math.PI, pitch: 0 });
-          set('forward', reverse);
-          await this._waitTicks(2);
-          const afterEnt = this._currentEntity();
-          if (
-            !afterEnt
-            || ((bot.oxygenLevel ?? 20) > 8
-              && (!afterEnt.isInWater || isAirBlockName(bot.blockAt(afterEnt.position.floored().offset(0, 1, 0)))))
-          ) {
-            break;
-          }
         }
       }
     } finally {
@@ -2988,10 +3288,6 @@ export class MineflayerBackend extends EventEmitter {
 
   private _isActive(): boolean {
     return this.connected && this.inWorld;
-  }
-
-  private _currentEntity(): MineflayerEntityLike | undefined {
-    return this.bot?.entity;
   }
 
   private _checkReach(bot: MineflayerBotLike, target: Vec3Like): number {
@@ -3164,7 +3460,58 @@ export class MineflayerBackend extends EventEmitter {
     return new Vec3(Math.floor(Number(x)), Math.floor(Number(y)), Math.floor(Number(z)));
   }
 
-  private async _ensureAutoDigTool(bot: MineflayerBotLike, block: MineflayerBlockLike): Promise<{ tool: string } | null> {
+  private _canPillarJumpPlace(
+    bot: MineflayerBotLike,
+    entity: MineflayerEntityLike,
+    target: Vec3Like,
+    faceVec: Vec3Like | undefined,
+  ): boolean {
+    if (faceVec?.x !== 0 || faceVec.y !== 1 || faceVec.z !== 0) return false;
+    if (bot.vehicle || entity.isInLava) return false;
+    const feetX = Math.floor(entity.position.x);
+    const feetY = Math.floor(entity.position.y);
+    const feetZ = Math.floor(entity.position.z);
+    if (feetX !== target.x || feetZ !== target.z || feetY !== target.y) return false;
+    const headroom = bot.blockAt(target.offset(0, 2, 0));
+    if (!headroom || (!isAirBlockName(headroom) && !isReplaceableBlock(headroom))) return false;
+    return true;
+  }
+
+  private async _performPillarJumpPlace(
+    bot: MineflayerBotLike,
+    reference: MineflayerBlockLike,
+    target: Vec3Like,
+  ): Promise<boolean> {
+    const faceVec = new Vec3(0, 1, 0);
+    await bot.lookAt(reference.position.offset(0.5, 1.0, 0.5), true).catch((): void => undefined);
+    bot.setControlState('jump', true);
+    let placed = false;
+    try {
+      for (let tick = 0; tick < 14; tick += 1) {
+        await this._waitTicks(1);
+        const curY = bot.entity?.position.y;
+        if (typeof curY === 'number' && curY >= target.y + 1.02) {
+          await bot.placeBlock(reference, faceVec);
+          placed = true;
+          break;
+        }
+      }
+    } finally {
+      try {
+        bot.setControlState('jump', false);
+      } catch {
+        /* ignore */
+      }
+    }
+    await this._waitTicks(3);
+    return placed;
+  }
+
+  private async _ensureAutoDigTool(
+    bot: MineflayerBotLike,
+    block: MineflayerBlockLike,
+    harvest = false,
+  ): Promise<{ tool: string; restoreQuickBarSlot: number | null } | null> {
     if (!bot.registry || typeof bot.inventory?.items !== 'function') return null;
     const registry = bot.registry;
     const moddedTools = bot._moddedRegistry?.tools ?? null;
@@ -3184,11 +3531,11 @@ export class MineflayerBackend extends EventEmitter {
       inventory,
       registry,
       moddedTools,
-      harvest: false,
+      harvest,
       preserveRequiredHeldWeapon: true,
     });
     if (plan.selectedName) {
-      if (!plan.needsEquip) return { tool: plan.selectedName };
+      if (!plan.needsEquip) return { tool: plan.selectedName, restoreQuickBarSlot: null };
       const item = bot.inventory.items().find((it): boolean => normalizeItemName(it.name) === plan.selectedName);
       if (!item) {
         throw new AgentError(CODES.ACTION_FAILED, `No inventory stack for ${plan.selectedName}`, {
@@ -3210,7 +3557,16 @@ export class MineflayerBackend extends EventEmitter {
         await this._waitTicks(1).catch((): void => undefined);
         bot.updateHeldItem?.();
         heldName = normalizeItemName(bot.heldItem?.name ?? '');
-        if (heldName === plan.selectedName) return { tool: plan.selectedName };
+        if (heldName === plan.selectedName) {
+          if (harvest && typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)) {
+            throw new AgentError(CODES.ACTION_FAILED, `${plan.selectedName} cannot harvest ${block.name ?? 'block'}`, {
+              reason: 'MISSING_HARVEST_TOOL',
+              item: plan.selectedName,
+              block: block.name,
+            });
+          }
+          return { tool: plan.selectedName, restoreQuickBarSlot: null };
+        }
       }
       throw new AgentError(
         CODES.ACTION_FAILED,
@@ -3218,40 +3574,36 @@ export class MineflayerBackend extends EventEmitter {
         { reason: 'EQUIP_NOT_CONFIRMED', requested: plan.selectedName, held: heldName || null, block: block.name },
       );
     }
+    if (harvest && (plan.missingHarvestTool
+      || (typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)))) {
+      throw new AgentError(
+        CODES.ACTION_FAILED,
+        `No held or inventory tool can harvest ${block.name ?? 'block'}${plan.heldName ? ` (currently holding ${plan.heldName})` : ''}`,
+        { reason: 'MISSING_HARVEST_TOOL', block: block.name, held: plan.heldName },
+      );
+    }
     if (plan.needsUnequip) {
       const slots = bot.inventory.slots ?? [];
       let safeSlot = -1;
       for (let quick = 0; quick < 9; quick++) {
-        const item = slots[36 + quick];
-        if (!item) {
+        if (!slots[36 + quick]) {
           safeSlot = quick;
           break;
         }
-        if (safeSlot < 0 && !isDurabilityItem(item, ctx)) safeSlot = quick;
       }
       if (safeSlot < 0) {
-        throw new AgentError(
-          CODES.ACTION_FAILED,
-          `No safe bare-hand slot for ${block.name ?? 'block'}; refusing to dig with ${plan.heldName ?? 'tool'}`,
-          { reason: 'BARE_HAND_UNAVAILABLE', block: block.name, held: plan.heldName },
-        );
+        return { tool: plan.heldName ?? 'held', restoreQuickBarSlot: null };
       }
+      const priorQuickBar = typeof bot.quickBarSlot === 'number' ? bot.quickBarSlot : null;
       bot.setQuickBarSlot(safeSlot);
       const heldAfter = bot.heldItem;
       if (heldAfter && isDurabilityItem(heldAfter, ctx)) {
-        throw new AgentError(
-          CODES.ACTION_FAILED,
-          `Bare-hand slot switch for ${block.name ?? 'block'} was not confirmed`,
-          {
-            reason: 'BARE_HAND_NOT_CONFIRMED',
-            block: block.name,
-            held: normalizeItemName(heldAfter.name ?? '') || null,
-          },
-        );
+        if (priorQuickBar !== null) bot.setQuickBarSlot(priorQuickBar);
+        return { tool: plan.heldName ?? 'held', restoreQuickBarSlot: null };
       }
-      return { tool: 'bare_hand' };
+      return { tool: 'bare_hand', restoreQuickBarSlot: priorQuickBar };
     }
-    return { tool: 'bare_hand' };
+    return { tool: plan.heldName ?? 'bare_hand', restoreQuickBarSlot: null };
   }
 
   async interact(args: UnknownRecord = {}): Promise<UnknownRecord> {
@@ -3260,6 +3612,20 @@ export class MineflayerBackend extends EventEmitter {
     const rawAction = args['action'];
     const action = typeof rawAction === 'string' ? rawAction.toLowerCase() : '';
     switch (action) {
+      case 'close_container':
+      case 'close_window': {
+        const hadWindow = Boolean(bot.currentWindow);
+        if (bot.currentWindow) {
+          try {
+            bot.closeWindow(bot.currentWindow);
+          } catch {
+            /* ignore stale window close error */
+          }
+          bot.currentWindow = null;
+        }
+        await this._waitTicks(2).catch((): void => undefined);
+        return { backend: 'mineflayer', action, ok: true, closed: hadWindow, state: this.state() };
+      }
       case 'use_item': {
         const offhand = Boolean(args['offhand']);
         const holdTicks = clampInt(args['holdTicks'], 0, 600, 0);
@@ -3279,6 +3645,7 @@ export class MineflayerBackend extends EventEmitter {
         return {
           backend: 'mineflayer',
           action,
+          ok: true,
           used: true,
           holdTicks,
           itemBefore: before,
@@ -3333,14 +3700,33 @@ export class MineflayerBackend extends EventEmitter {
           || (heldBefore === 'bucket'
             && (isLavaBlockName(block.name) || normalizeItemName(block.name) === 'powder_snow'));
         const fillingContainer = isFluidContainer && isCollectibleFluid;
+        const adjacentForPillar = faceVec ? target.offset(faceVec.x, faceVec.y, faceVec.z) : null;
+        const adjacentBlockBefore = adjacentForPillar ? bot.blockAt(adjacentForPillar) : null;
+        const interactiveTarget = isContainerWithLid(block)
+          || isOpenableBlock(block)
+          || isWorkstationBlockName(block)
+          || isBedBlockName(block);
+        const shouldPillarInUseBlock = args['allowPillar'] !== false
+          && !interactiveTarget
+          && !fillingContainer
+          && heldBefore !== ''
+          && doesBlockCollideOnPlacement(heldBefore)
+          && adjacentForPillar !== null
+          && (!adjacentBlockBefore || isReplaceableBlock(adjacentBlockBefore))
+          && this._canPillarJumpPlace(bot, entity, adjacentForPillar, faceVec);
         const wantSneak = args['sneak'] === true;
         const prevSneak = wantSneak ? bot.getControlState('sneak') : false;
+        let pillared = false;
         try {
-          if (wantSneak && !prevSneak) {
-            bot.setControlState('sneak', true);
-            await this._waitTicks(1).catch((): void => undefined);
+          if (shouldPillarInUseBlock) {
+            pillared = await this._performPillarJumpPlace(bot, block, adjacentForPillar);
+          } else {
+            if (wantSneak && !prevSneak) {
+              bot.setControlState('sneak', true);
+              await this._waitTicks(1).catch((): void => undefined);
+            }
+            await bot.activateBlock(block, faceVec);
           }
-          await bot.activateBlock(block, faceVec);
         } catch (error: unknown) {
           throw new AgentError(
             CODES.ACTION_FAILED,
@@ -3356,7 +3742,7 @@ export class MineflayerBackend extends EventEmitter {
             }
           }
         }
-        await this._waitTicks(4);
+        if (!pillared) await this._waitTicks(4);
         if (fillingContainer && normalizeItemName(bot.heldItem?.name ?? '') === heldBefore) {
           await bot.lookAt(hitPoint, true).catch((): void => undefined);
           bot.activateItem();
@@ -3385,6 +3771,7 @@ export class MineflayerBackend extends EventEmitter {
         return {
           backend: 'mineflayer',
           action,
+          ok: true,
           used: true,
           target: posObj(target),
           block: block.name,
@@ -3419,92 +3806,124 @@ export class MineflayerBackend extends EventEmitter {
         const dist = this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
         let face: Vec3Like | undefined;
         let resolved = false;
+        const harvest = args['harvest'] === true;
         const clearedOccluders = new Set<string>();
-        for (let attempt = 0; attempt < 16; attempt += 1) {
-          try {
-            face = this._digFace(bot, target);
-            resolved = true;
-            break;
-          } catch (error: unknown) {
-            const details = isRecord(error) ? asRecord(error['details']) : {};
-            const blocker = isRecord(details['blocker']) ? details['blocker'] : null;
-            if (!blocker || isStructureBlockName(blocker)) throw error;
-            const bx = Number(blocker['x']);
-            const by = Number(blocker['y']);
-            const bz = Number(blocker['z']);
-            if (![bx, by, bz].every(Number.isFinite)) throw error;
-            const blockerPos = new Vec3(Math.floor(bx), Math.floor(by), Math.floor(bz));
-            const blockerKey = `${blockerPos.x},${blockerPos.y},${blockerPos.z}`;
-            if (clearedOccluders.has(blockerKey)) throw error;
-            clearedOccluders.add(blockerKey);
-            const blockerBlock = bot.blockAt(blockerPos);
-            if (!blockerBlock || blockerBlock.name === 'air' || isStructureBlockName(blockerBlock)) throw error;
-            this._checkReach(bot, blockerPos.offset(0.5, 0.5, 0.5));
-            await this._ensureAutoDigTool(bot, blockerBlock);
-            const timeoutMs = clampInt(Math.max(5000, Math.ceil(bot.digTime?.(blockerBlock) ?? 0) + 2500), 500, 60000, 30000);
-            if (!(await finishWithin(bot.dig(blockerBlock, true), timeoutMs))) {
-              bot.stopDigging?.();
-              throw error;
+        let restoreQuickBarSlot: number | null = null;
+        try {
+          for (let attempt = 0; attempt < 5; attempt += 1) {
+            try {
+              face = this._digFace(bot, target);
+              resolved = true;
+              break;
+            } catch (error: unknown) {
+              const details = isRecord(error) ? asRecord(error['details']) : {};
+              const blocker = isRecord(details['blocker']) ? details['blocker'] : null;
+              if (!blocker || isStructureBlockName(blocker)) throw error;
+              const bx = Number(blocker['x']);
+              const by = Number(blocker['y']);
+              const bz = Number(blocker['z']);
+              if (![bx, by, bz].every(Number.isFinite)) throw error;
+              const blockerPos = new Vec3(Math.floor(bx), Math.floor(by), Math.floor(bz));
+              const blockerKey = `${blockerPos.x},${blockerPos.y},${blockerPos.z}`;
+              if (clearedOccluders.has(blockerKey)) throw error;
+              clearedOccluders.add(blockerKey);
+              const blockerBlock = bot.blockAt(blockerPos);
+              if (!blockerBlock || blockerBlock.name === 'air' || isStructureBlockName(blockerBlock)) throw error;
+              this._checkReach(bot, blockerPos.offset(0.5, 0.5, 0.5));
+              const blockerTool = await this._ensureAutoDigTool(bot, blockerBlock, false);
+              const timeoutMs = clampInt(Math.max(5000, Math.ceil(bot.digTime?.(blockerBlock) ?? 0) + 2500), 500, 45000, 30000);
+              try {
+                if (!(await finishWithin(bot.dig(blockerBlock, true), timeoutMs))) {
+                  bot.stopDigging?.();
+                  throw error;
+                }
+              } finally {
+                if (blockerTool && blockerTool.restoreQuickBarSlot !== null && typeof bot.quickBarSlot === 'number') {
+                  bot.setQuickBarSlot(blockerTool.restoreQuickBarSlot);
+                  await this._waitTicks(1).catch((): void => undefined);
+                }
+              }
+              await this._waitTicks(2).catch((): void => undefined);
             }
-            await this._waitTicks(2).catch((): void => undefined);
+          }
+          if (!resolved) {
+            throw new AgentError(CODES.ACTION_FAILED, 'Could not resolve a visible dig face', { reason: 'LINE_OF_SIGHT_BLOCKED' });
+          }
+          if (args['expectedBlock'] && normalizeItemName(block.name) !== normalizeItemName(args['expectedBlock'])) {
+            throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', {
+              reason: 'TARGET_CHANGED',
+              actual: block.name,
+            });
+          }
+          const toolChoice = await this._ensureAutoDigTool(bot, block, harvest);
+          restoreQuickBarSlot = toolChoice?.restoreQuickBarSlot ?? null;
+          const live = bot.blockAt(target);
+          if (!live || live.name !== block.name) {
+            throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed while equipping the tool', {
+              reason: 'TARGET_CHANGED',
+              actual: live?.name ?? null,
+            });
+          }
+          block = live;
+          const t0 = Date.now();
+          const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 300000, 30000);
+          let estimatedDigMs = 0;
+          if (typeof bot.digTime === 'function') {
+            try {
+              const rawDigMs = bot.digTime(block);
+              if (typeof rawDigMs === 'number' && Number.isFinite(rawDigMs) && rawDigMs > 0) {
+                estimatedDigMs = Math.ceil(rawDigMs);
+              }
+            } catch {
+              /* ignore unsupported digTime calculation */
+            }
+          }
+          const strictTimeout = args['strictTimeout'] === true;
+          const capMs = strictTimeout ? requestedTimeoutMs : 45000;
+          if (!strictTimeout && estimatedDigMs > capMs) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              `Block ${block.name} would take ~${estimatedDigMs}ms to dig with ${toolChoice?.tool ?? 'held item'}; refusing to stand still`,
+              { reason: 'DIG_TOO_SLOW', block: block.name, estimatedDigMs, tool: toolChoice?.tool ?? null },
+            );
+          }
+          const timeoutMs = strictTimeout
+            ? requestedTimeoutMs
+            : Math.min(capMs, Math.max(requestedTimeoutMs, estimatedDigMs + 5000));
+          if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
+            bot.stopDigging?.();
+            throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
+              reason: 'DIG_TIMEOUT',
+              block: block.name,
+              estimatedDigMs,
+              tool: toolChoice?.tool ?? null,
+            });
+          }
+          await this._waitTicks(1).catch((): void => undefined);
+          const after = bot.blockAt(target);
+          const broken = Boolean(after && after.name !== block.name);
+          return {
+            ok: broken,
+            backend: 'mineflayer',
+            action,
+            broken,
+            blockBefore: block.name,
+            blockAfter: after?.name ?? null,
+            target: posObj(target),
+            distance: r3(dist),
+            elapsedMs: Date.now() - t0,
+            clearedOccluders: clearedOccluders.size,
+            tool: toolChoice?.tool ?? null,
+            state: this.state(),
+          };
+        } finally {
+          if (restoreQuickBarSlot !== null && typeof bot.quickBarSlot === 'number') {
+            const item = (bot.inventory?.slots ?? [])[36 + restoreQuickBarSlot];
+            if (item && isDurabilityItem(item, { registry: bot.registry })) {
+              bot.setQuickBarSlot(restoreQuickBarSlot);
+            }
           }
         }
-        if (!resolved) {
-          throw new AgentError(CODES.ACTION_FAILED, 'Could not resolve a visible dig face', { reason: 'LINE_OF_SIGHT_BLOCKED' });
-        }
-        if (args['expectedBlock'] && normalizeItemName(block.name) !== normalizeItemName(args['expectedBlock'])) {
-          throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since planning', {
-            reason: 'TARGET_CHANGED',
-            actual: block.name,
-          });
-        }
-        await this._ensureAutoDigTool(bot, block);
-        const live = bot.blockAt(target);
-        if (!live || live.name !== block.name) {
-          throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed while equipping the tool', {
-            reason: 'TARGET_CHANGED',
-            actual: live?.name ?? null,
-          });
-        }
-        block = live;
-        const t0 = Date.now();
-        const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 60000, 30000);
-        // Adapt timeout to actual block digTime (+ network margin) so callers passing a tight
-        // holdMs never abort a block at 99% completion unless strictTimeout is explicitly set.
-        let estimatedDigMs = 0;
-        if (typeof bot.digTime === 'function') {
-          try {
-            const rawDigMs = bot.digTime(block);
-            if (typeof rawDigMs === 'number' && Number.isFinite(rawDigMs) && rawDigMs > 0) {
-              estimatedDigMs = Math.ceil(rawDigMs);
-            }
-          } catch {
-            /* ignore unsupported digTime calculation */
-          }
-        }
-        const strictTimeout = args['strictTimeout'] === true;
-        const timeoutMs = strictTimeout
-          ? requestedTimeoutMs
-          : clampInt(Math.max(requestedTimeoutMs, estimatedDigMs + 2500), 500, 60000, 30000);
-        if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
-          bot.stopDigging?.();
-          throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`);
-        }
-        await this._waitTicks(1).catch((): void => undefined);
-        const after = bot.blockAt(target);
-        const broken = Boolean(after && after.name !== block.name);
-        return {
-          ok: broken,
-          backend: 'mineflayer',
-          action,
-          broken,
-          blockBefore: block.name,
-          blockAfter: after?.name ?? null,
-          target: posObj(target),
-          distance: r3(dist),
-          elapsedMs: Date.now() - t0,
-          state: this.state(),
-        };
       }
       case 'place_block': {
         const target = this._blockVec(args['x'], args['y'], args['z']);
@@ -3544,20 +3963,25 @@ export class MineflayerBackend extends EventEmitter {
         }
         if (!bot.heldItem) throw new AgentError(CODES.ACTION_FAILED, 'No block item held in main hand');
         const heldBeforeName = normalizeItemName(bot.heldItem.name ?? '');
+        let usePillarJump = false;
         if (doesBlockCollideOnPlacement(heldBeforeName)) {
           const facing = typeof args['facing'] === 'string' ? args['facing'] : undefined;
           const footprint = placementFootprint(target, heldBeforeName, facing);
           if (playerOverlapsFootprint(entity.position, footprint)) {
-            throw new AgentError(
-              CODES.ACTION_FAILED,
-              `Cannot place ${heldBeforeName || 'block'} at ${target.toString()}: player overlaps placement footprint`,
-              {
-                reason: 'PLACEMENT_OVERLAPS_PLAYER',
-                target: posObj(target),
-                footprint,
-                playerPosition: posObj(entity.position),
-              },
-            );
+            if (args['allowPillar'] !== false && this._canPillarJumpPlace(bot, entity, target, faceVec)) {
+              usePillarJump = true;
+            } else {
+              throw new AgentError(
+                CODES.ACTION_FAILED,
+                `Cannot place ${heldBeforeName || 'block'} at ${target.toString()}: player overlaps placement footprint`,
+                {
+                  reason: 'PLACEMENT_OVERLAPS_PLAYER',
+                  target: posObj(target),
+                  footprint,
+                  playerPosition: posObj(entity.position),
+                },
+              );
+            }
           }
         }
         const destBeforeName = normalizeItemName(dest?.name ?? 'air');
@@ -3579,7 +4003,7 @@ export class MineflayerBackend extends EventEmitter {
           : undefined;
         const desiredYawDeg = rawFacing ? this._placementYawForFacing(heldBeforeName, rawFacing) : null;
         const hasExplicitOrientation = desiredYawDeg !== null || pitchArg !== undefined;
-        if (hasExplicitOrientation) {
+        if (!usePillarJump && hasExplicitOrientation) {
           const rad = (deg: number): number => (deg * Math.PI) / 180;
           const yawRad = desiredYawDeg !== null ? Math.PI - rad(desiredYawDeg) : (entity.yaw ?? 0);
           const pitchRad = pitchArg !== undefined
@@ -3590,24 +4014,28 @@ export class MineflayerBackend extends EventEmitter {
         }
         // Sneak when placing against interactive blocks (chests, furnaces, doors, tables, beds)
         // so the server places the held block instead of opening/toggling the reference block.
-        const needsSneak = isContainerWithLid(reference)
+        const needsSneak = !usePillarJump && (isContainerWithLid(reference)
           || isOpenableBlock(reference)
           || isWorkstationBlockName(reference)
-          || isBedBlockName(reference);
+          || isBedBlockName(reference));
         const prevSneak = needsSneak ? bot.getControlState('sneak') : false;
         try {
-          if (needsSneak && !prevSneak) {
-            bot.setControlState('sneak', true);
-            await this._waitTicks(1).catch((): void => undefined);
-          }
-          if (typeof bot._placeBlockWithOptions === 'function' && (hasExplicitOrientation || half !== undefined)) {
-            await bot._placeBlockWithOptions(reference, faceVec, {
-              swingArm: 'right',
-              ...(half !== undefined ? { half } : {}),
-              ...(hasExplicitOrientation ? { forceLook: 'ignore' as const } : {}),
-            });
+          if (usePillarJump) {
+            await this._performPillarJumpPlace(bot, reference, target);
           } else {
-            await bot.placeBlock(reference, faceVec);
+            if (needsSneak && !prevSneak) {
+              bot.setControlState('sneak', true);
+              await this._waitTicks(1).catch((): void => undefined);
+            }
+            if (typeof bot._placeBlockWithOptions === 'function' && (hasExplicitOrientation || half !== undefined)) {
+              await bot._placeBlockWithOptions(reference, faceVec, {
+                swingArm: 'right',
+                ...(half !== undefined ? { half } : {}),
+                ...(hasExplicitOrientation ? { forceLook: 'ignore' as const } : {}),
+              });
+            } else {
+              await bot.placeBlock(reference, faceVec);
+            }
           }
         } finally {
           if (needsSneak && !prevSneak) {
@@ -3618,7 +4046,7 @@ export class MineflayerBackend extends EventEmitter {
             }
           }
         }
-        await this._waitTicks(2);
+        if (!usePillarJump) await this._waitTicks(2);
         const after = bot.blockAt(target);
         const afterName = normalizeItemName(after?.name ?? 'air');
         const placed = Boolean(

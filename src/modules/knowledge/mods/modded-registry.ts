@@ -24,7 +24,7 @@ const VANILLA_AXES: readonly string[] = ['wooden_axe', 'stone_axe', 'iron_axe', 
 const VANILLA_SHOVELS: readonly string[] = ['wooden_shovel', 'stone_shovel', 'iron_shovel', 'golden_shovel', 'diamond_shovel', 'netherite_shovel'];
 const VANILLA_HOES: readonly string[] = ['wooden_hoe', 'stone_hoe', 'iron_hoe', 'golden_hoe', 'diamond_hoe', 'netherite_hoe'];
 
-const MAX_RECIPE_VARIANTS = 64;
+const MAX_RECIPE_VARIANTS = 128;
 
 export type ModdedRegistrySnapshot = Record<string, unknown>;
 

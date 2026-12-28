@@ -26,6 +26,8 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue SANITIZE_VANILLA_PACKETS;
     private static final ModConfigSpec.BooleanValue DROP_PARTICLES_VANILLA;
     private static final ModConfigSpec.IntValue VANILLA_VIEW_DISTANCE;
+    private static final ModConfigSpec.BooleanValue STRIP_STARTER_ITEMS_VANILLA;
+    private static final ModConfigSpec.ConfigValue<List<? extends String>> VANILLA_STARTER_ITEMS;
     private static final ModConfigSpec.BooleanValue ANNOUNCE_MARKER;
     private static final ModConfigSpec.ConfigValue<String> ADAPTER_ID;
     private static final ModConfigSpec.BooleanValue LOG_SKIPPED;
@@ -77,6 +79,23 @@ public final class CompatConfig {
         VANILLA_VIEW_DISTANCE = b
                 .comment("Cap chunk view distance sent to vanilla-protocol (bot) connections (0 = use server view-distance). 5 chunks = 80 blocks radius (-58% loaded/sent chunks vs 8) while real NeoForge clients keep full server view-distance.")
                 .defineInRange("vanillaClientViewDistance", 5, 0, 32);
+        STRIP_STARTER_ITEMS_VANILLA = b
+                .comment("For vanilla-protocol (bot) connections, strip configured first-join starter items (guide books, manuals, etc.) shortly after login so AI inventories are not cluttered. Real NeoForge clients keep all starter items unchanged.")
+                .define("stripStarterItemsForVanillaClients", true);
+        VANILLA_STARTER_ITEMS = b
+                .comment("Starter item ids to strip for vanilla-protocol connections when stripStarterItemsForVanillaClients is enabled. Supports plain item ids (e.g. \"fidworkblock:startbook\") and Patchouli book specifiers (e.g. \"patchouli:guide_book#bakeries:baking_guide\").")
+                .defineListAllowEmpty("vanillaStarterItemsToStrip", List.of(
+                        "adorablehamsterpets:hamster_guide_book",
+                        "fidworkblock:startbook",
+                        "flavor_immersed_daily_argo:guide_book",
+                        "flavor_immersed_daily_argo:fishing_handbook",
+                        "maid_smart:blueprint_book",
+                        "maid_smart:schedule_book",
+                        "touhou_little_maid:smart_slab_init",
+                        "patchouli:guide_book#touhou_little_maid:memorizable_gensokyo",
+                        "patchouli:guide_book#bakeries:baking_guide",
+                        "patchouli:guide_book#maid_restaurant:your_maid_serves"
+                ), o -> o instanceof String s && !s.isBlank());
         ANNOUNCE_MARKER = b
                 .comment("Append the [minecraftagentmux:adapter=<adapterId>] marker to the SLP MOTD at server start so MinecraftAgentMux auto-routing detects this mod. MinecraftAgentMux also recognizes the legacy [mc-agent:adapter=<id>] marker.")
                 .define("announceAdapterMarker", true);
@@ -146,8 +165,50 @@ public final class CompatConfig {
     }
 
     private static volatile OptionalChannelRules optionalChannelRules = OptionalChannelRules.EMPTY;
+    private static volatile List<String> vanillaStarterItemRules = List.of();
 
     private CompatConfig() {}
+
+    public static void refreshVanillaStarterItems() {
+        List<? extends String> entries;
+        try {
+            entries = VANILLA_STARTER_ITEMS.get();
+        } catch (Throwable ignored) {
+            vanillaStarterItemRules = List.of();
+            return;
+        }
+        if (entries == null || entries.isEmpty()) {
+            vanillaStarterItemRules = List.of();
+            return;
+        }
+        List<String> normalized = new java.util.ArrayList<>(entries.size());
+        for (String raw : entries) {
+            if (raw == null) continue;
+            String s = raw.trim().toLowerCase(Locale.ROOT);
+            if (!s.isEmpty()) normalized.add(s);
+        }
+        vanillaStarterItemRules = List.copyOf(normalized);
+    }
+
+    public static List<String> vanillaStarterItemsToStrip() {
+        List<String> cached = vanillaStarterItemRules;
+        if (!cached.isEmpty()) return cached;
+        try {
+            List<? extends String> entries = VANILLA_STARTER_ITEMS.get();
+            if (entries != null && !entries.isEmpty()) {
+                List<String> normalized = new java.util.ArrayList<>(entries.size());
+                for (String raw : entries) {
+                    if (raw == null) continue;
+                    String s = raw.trim().toLowerCase(Locale.ROOT);
+                    if (!s.isEmpty()) normalized.add(s);
+                }
+                return List.copyOf(normalized);
+            }
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return List.of();
+    }
 
     public static void refreshOptionalNetworkChannels() {
         List<? extends String> entries;
@@ -260,6 +321,10 @@ public final class CompatConfig {
             /* fallback */
         }
         return 5;
+    }
+
+    public static boolean stripStarterItemsForVanillaClients() {
+        return get(STRIP_STARTER_ITEMS_VANILLA, true);
     }
 
     public static boolean announceAdapterMarker() {

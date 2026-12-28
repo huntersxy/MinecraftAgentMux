@@ -224,6 +224,7 @@ public final class CompatState {
     private static final AtomicLong MENUS_OPENED = new AtomicLong();
     private static final AtomicLong MENU_CLICKS = new AtomicLong();
     private static final AtomicLong APPLES_GIVEN = new AtomicLong();
+    private static final AtomicLong STARTER_ITEMS_STRIPPED = new AtomicLong();
     private static volatile String serverStartedAt = null;
     private static volatile String adapterMarkerAnnounced = null;
 
@@ -451,6 +452,10 @@ public final class CompatState {
         APPLES_GIVEN.incrementAndGet();
     }
 
+    public static void addStarterItemsStripped(int count) {
+        if (count > 0) STARTER_ITEMS_STRIPPED.addAndGet(count);
+    }
+
     public static long getOutboundDropped() {
         return OUTBOUND_DROPPED.get();
     }
@@ -494,6 +499,7 @@ public final class CompatState {
         MENUS_OPENED.set(0);
         MENU_CLICKS.set(0);
         APPLES_GIVEN.set(0);
+        STARTER_ITEMS_STRIPPED.set(0);
     }
 
     public static Map<String, Object> statsMap() {
@@ -521,6 +527,7 @@ public final class CompatState {
         m.put("menusOpened", MENUS_OPENED.get());
         m.put("menuClicks", MENU_CLICKS.get());
         m.put("applesGiven", APPLES_GIVEN.get());
+        m.put("starterItemsStripped", STARTER_ITEMS_STRIPPED.get());
         m.put("activeCompatSessions", SESSIONS.size());
         return m;
     }
@@ -663,6 +670,7 @@ public final class CompatState {
         m.put("sanitizeVanillaPackets", CompatConfig.sanitizeVanillaPackets());
         m.put("dropParticlesForVanillaClients", CompatConfig.dropParticlesForVanillaClients());
         m.put("vanillaClientViewDistance", CompatConfig.vanillaClientViewDistance());
+        m.put("stripStarterItemsForVanillaClients", CompatConfig.stripStarterItemsForVanillaClients());
         m.put("announceAdapterMarker", CompatConfig.announceAdapterMarker());
         m.put("adapterId", CompatConfig.adapterId());
         m.put("logSkippedPayloads", CompatConfig.logSkippedPayloads());

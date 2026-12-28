@@ -10,6 +10,8 @@
  * unchanged as structured results.
  */
 import type { ActionContext, LoggerPort, SessionIdentity } from '../../ports/index.ts';
+import type { MemoryModule, Vec3 as MemoryVec3 } from '../../modules/memory/index.ts';
+import type { ZoneManager } from '../../modules/perception/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
 import type {
   CustomPresetSource,
@@ -40,6 +42,7 @@ import {
 } from './service-adapters.ts';
 import type {
   CraftToolService,
+  DropPickupService,
   InventoryToolService,
   NavigationToolService,
   SearchToolService,
@@ -47,6 +50,9 @@ import type {
 } from './service-adapters.ts';
 import { createObserveHandler } from './observe-tools.ts';
 import type { ObserveToolOptions } from './observe-tools.ts';
+import { createZoneHandler } from './zone-tools.ts';
+import type { ZoneHandlerDependencies } from './zone-tools.ts';
+import { createMemoryToolSystem } from './memory-tools.ts';
 import { createDomainToolDefinitions, createDomainToolHandler } from './domain-tools.ts';
 import type { DomainCategoryInput } from './domain-tools.ts';
 import type { SurvivalTask } from './survival-task.ts';
@@ -81,11 +87,17 @@ export interface BindToolRuntimeOptions {
   readonly host?: SessionToolHost | null;
   readonly navigation?: NavigationToolService | null;
   readonly search?: SearchToolService | null;
+  readonly dropPickup?: DropPickupService | null;
   readonly craft?: CraftToolService | null;
   readonly smelt?: SmeltToolService | null;
   /** Optional inventory service; when omitted `mc_inventory` goes through `host.inventory`. */
   readonly inventory?: InventoryToolService | null;
   readonly observe?: ObserveToolOptions;
+  readonly zone?: Omit<ZoneHandlerDependencies, 'host' | 'logger' | 'fallbackIdentity'>;
+  readonly memory?: MemoryModule | null;
+  readonly getIdentity?: () => SessionIdentity | null;
+  readonly readPosition?: () => Promise<MemoryVec3 | null>;
+  readonly zoneManager?: ZoneManager | null;
   /** Preset registry backing dynamic domain entries (`mc_fishing`, ...). */
   readonly presetRegistry?: PresetRegistry | null;
   /** Explicit domain categories; defaults to `presetRegistry.listCategories()`. */
@@ -147,8 +159,22 @@ export function bindToolRuntime(options: BindToolRuntimeOptions = {}): BoundTool
     ...(fallbackIdentity !== undefined ? { fallbackIdentity } : {}),
   });
 
+  const memorySystem = options.memory !== null && options.memory !== undefined
+    ? createMemoryToolSystem({
+      memory: options.memory,
+      getIdentity: options.getIdentity ?? (() => fallbackIdentity ?? null),
+      ...(options.readPosition !== undefined ? { readPosition: options.readPosition } : {}),
+      presetRegistry,
+      zoneManager: options.zoneManager ?? null,
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    })
+    : null;
+
   const bind = <Input, Output>(name: string, handler: ToolHandler<Input, Output>): void => {
-    registry.bind(name, handler, { replace: true });
+    const effective = memorySystem !== null && name !== 'memory'
+      ? memorySystem.wrap(name, handler)
+      : handler;
+    registry.bind(name, effective, { replace: true });
   };
 
   const callHost = async (
@@ -214,11 +240,24 @@ export function bindToolRuntime(options: BindToolRuntimeOptions = {}): BoundTool
 
   /* ------------------------------- advanced ---------------------------------- */
   bind('search', createSearchHandler(options.search, handlerDefaults));
-  bind('get', createGetHandler(options.search, handlerDefaults));
+  bind('get', createGetHandler(options.search, {
+    ...handlerDefaults,
+    ...(options.dropPickup !== undefined ? { dropPickup: options.dropPickup } : {}),
+  }));
   bind('craft', createCraftHandler(options.craft, handlerDefaults));
   bind('smelt', createSmeltHandler(options.smelt, handlerDefaults));
   bind('goto', createGotoHandler(options.navigation, handlerDefaults));
   bind('follow', createFollowHandler(options.navigation, handlerDefaults));
+  bind('zone', createZoneHandler({
+    ...(options.zone ?? {}),
+    host: options.host ?? null,
+    ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    ...(fallbackIdentity !== undefined ? { fallbackIdentity } : {}),
+  }));
+
+  bind('memory', memorySystem !== null
+    ? memorySystem.handler
+    : () => { throw bindingUnavailable('mc_memory', 'memory module'); });
 
   /* -------------------------------- domain ----------------------------------- */
   for (const definition of domainDefinitions) {

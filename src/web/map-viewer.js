@@ -1874,6 +1874,24 @@ export function createMapViewer(rootEl, options = {}) {
       const box = hotspot.bounds;
       if (isRecord(box) && isRecord(box.min) && isRecord(box.max)
         && [box.min.x, box.min.z, box.max.x, box.max.z].every((v) => finiteNumber(v) !== null)) {
+        const bufferRadius = isRecord(hotspot.metadata) ? finiteNumber(hotspot.metadata.bufferRadius) : null;
+        if (bufferRadius !== null && bufferRadius > 0) {
+          const bufPoints = [
+            { x: box.min.x - bufferRadius, z: box.min.z - bufferRadius },
+            { x: box.max.x + bufferRadius, z: box.min.z - bufferRadius },
+            { x: box.max.x + bufferRadius, z: box.max.z + bufferRadius },
+            { x: box.min.x - bufferRadius, z: box.max.z + bufferRadius },
+          ].map((corner) => toViewport(corner));
+          if (bufPoints.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y))) {
+            ctx.save();
+            ctx.setLineDash([5, 4]);
+            tracePolygon(ctx, bufPoints);
+            ctx.strokeStyle = hexToRgba(color, 0.55);
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
         const points = [
           { x: box.min.x, z: box.min.z },
           { x: box.max.x, z: box.min.z },

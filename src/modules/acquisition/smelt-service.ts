@@ -81,6 +81,9 @@ export interface SmeltCollectResult {
   readonly inventory?: unknown;
   readonly recoveredFromDroppedStation?: boolean | undefined;
   readonly stationMissing?: boolean | undefined;
+  readonly reason?: string | undefined;
+  readonly message?: string | undefined;
+  readonly checked?: readonly WorkstationRef[] | undefined;
 }
 
 export type SmeltResult =
@@ -121,6 +124,7 @@ function parseExplicitPosition(raw: Readonly<Record<string, unknown>>): Vec3 | n
 
 class DefaultSmeltService implements SmeltService {
   private readonly deps: SmeltDeps;
+  private lastFurnacePos: Vec3 | null = null;
 
   constructor(deps: SmeltDeps) {
     this.deps = deps;
@@ -357,52 +361,88 @@ class DefaultSmeltService implements SmeltService {
         { stations },
       );
     }
-    const targetFurnace: WorkstationRef = furnacePos;
+    // Without an explicit position, prefer the last used furnace and scan a few
+    // nearby furnaces for active work / ready output instead of a random empty one.
+    const orderedFurnaces: WorkstationRef[] = [];
+    if (explicitPos === null) {
+      if (this.lastFurnacePos !== null) {
+        const lp = this.lastFurnacePos;
+        const remembered = furnaces.find((f) => f.x === lp.x && f.y === lp.y && f.z === lp.z)
+          ?? { x: lp.x, y: lp.y, z: lp.z, name: stations[0] ?? 'furnace' };
+        orderedFurnaces.push(remembered);
+      }
+      for (const f of furnaces) {
+        if (!orderedFurnaces.some((o) => o.x === f.x && o.y === f.y && o.z === f.z)) orderedFurnaces.push(f);
+      }
+    } else {
+      orderedFurnaces.push(furnacePos);
+    }
 
     if (action === 'status') {
-      await this.openFurnace(targetFurnace, ctx);
-      try {
-        const cont = parseContainerView(await backend.container(ctx));
-        this.emit({ action, stage: 'status' }, ctx);
-        return {
-          ok: true,
-          action: 'status',
-          pos: targetFurnace,
-          input: cont.slots[0]?.item?.raw ?? null,
-          fuel: cont.slots[1]?.item?.raw ?? null,
-          output: cont.slots[2]?.item?.raw ?? null,
-        };
-      } finally {
-        await this.closeQuietly(ctx);
+      const toCheck = orderedFurnaces.slice(0, 4);
+      let fallback: SmeltStatusResult | null = null;
+      for (const candidate of toCheck) {
+        await this.openFurnace(candidate, ctx);
+        try {
+          const cont = parseContainerView(await backend.container(ctx));
+          const input = cont.slots[0]?.item?.raw ?? null;
+          const fuel = cont.slots[1]?.item?.raw ?? null;
+          const output = cont.slots[2]?.item?.raw ?? null;
+          const result: SmeltStatusResult = { ok: true, action: 'status', pos: candidate, input, fuel, output };
+          fallback ??= result;
+          if (input !== null || fuel !== null || output !== null) {
+            this.lastFurnacePos = { x: candidate.x, y: candidate.y, z: candidate.z };
+            this.emit({ action, stage: 'status' }, ctx);
+            return result;
+          }
+        } finally {
+          await this.closeQuietly(ctx);
+        }
       }
+      if (fallback !== null) return fallback;
     }
 
     if (action === 'collect') {
-      const invBefore = parseInventory(await backend.inventory(ctx));
-      await this.openFurnace(targetFurnace, ctx);
-      try {
-        const cont = parseContainerView(await backend.container(ctx));
-        const outputItem = cont.slots[2]?.item;
-        if (outputItem && (!item || outputItem.name === item)) {
-          await backend.takeOutput(
-            { slot: 2, ...(item ? { item } : {}) },
-            ctx,
-          );
+      const checked: WorkstationRef[] = [];
+      for (const candidate of orderedFurnaces.slice(0, 4)) {
+        checked.push(candidate);
+        const invBefore = parseInventory(await backend.inventory(ctx));
+        try {
+          await this.openFurnace(candidate, ctx);
+        } catch {
+          await this.closeQuietly(ctx);
+          continue;
         }
-      } finally {
-        await this.closeQuietly(ctx);
+        try {
+          const cont = parseContainerView(await backend.container(ctx));
+          const outputItem = cont.slots[2]?.item;
+          if (outputItem && (!item || outputItem.name === item)) {
+            await backend.takeOutput({ slot: 2, ...(item ? { item } : {}) }, ctx);
+          }
+        } finally {
+          await this.closeQuietly(ctx);
+        }
+        const invAfter = parseInventory(await backend.inventory(ctx));
+        const collected = collectedItems(invBefore.counts, invAfter.counts);
+        if (Object.keys(collected).length > 0) {
+          this.lastFurnacePos = { x: candidate.x, y: candidate.y, z: candidate.z };
+          this.emit({ action, stage: 'collect', collectedCount: Object.keys(collected).length }, ctx);
+          return { ok: true, action: 'collect', pos: candidate, collected, inventory: inventorySnapshot(invAfter) };
+        }
       }
-      const invAfter = parseInventory(await backend.inventory(ctx));
-      const collected = collectedItems(invBefore.counts, invAfter.counts);
-      this.emit({ action, stage: 'collect', collectedCount: Object.keys(collected).length }, ctx);
+      this.emit({ action, stage: 'collect', collectedCount: 0 }, ctx);
       return {
-        ok: Object.keys(collected).length > 0,
+        ok: false,
         action: 'collect',
-        pos: targetFurnace,
-        collected,
-        inventory: inventorySnapshot(invAfter),
+        pos: checked[0] ?? furnacePos,
+        collected: {},
+        reason: 'NO_SMELTED_OUTPUT_READY',
+        message: `Checked ${checked.length} nearby furnace(s) but none had matching smelted output ready`,
+        checked,
       };
     }
+
+    const targetFurnace: WorkstationRef = orderedFurnaces[0] ?? furnacePos;
 
     // At this point the validated action can only be `start`.
     const inv = parseInventory(await backend.inventory(ctx));
@@ -449,6 +489,7 @@ class DefaultSmeltService implements SmeltService {
     );
 
     await this.openFurnace(targetFurnace, ctx);
+    this.lastFurnacePos = { x: targetFurnace.x, y: targetFurnace.y, z: targetFurnace.z };
     try {
       let cont = parseContainerView(await backend.container(ctx));
       const load = async (

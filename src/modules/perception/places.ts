@@ -216,11 +216,23 @@ export function mergePlaceEvidence(
 export function placeHotspot(place: PerceivedPlace): MapHotspot {
   const metadata: Record<string, unknown> = {};
   if (place.ownerRef !== undefined) metadata['ownerRef'] = place.ownerRef;
-  if (place.attributes !== undefined) metadata['attributes'] = place.attributes;
+  if (place.attributes !== undefined) {
+    metadata['attributes'] = place.attributes;
+    if (typeof place.attributes['zoneKind'] === 'string') {
+      metadata['zoneKind'] = place.attributes['zoneKind'];
+      metadata['zoneOrigin'] = place.attributes['zoneOrigin'];
+      metadata['bufferRadius'] = place.attributes['bufferRadius'];
+      metadata['policySummary'] = place.attributes['policySummary'];
+      if (place.attributes['zone'] !== undefined) metadata['zone'] = place.attributes['zone'];
+    }
+  }
+  const zoneKind = typeof place.attributes?.['zoneKind'] === 'string'
+    ? place.attributes['zoneKind']
+    : undefined;
   return {
     id: place.id,
     type: 'place',
-    subtype: place.type,
+    subtype: zoneKind !== undefined ? `zone:${zoneKind}` : place.type,
     label: place.label,
     layer: 'places',
     affiliation: place.affiliation,

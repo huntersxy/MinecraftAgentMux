@@ -45,6 +45,8 @@ export interface CraftAtMenuRequest {
   readonly count: number;
   readonly tablePos: Vec3 | null;
   readonly recipeId: string | null;
+  readonly expectedResultCount?: number | undefined;
+  readonly preferredIngredients?: readonly string[] | undefined;
 }
 
 export interface CraftUseBlockRequest {

@@ -280,6 +280,20 @@ export function initTelemetryConsole() {
     presetsCount: q('presets-count'),
     presetsSearch: q('presets-search'),
     presetsList: q('presets-list'),
+    zoneForm: q('zone-form'),
+    zoneKind: q('zone-kind'),
+    zoneLabel: q('zone-label'),
+    zoneX: q('zone-x'),
+    zoneY: q('zone-y'),
+    zoneZ: q('zone-z'),
+    zoneRadius: q('zone-radius'),
+    zoneBuffer: q('zone-buffer'),
+    zoneFillPos: q('zone-fill-pos'),
+    zoneScanBtn: q('zone-scan-btn'),
+    zoneRefreshBtn: q('zone-refresh-btn'),
+    zoneCount: q('zone-count'),
+    zoneFeedback: q('zone-feedback'),
+    zoneList: q('zone-list'),
 
     // Dual-Stage (2D + Interactive 3D World)
     dualStage: q('dual-stage'),
@@ -492,6 +506,7 @@ export function initTelemetryConsole() {
     }
     if (tabId === 'context') void loadContextPack();
     if (tabId === 'presets') void loadPresets();
+    if (tabId === 'zones') void loadZones();
   }
 
   for (const btn of els.sideTabs) {
@@ -1107,6 +1122,211 @@ export function initTelemetryConsole() {
 
   if (els.presetsSearch) {
     els.presetsSearch.addEventListener('input', renderPresetsList);
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Active & Passive Zone Marking Panel                                      */
+  /* ------------------------------------------------------------------------ */
+
+  const ZONE_KIND_LABELS = {
+    public_building: '公共建筑',
+    mine: '矿区',
+    player_build: '玩家建筑',
+    base: '基地',
+    farm: '农田',
+    protected: '保护区',
+  };
+
+  function currentMapScopeParam() {
+    const sel = root.querySelector('[data-map-role="scope-select"]');
+    const val = sel && typeof sel.value === 'string' ? sel.value.trim() : '';
+    return val ? `?scopeKey=${encodeURIComponent(val)}` : '';
+  }
+
+  function renderZonesList(zones) {
+    const host = els.zoneList;
+    if (!host) return;
+    while (host.firstChild) host.removeChild(host.firstChild);
+    setText(els.zoneCount, `${zones.length} 个区域`);
+    if (zones.length === 0) {
+      host.appendChild(el('div', { class: 'empty-hint', text: '暂无标记区域（可填写表单主动标记，或点击“扫描附近建筑”被动发现）' }));
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const z of zones) {
+      const originLabel = z.origin === 'passive' ? '被动发现' : '主动标记';
+      const kindLabel = ZONE_KIND_LABELS[z.kind] ?? z.kind;
+      const b = z.bounds;
+      const coordText = b && b.min && b.max
+        ? `(${b.min.x},${b.min.y},${b.min.z}) → (${b.max.x},${b.max.y},${b.max.z})`
+        : z.centroid
+          ? `(${z.centroid.x},${z.centroid.y},${z.centroid.z})`
+          : '—';
+      const extraParts = [];
+      if (typeof z.bufferRadius === 'number' && z.bufferRadius > 0) extraParts.push(`禁采缓冲 ${z.bufferRadius} 格`);
+      if (z.mineShaft) extraParts.push(`矿井 Y=${z.mineShaft.currentY}→${z.mineShaft.targetY} (${z.mineShaft.stepsDug}步)`);
+      if (z.policySummary) extraParts.push(z.policySummary);
+
+      const actionRow = el('div', { class: 'mc-zone-card-actions' });
+      if (z.origin === 'passive' || z.kind === 'player_build') {
+        const promoteBtn = el('button', { type: 'button', class: 'btn btn-xs', text: '转为公共建筑' });
+        promoteBtn.addEventListener('click', async () => {
+          setText(els.zoneFeedback, `正在将「${z.label}」设为公共建筑…`);
+          try {
+            const res = await fetchJson(`/api/map/zones${currentMapScopeParam()}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ zoneId: z.id, kind: 'public_building', label: z.label }),
+            });
+            if (res.ok) {
+              setText(els.zoneFeedback, `已将「${z.label}」标记为公共建筑`);
+              await loadZones();
+              root.querySelector('[data-map-role="refresh-button"]')?.click();
+            } else {
+              setText(els.zoneFeedback, `操作失败: ${res.body?.error?.message ?? `HTTP ${res.status}`}`);
+            }
+          } catch (err) {
+            setText(els.zoneFeedback, `操作异常: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        });
+        actionRow.appendChild(promoteBtn);
+      }
+      const delBtn = el('button', { type: 'button', class: 'btn btn-xs btn-danger', text: '删除' });
+      delBtn.addEventListener('click', async () => {
+        setText(els.zoneFeedback, `正在删除「${z.label}」…`);
+        try {
+          const res = await fetchJson(`/api/map/zones/${encodeURIComponent(z.id)}${currentMapScopeParam()}`, { method: 'DELETE' });
+          if (res.ok) {
+            setText(els.zoneFeedback, `已删除区域「${z.label}」`);
+            await loadZones();
+            root.querySelector('[data-map-role="refresh-button"]')?.click();
+          } else {
+            setText(els.zoneFeedback, `删除失败: ${res.body?.error?.message ?? `HTTP ${res.status}`}`);
+          }
+        } catch (err) {
+          setText(els.zoneFeedback, `删除异常: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+      actionRow.appendChild(delBtn);
+
+      frag.appendChild(
+        el(
+          'div',
+          { class: `mc-zone-card mc-zone-kind-${z.kind}` },
+          el(
+            'div',
+            { class: 'mc-zone-card-head' },
+            el('span', { class: 'mc-zone-card-title', text: z.label ?? z.id }),
+            el('span', { class: 'mc-zone-badge', text: `${originLabel} · ${kindLabel}` }),
+          ),
+          el('div', { class: 'mc-zone-card-meta', text: coordText }),
+          el('div', { class: 'mc-zone-card-policy', text: extraParts.join(' · ') }),
+          actionRow,
+        ),
+      );
+    }
+    host.appendChild(frag);
+  }
+
+  async function loadZones() {
+    if (!els.zoneList) return;
+    try {
+      const res = await fetchJson(`/api/map/zones${currentMapScopeParam()}`);
+      if (!res.ok) {
+        renderZonesList([]);
+        return;
+      }
+      const zones = Array.isArray(res.body?.zones) ? res.body.zones : [];
+      renderZonesList(zones);
+    } catch {
+      renderZonesList([]);
+    }
+  }
+
+  if (els.zoneFillPos) {
+    els.zoneFillPos.addEventListener('click', () => {
+      const pos = state.lastStatus?.position ?? state.lastStatus?.state?.position;
+      if (!pos || !Number.isFinite(Number(pos.x))) {
+        setText(els.zoneFeedback, '尚未获取到角色实时坐标');
+        return;
+      }
+      if (els.zoneX) els.zoneX.value = String(Math.floor(Number(pos.x)));
+      if (els.zoneY) els.zoneY.value = String(Math.floor(Number(pos.y)));
+      if (els.zoneZ) els.zoneZ.value = String(Math.floor(Number(pos.z)));
+      setText(els.zoneFeedback, `已填入当前坐标 (${Math.floor(Number(pos.x))}, ${Math.floor(Number(pos.y))}, ${Math.floor(Number(pos.z))})`);
+    });
+  }
+
+  if (els.zoneForm) {
+    els.zoneForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const kind = els.zoneKind?.value ?? 'public_building';
+      const label = els.zoneLabel?.value.trim() ?? '';
+      const rawX = els.zoneX?.value.trim() ?? '';
+      const rawY = els.zoneY?.value.trim() ?? '';
+      const rawZ = els.zoneZ?.value.trim() ?? '';
+      const pos = state.lastStatus?.position ?? state.lastStatus?.state?.position;
+      const x = rawX !== '' ? Number(rawX) : (pos ? Math.floor(Number(pos.x)) : Number.NaN);
+      const y = rawY !== '' ? Number(rawY) : (pos ? Math.floor(Number(pos.y)) : Number.NaN);
+      const z = rawZ !== '' ? Number(rawZ) : (pos ? Math.floor(Number(pos.z)) : Number.NaN);
+      if (![x, y, z].every(Number.isFinite)) {
+        setText(els.zoneFeedback, '请填写坐标 X/Y/Z，或连接游戏后点击“当前坐标”');
+        return;
+      }
+      const radius = Number(els.zoneRadius?.value ?? 8);
+      const rawBuf = els.zoneBuffer?.value.trim() ?? '';
+      const bufferRadius = rawBuf !== '' ? Number(rawBuf) : undefined;
+      setText(els.zoneFeedback, '正在保存区域标记…');
+      try {
+        const res = await fetchJson(`/api/map/zones${currentMapScopeParam()}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind,
+            ...(label !== '' ? { label } : {}),
+            center: { x, y, z },
+            radius: Number.isFinite(radius) && radius >= 1 ? radius : 8,
+            ...(bufferRadius !== undefined && Number.isFinite(bufferRadius) ? { bufferRadius } : {}),
+          }),
+        });
+        if (!res.ok) {
+          setText(els.zoneFeedback, `标记失败: ${res.body?.error?.message ?? `HTTP ${res.status}`}`);
+          return;
+        }
+        setText(els.zoneFeedback, `已标记「${res.body?.zone?.label ?? label}」`);
+        if (els.zoneLabel) els.zoneLabel.value = '';
+        await loadZones();
+        root.querySelector('[data-map-role="refresh-button"]')?.click();
+      } catch (err) {
+        setText(els.zoneFeedback, `标记异常: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  }
+
+  if (els.zoneScanBtn) {
+    els.zoneScanBtn.addEventListener('click', async () => {
+      setText(els.zoneFeedback, '正在扫描附近玩家建筑…');
+      try {
+        const res = await fetchJson(`/api/map/zones/scan${currentMapScopeParam()}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ radius: 18 }),
+        });
+        if (!res.ok) {
+          setText(els.zoneFeedback, `扫描失败: ${res.body?.error?.message ?? `HTTP ${res.status}`}`);
+          return;
+        }
+        setText(els.zoneFeedback, `扫描完成：新增 ${res.body?.createdCount ?? 0} 个，更新 ${res.body?.updatedCount ?? 0} 个，共 ${res.body?.totalZones ?? 0} 个区域`);
+        await loadZones();
+        root.querySelector('[data-map-role="refresh-button"]')?.click();
+      } catch (err) {
+        setText(els.zoneFeedback, `扫描异常: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  }
+
+  if (els.zoneRefreshBtn) {
+    els.zoneRefreshBtn.addEventListener('click', () => void loadZones());
   }
 
   /* ------------------------------------------------------------------------ */

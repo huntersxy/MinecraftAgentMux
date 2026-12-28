@@ -14,6 +14,7 @@ import type { ToolAnnotations, ToolAudience, ToolExecution } from '../core/types
 export const ALL_AUDIENCES: readonly ToolAudience[] = Object.freeze(['chat', 'worker', 'plugin', 'admin']);
 /** Owner-facing communication/profile-control tools (chat, connect, disconnect). */
 export const CHAT_ADMIN_AUDIENCES: readonly ToolAudience[] = Object.freeze(['chat', 'admin']);
+export const CHAT_WORKER_ADMIN_AUDIENCES: readonly ToolAudience[] = Object.freeze(['chat', 'worker', 'admin']);
 export const WORKER_ADMIN_AUDIENCES: readonly ToolAudience[] = Object.freeze(['worker', 'admin']);
 /** Read-only inspection tools shared with the plugin audience but not Chat. */
 export const WORKER_PLUGIN_ADMIN_AUDIENCES: readonly ToolAudience[] = Object.freeze(['worker', 'plugin', 'admin']);

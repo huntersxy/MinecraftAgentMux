@@ -203,6 +203,10 @@ export class WorldModel {
     return this.#places.get(id);
   }
 
+  removePlace(id: string): boolean {
+    return this.#places.delete(id);
+  }
+
   places(): readonly PerceivedPlace[] {
     return [...this.#places.values()].sort((a, b) => {
       if (a.id < b.id) return -1;

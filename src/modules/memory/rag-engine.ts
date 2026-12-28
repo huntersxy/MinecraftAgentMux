@@ -20,7 +20,7 @@ import type {
 } from '../../ports/platform.ts';
 import { embeddingConfig, type EmbeddingOptions } from './embedding-config.ts';
 import type { MemoryRepository } from './repository.ts';
-import { sameScope } from './scope.ts';
+import { matchesScopeFamily, sameScope, type MemoryScopeMatchMode } from './scope.ts';
 import type { JsonRecord, MemoryScope, RagVectorRecord, Vec3 } from './types.ts';
 import { asArray, cloneValue, errorMessage, isRecord, pickText, toText } from './deps.ts';
 
@@ -78,6 +78,7 @@ export interface RagSearchOptions {
   limit?: number | undefined;
   minScore?: number | undefined;
   useRemote?: boolean | undefined;
+  scopeMode?: MemoryScopeMatchMode;
 }
 
 export interface RagSearchResponse extends JsonRecord {
@@ -460,7 +461,10 @@ export class RagEngine {
     const allScopes = options.allScopes === true;
     const position = options.position ?? null;
     const minScore = options.minScore ?? 0.05;
-    const filtered = allScopes || !scope ? docs : docs.filter((doc) => sameScope(doc.scope, scope));
+    const scopeMode = options.scopeMode ?? 'exact';
+    const filtered = allScopes || !scope
+      ? docs
+      : docs.filter((doc) => matchesScopeFamily(doc.scope, scope, scopeMode));
 
     if (!filtered.length) {
       return { mode: this.remoteEnabled() ? 'hybrid' : 'local', totalCandidates: 0, hits: [] };
@@ -477,7 +481,7 @@ export class RagEngine {
     // No query -> return most recent entries, with optional spatial distance.
     if (!cleanQuery) {
       const ranked: RagHit[] = filtered.map((doc) => {
-        const dist = hasPosition && doc.pos && (!scope || sameScope(doc.scope, scope))
+        const dist = hasPosition && doc.pos && (!scope || matchesScopeFamily(doc.scope, scope, scopeMode))
           ? Math.round(Math.hypot(
             doc.pos.x - posX,
             doc.pos.y - posY,
@@ -610,7 +614,7 @@ export class RagEngine {
       if (allScopes && scope && sameScope(doc.scope, scope)) score *= 1.15;
 
       let dist: number | null = null;
-      if (hasPosition && doc.pos && (!scope || sameScope(doc.scope, scope))
+      if (hasPosition && doc.pos && (!scope || matchesScopeFamily(doc.scope, scope, scopeMode))
         && Number.isFinite(doc.pos.x) && Number.isFinite(doc.pos.z)) {
         dist = Math.round(Math.hypot(
           doc.pos.x - posX,

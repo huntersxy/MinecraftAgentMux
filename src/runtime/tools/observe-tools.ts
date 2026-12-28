@@ -49,6 +49,7 @@ import {
   type SemanticSummary,
   type Vec3,
   type WorldModel,
+  type ZoneManager,
 } from '../../modules/perception/index.ts';
 import type { ToolCallContext, ToolCallResult } from '../../tools/core/index.ts';
 import type { MapImageResult } from '../render/map-png.ts';
@@ -61,7 +62,7 @@ import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
 /* Public types                                                               */
 /* -------------------------------------------------------------------------- */
 
-export type ObserveAction = 'state' | 'scene' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend' | 'views' | 'drone' | 'drone_image';
+export type ObserveAction = 'state' | 'scene' | 'drops' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend' | 'views' | 'drone' | 'drone_image' | 'entities';
 
 export interface ObserveArgs {
   readonly action?: ObserveAction;
@@ -94,6 +95,8 @@ export interface ObserveToolOptions {
   readonly renderer?: ObserveRenderer;
   /** Optional live 3D voxel source. */
   readonly captureDrone?: (options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string }) => DroneVoxelSnapshot | null;
+  /** Optional session zone manager exposing discovered signs and marked zones. */
+  readonly zoneManager?: ZoneManager | null;
 }
 
 export interface ObserveHandlerDependencies extends ObserveToolOptions {
@@ -297,7 +300,7 @@ function querySemantic(world: WorldModel, level: LodLevel, bbox: Bounds3D | unde
   }
 }
 
-function toHostObserveArgs(args: ObserveArgs, action: 'state' | 'blocks'): HostObserveArgs {
+function toHostObserveArgs(args: ObserveArgs, action: 'state' | 'blocks' | 'drops'): HostObserveArgs {
   return {
     action,
     ...(args.radius !== undefined ? { radius: args.radius } : {}),
@@ -337,6 +340,11 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
   async function handleState(args: ObserveArgs, ctx: ActionContextView): Promise<unknown> {
     if (host === null) throw bindingUnavailable('mc_observe', 'session tool host (observe)');
     return await host.observe(toHostObserveArgs(args, 'state'), ctx.action);
+  }
+
+  async function handleDrops(args: ObserveArgs, ctx: ActionContextView): Promise<unknown> {
+    if (host === null) throw bindingUnavailable('mc_observe', 'session tool host (observe)');
+    return await host.observe(toHostObserveArgs(args, 'drops'), ctx.action);
   }
 
   function handleBlocksFallback(args: ObserveArgs, ctx: ActionContextView): unknown {
@@ -430,11 +438,26 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
         snapshot['stateError'] = payload;
         logger?.debug('mc_observe.scene: raw state query failed', payload);
       }
+      try {
+        const dropsRes = await host.observe(
+          toHostObserveArgs({ ...args, radius: Math.min(32, args.radius ?? 16) }, 'drops'),
+          ctx.action,
+        );
+        if (typeof dropsRes === 'object' && dropsRes !== null && !Array.isArray(dropsRes)) {
+          snapshot['nearbyDrops'] = dropsRes;
+        }
+      } catch {
+        // Drops observation is best-effort for backends without drop entity inspection.
+      }
     } else {
       snapshot['state'] = null;
     }
     const defaultCenter = await resolveDefaultCenter(args, ctx, rawState);
     snapshot['map'] = mapService !== undefined ? mapService.scene(sceneRequestFromArgs(args, defaultCenter)) : null;
+    if (deps.zoneManager !== undefined && deps.zoneManager !== null) {
+      const originPos = args.center ?? (defaultCenter !== undefined ? { x: defaultCenter.x, y: 64, z: defaultCenter.z } : undefined);
+      snapshot['awareness'] = deps.zoneManager.buildAwarenessSummary(originPos);
+    }
     snapshot['views'] = availableViews();
     return snapshot;
   }
@@ -614,7 +637,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     ];
   }
 
-  function captureDrone(action: 'drone' | 'drone_image', args: ObserveArgs): DroneVoxelSnapshot {
+  function captureDrone(action: 'drone' | 'drone_image' | 'entities', args: ObserveArgs): DroneVoxelSnapshot {
     if (deps.captureDrone === undefined) throw bindingUnavailable(
       `mc_observe action="${action}"`, 'backend voxel capture',
     );
@@ -657,6 +680,8 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     switch (action) {
       case 'state':
         return await handleState(args, view);
+      case 'drops':
+        return await handleDrops(args, view);
       case 'blocks':
         if (host !== null) return await host.observe(toHostObserveArgs(args, 'blocks'), actionCtx);
         return handleBlocksFallback(args, view);
@@ -680,6 +705,28 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
       }
       case 'drone_image':
         return handleDroneImage(args);
+      case 'entities': {
+        const snapshot = captureDrone('entities', args);
+        const radius = Math.max(1, Math.min(128, Math.floor(args.radius ?? 16)));
+        const sx = snapshot.self.x;
+        const sy = snapshot.self.y;
+        const sz = snapshot.self.z;
+        const entities = snapshot.entities
+          .map((e) => ({ ...e, distance: Math.round(Math.hypot(e.x - sx, e.y - sy, e.z - sz) * 10) / 10 }))
+          .filter((e) => e.distance <= radius + 0.5)
+          .sort((a, b) => a.distance - b.distance);
+        return {
+          ok: true,
+          action: 'entities',
+          dimension: snapshot.dimension,
+          capturedAt: snapshot.capturedAt,
+          radius,
+          self: snapshot.self,
+          count: entities.length,
+          hostileCount: entities.filter((e) => e.isHostile).length,
+          entities,
+        };
+      }
       default:
         return assertNeverAction(action);
     }

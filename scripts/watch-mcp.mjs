@@ -21,8 +21,9 @@ function get(name, fallback) {
 
 const host = get('host', process.env.MC_AGENT_HOST || '127.0.0.1');
 const port = Number(get('port', process.env.MC_AGENT_PORT || 8767));
-const healthTimeoutMs = Math.max(5000, Number(get('health-timeout-ms', 30000)) || 30000);
+const healthTimeoutMs = Math.max(5000, Number(get('health-timeout-ms', 90000)) || 90000);
 const pidFile = path.join(ROOT, 'run', 'pids', 'mcp-watch.json');
+const HOT_RESTART_EXIT_CODE = 75;
 
 let child = null;
 let stopping = false;
@@ -87,8 +88,9 @@ async function stopChild() {
   }
   if (await waitForExit(processRef, 10000)) return;
   try { processRef.kill('SIGTERM'); } catch { /* already gone */ }
-  if (await waitForExit(processRef, 3000)) return;
+  if (await waitForExit(processRef, 5000)) return;
   try { processRef.kill('SIGKILL'); } catch { /* already gone */ }
+  await waitForExit(processRef, 3000);
 }
 
 const startedAt = new Date().toISOString();
@@ -99,32 +101,65 @@ function writeWatchPid(childPid) {
   } catch { /* best effort */ }
 }
 
-async function startChild() {
+async function runOneChild() {
   if (stopping) return;
   const childArgs = ['src/index.ts', 'serve', '--host', host, '--port', String(port)];
-  child = spawn(process.execPath, childArgs, {
+  const processRef = spawn(process.execPath, childArgs, {
     cwd: ROOT,
-    env: { ...process.env, MC_AGENT_HOST: host, MC_AGENT_PORT: String(port) },
+    env: { ...process.env, MC_AGENT_HOST: host, MC_AGENT_PORT: String(port), MC_AGENT_SUPERVISED: '1' },
     stdio: 'inherit',
     windowsHide: true,
   });
-  const processRef = child;
+  child = processRef;
   writeWatchPid(processRef.pid ?? null);
-  processRef.once('exit', (code, signal) => {
-    if (child === processRef) {
-      child = null;
-      writeWatchPid(null);
-    }
-    if (!stopping) log(`服务进程退出 code=${code ?? 'null'} signal=${signal ?? 'none'}`);
+  const exited = new Promise((resolve) => {
+    processRef.once('exit', (code, signal) => {
+      if (child === processRef) {
+        child = null;
+        writeWatchPid(null);
+      }
+      resolve({ code, signal });
+    });
   });
-  try {
-    const status = await waitForHealth();
+  const outcome = await Promise.race([
+    exited.then((r) => ({ type: 'exit', ...r })),
+    waitForHealth().then(
+      (h) => ({ type: 'healthy', h }),
+      (error) => ({ type: 'health-timeout', error }),
+    ),
+  ]);
+  if (outcome.type === 'healthy') {
     if (child === processRef) {
-      log(`服务已就绪 pid=${processRef.pid} ${status.name ?? 'minecraft-agent-mux'}:${status.version ?? ''}`);
+      log(`服务已就绪 pid=${processRef.pid} ${outcome.h.name ?? 'minecraft-agent-mux'}:${outcome.h.version ?? ''}`);
     }
-  } catch (error) {
+    const exitResult = await exited;
+    if (!stopping) {
+      if (exitResult.code === HOT_RESTART_EXIT_CODE) {
+        log('检测到核心/后端文件变更，正在自动重启 MCP 服务并恢复会话…');
+      } else {
+        log(`服务进程退出 code=${exitResult.code ?? 'null'} signal=${exitResult.signal ?? 'none'}，自动拉起新进程…`);
+      }
+    }
+    return;
+  }
+  if (outcome.type === 'exit') {
+    log(`服务启动阶段退出 code=${outcome.code ?? 'null'} signal=${outcome.signal ?? 'none'}，稍后自动重试…`);
+  } else {
+    log(`健康检查超时，清理子进程后重试: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}`);
     await stopChild();
-    throw error;
+  }
+}
+
+async function supervise() {
+  while (!stopping) {
+    try {
+      await runOneChild();
+    } catch (error) {
+      log(`子进程监督异常: ${error instanceof Error ? error.message : String(error)}`);
+      await stopChild();
+    }
+    if (stopping) break;
+    await sleep(1000);
   }
 }
 
@@ -140,9 +175,5 @@ writeWatchPid(null);
 process.once('SIGINT', () => { void shutdown('SIGINT'); });
 process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
 
-try {
-  await startChild();
-} catch (error) {
-  await shutdown('startup failure');
-  process.exitCode = 1;
-}
+await supervise();
+

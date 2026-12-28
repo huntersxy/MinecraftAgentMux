@@ -2,7 +2,7 @@ import type { PresetCategoryManifest, PresetManifest } from './preset-types.ts';
 
 export const SURVIVAL_CATEGORY: PresetCategoryManifest = {
   category: 'survival', toolName: 'mc_survival', title: 'Scripted survival',
-  summary: 'Prefer a single script for multi-step work. For a stack of raw iron use {preset:"mc_survival_iron",args:{ironCount:64},background:true}. Or pass {script:"async mc => { const bag = await mc.inventory({}); return bag.counts }"}. Check progress with {action:"status",taskId}.',
+  summary: 'Prefer a single script for multi-step work. Built-ins: mc_survival_chop_tree (fells vanilla & modded tall trees, auto-pillars up for high logs, cleans up scaffold and collects drops), mc_survival_iron (gathers iron), mc_survival_mine_shaft (excavates deep mine shaft in marked mine zone). Or pass {script:"async mc => { ... }"}. Check progress with {action:"status",taskId}.',
   defaultFlow: [
     { title: 'Check supplies', detail: 'Reuse tools or gather wood and craft a pickaxe.', tools: ['mc_inventory', 'mc_craft'] },
     { title: 'Mine', detail: 'Locate a vein, approach, dig and count collected drops.', tools: ['mc_observe', 'mc_goto', 'mc_dig'] },
@@ -34,6 +34,8 @@ export const SURVIVAL_CATEGORY: PresetCategoryManifest = {
     { name: 'mc_look', summary: 'Aim.' },
     { name: 'mc_move', summary: 'Make a short local movement.' },
     { name: 'mc_wait', summary: 'Wait for game ticks.' },
+    { name: 'mc_zone', summary: 'List, mark, check zones and get deep mine shaft plans.' },
+    { name: 'mc_memory', summary: 'Recall cross-session world facts and lessons, or persist verified experience.' },
   ],
 };
 
@@ -42,7 +44,7 @@ const source = `async (mc, params) => {
   const target = params.ironCount;
   const logs = ['spruce','oak','birch','jungle','acacia','dark_oak','mangrove','cherry'].map(t => t + '_log');
   const ores = ['iron_ore','deepslate_iron_ore'];
-  const picks = ['netherite_pickaxe','diamond_pickaxe','iron_pickaxe','stone_pickaxe'];
+  const picks = ['netherite_pickaxe','diamond_pickaxe','iron_pickaxe','stone_pickaxe','wooden_pickaxe'];
   const pos = ({x,y,z}) => ({x,y,z});
   const key = p => [p.x,p.y,p.z].join(',');
   const blocked = new Set();
@@ -53,49 +55,73 @@ const source = `async (mc, params) => {
     if (!bag.counts) throw Error('Cannot read inventory');
   };
   const check = r => {
-    if (r.ok === false) throw Error(r.error?.message || r.message || r.reason || JSON.stringify(r).slice(0,300));
+    if (r && r.ok === false) throw Error(r.error?.message || r.message || r.reason || JSON.stringify(r).slice(0,300));
     return r;
+  };
+  const zoneAllowed = async p => {
+    try {
+      const res = await mc.zone({action:'check',position:{x:p.x,y:p.y,z:p.z},checkAction:'mine',blockName:p.block});
+      return res?.allowed !== false;
+    } catch { return true; }
   };
   const scan = async (blockTypes, center, radius = 16) => {
     const view = check(await mc.observe({action:'blocks', blockTypes, center, radius}));
     if (!view.nearbyBlocks) throw Error('Live block observations unavailable');
     if (view.state?.dead || view.state?.health <= 6) throw Error('Unsafe health');
-    const points = Object.entries(view.nearbyBlocks.nearest).map(([block,p]) => ({block,...p}));
+    const seen = new Set();
+    const points = [];
+    for (const entry of Array.isArray(view.nearbyBlocks.positions) ? view.nearbyBlocks.positions : []) {
+      const pt = {block:entry.name,x:entry.x,y:entry.y,z:entry.z,distance:entry.distance};
+      if (!seen.has(key(pt))) { seen.add(key(pt)); points.push(pt); }
+    }
+    for (const [block,p] of Object.entries(view.nearbyBlocks.nearest || {})) {
+      const pt = {block,...p};
+      if (!seen.has(key(pt))) { seen.add(key(pt)); points.push(pt); }
+    }
     return {points:points.sort((a,b) => a.distance-b.distance), origin:view.nearbyBlocks.origin};
+  };
+  const firstAllowed = async (points, viable) => {
+    for (const p of points) {
+      if (!viable(p)) continue;
+      if (await zoneAllowed(p)) return p;
+      blocked.add(key(p));
+    }
+    return null;
   };
   const find = async names => {
     const {points,origin} = await scan(names);
     const viable = p => !blocked.has(key(p)) && !(p.x === origin.x && p.z === origin.z && p.y < origin.y);
-    let point = points.find(viable);
-    if (point && (names !== ores || point.distance <= 6)) return point;
+    let point = await firstAllowed(points, viable);
+    if (point && (names !== ores || point.distance <= 8)) return point;
     const {x,y,z} = origin;
     if (names === ores) {
       const candidates = [];
       for (const [dx,dz,dy] of [[0,0,0],[0,0,-12],[12,0,-12],[-12,0,-12],[0,12,-12],[0,-12,-12]]) {
         const area = await scan(names,{x:x+dx,y:y+dy,z:z+dz});
-        for (const pt of area.points.filter(viable)) {
-          if (candidates.some(c => key(c) === key(pt))) continue;
-          const near = await scan(['water','lava'],pos(pt),4);
-          if (near.points.some(b => b.distance < 2)) continue;
-          const score = Math.hypot(pt.x-x,pt.y-y,pt.z-z) + (near.points.length ? 16 : 0);
+        for (const pt of area.points.filter(viable).slice(0,10)) {
+          if (candidates.some(c => key(c) === key(pt)) || !(await zoneAllowed(pt))) continue;
+          const near = await scan(['water','lava'],pos(pt),2);
+          if (near.points.some(b => b.distance < 1.5)) continue;
+          const score = Math.hypot(pt.x-x,pt.y-y,pt.z-z);
           candidates.push({...pt, score});
         }
       }
       if (candidates.length) return candidates.sort((a,b) => a.score - b.score)[0];
     }
-    const levels = names === ores ? [20,5] : [y];
+    const levels = names === ores ? [20,5,-10] : [y];
     for (const level of levels) {
-      for (const [dx,dz] of [[0,0],[10,0],[-10,0],[0,10],[0,-10]]) {
+      for (const [dx,dz] of [[0,0],[12,0],[-12,0],[0,12],[0,-12],[16,16],[-16,-16]]) {
         if (level === y && !dx && !dz) continue;
         const other = await scan(names,{x:x+dx,y:level,z:z+dz});
-        point = other.points.find(viable);
+        point = await firstAllowed(other.points, viable);
         if (point) return point;
       }
     }
+    if (point) return point;
     throw Error('No reachable candidate in loaded search regions for ' + names.join(','));
   };
-  const walk = async (p,range,allowBreak) => check(await mc.goto({
-    target:{kind:'position',...pos(p)},range,allowBreak,timeoutMs:18000
+  const walk = async (p,range,allowBreak,allowPlace) => check(await mc.goto({
+    target:{kind:'position',...pos(p)},range,allowBreak,allowPlace:Boolean(allowPlace),timeoutMs:25000
   }));
   const gather = async (names, progress, goal) => {
     let misses = 0;
@@ -106,33 +132,28 @@ const source = `async (mc, params) => {
       let reason = 'drop not collected';
       try {
         if (names !== logs) {
-          for (let step = 0; step < 12; step++) {
-            const {origin:q} = await scan(['stone'],undefined,1);
-            const dist = Math.hypot(p.x-q.x,p.y-q.y,p.z-q.z);
-            if (dist <= 4) break;
-            const span = Math.max(Math.abs(p.x-q.x),Math.abs(p.z-q.z),Math.abs(p.y-q.y),1);
-            const dx = Math.round((p.x-q.x)*4/span), dz = Math.round((p.z-q.z)*4/span);
-            const next = {x:q.x+(dx || (dz ? 0 : 3)),y:q.y+Math.round((p.y-q.y)*3/span),z:q.z+dz};
-            const near = await scan(['water','lava'],next,2);
-            if (near.points.length) throw Error('Fluid on route');
-            await walk(next,0.55,true);
-            if (progress() >= goal) break;
+          try { await walk(p,3.2,true,true); }
+          catch (e) { mc.log({stage:'approach_retry',reason:e.message}); }
+          await refresh();
+          if (progress() < goal) {
+            check(await mc.dig({target:{kind:'block',...pos(p)}}));
           }
-          await walk(p,0.45,true);
+          await mc.wait({ticks:6});
+          try { await mc.get({from:'drops',radius:8,maxDrops:6}); } catch {}
+        } else {
+          if (p.distance > 2.5) await walk(p,2,false,true);
+          await mc.dig({target:{kind:'block',...pos(p)}});
+          await mc.wait({ticks:6});
         }
-        else if (p.distance > 2.5) await walk(p,2,false);
         await refresh();
         if (progress() === before) {
           const actual = await scan([p.block],pos(p),1);
           if (actual.points.some(q => key(q) === key(p))) {
+            await walk(p,1.8,names !== logs,true);
             check(await mc.dig({target:{kind:'block',...pos(p)}}));
+            try { await mc.get({from:'drops',radius:6,maxDrops:6}); } catch {}
           }
-          await mc.wait({ticks:12});
           await refresh();
-          if (progress() === before) {
-            await walk(p,0.4,names !== logs);
-            await mc.wait({ticks:8});
-          }
         }
       } catch (e) {
         reason = e.message;
@@ -143,7 +164,7 @@ const source = `async (mc, params) => {
       else {
         blocked.add(key(p));
         mc.log({skipped:key(p),reason});
-        if (++misses >= 4) throw Error(reason);
+        if (++misses >= 10) throw Error('Mining stalled after 10 candidates; last: ' + reason);
       }
       if (names === ores && !picks.some(count) && progress() < goal) throw Error('Pickaxe depleted');
     }
@@ -157,16 +178,18 @@ const source = `async (mc, params) => {
     let result;
     try { result = await execute(); }
     catch (e) {
-      if (!item.endsWith('_pickaxe') || e.details?.reason !== 'LINE_OF_SIGHT_BLOCKED') throw e;
+      const reason = e.details?.reason || e.reason || '';
+      if (reason !== 'LINE_OF_SIGHT_BLOCKED' && !String(e.message).includes('LINE_OF_SIGHT_BLOCKED')) throw e;
       const table = (await scan(['crafting_table'],undefined,8)).points[0];
       if (table) {
-        try { await walk(table,1,false); } catch { mc.log('Cannot approach workstation'); }
+        try { await walk(table,1,false,true); } catch { mc.log('Cannot approach workstation'); }
       }
       await refresh();
       if (count(item) >= before + amount) return;
       try { result = await execute(); }
       catch (retry) {
-        if (retry.details?.reason !== 'LINE_OF_SIGHT_BLOCKED') throw retry;
+        const r2 = retry.details?.reason || retry.reason || '';
+        if (r2 !== 'LINE_OF_SIGHT_BLOCKED' && !String(retry.message).includes('LINE_OF_SIGHT_BLOCKED')) throw retry;
         await craft('crafting_table');
         stage = 'craft ' + item;
         result = await execute();
@@ -182,7 +205,7 @@ const source = `async (mc, params) => {
     stage = 'equip ' + item;
     check(await mc.inventory({action:'equip',item}));
     await refresh();
-    if (bag.mainHand?.name !== item) throw Error('Pickaxe not equipped');
+    if (bag.mainHand?.name !== item) throw Error('Pickaxe not equipped: ' + item);
   };
   await refresh();
   const start = count('raw_iron');
@@ -208,10 +231,24 @@ const source = `async (mc, params) => {
         stage = 'cobblestone';
         await gather(['stone'], () => count('cobblestone'),3);
       }
-      await craft('stone_pickaxe');
+      try { await craft('stone_pickaxe'); }
+      catch (e) { mc.log({stage:'stone_pickaxe_skipped',reason:e.message}); }
     }
     if (count('raw_iron') < target) {
-      await equip(picks.find(count));
+      const pick = picks.find(count);
+      if (!pick) throw Error('No pickaxe available');
+      await equip(pick);
+      stage = 'mine_zone';
+      try {
+        const z = await mc.zone({ action: 'list', kind: 'mine' });
+        const mine = Array.isArray(z?.zones) ? z.zones[0] : null;
+        if (mine?.centroid) {
+          mc.log({ stage: 'goto_mine_zone', zone: mine.label, at: key(mine.centroid) });
+          await walk(mine.centroid, 3, false, true);
+        }
+      } catch {
+        mc.log('Proceed with local zone-guarded mining');
+      }
       stage = 'raw_iron';
       await gather(ores, () => count('raw_iron'),target);
     }
@@ -226,11 +263,465 @@ const source = `async (mc, params) => {
 
 export const SURVIVAL_IRON: PresetManifest = {
   id: 'mc_survival_iron', name: 'mc_survival_iron', category: 'survival', version: 1,
-  description: 'Reach an inventory target of raw iron. Reuse supplies or gather logs, make tools and mine.',
+  description: 'Reach an inventory target of raw iron. Prefers marked mine zones, reuses supplies or gathers logs, makes tools and mines.',
   paramsSchema: {
     type: 'object', additionalProperties: false,
     properties: { ironCount: { type: 'integer', minimum: 1, maximum: 64, default: 64 } },
   },
   implementation: { kind: 'sandbox', language: 'javascript', apiVersion: 1, timeoutMs: 600000, maxSteps: 2500, source },
   source: 'builtin', enabled: true, createdAt: '2026-12-27T00:00:00.000Z', updatedAt: '2026-12-27T00:00:00.000Z',
+};
+
+const mineShaftSource = `async (mc, params) => {
+  const maxSteps = Math.max(1, Math.min(32, Number(params.steps ?? 10)));
+  const targetY = Number.isFinite(Number(params.targetY)) ? Math.floor(Number(params.targetY)) : undefined;
+  const picks = ['netherite_pickaxe', 'diamond_pickaxe', 'iron_pickaxe', 'stone_pickaxe', 'wooden_pickaxe'];
+  const check = r => {
+    if (r && r.ok === false) throw Error(r.error?.message || r.message || r.reason || JSON.stringify(r).slice(0, 260));
+    return r;
+  };
+  const bag = check(await mc.inventory({ action: 'summary' }));
+  const counts = bag.counts || {};
+  const pick = picks.find(p => (counts[p] || 0) > 0);
+  if (!pick) throw Error('No pickaxe in inventory for shaft mining');
+  check(await mc.inventory({ action: 'equip', item: pick }));
+
+  const zl = await mc.zone({ action: 'list', kind: 'mine' });
+  const zone = (Array.isArray(zl?.zones) ? zl.zones : []).find(z => !params.zoneId || z.id === params.zoneId) || null;
+  let zoneId = zone?.id || params.zoneId;
+
+  // Ground the entry Y on the real surface block (zone bounds max.y can be sky).
+  if (zone?.mineShaft?.entry && (zone.mineShaft.stepsDug || 0) === 0) {
+    const e = zone.mineShaft.entry;
+    const ex = Math.floor(e.x), ez = Math.floor(e.z);
+    const groundScan = await mc.observe({ action: 'blocks', blockTypes: ['grass_block', 'dirt', 'stone', 'deepslate', 'cobblestone', 'sand'], bounds: { min: { x: ex, y: Math.max(-60, e.y - 32), z: ez }, max: { x: ex, y: Math.min(319, e.y + 4), z: ez } }, limit: 200 });
+    const ys = (groundScan?.nearbyBlocks?.positions || []).filter(p => p.x === ex && p.z === ez).map(p => p.y);
+    const groundY = ys.length ? Math.max(...ys) : Math.floor(e.y) - 8;
+    const entry = { x: ex, y: groundY + 1, z: ez };
+    if (entry.y !== Math.floor(e.y)) {
+      await mc.zone({ action: 'update', zoneId, mineShaft: { entry, direction: zone.mineShaft.direction, style: zone.mineShaft.style, targetY: targetY ?? zone.mineShaft.targetY } });
+    }
+  }
+
+  const planRes = check(await mc.zone({
+    action: 'mining_plan',
+    ...(zoneId ? { zoneId } : {}),
+    maxSteps,
+    ...(targetY !== undefined ? { targetY } : {}),
+  }));
+  const plan = planRes.plan;
+  if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) {
+    return {
+      ok: true,
+      zoneId: plan?.zoneId || zoneId || null,
+      reachedTarget: true,
+      currentY: plan?.currentY ?? null,
+      targetY: plan?.targetY ?? targetY ?? null,
+      stepsCompleted: 0,
+    };
+  }
+
+  const walkLocal = async (p, bursts = 8) => {
+    for (let i = 0; i < bursts; i++) {
+      const st = await mc.observe({ action: 'state' });
+      const pos = st?.position;
+      if (!pos) return null;
+      const dx = (p.x + 0.5) - pos.x, dz = (p.z + 0.5) - pos.z, dy = p.y - pos.y;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.6 && Math.abs(dy) < 1.6) return pos;
+      const descending = dy < -0.4;
+      // Jumping on descent hops across staircase steps instead of stepping down.
+      await mc.look({ yaw: Math.atan2(-dx, dz) * 180 / Math.PI, pitch: descending ? 18 : 0 });
+      await mc.move({ forward: 1, jump: !descending, allowWater: true, ticks: descending ? 8 : (dist > 2 ? 10 : 5) });
+    }
+    const st = await mc.observe({ action: 'state' });
+    return st?.position || null;
+  };
+
+  let stepsCompleted = 0;
+  let lastY = plan.currentY;
+  let lastStepsDug = plan.steps[0].stepIndex - 1;
+  for (const step of plan.steps) {
+    const xsH = step.digBlocks.map(b => b.x), ysH = step.digBlocks.map(b => b.y), zsH = step.digBlocks.map(b => b.z);
+    const hBounds = { min: { x: Math.min(...xsH) - 1, y: Math.min(...ysH), z: Math.min(...zsH) - 1 }, max: { x: Math.max(...xsH) + 1, y: Math.max(...ysH), z: Math.max(...zsH) + 1 } };
+    const hazards = await mc.observe({ action: 'blocks', blockTypes: ['lava', 'flowing_lava'], bounds: hBounds, limit: 200 });
+    const nearestHazards = hazards?.nearbyBlocks?.nearest || {};
+    if (Object.keys(nearestHazards).length > 0) {
+      mc.log({ stage: 'hazard_stop', step: step.stepIndex, hazards: Object.keys(nearestHazards), at: step.nextPos });
+      break;
+    }
+    const waterScan = await mc.observe({ action: 'blocks', blockTypes: ['water', 'flowing_water'], bounds: hBounds, limit: 200 });
+    const waterPositions = waterScan?.nearbyBlocks?.positions || [];
+    if (waterPositions.length > 0) {
+      mc.log({ stage: 'water_ahead_stop', step: step.stepIndex, waterCount: waterPositions.length, at: step.nextPos });
+      break;
+    }
+    const atStand = await walkLocal(step.standPos, 8);
+    if (atStand && Math.hypot(atStand.x - step.standPos.x, atStand.z - step.standPos.z) > 1.4) {
+      try { await mc.goto({ target: { kind: 'position', ...step.standPos }, range: 1.5, allowBreak: true, allowPlace: true, timeoutMs: 15000 }); } catch {}
+    }
+    // Batch-read non-air blocks so already-air steps/blocks are skipped cleanly.
+    const xs = step.digBlocks.map(b => b.x), ys = step.digBlocks.map(b => b.y), zs = step.digBlocks.map(b => b.z);
+    const box = await mc.observe({ action: 'blocks', bounds: { min: { x: Math.min(...xs), y: Math.min(...ys), z: Math.min(...zs) }, max: { x: Math.max(...xs), y: Math.max(...ys), z: Math.max(...zs) } }, limit: 500 });
+    const nonAir = new Set((box?.nearbyBlocks?.positions || []).map(p => [p.x, p.y, p.z].join(',')));
+    let failedBlocks = 0;
+    for (const blk of step.digBlocks) {
+      if (!nonAir.has([blk.x, blk.y, blk.z].join(','))) continue;
+      try {
+        await mc.dig({ target: { kind: 'block', x: blk.x, y: blk.y, z: blk.z } });
+      } catch (err) {
+        failedBlocks += 1;
+        mc.log({ stage: 'skip_block', at: [blk.x, blk.y, blk.z], reason: err?.message || String(err) });
+      }
+    }
+    const pos = await walkLocal(step.nextPos, 8);
+    const nearNext = pos && Math.hypot(pos.x - step.nextPos.x, pos.z - step.nextPos.z) < 1.8 && Math.abs(pos.y - step.nextPos.y) < 2.2;
+    if (!nearNext || failedBlocks > 1) {
+      mc.log({ stage: 'step_incomplete', step: step.stepIndex, failedBlocks, pos });
+      break;
+    }
+    stepsCompleted += 1;
+    lastY = step.nextPos.y;
+    lastStepsDug = step.stepIndex;
+    await mc.zone({
+      action: 'mining_plan',
+      zoneId: plan.zoneId,
+      maxSteps: 1,
+      recordProgress: { currentY: lastY, stepsDug: lastStepsDug, ...(targetY !== undefined ? { targetY } : {}) },
+    });
+    mc.log({ stage: 'shaft_step', zoneId: plan.zoneId, stepIndex: lastStepsDug, currentY: lastY, targetY: plan.targetY });
+  }
+  return {
+    ok: true,
+    zoneId: plan.zoneId,
+    zoneLabel: plan.zoneLabel,
+    stepsCompleted,
+    currentY: lastY,
+    targetY: plan.targetY,
+    reachedTarget: lastY <= plan.targetY,
+  };
+}`;
+
+export const SURVIVAL_MINE_SHAFT: PresetManifest = {
+  id: 'mc_survival_mine_shaft',
+  name: 'mc_survival_mine_shaft',
+  category: 'survival',
+  version: 1,
+  description: 'Continuously excavate an organized descending deep mine shaft inside a marked mine zone and persist shaft depth progress.',
+  paramsSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      zoneId: { type: 'string', minLength: 1, description: 'Optional marked mine zone id (defaults to nearest mine zone).' },
+      steps: { type: 'integer', minimum: 1, maximum: 32, default: 10, description: 'Descending staircase steps to excavate in this run.' },
+      targetY: { type: 'integer', minimum: -58, maximum: 319, description: 'Optional target depth Y override.' },
+    },
+  },
+  implementation: { kind: 'sandbox', language: 'javascript', apiVersion: 1, timeoutMs: 600000, maxSteps: 2000, source: mineShaftSource },
+  source: 'builtin',
+  enabled: true,
+  createdAt: '2026-12-28T00:00:00.000Z',
+  updatedAt: '2026-12-28T00:00:00.000Z',
+  tags: ['mining', 'shaft', 'zone'],
+};
+
+const chopTreeSource = `async (mc, params) => {
+  const targetLogs = Math.max(1, Math.min(128, Number(params.logCount ?? 16)));
+  const searchRadius = Math.max(6, Math.min(32, Number(params.radius ?? 24)));
+  const cleanupScaffold = params.cleanupScaffold !== false;
+  const maxPillarHeight = Math.max(1, Math.min(12, Number(params.maxPillarHeight ?? 8)));
+  const filterBlock = typeof params.block === 'string' && params.block.trim() !== '' ? params.block.trim().toLowerCase() : null;
+  const SCAFFOLD_CANDIDATES = [
+    'dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'stone', 'sandstone',
+    'coarse_dirt', 'rooted_dirt', 'andesite', 'diorite', 'granite', 'tuff',
+  ];
+  const isLogName = name => {
+    const n = String(name || '').toLowerCase();
+    const short = n.includes(':') ? n.slice(n.indexOf(':') + 1) : n;
+    if (short.startsWith('stripped_')) return false;
+    return short.endsWith('_log') || short.endsWith('_stem');
+  };
+  const isLeafName = name => {
+    const n = String(name || '').toLowerCase();
+    return n.endsWith('_leaves') || n.endsWith('_wart_block') || n === 'shroomlight';
+  };
+  const keyOf = p => [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)].join(',');
+  const check = r => {
+    if (r && r.ok === false) throw Error(r.error?.message || r.message || r.reason || JSON.stringify(r).slice(0, 260));
+    return r;
+  };
+  const readBag = async () => check(await mc.inventory({ action: 'summary' }));
+  const totalLogsInBag = bag => {
+    const counts = bag.counts || {};
+    let total = 0;
+    for (const [k, v] of Object.entries(counts)) {
+      if (!isLogName(k)) continue;
+      if (filterBlock && !k.toLowerCase().includes(filterBlock)) continue;
+      total += Number(v) || 0;
+    }
+    return total;
+  };
+  const pickScaffold = bag => {
+    const counts = bag.counts || {};
+    for (const name of SCAFFOLD_CANDIDATES) {
+      if ((counts[name] || 0) >= 1) return name;
+    }
+    for (const [k, v] of Object.entries(counts)) {
+      if ((Number(v) || 0) >= 1 && k.endsWith('_planks')) return k;
+    }
+    return null;
+  };
+  const canMinePos = async (pos, blockName) => {
+    try {
+      const mineRes = await mc.zone({ action: 'check', checkAction: 'mine', position: pos, blockName });
+      if (mineRes?.allowed === false) return false;
+      const breakRes = await mc.zone({ action: 'check', checkAction: 'break', position: pos, blockName });
+      if (breakRes?.allowed === false) return false;
+      return true;
+    } catch {
+      return true;
+    }
+  };
+  const getSelfPos = async () => {
+    const st = await mc.observe({ action: 'state' });
+    const p = st?.position || st?.state?.position;
+    if (!p) throw Error('Player position unavailable');
+    return { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), rawY: p.y };
+  };
+  const findTreeLogsNear = async (center, radius) => {
+    const obs = await mc.observe({ action: 'blocks', center, radius, limit: 120 });
+    const nearest = obs?.nearbyBlocks?.nearest || {};
+    const found = [];
+    for (const [name, info] of Object.entries(nearest)) {
+      if (!isLogName(name)) continue;
+      if (filterBlock && !name.toLowerCase().includes(filterBlock)) continue;
+      found.push({ name, x: Math.floor(info.x), y: Math.floor(info.y), z: Math.floor(info.z), distance: Number(info.distance) || 0 });
+    }
+    found.sort((a, b) => a.distance - b.distance);
+    return found;
+  };
+  const scanColumnLogs = async (base, logName) => {
+    const logs = [];
+    const seen = new Set();
+    for (const dy of [0, 3, 6, 9, 12, 15]) {
+      const obs = await mc.observe({
+        action: 'blocks',
+        blockTypes: [logName],
+        center: { x: base.x, y: base.y + dy, z: base.z },
+        radius: 2,
+      });
+      const near = obs?.nearbyBlocks?.nearest?.[logName];
+      if (!near) continue;
+      const p = { x: Math.floor(near.x), y: Math.floor(near.y), z: Math.floor(near.z) };
+      const k = keyOf(p);
+      if (!seen.has(k) && p.y >= base.y - 1 && p.y <= base.y + 18) {
+        seen.add(k);
+        logs.push(p);
+      }
+    }
+    logs.sort((a, b) => a.y - b.y);
+    return logs;
+  };
+
+  let bag = await readBag();
+  const startLogs = totalLogsInBag(bag);
+  const goalLogs = startLogs + targetLogs;
+  const skippedRoots = new Set();
+  let treesChopped = 0;
+  let pillaredMaxHeight = 0;
+
+  for (let treeAttempt = 0; treeAttempt < 12 && totalLogsInBag(bag) < goalLogs; treeAttempt += 1) {
+    const me = await getSelfPos();
+    const candidates = await findTreeLogsNear(me, searchRadius);
+    let root = null;
+    for (const c of candidates) {
+      if (skippedRoots.has(keyOf(c))) continue;
+      if (!(await canMinePos(c, c.name))) {
+        skippedRoots.add(keyOf(c));
+        continue;
+      }
+      root = c;
+      break;
+    }
+    if (!root) break;
+
+    mc.log({ stage: 'approach_tree', log: root.name, at: keyOf(root), have: totalLogsInBag(bag) - startLogs, goal: targetLogs });
+    const approachTarget = root.y > me.y + 2
+      ? { x: root.x, y: me.y, z: root.z }
+      : { x: root.x, y: root.y, z: root.z };
+    try {
+      await mc.goto({ target: { kind: 'position', ...approachTarget }, range: 2, allowBreak: false, timeoutMs: 20000 });
+    } catch {
+      skippedRoots.add(keyOf(root));
+      continue;
+    }
+
+    const pillarBlocks = [];
+    const chopped = new Set();
+    let anyDugOnTree = false;
+
+    const digIfLog = async pos => {
+      if (!(await canMinePos(pos, root.name))) return false;
+      try {
+        const r = await mc.dig({ target: { kind: 'block', x: pos.x, y: pos.y, z: pos.z } });
+        if (r && r.ok !== false) {
+          chopped.add(keyOf(pos));
+          anyDugOnTree = true;
+          return true;
+        }
+      } catch {
+        // Out of reach or occluded; handled by pillar-up below.
+      }
+      return false;
+    };
+
+    // 1) Chop reachable lower trunk logs first.
+    let trunkLogs = await scanColumnLogs(root, root.name);
+    for (const p of trunkLogs) {
+      const cur = await getSelfPos();
+      const eyeDist = Math.hypot(p.x - cur.x, p.y - (cur.y + 1.6), p.z - cur.z);
+      if (eyeDist <= 4.3) {
+        await digIfLog(p);
+      }
+    }
+
+    // 2) Pillar up to reach remaining upper trunk logs!
+    let remaining = (await scanColumnLogs(root, root.name)).filter(p => !chopped.has(keyOf(p)));
+    if (remaining.length > 0) {
+      // Ensure we have temporary scaffold blocks (craft 4 planks from 1 log if needed).
+      bag = await readBag();
+      let scaffold = pickScaffold(bag);
+      if (!scaffold) {
+        await mc.get({ from: 'drops', radius: 10 }).catch(() => null);
+        bag = await readBag();
+        scaffold = pickScaffold(bag);
+        if (!scaffold) {
+          const plankName = root.name.replace(/_(log|stem)$/, '_planks');
+          if ((bag.counts?.[root.name] || 0) >= 1) {
+            await mc.craft({ item: plankName, count: 4, mode: 'execute', strategy: 'craft_direct', allowSubCraft: false }).catch(() => null);
+            bag = await readBag();
+            scaffold = pickScaffold(bag);
+          }
+        }
+      }
+
+      if (scaffold) {
+        // Step onto the base of the trunk (or stay right beside it) before pillaring up.
+        try {
+          await mc.goto({ target: { kind: 'position', x: root.x, y: root.y, z: root.z }, range: 0.6, allowBreak: false, timeoutMs: 8000 });
+        } catch {
+          // Stay at current adjacent footing if base is not directly standable.
+        }
+
+        for (let stepUp = 0; stepUp < maxPillarHeight && remaining.length > 0; stepUp += 1) {
+          const cur = await getSelfPos();
+          // Chop any logs already within reach from this elevation first.
+          let dugHere = false;
+          for (const p of remaining) {
+            const eyeDist = Math.hypot(p.x - cur.x, p.y - (cur.y + 1.6), p.z - cur.z);
+            if (eyeDist <= 4.3) {
+              if (await digIfLog(p)) dugHere = true;
+            }
+          }
+          remaining = (await scanColumnLogs(root, root.name)).filter(p => !chopped.has(keyOf(p)));
+          if (remaining.length === 0) break;
+
+          // Check if the lowest remaining log is still out of reach vertically.
+          const lowestRem = remaining[0];
+          if (lowestRem.y <= cur.y + 3 && dugHere) continue;
+
+          // Clear leaves or logs directly above head (cur.y + 2) so jumping succeeds.
+          const overheadPos = { x: cur.x, y: cur.y + 2, z: cur.z };
+          const headCheck = await mc.observe({ action: 'blocks', center: overheadPos, radius: 1 });
+          const overheadNames = Object.entries(headCheck?.nearbyBlocks?.nearest || {})
+            .filter(([, info]) => Math.floor(info.x) === overheadPos.x && Math.floor(info.y) === overheadPos.y && Math.floor(info.z) === overheadPos.z)
+            .map(([n]) => n);
+          if (overheadNames.some(n => isLeafName(n) || isLogName(n))) {
+            await mc.dig({ target: { kind: 'block', ...overheadPos } }).catch(() => null);
+          }
+
+          // Equip scaffold and jump-place directly underfoot!
+          bag = await readBag();
+          scaffold = pickScaffold(bag);
+          if (!scaffold) break;
+          await mc.inventory({ action: 'equip', item: scaffold, destination: 'hand' });
+          const placeTarget = { x: cur.x, y: cur.y, z: cur.z };
+          mc.log({ stage: 'pillar_up', height: pillarBlocks.length + 1, scaffold, at: keyOf(placeTarget) });
+          try {
+            await mc.use({ target: { kind: 'block', x: cur.x, y: cur.y - 1, z: cur.z, face: 'up' } });
+          } catch {
+            break;
+          }
+          const afterPos = await getSelfPos();
+          if (afterPos.y > cur.y) {
+            pillarBlocks.push(placeTarget);
+            if (pillarBlocks.length > pillaredMaxHeight) pillaredMaxHeight = pillarBlocks.length;
+          } else {
+            break;
+          }
+        }
+
+        // Chop any final reachable logs at the top of the pillar.
+        const topPos = await getSelfPos();
+        remaining = (await scanColumnLogs(root, root.name)).filter(p => !chopped.has(keyOf(p)));
+        for (const p of remaining) {
+          if (Math.hypot(p.x - topPos.x, p.y - (topPos.y + 1.6), p.z - topPos.z) <= 4.4) {
+            await digIfLog(p);
+          }
+        }
+
+        // 3) Safely descend by digging back down every temporary scaffold block placed!
+        if (cleanupScaffold && pillarBlocks.length > 0) {
+          mc.log({ stage: 'descend_cleanup', blocks: pillarBlocks.length });
+          for (let i = pillarBlocks.length - 1; i >= 0; i -= 1) {
+            const p = pillarBlocks[i];
+            await mc.dig({ target: { kind: 'block', x: p.x, y: p.y, z: p.z } }).catch(() => null);
+            await mc.wait({ ticks: 4 });
+          }
+        }
+      }
+    }
+
+    // 4) Collect all fallen drops around the tree!
+    await mc.wait({ ticks: 8 });
+    await mc.get({ from: 'drops', radius: 14 }).catch(() => null);
+    bag = await readBag();
+    if (anyDugOnTree) treesChopped += 1;
+    else skippedRoots.add(keyOf(root));
+  }
+
+  const finalLogs = totalLogsInBag(bag);
+  return {
+    ok: finalLogs > startLogs,
+    gained: finalLogs - startLogs,
+    totalLogs: finalLogs,
+    targetLogs,
+    treesChopped,
+    pillaredMaxHeight,
+  };
+}`;
+
+export const SURVIVAL_CHOP_TREE: PresetManifest = {
+  id: 'mc_survival_chop_tree',
+  name: 'mc_survival_chop_tree',
+  category: 'survival',
+  version: 1,
+  description: 'Fell vanilla or modded trees (including tall trunks): auto-pillars up with temporary scaffold blocks to chop high logs, safely descends and cleans up the pillar, respects protected zones, and collects all dropped logs.',
+  paramsSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      logCount: { type: 'integer', minimum: 1, maximum: 128, default: 16, description: 'Number of additional logs to collect (default 16).' },
+      block: { type: 'string', minLength: 1, description: 'Optional log name filter (e.g. "pine_log", "oak_log").' },
+      radius: { type: 'integer', minimum: 6, maximum: 32, default: 24, description: 'Tree search radius in blocks (default 24).' },
+      maxPillarHeight: { type: 'integer', minimum: 1, maximum: 12, default: 8, description: 'Max temporary pillar height in blocks (default 8).' },
+      cleanupScaffold: { type: 'boolean', default: true, description: 'Dig back down temporary scaffold blocks after chopping upper logs (default true).' },
+    },
+  },
+  implementation: { kind: 'sandbox', language: 'javascript', apiVersion: 1, timeoutMs: 300000, maxSteps: 1800, source: chopTreeSource },
+  source: 'builtin',
+  enabled: true,
+  createdAt: '2026-12-28T00:00:00.000Z',
+  updatedAt: '2026-12-28T00:00:00.000Z',
+  tags: ['wood', 'tree', 'pillar', 'gather'],
 };

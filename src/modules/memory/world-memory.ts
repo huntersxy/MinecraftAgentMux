@@ -10,7 +10,7 @@ import type { ClockPort, IdPort } from '../../ports/platform.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
 import { stripMinecraftNamespace } from '../knowledge/index.ts';
 import type { MemoryRepository } from './repository.ts';
-import { normalizeScope, scopeKey } from './scope.ts';
+import { matchesScopeFamily, normalizeScope, sameScope, scopeKey } from './scope.ts';
 import type { JsonRecord, MemoryScope, Vec3, WorldEntryRecord } from './types.ts';
 import {
   asArray,
@@ -52,6 +52,7 @@ export interface RecallOptions {
   category?: unknown;
   query?: unknown;
   limit?: unknown;
+  family?: boolean;
 }
 
 export interface RecallResult extends JsonRecord {
@@ -314,17 +315,32 @@ export class WorldMemory {
   async recall(options: RecallOptions = {}): Promise<RecallResult> {
     const scope = normalizeScope(options.scope);
     await this.repository.deleteExpiredWorldEntries(this.clock.nowIso());
-    const entries = await this.repository.listWorldEntries(scopeKey(scope));
+    const family = options.family === true;
+    const rows = family
+      ? await this.repository.listWorldEntries(null)
+      : await this.repository.listWorldEntries(scopeKey(scope));
+    const entries = family
+      ? rows.filter((entry) => matchesScopeFamily(entry.scope, scope, 'server'))
+      : rows;
     const key = typeof options.key === 'string' ? options.key : '';
     const category = typeof options.category === 'string' ? options.category : '';
     const q = truthyText(options.query).toLowerCase() || null;
     const limit = Math.max(1, Math.min(200, Number(options.limit) || 50));
-    const list = entries
+    const matched = entries
       .filter((entry) => !key || entry.key === key)
       .filter((entry) => !category || entry.category === category)
       .filter((entry) => !q || JSON.stringify(entry).toLowerCase().includes(q))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, limit);
+      .sort((a, b) => {
+        if (family) {
+          const exactA = sameScope(a.scope, scope) ? 1 : 0;
+          const exactB = sameScope(b.scope, scope) ? 1 : 0;
+          if (exactA !== exactB) return exactB - exactA;
+        }
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+    const list = family
+      ? matched.filter((entry, index) => matched.findIndex((other) => other.key === entry.key) === index).slice(0, limit)
+      : matched.slice(0, limit);
     return { ok: true, action: 'recall', scope, count: list.length, entries: cloneValue(list) };
   }
 
@@ -748,6 +764,7 @@ export class WorldMemory {
         category: args['category'],
         query: args['query'],
         limit: args['limit'],
+        family: args['family'] !== false,
       });
     }
     if (action === 'forget' || action === 'delete') {

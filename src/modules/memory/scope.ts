@@ -30,3 +30,34 @@ export function scopeFromIdentity(identity: SessionIdentity): MemoryScope {
     ? normalizeScope({ serverKey, dimension: identity.dimension, worldId: identity.worldId })
     : normalizeScope({ serverKey, dimension: identity.dimension });
 }
+
+export type MemoryScopeMatchMode = 'exact' | 'server';
+
+export function serverScopeOf(scope: Partial<MemoryScope> | null | undefined): MemoryScope {
+  const { serverKey, dimension } = normalizeScope(scope);
+  return { serverKey, dimension };
+}
+
+export function globalScopeFor(scope: Partial<MemoryScope> | null | undefined): MemoryScope {
+  return { serverKey: 'global', dimension: normalizeScope(scope).dimension };
+}
+
+/**
+ * worldId derives from packet fields and can vary between reconnects of the same
+ * world; server-mode treats serverKey+dimension (and cross-server global notes)
+ * as one memory pool while keeping exact worldId matching in strict mode.
+ */
+export function matchesScopeFamily(
+  docScope: Partial<MemoryScope> | null | undefined,
+  queryScope: Partial<MemoryScope> | null | undefined,
+  mode: MemoryScopeMatchMode = 'exact',
+): boolean {
+  if (queryScope === null || queryScope === undefined) return true;
+  if (sameScope(docScope, queryScope)) return true;
+  if (mode === 'exact') return false;
+  const doc = normalizeScope(docScope);
+  const query = normalizeScope(queryScope);
+  if (query.serverKey === 'local' || doc.serverKey === 'local') return false;
+  if (doc.serverKey === 'global') return doc.dimension === query.dimension;
+  return doc.serverKey === query.serverKey && doc.dimension === query.dimension;
+}

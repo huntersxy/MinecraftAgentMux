@@ -53,7 +53,10 @@ import { z } from 'zod';
 import type { LoggerPort } from '../../ports/platform.ts';
 import type { SessionIdentity } from '../../ports/session.ts';
 import { AgentError, toAgentError } from '../../shared/errors.ts';
-import { createVersionedModuleImporter } from '../../runtime/versioned-module-import.ts';
+import {
+  createVersionedModuleImporter,
+  type VersionedModuleImporter,
+} from '../../runtime/versioned-module-import.ts';
 import { getAudienceToolNames } from '../../tools/definitions/profiles.ts';
 import type { ToolRegistry } from '../../tools/core/registry.ts';
 import type { ToolRuntime } from '../../tools/core/runtime.ts';
@@ -67,12 +70,9 @@ import type {
   ToolCallResult,
 } from '../../tools/core/types.ts';
 import { createLayerApiHandler } from './layer-api.ts';
-import type * as LayerApiModule from './layer-api.ts';
 import type { LayerApiServices } from './layer-types.ts';
 import { createDroneApiHandler, type DroneApiServices } from './drone-api.ts';
-import type * as DroneApiModule from './drone-api.ts';
 import { createMapApiHandler } from './map-api.ts';
-import type * as MapApiModule from './map-api.ts';
 import type { MapApiServices } from './map-types.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -95,6 +95,23 @@ const TOOL_AUDIENCES: readonly ToolAudience[] = ['chat', 'worker', 'plugin', 'ad
 /** Sync-or-async value used by injected callbacks. */
 type Awaitable<T> = T | Promise<T>;
 
+export interface HotReloadStatusSnapshot {
+  readonly enabled: boolean;
+  readonly revision: number;
+  readonly supervised: boolean;
+  readonly lastReloadAt: number | null;
+  readonly lastReason: string | null;
+  readonly lastOk: boolean | null;
+  readonly lastModules: readonly string[];
+  readonly lastError: string | null;
+  readonly lastMode: 'in-process' | 'process-restart' | null;
+}
+
+/** Optional host hook rebuilding request-bound services from a fresh versioned module graph. */
+export type AppServicesRebuilder = (
+  importer: VersionedModuleImporter,
+  reason: string,
+) => Awaitable<AppServerServices>;
 /** Optional session control surface exposed under `/api/session/*`. */
 export interface SessionControlPort {
   readonly status?: () => Awaitable<unknown>;
@@ -170,6 +187,14 @@ export interface AppServerServices {
     readonly deferred?: boolean;
     readonly error?: string;
   }>;
+  /** Rebuilds request-bound service wiring (`app-wiring.ts`) using the shared versioned importer. */
+  readonly rebuildServices?: AppServicesRebuilder;
+  /** Returns live hot-reload status telemetry for `/healthz` and `GET /api/reload`. */
+  readonly getHotReloadStatus?: () => HotReloadStatusSnapshot;
+  /** Invoked after every in-process reload attempt (automatic or manual `/api/reload`). */
+  readonly onReload?: (result: AppServerReloadResult) => void;
+  /** Requests a clean process restart with active session restore. */
+  readonly requestProcessRestart?: (reason: string) => Awaitable<unknown>;
 }
 
 export interface AppServerOptions {
@@ -1332,16 +1357,25 @@ interface AppHandlerInternals {
   readonly droneHandler: ((request: Request) => Promise<Response>) | undefined;
   readonly webRoot: string | undefined;
   readonly startedAt: number;
-  reload?: () => Promise<AppServerReloadResult>;
+  reload?: (reason?: string) => Promise<AppServerReloadResult>;
 }
 
-function createAppHandlerInternals(services: AppServerServices): AppHandlerInternals {
+export interface CreateAppHandlerOptions {
+  readonly startedAt?: number;
+  readonly reload?: (reason?: string) => Promise<AppServerReloadResult>;
+}
+
+function createAppHandlerInternals(
+  services: AppServerServices,
+  options: CreateAppHandlerOptions = {},
+): AppHandlerInternals {
   return {
     mapHandler: services.map !== undefined ? createMapApiHandler(services.map) : undefined,
     layerHandler: services.layer !== undefined ? createLayerApiHandler(services.layer) : undefined,
     droneHandler: services.drone !== undefined ? createDroneApiHandler(services.drone) : undefined,
     webRoot: resolveWebRoot(services.webRoot),
-    startedAt: Date.now(),
+    startedAt: options.startedAt ?? Date.now(),
+    ...(options.reload !== undefined ? { reload: options.reload } : {}),
   };
 }
 
@@ -1393,6 +1427,7 @@ async function routeAppRequest(
   switch (pathname) {
     case '/healthz': {
       if (method !== 'GET') return methodNotAllowed(['GET']);
+      const hotReload = services.getHotReloadStatus?.();
       return jsonResponse(200, {
         ok: true,
         name: 'minecraft-agent-mux',
@@ -1400,6 +1435,7 @@ async function routeAppRequest(
         pid: process.pid,
         ...(services.version !== undefined ? { version: services.version } : {}),
         uptimeMs: Math.max(0, Date.now() - internals.startedAt),
+        ...(hotReload !== undefined ? { hotReload } : {}),
       });
     }
     case '/api/status': {
@@ -1452,11 +1488,44 @@ async function routeAppRequest(
       return handleShutdownRequest(services);
     }
     case '/api/reload': {
-      if (method !== 'POST') return methodNotAllowed(['POST']);
+      if (method === 'GET') {
+        return jsonResponse(200, {
+          ok: true,
+          hotReload: services.getHotReloadStatus?.() ?? null,
+        });
+      }
+      if (method !== 'POST') return methodNotAllowed(['GET', 'POST']);
       if (internals.reload === undefined) {
         return errorResponse(503, 'RELOAD_UNAVAILABLE', 'In-process hot reload is not configured');
       }
-      return jsonResponse(200, await internals.reload());
+      let reason = 'manual /api/reload';
+      let forceRestart = false;
+      try {
+        const text = await request.text();
+        if (text.trim() !== '') {
+          const parsed: unknown = JSON.parse(text);
+          if (isRecord(parsed)) {
+            if (typeof parsed['reason'] === 'string' && parsed['reason'].trim() !== '') {
+              reason = parsed['reason'].trim();
+            }
+            if (parsed['forceRestart'] === true) forceRestart = true;
+          }
+        }
+      } catch {
+        // Ignore optional body parse failures and proceed with default reason.
+      }
+      if (forceRestart) {
+        if (services.requestProcessRestart === undefined) {
+          return errorResponse(501, 'NOT_IMPLEMENTED', 'Process restart is not configured');
+        }
+        setTimeout((): void => {
+          void Promise.resolve(services.requestProcessRestart?.(reason)).catch((err: unknown) => {
+            logSafely(services, 'error', 'requested process restart failed', { error: describeError(err) });
+          });
+        }, 25);
+        return jsonResponse(202, { ok: true, restarting: true, reason });
+      }
+      return jsonResponse(200, await internals.reload(reason));
     }
     case '/mcp':
       return jsonRpcErrorResponse(405, -32000, 'Method not allowed: use POST', { allow: 'POST' });
@@ -1604,8 +1673,11 @@ async function handleNodeRequest(
  * Builds the Node request listener. All routing state (bound sub-API handlers,
  * resolved web root, start time) is captured per call; no module-level state.
  */
-export function createAppHandler(services: AppServerServices): AppRequestHandler {
-  const internals = createAppHandlerInternals(services);
+export function createAppHandler(
+  services: AppServerServices,
+  options: CreateAppHandlerOptions = {},
+): AppRequestHandler {
+  const internals = createAppHandlerInternals(services, options);
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     await handleNodeRequest(services, internals, req, res);
   };
@@ -1614,6 +1686,13 @@ export function createAppHandler(services: AppServerServices): AppRequestHandler
 function formatUrlHost(host: string): string {
   if (host.includes(':') && !host.startsWith('[')) return `[${host}]`;
   return host;
+}
+
+interface ReloadableAppServerModule {
+  readonly createAppHandler: (
+    services: AppServerServices,
+    options?: CreateAppHandlerOptions,
+  ) => AppRequestHandler;
 }
 
 /**
@@ -1625,16 +1704,8 @@ export function createAppServer(
   services: AppServerServices,
   options: AppServerOptions = {},
 ): Promise<AppServer> {
-  let internals = createAppHandlerInternals(services);
-  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    await handleNodeRequest(services, internals, req, res);
-  };
-  const server = http.createServer((req, res) => {
-    void handler(req, res);
-  });
-  // Long-running tool calls/SSE must not be cut off by the default request timeout.
-  server.requestTimeout = 0;
-
+  const startedAt = Date.now();
+  let currentServices = services;
   const defaultHost = options.host ?? DEFAULT_APP_HOST;
   const defaultPort = options.port ?? DEFAULT_APP_PORT;
   let bound: AppServerAddress | undefined;
@@ -1657,36 +1728,59 @@ export function createAppServer(
     reloadPromise = (async (): Promise<AppServerReloadResult> => {
       let importer: ReturnType<typeof createVersionedModuleImporter> | undefined;
       try {
-        const runtimeReload = await services.reloadRuntime?.(reason);
+        const runtimeReload = await currentServices.reloadRuntime?.(reason);
         if (runtimeReload?.ok === false) return { ...runtimeReload, reason, reloadedAt: Date.now() };
         importer = createVersionedModuleImporter();
-        const [mapModule, layerModule, droneModule] = await Promise.all([
-          importer.importModule<typeof MapApiModule>(new URL('./map-api.ts', import.meta.url)),
-          importer.importModule<typeof LayerApiModule>(new URL('./layer-api.ts', import.meta.url)),
-          importer.importModule<typeof DroneApiModule>(new URL('./drone-api.ts', import.meta.url)),
-        ]);
-        const nextInternals = {
-          ...internals,
-          mapHandler: services.map !== undefined ? mapModule.createMapApiHandler(services.map) : undefined,
-          layerHandler: services.layer !== undefined ? layerModule.createLayerApiHandler(services.layer) : undefined,
-          droneHandler: services.drone !== undefined ? droneModule.createDroneApiHandler(services.drone) : undefined,
+        const rebuiltServices = currentServices.rebuildServices !== undefined
+          ? await currentServices.rebuildServices(importer, reason)
+          : currentServices;
+        const nextServices: AppServerServices = {
+          ...rebuiltServices,
+          ...(currentServices.rebuildServices !== undefined && rebuiltServices.rebuildServices === undefined
+            ? { rebuildServices: currentServices.rebuildServices }
+            : {}),
+          ...(currentServices.getHotReloadStatus !== undefined && rebuiltServices.getHotReloadStatus === undefined
+            ? { getHotReloadStatus: currentServices.getHotReloadStatus }
+            : {}),
+          ...(currentServices.onReload !== undefined && rebuiltServices.onReload === undefined
+            ? { onReload: currentServices.onReload }
+            : {}),
+          ...(currentServices.requestProcessRestart !== undefined && rebuiltServices.requestProcessRestart === undefined
+            ? { requestProcessRestart: currentServices.requestProcessRestart }
+            : {}),
         };
-        internals = nextInternals;
-        return {
+        const freshAppServer = await importer.importModule<ReloadableAppServerModule>(
+          new URL('./app-server.ts', import.meta.url),
+        );
+        const nextHandler = freshAppServer.createAppHandler(nextServices, { startedAt, reload });
+        currentServices = nextServices;
+        activeHandler = nextHandler;
+        const result: AppServerReloadResult = {
           ok: true,
           reason,
           reloadedAt: Date.now(),
-          modules: [...(runtimeReload?.modules ?? []), 'map-api', 'layer-api', 'drone-api'],
+          modules: [
+            ...(runtimeReload?.modules ?? []),
+            ...(currentServices.rebuildServices !== undefined ? ['app-wiring', 'builtin-presets'] : []),
+            'app-server',
+            'map-api',
+            'layer-api',
+            'drone-api',
+          ],
           ...(runtimeReload !== undefined ? { preservedConnection: runtimeReload.preservedConnection } : {}),
         };
+        currentServices.onReload?.(result);
+        return result;
       } catch (error: unknown) {
-        return {
+        const failed: AppServerReloadResult = {
           ok: false,
           reason,
           reloadedAt: Date.now(),
           modules: [],
           error: error instanceof Error ? error.message : String(error),
         };
+        currentServices.onReload?.(failed);
+        return failed;
       } finally {
         importer?.close();
         reloadPromise = null;
@@ -1694,7 +1788,13 @@ export function createAppServer(
     })();
     return reloadPromise;
   };
-  internals.reload = reload;
+
+  let activeHandler: AppRequestHandler = createAppHandler(currentServices, { startedAt, reload });
+  const server = http.createServer((req, res) => {
+    void activeHandler(req, res);
+  });
+  // Long-running tool calls/SSE must not be cut off by the default request timeout.
+  server.requestTimeout = 0;
 
   const listen = (port?: number, host?: string): Promise<AppServerAddress> => {
     if (closed) {

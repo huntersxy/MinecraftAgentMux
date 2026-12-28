@@ -10,9 +10,10 @@ interface Task {
   outcome?: PresetDomainResult;
 }
 
-/** One player has one pair of hands. Retain only the latest run in this session. */
+/** One player has one active run at a time; recent task ids stay queryable for late status polls. */
 export class SurvivalTask {
   private current?: Task;
+  private readonly tasks = new Map<string, Task>();
   private readonly newId: () => string;
 
   constructor(newId: () => string) {
@@ -24,16 +25,19 @@ export class SurvivalTask {
   }
 
   stop(taskId?: string): boolean {
-    const task = this.current;
-    if (!task || (taskId !== undefined && task.taskId !== taskId)) return false;
+    const task = taskId !== undefined ? this.tasks.get(taskId) : this.current;
+    if (!task) return false;
     if (!task.outcome) task.controller.abort();
     return true;
   }
 
   status(taskId?: string): unknown {
-    const task = this.current;
-    if (!task || (taskId !== undefined && task.taskId !== taskId)) {
-      throw new AgentError(CODES.INVALID_ARGS, 'No matching survival task in this session');
+    const task = taskId !== undefined ? this.tasks.get(taskId) : this.current;
+    if (!task) {
+      throw new AgentError(CODES.INVALID_ARGS, 'No matching survival task in this session', {
+        taskId: taskId ?? null,
+        latestTaskId: this.current?.taskId ?? null,
+      });
     }
     const state = task.controller.signal.aborted ? 'cancelled'
       : !task.outcome ? 'running' : task.outcome.ok ? 'completed' : 'failed';
@@ -51,6 +55,13 @@ export class SurvivalTask {
     if (this.running) throw new AgentError(CODES.ACTION_FAILED, 'Survival task already running', this.status());
     const task: Task = { taskId: 'survival-' + this.newId(), controller: new AbortController(), calls: 0 };
     this.current = task;
+    this.tasks.set(task.taskId, task);
+    while (this.tasks.size > 24) {
+      const oldest = this.tasks.keys().next().value;
+      if (oldest === undefined || this.tasks.get(oldest) === task) break;
+      if (this.tasks.get(oldest)?.outcome === undefined) break;
+      this.tasks.delete(oldest);
+    }
     const signal = !background && ctx.signal ? AbortSignal.any([ctx.signal, task.controller.signal]) : task.controller.signal;
     const { deadlineMs: requestDeadlineMs, ...baseCtx } = ctx;
     const runCtx: ActionContext = {

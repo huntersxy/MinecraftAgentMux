@@ -416,6 +416,27 @@ function decorateConnectError(
   return base;
 }
 
+function hotSwapBackendMethods(backend: unknown, freshCtor: unknown): number {
+  if (!isObjectLike(backend) || typeof freshCtor !== 'function') return 0;
+  let oldProto = Object.getPrototypeOf(backend) as object | null;
+  let freshProto = (freshCtor as { prototype?: object }).prototype ?? null;
+  let swapped = 0;
+  while (oldProto !== null && oldProto !== Object.prototype && freshProto !== null
+    && freshProto !== Object.prototype
+    && (freshProto as { constructor?: { name?: string } }).constructor?.name !== 'EventEmitter') {
+    for (const name of Object.getOwnPropertyNames(freshProto)) {
+      if (name === 'constructor') continue;
+      const desc = Object.getOwnPropertyDescriptor(freshProto, name);
+      if (desc === undefined) continue;
+      Object.defineProperty(oldProto, name, desc);
+      swapped += 1;
+    }
+    oldProto = Object.getPrototypeOf(oldProto) as object | null;
+    freshProto = Object.getPrototypeOf(freshProto) as object | null;
+  }
+  return swapped;
+}
+
 function backendLooksReady(backend: unknown): boolean {
   if (!isObjectLike(backend)) return false;
   if (readProp(backend, 'connected') === false) return false;
@@ -444,15 +465,19 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     onRuntimeCreated,
     onRuntimeDisposed,
   } = options;
-  const connectBackendFn = options.connectBackend ?? createDefaultConnectBackend({
-    ...(options.config !== undefined ? { config: options.config } : {}),
-    ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {}),
-    ...(logger !== undefined ? { logger } : {}),
-    ...(options.legacy !== undefined ? { legacy: options.legacy } : {}),
-    createMineflayerBackend: (backendOptions) => new MineflayerBackend(backendOptions),
-    createHeadlessMcBackend: (backendOptions) => new HeadlessMcBackend(backendOptions),
-  });
+  let MineflayerBackendClass = MineflayerBackend;
+  let HeadlessMcBackendClass = HeadlessMcBackend;
+  const makeDefaultConnector = (factory = createDefaultConnectBackend): ReturnType<typeof createDefaultConnectBackend> =>
+    factory({
+      ...(options.config !== undefined ? { config: options.config } : {}),
+      ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
+      ...(options.env !== undefined ? { env: options.env } : {}),
+      ...(logger !== undefined ? { logger } : {}),
+      ...(options.legacy !== undefined ? { legacy: options.legacy } : {}),
+      createMineflayerBackend: (backendOptions) => new MineflayerBackendClass(backendOptions),
+      createHeadlessMcBackend: (backendOptions) => new HeadlessMcBackendClass(backendOptions),
+    });
+  let connectBackendFn = options.connectBackend ?? makeDefaultConnector();
   let createRuntimeFn = options.createRuntime ?? createSessionRuntime;
   const optionConfigOwner = options.config !== undefined && isRecord(options.config)
     ? ownerFromConfigRecord(options.config)
@@ -813,6 +838,20 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
         if (await previous?.isBusyForReload()) return deferred();
         importer = createVersionedModuleImporter();
         const module = await importer.importModule<typeof SessionRuntimeModule>(new URL('./session-runtime.ts', import.meta.url));
+        let freshMineflayerCtor: typeof MineflayerBackend | null = null;
+        let freshHeadlessMcCtor: typeof HeadlessMcBackend | null = null;
+        if (session === null || session.backendKind === 'mineflayer') {
+          const mf = await importer.importModule<{ MineflayerBackend?: typeof MineflayerBackend }>(
+            new URL('../backends/mineflayer.ts', import.meta.url),
+          );
+          if (typeof mf.MineflayerBackend === 'function') freshMineflayerCtor = mf.MineflayerBackend;
+        }
+        if (session === null || session.backendKind === 'headlessmc') {
+          const hm = await importer.importModule<{ HeadlessMcBackend?: typeof HeadlessMcBackend }>(
+            new URL('../backends/headlessmc.ts', import.meta.url),
+          );
+          if (typeof hm.HeadlessMcBackend === 'function') freshHeadlessMcCtor = hm.HeadlessMcBackend;
+        }
         if (session !== null && previous !== undefined) {
           if (await previous.isBusyForReload()) return deferred();
           replacement = await module.createSessionRuntime({
@@ -823,6 +862,14 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
           startIdle = previous.idleController?.summary().active === true;
           paused = await previous.stopForReload();
           if (!paused) return deferred();
+          if (freshMineflayerCtor !== null) {
+            hotSwapBackendMethods(session.backend, freshMineflayerCtor);
+            MineflayerBackendClass = freshMineflayerCtor;
+          }
+          if (freshHeadlessMcCtor !== null) {
+            hotSwapBackendMethods(session.backend, freshHeadlessMcCtor);
+            HeadlessMcBackendClass = freshHeadlessMcCtor;
+          }
           replacement.start({ startIdle });
           if (onRuntimeCreated !== undefined) await onRuntimeCreated(replacement, session.identity);
           active = { ...session, runtime: replacement };
@@ -831,9 +878,23 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
           await notifyDisposed(previous, session.identity);
           emitChange({ type: 'connected', snapshot: snapshotOf(active), reused: true, reason });
         }
+        if (freshMineflayerCtor !== null) MineflayerBackendClass = freshMineflayerCtor;
+        if (freshHeadlessMcCtor !== null) HeadlessMcBackendClass = freshHeadlessMcCtor;
+        if (options.connectBackend === undefined) {
+          const connectorMod = await importer.importModule<{ createDefaultConnectBackend?: typeof createDefaultConnectBackend }>(
+            new URL('../runtime/session/connector.ts', import.meta.url),
+          );
+          if (typeof connectorMod.createDefaultConnectBackend === 'function') {
+            connectBackendFn = makeDefaultConnector(connectorMod.createDefaultConnectBackend);
+          }
+        }
         createRuntimeFn = module.createSessionRuntime;
-        return report({ ok: true, modules: session === null ? ['session-runtime-factory'] : [
-          'session-runtime', 'navigation', 'perception', 'building', 'acquisition', 'combat', 'reflex', 'idle', 'automation', 'tool-registry',
+        return report({ ok: true, modules: [
+          ...(session === null ? ['session-runtime-factory'] : [
+            'session-runtime', 'navigation', 'perception', 'building', 'acquisition', 'combat', 'reflex', 'idle', 'automation', 'tool-registry',
+          ]),
+          ...(freshMineflayerCtor !== null ? ['mineflayer-backend-methods'] : []),
+          ...(freshHeadlessMcCtor !== null ? ['headlessmc-backend-methods'] : []),
         ] });
       } catch (error: unknown) {
         safeLog(logger, 'warn', 'session-manager: hot runtime reload failed', { reason, error: errorMessage(error) });

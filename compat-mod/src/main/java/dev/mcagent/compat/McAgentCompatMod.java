@@ -33,11 +33,13 @@ public class McAgentCompatMod {
         modEventBus.addListener((ModConfigEvent.Loading e) -> {
             if (e.getConfig().getSpec() == CompatConfig.SPEC) {
                 CompatConfig.refreshOptionalNetworkChannels();
+                CompatConfig.refreshVanillaStarterItems();
             }
         });
         modEventBus.addListener((ModConfigEvent.Reloading e) -> {
             if (e.getConfig().getSpec() == CompatConfig.SPEC) {
                 CompatConfig.refreshOptionalNetworkChannels();
+                CompatConfig.refreshVanillaStarterItems();
             }
         });
     }

@@ -63,7 +63,7 @@ import type { GotoArgs } from '../../modules/navigation/index.ts';
 import type { MemoryScope } from '../../modules/memory/index.ts';
 import type { ReflexEngine } from '../../modules/reflex/index.ts';
 import type { ProtocolPerceptionBridge } from './protocol-perception-bridge.ts';
-import type { SessionBackendAdapter } from './session-backend-adapter.ts';
+import type { SessionBackendAdapter, SessionZoneGuard } from './session-backend-adapter.ts';
 import type { SessionToolHost } from '../../runtime/tools/index.ts';
 import type { ContainerSnapshotReader } from './search-ports.ts';
 import { BED_BLOCKS, CONTAINER_BLOCKS } from '../../modules/knowledge/index.ts';
@@ -191,6 +191,8 @@ export interface CreateIdleRuntimeOptions {
   readonly restWait?: (ms: number) => Promise<void>;
   /** Optional wait primitive between mined blocks (tests/virtual clocks). */
   readonly miningWait?: (ms: number) => Promise<void>;
+  /** Optional zone policy guard to keep idle mining/rest out of protected/no-mining areas. */
+  readonly zoneGuard?: SessionZoneGuard | null;
   /** Worker-facing replan opportunity callback. */
   readonly onOpportunity?: (opportunity: IdleOpportunity) => void;
   /** Random source override (deterministic tests). */
@@ -326,6 +328,7 @@ export function createIdleRestPort(options: {
   readonly navigation?: IdleNavigationServiceLike | null;
   readonly identity: SessionIdentity;
   readonly wait?: (ms: number) => Promise<void>;
+  readonly zoneGuard?: SessionZoneGuard | null;
 }): IdleRestPort | null {
   const raw = isRecord(options.backend) ? options.backend : null;
   if (raw === null) return null;
@@ -337,18 +340,27 @@ export function createIdleRestPort(options: {
   return {
     sleep: async (request): Promise<unknown> => {
       try {
-        const found: unknown = await findFn.call(raw, { blocks: [...BED_BLOCKS], radius: request.radius, maxCount: 1 });
+        const found: unknown = await findFn.call(raw, { blocks: [...BED_BLOCKS], radius: request.radius, maxCount: 6 });
         const rows: readonly unknown[] = isRecord(found) && Array.isArray(found['blocks'])
           ? found['blocks']
           : (Array.isArray(found) ? found : []);
-        const first = rows[0];
-        const posSource = isRecord(first) && isRecord(first['pos']) ? first['pos'] : first;
-        if (!isRecord(posSource)) return unsupported('BED_NOT_FOUND');
-        const x = Number(posSource['x']);
-        const y = Number(posSource['y']);
-        const z = Number(posSource['z']);
-        if (![x, y, z].every((n) => Number.isFinite(n))) return unsupported('BED_NOT_FOUND');
-        const bed = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
+        let bed: { readonly x: number; readonly y: number; readonly z: number } | null = null;
+        for (const row of rows) {
+          const posSource = isRecord(row) && isRecord(row['pos']) ? row['pos'] : row;
+          if (!isRecord(posSource)) continue;
+          const x = Number(posSource['x']);
+          const y = Number(posSource['y']);
+          const z = Number(posSource['z']);
+          if (![x, y, z].every((n) => Number.isFinite(n))) continue;
+          const candidate = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
+          if (options.zoneGuard !== undefined && options.zoneGuard !== null) {
+            if (!options.zoneGuard.checkAction(candidate, 'enter').allowed) continue;
+            if (!options.zoneGuard.checkAction(candidate, 'interact').allowed) continue;
+          }
+          bed = candidate;
+          break;
+        }
+        if (bed === null) return unsupported('BED_NOT_FOUND');
         if (navigation !== null && typeof navigation.goto === 'function') {
           const navResult: unknown = await navigation.goto({
             target: { kind: 'position', x: bed.x, y: bed.y, z: bed.z },
@@ -410,6 +422,7 @@ export function createIdleMiningPort(options: {
   readonly navigation?: IdleNavigationServiceLike | null;
   readonly identity: SessionIdentity;
   readonly wait?: (ms: number) => Promise<void>;
+  readonly zoneGuard?: SessionZoneGuard | null;
 }): IdleMiningPort | null {
   const raw = isRecord(options.backend) ? options.backend : null;
   if (raw === null) return null;
@@ -465,7 +478,7 @@ export function createIdleMiningPort(options: {
         found = await findFn.call(raw, {
           blocks: [...request.blocks],
           radius: request.radius,
-          maxCount: Math.max(1, request.count),
+          maxCount: Math.max(1, request.count * 3),
         });
       } catch (error: unknown) {
         return unsupported('FIND_BLOCKS_FAILED', { error: reasonOf(error) });
@@ -476,7 +489,12 @@ export function createIdleMiningPort(options: {
       const targets: { readonly x: number; readonly y: number; readonly z: number; readonly name: string }[] = [];
       for (const row of rows) {
         const pos = positionOf(row);
-        if (pos !== null) targets.push(pos);
+        if (pos === null) continue;
+        if (options.zoneGuard !== undefined && options.zoneGuard !== null) {
+          if (!options.zoneGuard.checkAction(pos, 'enter').allowed) continue;
+          if (!options.zoneGuard.checkAction(pos, 'mine', { blockName: pos.name }).allowed) continue;
+        }
+        targets.push(pos);
       }
       if (targets.length === 0) {
         last = { ok: false, reason: 'NO_BLOCKS_FOUND', blocks: [...request.blocks] };
@@ -1442,6 +1460,7 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
     navigation: navigationService,
     identity,
     ...(options.miningWait !== undefined ? { wait: options.miningWait } : {}),
+    ...(options.zoneGuard !== undefined ? { zoneGuard: options.zoneGuard } : {}),
   });
   const acquisitionPort = resolveOptional(overrides.acquisition, defaultAcquisition ?? unsupportedAcquisition);
   const defaultContainers = options.readContainer !== undefined && options.readContainer !== null
@@ -1460,6 +1479,7 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
     navigation: navigationService,
     identity,
     ...(options.restWait !== undefined ? { wait: options.restWait } : {}),
+    ...(options.zoneGuard !== undefined ? { zoneGuard: options.zoneGuard } : {}),
   });
   const restPort = resolveOptional(overrides.rest, defaultRest ?? unsupportedRest);
   const defaultScripts = options.scriptSandbox !== undefined && options.scriptSandbox !== null

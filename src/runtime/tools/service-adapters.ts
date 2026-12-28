@@ -66,6 +66,23 @@ export interface SearchToolService {
   get(args: unknown, ctx: ActionContext): Promise<GetResult>;
 }
 
+/** Structural view of ground dropped-item listing & pickup used by `mc_get`. */
+export interface DropPickupRequest {
+  readonly item?: string;
+  readonly count?: number;
+  readonly radius?: number;
+  readonly center?: { readonly x: number; readonly y: number; readonly z: number };
+  readonly maxDrops?: number;
+}
+
+export interface DropPickupService {
+  listDrops(
+    request: { readonly item?: string; readonly radius?: number; readonly limit?: number },
+    ctx: ActionContext,
+  ): Promise<{ readonly total: number; readonly totalCount: number; readonly drops: readonly Record<string, unknown>[] }>;
+  collectDrops(request: DropPickupRequest, ctx: ActionContext): Promise<Record<string, unknown>>;
+}
+
 /** Structural view of `CraftService` / `createAcquisitionService`. */
 export interface CraftToolService {
   craft(args: unknown, ctx: ActionContext): Promise<unknown>;
@@ -274,16 +291,74 @@ export function createSearchHandler(
 
 export function createGetHandler(
   service: SearchToolService | null | undefined,
-  options: HandlerBindingOptions = {},
-): ToolHandler<GetToolArgs, GetResult> {
-  const handler: ToolHandler<GetToolArgs, GetResult> = async (args, ctx) => {
-    if (service === null || service === undefined) throw bindingUnavailable('mc_get', 'search service');
+  options: HandlerBindingOptions & { readonly dropPickup?: DropPickupService | null } = {},
+): ToolHandler<GetToolArgs> {
+  const dropPickup = options.dropPickup ?? null;
+  const handler: ToolHandler<GetToolArgs> = async (args, ctx) => {
     const actionCtx = toolActionContext('mc_get', ctx, options);
-    const mapped = mapGetArgs(args);
+    if (args.from === 'drops') {
+      if (dropPickup === null) {
+        throw bindingUnavailable('mc_get', 'drop pickup service');
+      }
+      return await dropPickup.collectDrops(
+        {
+          ...(args.item !== undefined ? { item: args.item } : {}),
+          ...(args.item !== undefined ? { count: args.count } : {}),
+          ...(args.radius !== undefined ? { radius: args.radius } : {}),
+        },
+        actionCtx,
+      );
+    }
+    const isAutoItemLookup = (args.from === undefined || args.from === 'auto')
+      && args.id === undefined
+      && args.item !== undefined;
+    let pickedFromDrops: Record<string, unknown> | null = null;
+    let remainingCount = args.count;
+    if (isAutoItemLookup && dropPickup !== null && args.item !== undefined) {
+      try {
+        const listed = await dropPickup.listDrops(
+          { item: args.item, radius: args.radius ?? 16, limit: 16 },
+          actionCtx,
+        );
+        if (listed.total > 0) {
+          pickedFromDrops = await dropPickup.collectDrops(
+            { item: args.item, count: args.count, radius: args.radius ?? 16 },
+            actionCtx,
+          );
+          const got = typeof pickedFromDrops['withdrawn'] === 'number' ? pickedFromDrops['withdrawn'] : 0;
+          if (got >= args.count && pickedFromDrops['ok'] === true) {
+            return pickedFromDrops;
+          }
+          remainingCount = Math.max(0, args.count - got);
+        }
+      } catch {
+        // Fall through to container lookup when drop inspection fails.
+      }
+    }
+    if (service === null || service === undefined) {
+      if (pickedFromDrops !== null) return pickedFromDrops;
+      throw bindingUnavailable('mc_get', 'search service');
+    }
+    const mapped = mapGetArgs({ ...args, count: Math.max(1, remainingCount) });
     if (!mapped.ok) return mapped.failure;
     // SearchService.get returns structured failures (never throws for expected
     // outcomes); the tool runtime surfaces them as a normal JSON result.
-    return await service.get(mapped.serviceArgs, actionCtx);
+    const containerRes = await service.get(mapped.serviceArgs, actionCtx);
+    if (pickedFromDrops !== null) {
+      const fromDropsCount = typeof pickedFromDrops['withdrawn'] === 'number' ? pickedFromDrops['withdrawn'] : 0;
+      if (fromDropsCount > 0) {
+        const totalGot = fromDropsCount + containerRes.withdrawn;
+        return {
+          ...containerRes,
+          ok: totalGot >= args.count,
+          requested: args.count,
+          withdrawn: totalGot,
+          verified: containerRes.verified || pickedFromDrops['verified'] === true,
+          dropsPickup: pickedFromDrops,
+        };
+      }
+    }
+    return containerRes;
   };
   return handler;
 }
@@ -298,6 +373,7 @@ export function mapCraftArgs(args: CraftToolArgs): Readonly<Record<string, unkno
     count: args.count,
     mode: args.mode,
     ...(args.strategy !== undefined ? { strategy: args.strategy } : {}),
+    ...(args.recipeIndex !== undefined ? { recipeIndex: args.recipeIndex } : {}),
     inspectChests: args.inspectChests,
     ...(args.searchRadius !== undefined ? { searchRadius: args.searchRadius } : {}),
     ...(args.allowSubCraft !== undefined ? { allowSubCraft: args.allowSubCraft } : {}),

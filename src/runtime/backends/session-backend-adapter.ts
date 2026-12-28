@@ -29,13 +29,23 @@ import type {
 } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
 import { normalizeChatArgs } from '../../shared/text-encoding.ts';
-import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, inventoryItems, summarizeItems } from '../../modules/inventory/index.ts';
-import { isStructureBlockName, normalizeItemName } from '../../modules/knowledge/index.ts';
+import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, foodCandidateNames, inventoryItems, summarizeItems } from '../../modules/inventory/index.ts';
+import {
+  isContainerWithLid,
+  isOpenableBlock,
+  isStructureBlockName,
+  isWorkstationBlockName,
+  normalizeItemName,
+} from '../../modules/knowledge/index.ts';
 import {
   createNavigationService,
   normalizeBlockName,
   normalizeBlockRecord,
 } from '../../modules/navigation/index.ts';
+import {
+  isNaturalMiningTarget,
+  isUtilityBlockItem,
+} from '../../modules/perception/index.ts';
 import type {
   NavConfigPatch,
   NavigationBlockOpsPort,
@@ -101,6 +111,25 @@ import { resolveBackend } from './raw-backend-types.ts';
 
 export type BackendSleep = (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 
+export interface SessionZoneGuardDecision {
+  readonly allowed: boolean;
+  readonly code?: string;
+  readonly reason?: string;
+  readonly blockingZone?: { readonly id: string; readonly kind: string; readonly label: string };
+  readonly nearestMineZone?: { readonly id: string; readonly label: string; readonly centroid: Vec3 };
+  readonly safeAwayDistance?: number;
+}
+
+export interface SessionZoneGuard {
+  checkAction(
+    position: Vec3,
+    action: 'enter' | 'break' | 'mine' | 'place' | 'place_utility' | 'interact' | 'take' | 'store',
+    options?: { readonly blockName?: string; readonly itemName?: string },
+  ): SessionZoneGuardDecision;
+  hasNoEntryZones?(): boolean;
+  recordSelfPlacement?(position: Vec3): void;
+}
+
 export interface CreateSessionBackendAdapterOptions {
   /** Existing raw game backend instance (Mineflayer / HeadlessMC / fake). */
   readonly backend: unknown;
@@ -117,6 +146,8 @@ export interface CreateSessionBackendAdapterOptions {
    * `raw.wait`, keeping tests and virtual clocks free of real timers.
    */
   readonly sleep?: BackendSleep;
+  /** Optional zone policy guard enforcing active/passive area protection. */
+  readonly zoneGuard?: SessionZoneGuard | null;
 }
 
 /** Normalized single-point state captured from `raw.state()`. */
@@ -206,7 +237,9 @@ export interface AdapterNavigationServiceOptions {
   readonly config?: NavConfigPatch;
   readonly pathfinder?: NavigationServiceDeps['pathfinder'];
   readonly guard?: NavigationGuardInput;
-  readonly protectedBlocks?: (position: NavigationPosition) => boolean;
+  readonly protectedBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
+  readonly checkEnter?: (position: NavigationPosition) => { readonly allowed: boolean; readonly reason?: string } | null;
+  readonly hasForbiddenEnter?: () => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
   readonly taskHistoryLimit?: number;
   readonly planner?: NavigationPlannerPort;
@@ -224,6 +257,22 @@ export interface SessionBackendAdapter {
   /** Resolved static/dynamic identity when one was configured. */
   readonly identity?: SessionIdentity;
   readonly getIdentity: () => SessionIdentity | undefined;
+  /** Lists nearby dropped items on the ground (filterable by item/radius). */
+  readonly listDrops: (
+    request: { readonly item?: string; readonly radius?: number; readonly limit?: number; readonly center?: Vec3 },
+    ctx: ActionContext,
+  ) => Promise<{
+    readonly ok: true;
+    readonly total: number;
+    readonly totalCount: number;
+    readonly summaryByItem: Record<string, number>;
+    readonly drops: readonly Record<string, unknown>[];
+  }>;
+  /** Walks over and collects nearby safe dropped items, verifying inventory delta. */
+  readonly collectDrops: (
+    request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number },
+    ctx: ActionContext,
+  ) => Promise<Record<string, unknown>>;
   /** Registers an externally created NavigationService for cooperative `stop`. */
   readonly registerNavigationService: (service: NavigationService) => void;
   readonly createNavigationService: (options?: AdapterNavigationServiceOptions) => NavigationService;
@@ -244,7 +293,9 @@ export interface CreateNavigationServiceForBackendOptions {
   readonly config?: NavConfigPatch;
   readonly pathfinder?: NavigationServiceDeps['pathfinder'];
   readonly guard?: NavigationGuardInput;
-  readonly protectedBlocks?: (position: NavigationPosition) => boolean;
+  readonly protectedBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
+  readonly checkEnter?: (position: NavigationPosition) => { readonly allowed: boolean; readonly reason?: string } | null;
+  readonly hasForbiddenEnter?: () => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
   readonly taskHistoryLimit?: number;
   readonly planner?: NavigationPlannerPort;
@@ -1003,7 +1054,57 @@ function extractInventoryRows(result: unknown): readonly unknown[] | null {
   return null;
 }
 
-export function createNavigationPorts(backendInput: unknown): NavigationPorts {
+function zoneBlockedError(
+  action: string,
+  position: Vec3,
+  decision: SessionZoneGuardDecision,
+  extra?: Record<string, unknown>,
+): AgentError {
+  return new AgentError(
+    CODES.ACTION_FAILED,
+    decision.reason ?? `Action "${action}" at ${position.x},${position.y},${position.z} is blocked by zone policy`,
+    {
+      action,
+      reason: decision.code ?? 'ZONE_PROTECTED',
+      position,
+      ...(decision.blockingZone !== undefined ? { blockingZone: decision.blockingZone } : {}),
+      ...(decision.nearestMineZone !== undefined ? { nearestMineZone: decision.nearestMineZone } : {}),
+      ...(decision.safeAwayDistance !== undefined ? { safeAwayDistance: decision.safeAwayDistance } : {}),
+      ...(extra ?? {}),
+    },
+  );
+}
+
+function offsetByBlockFace(position: Vec3, face: string | undefined): Vec3 {
+  switch (face) {
+    case 'up':
+      return { x: position.x, y: position.y + 1, z: position.z };
+    case 'down':
+      return { x: position.x, y: position.y - 1, z: position.z };
+    case 'north':
+      return { x: position.x, y: position.y, z: position.z - 1 };
+    case 'south':
+      return { x: position.x, y: position.y, z: position.z + 1 };
+    case 'east':
+      return { x: position.x + 1, y: position.y, z: position.z };
+    case 'west':
+      return { x: position.x - 1, y: position.y, z: position.z };
+    default:
+      return position;
+  }
+}
+
+function isInteractiveBlock(block: unknown): boolean {
+  if (block === null || block === undefined) return false;
+  if (isWorkstationBlockName(block) || isContainerWithLid(block) || isOpenableBlock(block)) return true;
+  const name = normalizeBlockName(isRecord(block) ? block['name'] : block);
+  return /(?:_button|^lever|repeater|comparator|note_block|jukebox|bell|beacon|respawn_anchor|lodestone|campfire|soul_campfire|cauldron)$/.test(name);
+}
+
+export function createNavigationPorts(
+  backendInput: unknown,
+  zoneGuard?: SessionZoneGuard | null,
+): NavigationPorts {
   const raw = resolveBackend(backendInput);
 
   const world: NavigationWorldPort = {
@@ -1155,8 +1256,24 @@ export function createNavigationPorts(backendInput: unknown): NavigationPorts {
     async dig(request: NavigationDigRequest): Promise<NavigationDigResult | null> {
       const interact = raw.interact;
       if (interact === undefined) throw unsupportedCapability('navigation.blockOps.dig', 'interact');
+      if (zoneGuard !== undefined && zoneGuard !== null) {
+        const pos = { x: Math.floor(request.x), y: Math.floor(request.y), z: Math.floor(request.z) };
+        const checkAction = request.expectedName !== undefined && isNaturalMiningTarget(request.expectedName) ? 'mine' : 'break';
+        const decision = zoneGuard.checkAction(pos, checkAction, {
+          ...(request.expectedName !== undefined ? { blockName: request.expectedName } : {}),
+        });
+        if (!decision.allowed) {
+          return {
+            ok: false,
+            broken: false,
+            reason: decision.code ?? 'ZONE_PROTECTED',
+            message: decision.reason ?? `Blocked by zone policy at ${pos.x},${pos.y},${pos.z}`,
+          };
+        }
+      }
       const args: RawBackendArgs = {
         action: 'dig_block',
+        harvest: false,
         x: request.x,
         y: request.y,
         z: request.z,
@@ -1173,6 +1290,18 @@ export function createNavigationPorts(backendInput: unknown): NavigationPorts {
     async placeBlock(request: NavigationPlaceBlockRequest): Promise<NavigationPlaceBlockResult | null> {
       const interact = raw.interact;
       if (interact === undefined) throw unsupportedCapability('navigation.blockOps.placeBlock', 'interact');
+      const pos = { x: Math.floor(request.x), y: Math.floor(request.y), z: Math.floor(request.z) };
+      if (zoneGuard !== undefined && zoneGuard !== null) {
+        const decision = zoneGuard.checkAction(pos, 'place');
+        if (!decision.allowed) {
+          return {
+            ok: false,
+            placed: false,
+            reason: decision.code ?? 'ZONE_PROTECTED',
+            message: decision.reason ?? `Blocked by zone policy at ${pos.x},${pos.y},${pos.z}`,
+          };
+        }
+      }
       const args: RawBackendArgs = {
         action: 'place_block',
         x: request.x,
@@ -1184,12 +1313,28 @@ export function createNavigationPorts(backendInput: unknown): NavigationPorts {
       };
       const result = await runRawAction('navigation.blockOps.placeBlock', request.signal, () =>
         interact.call(raw, args));
-      return normalizePlaceResult(result);
+      const normalized = normalizePlaceResult(result);
+      if (normalized !== null && (normalized.placed === true || normalized.ok === true)) {
+        zoneGuard?.recordSelfPlacement?.(pos);
+      }
+      return normalized;
     },
 
     async useBlock(request: NavigationUseBlockRequest): Promise<NavigationUseBlockResult | null> {
       const interact = raw.interact;
       if (interact === undefined) throw unsupportedCapability('navigation.blockOps.useBlock', 'interact');
+      if (zoneGuard !== undefined && zoneGuard !== null) {
+        const pos = { x: Math.floor(request.x), y: Math.floor(request.y), z: Math.floor(request.z) };
+        const decision = zoneGuard.checkAction(pos, 'interact');
+        if (!decision.allowed) {
+          return {
+            ok: false,
+            used: false,
+            reason: decision.code ?? 'ZONE_PROTECTED',
+            message: decision.reason ?? `Blocked by zone policy at ${pos.x},${pos.y},${pos.z}`,
+          };
+        }
+      }
       const args: RawBackendArgs = {
         action: 'use_block',
         x: request.x,
@@ -1278,6 +1423,8 @@ export function createNavigationServiceForBackend(
     ...(options.pathfinder !== undefined ? { pathfinder: options.pathfinder } : {}),
     ...(options.guard !== undefined ? { guard: options.guard } : {}),
     ...(options.protectedBlocks !== undefined ? { protectedBlocks: options.protectedBlocks } : {}),
+    ...(options.checkEnter !== undefined ? { checkEnter: options.checkEnter } : {}),
+    ...(options.hasForbiddenEnter !== undefined ? { hasForbiddenEnter: options.hasForbiddenEnter } : {}),
     ...(options.onTaskFinished !== undefined ? { onTaskFinished: options.onTaskFinished } : {}),
     ...(options.taskHistoryLimit !== undefined ? { taskHistoryLimit: options.taskHistoryLimit } : {}),
     ...(options.planner !== undefined ? { planner: options.planner } : {}),
@@ -1326,6 +1473,7 @@ export function createSessionBackendAdapter(
 ): SessionBackendAdapter {
   const raw = resolveBackend(options.backend);
   const { clock, ids, logger, sleep } = options;
+  const zoneGuard = options.zoneGuard ?? null;
   if (options.defaultWaitMs !== undefined) {
     if (!Number.isFinite(options.defaultWaitMs) || options.defaultWaitMs <= 0) {
       throw invalidArgs('defaultWaitMs must be a positive finite number', {
@@ -1695,6 +1843,37 @@ export function createSessionBackendAdapter(
       if (args.ticks !== undefined && (!Number.isFinite(args.ticks) || args.ticks <= 0)) {
         throw invalidArgs('move ticks must be a positive number');
       }
+      const rawStateFn = raw.state;
+      if (zoneGuard !== null && zoneGuard.hasNoEntryZones?.() !== false && hasThrottle && rawStateFn !== undefined) {
+        try {
+          const st = normalizeBackendState(await runWithContext('move.state', ctx, clock, () => rawStateFn.call(raw)), 'state');
+          if (st?.position !== null && st?.position !== undefined && st.yawDeg !== null) {
+            const yawRad = (st.yawDeg * Math.PI) / 180;
+            const fwdNet = forward - backward;
+            const fwdX = -Math.sin(yawRad);
+            const fwdZ = Math.cos(yawRad);
+            const leftX = Math.cos(yawRad);
+            const leftZ = Math.sin(yawRad);
+            const dirX = fwdX * fwdNet + leftX * strafe;
+            const dirZ = fwdZ * fwdNet + leftZ * strafe;
+            const mag = Math.hypot(dirX, dirZ);
+            if (mag > 0.05) {
+              const stepDist = Math.min(3, Math.max(1.2, ((args.ticks !== undefined ? args.ticks * 50 : args.durationMs ?? 250) / 1000) * 4.3));
+              const ahead: Vec3 = {
+                x: Math.floor(st.position.x + (dirX / mag) * stepDist),
+                y: Math.floor(st.position.y),
+                z: Math.floor(st.position.z + (dirZ / mag) * stepDist),
+              };
+              const decision = zoneGuard.checkAction(ahead, 'enter');
+              if (!decision.allowed) throw zoneBlockedError('move', ahead, decision);
+            }
+          }
+        } catch (error) {
+          if (error instanceof AgentError && isRecord(error.details) && error.details['reason'] === 'ZONE_NO_ENTRY') {
+            throw error;
+          }
+        }
+      }
       const payload: Record<string, unknown> = {
         forward: forward - backward,
         strafe,
@@ -1731,6 +1910,91 @@ export function createSessionBackendAdapter(
         );
       }
       if (target.kind === 'block') {
+        const targetPos: Vec3 = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+        let recordedPlacementPos: Vec3 | null = null;
+        if (zoneGuard !== null) {
+          let targetBlockRow: unknown;
+          if (raw.blocksAt !== undefined) {
+            try {
+              const observed = await runWithContext('use.blocksAt', ctx, clock, () =>
+                navigation.world.blocksAt({ positions: [targetPos] }));
+              targetBlockRow = extractBlockRows(observed, 'use.blocksAt').find((entry) => {
+                if (!isRecord(entry)) return false;
+                const c = normalizeVec3(entry) ?? normalizeVec3(entry['position']);
+                return c?.x === targetPos.x && c.y === targetPos.y && c.z === targetPos.z;
+              });
+            } catch {
+              targetBlockRow = undefined;
+            }
+          }
+          const targetInteractive = isInteractiveBlock(targetBlockRow);
+          let heldItemName: string | undefined;
+          const rawInventoryFn = raw.inventory;
+          if (!targetInteractive && rawInventoryFn !== undefined) {
+            try {
+              const inv = await runWithContext('use.inventory', ctx, clock, () => rawInventoryFn.call(raw));
+              if (isRecord(inv)) {
+                const hand = args.offhand === true ? inv['offHand'] ?? inv['offhand'] : inv['mainHand'] ?? inv['heldItem'];
+                if (isRecord(hand) && typeof hand['name'] === 'string' && hand['name'].trim() !== '') {
+                  heldItemName = hand['name'].trim();
+                }
+              }
+            } catch {
+              heldItemName = undefined;
+            }
+          }
+          if (targetInteractive) {
+            const blockName = normalizeBlockRecord(targetBlockRow)?.name;
+            const decision = zoneGuard.checkAction(targetPos, 'interact', {
+              ...(blockName !== undefined ? { blockName } : {}),
+            });
+            if (!decision.allowed) throw zoneBlockedError('use', targetPos, decision);
+          } else {
+            const placePos = offsetByBlockFace(targetPos, target.face);
+            const actionKind = heldItemName !== undefined && isUtilityBlockItem(heldItemName)
+              ? 'place_utility'
+              : 'place';
+            const decision = zoneGuard.checkAction(placePos, actionKind, {
+              ...(heldItemName !== undefined ? { itemName: heldItemName } : {}),
+            });
+            if (!decision.allowed) throw zoneBlockedError('use', placePos, decision, heldItemName ? { item: heldItemName } : undefined);
+            recordedPlacementPos = placePos;
+          }
+        }
+        const stateFn = raw.state;
+        if (stateFn !== undefined) {
+          try {
+            const st = normalizeBackendState(await runWithContext('use.state', ctx, clock, () => stateFn.call(raw)), 'state');
+            if (st?.position) {
+              const eyeDist = Math.hypot(
+                st.position.x - (targetPos.x + 0.5),
+                st.position.y + 1.62 - (targetPos.y + 0.5),
+                st.position.z - (targetPos.z + 0.5),
+              );
+              if (eyeDist > 4.2) {
+                const navService = navigationServices.values().next().value ?? null;
+                if (navService !== null) {
+                  for (const allowPlace of [false, true]) {
+                    try {
+                      const go = await navService.goto({
+                        target: { kind: 'position', x: targetPos.x, y: targetPos.y, z: targetPos.z },
+                        range: 2.5,
+                        allowBreak: false,
+                        allowPlace,
+                        timeoutMs: 20000,
+                      }, ctx);
+                      if (go.ok) break;
+                    } catch {
+                      // Try next fallback mode.
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            // Fall through to direct interact; backend will report reach errors if still too far.
+          }
+        }
         const value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
           action: 'use_block',
           x: target.x,
@@ -1738,7 +2002,11 @@ export function createSessionBackendAdapter(
           z: target.z,
           ...(target.face !== undefined ? { face: target.face } : {}),
         }, derived)));
-        return ensureHostResult('use', value);
+        const hostResult = ensureHostResult('use', value);
+        if (recordedPlacementPos !== null && !(isRecord(hostResult) && hostResult['ok'] === false)) {
+          zoneGuard?.recordSelfPlacement?.(recordedPlacementPos);
+        }
+        return hostResult;
       }
 
       const offhand = args.offhand === true;
@@ -1818,13 +2086,6 @@ export function createSessionBackendAdapter(
       assertContext('dig', ctx, clock);
       const interact = raw.interact;
       if (interact === undefined) throw unsupportedCapability('dig', 'interact');
-      if (args.allowDrop === false) {
-        throw unsupportedCapability(
-          'dig',
-          'dig:collect_drops',
-          'Raw dig_block leaves drops in the world; allowDrop=false drop collection is not supported by this bridge',
-        );
-      }
       if (args.holdMs !== undefined && (!Number.isFinite(args.holdMs) || args.holdMs < 0)) {
         throw invalidArgs('dig holdMs must be a non-negative finite number');
       }
@@ -1847,21 +2108,42 @@ export function createSessionBackendAdapter(
         const radius = target.radius ?? 16;
         if (!Number.isFinite(radius) || radius <= 0) throw invalidArgs('dig nearest radius must be positive');
         const found = await runWithContext('dig.findBlocks', ctx, clock, () =>
-          findBlocks.call(raw, withContext({ blocks: [target.block], radius, maxCount: 1 }, ctx)));
+          findBlocks.call(raw, withContext({ blocks: [target.block], radius, maxCount: zoneGuard !== null ? 32 : 8 }, ctx)));
         const rows = extractBlockRows(found, 'dig.findBlocks');
-        const first = rows.find((row) => isRecord(row) && normalizeVec3(row) !== null);
-        if (first === undefined) {
+        const candidates = rows.filter((row) => isRecord(row) && normalizeVec3(row) !== null);
+        if (candidates.length === 0) {
           throw new AgentError(CODES.ACTION_FAILED, `No ${target.block} found within radius ${radius}`, {
             action: 'dig',
             reason: 'TARGET_NOT_FOUND',
             block: target.block,
           });
         }
-        const position = normalizeVec3(first);
-        if (position === null) throw invalidArgs('dig nearest resolved an invalid block position');
-        x = Math.floor(position.x);
-        y = Math.floor(position.y);
-        z = Math.floor(position.z);
+        let chosen: Vec3 | null = null;
+        let firstBlocked: { readonly pos: Vec3; readonly decision: SessionZoneGuardDecision } | null = null;
+        const digCheckAction = isNaturalMiningTarget(target.block) ? 'mine' : 'break';
+        for (const candidateRow of candidates) {
+          const p = normalizeVec3(candidateRow);
+          if (p === null) continue;
+          const floored: Vec3 = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+          if (zoneGuard !== null) {
+            const decision = zoneGuard.checkAction(floored, digCheckAction, { blockName: target.block });
+            if (!decision.allowed) {
+              firstBlocked ??= { pos: floored, decision };
+              continue;
+            }
+          }
+          chosen = floored;
+          break;
+        }
+        if (chosen === null) {
+          if (firstBlocked !== null) {
+            throw zoneBlockedError('dig', firstBlocked.pos, firstBlocked.decision, { block: target.block });
+          }
+          throw invalidArgs('dig nearest resolved an invalid block position');
+        }
+        x = chosen.x;
+        y = chosen.y;
+        z = chosen.z;
         expectedBlock = target.block;
       } else {
         const raycast = raw.raycast;
@@ -1913,6 +2195,13 @@ export function createSessionBackendAdapter(
           position,
         });
       }
+      if (zoneGuard !== null) {
+        const digCheckAction = isNaturalMiningTarget(block.name) ? 'mine' : 'break';
+        const decision = zoneGuard.checkAction(position, digCheckAction, { blockName: block.name });
+        if (!decision.allowed) {
+          throw zoneBlockedError('dig', position, decision, { block: block.name });
+        }
+      }
       if (expectedBlock !== undefined && normalizeBlockName(expectedBlock) !== block.name) {
         throw new AgentError(CODES.ACTION_FAILED, 'Dig target changed since selection', {
           reason: 'TARGET_CHANGED',
@@ -1922,19 +2211,115 @@ export function createSessionBackendAdapter(
         });
       }
       const timeoutMs = args.holdMs !== undefined && args.holdMs > 0 ? args.holdMs : undefined;
-      const value = await runTracked('dig', ctx, (derived) => interact.call(raw, withContext({
-        action: 'dig_block',
-        x,
-        y,
-        z,
-        expectedBlock: block.name,
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      }, derived)));
-      return ensureHostResult('dig', value);
+      const digAt = async (tx: number, ty: number, tz: number, blockName: string): Promise<unknown> => {
+        const rawValue = await runTracked('dig', ctx, (derived) => interact.call(raw, withContext({
+          action: 'dig_block',
+          harvest: true,
+          x: tx,
+          y: ty,
+          z: tz,
+          expectedBlock: blockName,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        }, derived)));
+        const result = ensureHostResult('dig', rawValue);
+        if (args.allowDrop !== true && isRecord(result) && result['ok'] !== false) {
+          await pause(450, ctx, 'dig.collectDrops.settle');
+          try {
+            const collected = await collectDropsImpl({ center: { x: tx, y: ty, z: tz }, radius: 8, maxDrops: 8 }, ctx);
+            return { ...result, collectedDrops: collected };
+          } catch (error) {
+            return {
+              ...result,
+              collectedDrops: {
+                ok: false,
+                reason: 'COLLECT_FAILED',
+                message: errorMessageOf(error),
+              },
+            };
+          }
+        }
+        return result;
+      };
+
+      let needsApproach = false;
+      const stateFn = raw.state;
+      if (stateFn !== undefined) {
+        try {
+          const st = normalizeBackendState(await runWithContext('dig.state', ctx, clock, () => stateFn.call(raw)), 'state');
+          if (st?.position) {
+            const eyeDist = Math.hypot(st.position.x - (x + 0.5), st.position.y + 1.62 - (y + 0.5), st.position.z - (z + 0.5));
+            needsApproach = eyeDist > 4.2;
+          }
+        } catch {
+          // Fall through to direct dig attempt when state is unavailable.
+        }
+      }
+      const approachAttempts: Record<string, unknown>[] = [];
+      const approachToTarget = async (tx: number, ty: number, tz: number): Promise<boolean> => {
+        approachAttempts.length = 0;
+        const navService = navigationServices.values().next().value ?? null;
+        if (navService === null) return false;
+        for (const mode of [
+          { allowBreak: false, allowPlace: false, timeoutMs: 8000 },
+          { allowBreak: true, allowPlace: true, timeoutMs: 12000 },
+        ]) {
+          try {
+            const go = await navService.goto({
+              target: { kind: 'position', x: tx, y: ty, z: tz },
+              range: 3.0,
+              allowBreak: mode.allowBreak,
+              allowPlace: mode.allowPlace,
+              timeoutMs: mode.timeoutMs,
+            }, ctx);
+            approachAttempts.push({
+              ...mode,
+              ok: go.ok,
+              reason: go.reason,
+              message: go.message,
+              state: go.state,
+              ctxAbortedAfter: ctx.signal?.aborted === true,
+              pos: isRecord(go.position) ? go.position : undefined,
+            });
+            if (go.ok) return true;
+          } catch (err: unknown) {
+            approachAttempts.push({ ...mode, error: errorMessageOf(err) });
+          }
+        }
+        return false;
+      };
+      if (needsApproach) {
+        const moved = await approachToTarget(x, y, z);
+        if (!moved) {
+          throw new AgentError(CODES.ACTION_FAILED, `Target ${block.name} at ${x},${y},${z} is unreachable within dig range`, {
+            action: 'dig',
+            reason: 'TARGET_OUT_OF_REACH',
+            position,
+            remainingBudgetMs: ctx.deadlineMs !== undefined ? ctx.deadlineMs - clock.nowMs() : null,
+            attempts: approachAttempts,
+          });
+        }
+      }
+      try {
+        return await digAt(x, y, z, block.name);
+      } catch (error) {
+        const msg = errorMessageOf(error);
+        const isLosOrReach = msg.includes('blocks away') || msg.includes('occluded') || msg.includes('LINE_OF_SIGHT_BLOCKED') || msg.includes('line of sight');
+        if (!isLosOrReach) throw error;
+        const moved = await approachToTarget(x, y, z);
+        if (!moved) throw error;
+        return await digAt(x, y, z, block.name);
+      }
     },
 
     async click(args: HostClickArgs, ctx: ActionContext): Promise<unknown> {
       assertContext('click', ctx, clock);
+      if (args.mode === 'close') {
+        const interact = raw.interact;
+        if (interact === undefined) throw unsupportedCapability('click.close', 'interact');
+        const closed = await runWithContext('click.close', ctx, clock, () =>
+          interact.call(raw, withContext({ action: 'close_container' }, ctx)));
+        return ensureHostResult('click.close', closed);
+      }
       const click = raw.click;
       if (click === undefined) throw unsupportedCapability('click', 'click');
       const button = args.button;
@@ -2018,11 +2403,27 @@ export function createSessionBackendAdapter(
 
     async observe(args: HostObserveArgs, ctx: ActionContext): Promise<unknown> {
       assertContext('observe', ctx, clock);
+      if (args.action === 'drops') {
+        return await listDropsImpl({
+          ...(args.radius !== undefined ? { radius: args.radius } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          ...(args.center !== undefined ? { center: args.center } : {}),
+        }, ctx);
+      }
       if (args.action === 'state') {
         const state = raw.state;
         if (state === undefined) throw unsupportedCapability('observe.state', 'state');
         const value = await runWithContext('observe.state', ctx, clock, () => state.call(raw));
-        return ensureHostResult('observe.state', value);
+        const ensured = ensureHostResult('observe.state', value);
+        if (isRecord(ensured) && raw.nearbyDrops !== undefined) {
+          try {
+            const drops = await listDropsImpl({ radius: Math.min(32, args.radius ?? 16), limit: 16 }, ctx);
+            if (drops.total > 0) return { ...ensured, nearbyDrops: drops };
+          } catch {
+            // Best-effort drop enrichment on state queries.
+          }
+        }
+        return ensured;
       }
       const observe = raw.observe;
       if (observe === undefined) {
@@ -2041,7 +2442,8 @@ export function createSessionBackendAdapter(
         if (inventory === undefined) throw unsupportedCapability('inventory', 'inventory');
         const value = await runWithContext('inventory', ctx, clock, () => inventory.call(raw));
         if (action === 'summary' && isRecord(value) && value['ok'] !== false) {
-          return { ...value, ...summarizeItems(inventoryItems(value)) };
+          const summary = summarizeItems(inventoryItems(value));
+          return { ...value, ...summary, food: summary.foods };
         }
         return ensureHostResult('inventory', value);
       }
@@ -2080,6 +2482,21 @@ export function createSessionBackendAdapter(
           item = best.name;
           destination ??= selector === 'shield' ? 'offhand' : undefined;
         }
+        if (destination === undefined) {
+          let checkName = normalizeItemName(item ?? '');
+          const invFn = raw.inventory;
+          if (!checkName && args.slot !== undefined && invFn !== undefined) {
+            const snapshot = await runWithContext('inventory.equip.slotLookup', ctx, clock, () => invFn.call(raw));
+            const slots: readonly unknown[] = isRecord(snapshot) && Array.isArray(snapshot['slots']) ? snapshot['slots'] : [];
+            const entry = slots.find((row) => isRecord(row) && row['slot'] === args.slot);
+            if (isRecord(entry) && typeof entry['name'] === 'string') checkName = normalizeItemName(entry['name']);
+          }
+          if (/(?:_helmet)$/.test(checkName) || checkName === 'turtle_shell') destination = 'head';
+          else if (checkName.endsWith('_chestplate')) destination = 'torso';
+          else if (checkName.endsWith('_leggings')) destination = 'legs';
+          else if (checkName.endsWith('_boots')) destination = 'feet';
+          else if (checkName.endsWith('shield')) destination = 'offhand';
+        }
         const rawArgs = withContext({
           ...(item !== undefined ? { item } : {}),
           ...(args.slot !== undefined ? { slot: args.slot } : {}),
@@ -2091,26 +2508,73 @@ export function createSessionBackendAdapter(
       if (action === 'eat') {
         const interact = raw.interact;
         if (interact === undefined) throw unsupportedCapability('inventory.eat', 'interact');
-        const needsEquip = args.item !== undefined || args.slot !== undefined;
-        if (needsEquip) {
-          const equip = raw.equip;
-          if (equip === undefined) throw unsupportedCapability('inventory.eat', 'equip');
-          const equipArgs = withContext({
-            ...(args.item !== undefined ? { item: args.item } : {}),
-            ...(args.slot !== undefined ? { slot: args.slot } : {}),
-            destination: 'hand',
-          }, ctx);
-          const equipResult = await runWithContext('inventory.eat.equip', ctx, clock, () => equip.call(raw, equipArgs));
-          ensureRawOk('inventory.eat.equip', equipResult);
+        const equip = raw.equip;
+        if (equip === undefined) throw unsupportedCapability('inventory.eat', 'equip');
+        const inventoryFn = raw.inventory;
+        const stateFn = raw.state;
+        const readVitals = async (): Promise<{ food: number | null; health: number | null }> => {
+          if (stateFn === undefined) return { food: null, health: null };
+          const st = await runWithContext('inventory.eat.state', ctx, clock, () => stateFn.call(raw));
+          const rec = isRecord(st) ? st : {};
+          return {
+            food: typeof rec['food'] === 'number' ? rec['food'] : null,
+            health: typeof rec['health'] === 'number' ? rec['health'] : null,
+          };
+        };
+        const readHeld = async (): Promise<{ name: string | null; count: number | null }> => {
+          if (inventoryFn === undefined) return { name: null, count: null };
+          const inv = await runWithContext('inventory.eat.held', ctx, clock, () => inventoryFn.call(raw));
+          const rec = isRecord(inv) ? inv : {};
+          const held = isRecord(rec['mainHand']) ? rec['mainHand'] : null;
+          return {
+            name: held && typeof held['name'] === 'string' ? held['name'] : null,
+            count: held && typeof held['count'] === 'number' ? held['count'] : null,
+          };
+        };
+        let targetItem = args.item;
+        if (targetItem === undefined && args.slot === undefined) {
+          if (inventoryFn === undefined) throw unsupportedCapability('inventory.eat', 'inventory');
+          const invVal = await runWithContext('inventory.eat.inventory', ctx, clock, () => inventoryFn.call(raw));
+          const vitals = await readVitals();
+          const candidates = foodCandidateNames(inventoryItems(isRecord(invVal) ? invVal : {}), vitals.health ?? 20);
+          if (candidates.length === 0) {
+            throw new AgentError(CODES.ACTION_FAILED, 'No edible food found in inventory', {
+              action: 'inventory',
+              reason: 'NO_FOOD_IN_INVENTORY',
+            });
+          }
+          targetItem = candidates[0];
         }
+        const equipResult = await runWithContext('inventory.eat.equip', ctx, clock, () => equip.call(raw, withContext({
+          ...(targetItem !== undefined ? { item: targetItem } : {}),
+          ...(args.slot !== undefined ? { slot: args.slot } : {}),
+          destination: 'hand',
+        }, ctx)));
+        ensureRawOk('inventory.eat.equip', equipResult);
+        const heldBefore = await readHeld();
+        const vitalsBefore = await readVitals();
         const holdMs = args.holdMs;
         if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0)) {
           throw invalidArgs('inventory eat holdMs must be a non-negative finite number');
         }
-        const holdTicks = holdMs === undefined ? 38 : Math.min(600, Math.max(0, Math.round(holdMs / 50)));
+        const holdTicks = holdMs === undefined ? 44 : Math.min(600, Math.max(0, Math.round(holdMs / 50)));
         const rawArgs = withContext({ action: 'use_item', holdTicks, offhand: false }, ctx);
-        const value = await runWithContext('inventory.eat', ctx, clock, () => interact.call(raw, rawArgs));
-        return ensureHostResult('inventory.eat', value);
+        const value = ensureHostResult('inventory.eat', await runWithContext('inventory.eat', ctx, clock, () => interact.call(raw, rawArgs)));
+        const heldAfter = await readHeld();
+        const vitalsAfter = await readVitals();
+        const consumed = (heldBefore.count !== null && heldAfter.count !== null && heldAfter.count < heldBefore.count)
+          || (heldBefore.name !== null && heldAfter.name !== heldBefore.name)
+          || (vitalsBefore.food !== null && vitalsAfter.food !== null && vitalsAfter.food > vitalsBefore.food);
+        return {
+          ...(isRecord(value) ? value : {}),
+          ok: consumed,
+          action: 'eat',
+          eaten: consumed,
+          consumedItem: heldBefore.name ?? targetItem ?? null,
+          ...(vitalsBefore.food !== null ? { foodBefore: vitalsBefore.food } : {}),
+          ...(vitalsAfter.food !== null ? { foodAfter: vitalsAfter.food } : {}),
+          ...(!consumed ? { reason: 'EAT_NOT_CONSUMED', message: `Item ${heldBefore.name ?? 'in hand'} was not consumed (hunger may be full)` } : {}),
+        };
       }
       if (args.item === undefined && args.slot === undefined) {
         throw invalidArgs('inventory drop requires item or slot');
@@ -2139,7 +2603,417 @@ export function createSessionBackendAdapter(
     },
   };
 
-  const navigation = createNavigationPorts(raw);
+  const readInventoryCounts = async (ctx: ActionContext): Promise<{ counts: Record<string, number>; emptySlots: number | null; snapshot: unknown }> => {
+    const invFn = raw.inventory;
+    if (invFn === undefined) return { counts: {}, emptySlots: null, snapshot: null };
+    const snap = await runWithContext('drops.inventory', ctx, clock, () => invFn.call(raw));
+    const counts: Record<string, number> = {};
+    let emptySlots: number | null = null;
+    if (isRecord(snap)) {
+      if (typeof snap['emptySlots'] === 'number' && Number.isFinite(snap['emptySlots'])) {
+        emptySlots = Math.floor(snap['emptySlots']);
+      }
+      const rawCounts = snap['counts'];
+      if (isRecord(rawCounts)) {
+        for (const [key, val] of Object.entries(rawCounts)) {
+          const n = typeof val === 'number' && Number.isFinite(val) ? Math.floor(val) : 0;
+          if (n > 0) counts[normalizeItemName(key)] = (counts[normalizeItemName(key)] ?? 0) + n;
+        }
+      } else {
+        for (const entry of inventoryItems(snap)) {
+          const name = normalizeItemName(entry.name);
+          if (name !== '' && entry.count > 0) counts[name] = (counts[name] ?? 0) + entry.count;
+        }
+      }
+    }
+    return { counts, emptySlots, snapshot: snap };
+  };
+
+  interface NormalizedDrop {
+    readonly [key: string]: unknown;
+    readonly entityId: number;
+    readonly item: string;
+    readonly displayName: string;
+    readonly zhName?: string;
+    readonly count: number;
+    readonly position: Vec3;
+    readonly distance: number;
+    readonly inWater: boolean;
+    readonly inLava: boolean;
+  }
+
+  const listDropsImpl = async (
+    request: { readonly item?: string; readonly radius?: number; readonly limit?: number; readonly center?: Vec3 },
+    ctx: ActionContext,
+  ): Promise<{
+    readonly ok: true;
+    readonly total: number;
+    readonly totalCount: number;
+    readonly summaryByItem: Record<string, number>;
+    readonly drops: readonly NormalizedDrop[];
+  }> => {
+    const radius = Math.max(1, Math.min(64, Math.floor(request.radius ?? 16)));
+    const limit = Math.max(1, Math.min(64, Math.floor(request.limit ?? 24)));
+    const wanted = request.item !== undefined && request.item.trim() !== ''
+      ? normalizeItemName(request.item)
+      : null;
+    const wantedShort = wanted?.includes(':') ? wanted.slice(wanted.indexOf(':') + 1) : wanted;
+
+    const drops: NormalizedDrop[] = [];
+    const summaryByItem: Record<string, number> = {};
+    let totalCount = 0;
+
+    if (raw.nearbyDrops !== undefined) {
+      const rawFn = raw.nearbyDrops;
+      const res = await runWithContext('drops.nearbyDrops', ctx, clock, () => rawFn.call(raw, withContext({
+        radius,
+        limit,
+        ...(wanted !== null ? { item: wanted } : {}),
+        ...(request.center !== undefined ? { center: request.center } : {}),
+      }, ctx)));
+      if (isRecord(res) && Array.isArray(res['drops'])) {
+        for (const entry of res['drops']) {
+          if (!isRecord(entry)) continue;
+          const pos = normalizeVec3(entry['position']);
+          const entityId = typeof entry['entityId'] === 'number' ? entry['entityId'] : Number(entry['id']);
+          if (pos === null || !Number.isFinite(entityId)) continue;
+          const item = normalizeItemName(typeof entry['item'] === 'string' ? entry['item'] : 'item');
+          const count = typeof entry['count'] === 'number' && Number.isFinite(entry['count']) ? Math.max(1, Math.floor(entry['count'])) : 1;
+          const distance = typeof entry['distance'] === 'number' && Number.isFinite(entry['distance']) ? entry['distance'] : 0;
+          const displayName = typeof entry['displayName'] === 'string' ? entry['displayName'] : item;
+          const zhName = typeof entry['zhName'] === 'string' && entry['zhName'] !== '' ? entry['zhName'] : undefined;
+          drops.push({
+            entityId,
+            item,
+            displayName,
+            ...(zhName !== undefined ? { zhName } : {}),
+            count,
+            position: pos,
+            distance,
+            inWater: entry['inWater'] === true,
+            inLava: entry['inLava'] === true,
+          });
+          summaryByItem[item] = (summaryByItem[item] ?? 0) + count;
+          totalCount += count;
+        }
+      }
+    } else if (raw.entities !== undefined) {
+      const entitiesFn = raw.entities;
+      const res = await runWithContext('drops.entities', ctx, clock, () => entitiesFn.call(raw, withContext({ radius, limit: 64 }, ctx)));
+      const list = isRecord(res) && Array.isArray(res['entities']) ? res['entities'] : [];
+      for (const entry of list) {
+        if (!isRecord(entry)) continue;
+        const rawName = typeof entry['name'] === 'string' ? normalizeItemName(entry['name']) : '';
+        const itemNameRaw = typeof entry['itemName'] === 'string' ? entry['itemName'] : undefined;
+        if (rawName !== 'item' && rawName !== 'item_stack' && itemNameRaw === undefined) continue;
+        const item = normalizeItemName(itemNameRaw ?? rawName);
+        const itemShort = item.includes(':') ? item.slice(item.indexOf(':') + 1) : item;
+        if (wanted !== null && item !== wanted && itemShort !== wantedShort) continue;
+        const pos = normalizeVec3(entry['position']);
+        const entityId = typeof entry['id'] === 'number' ? entry['id'] : Number.NaN;
+        if (pos === null || !Number.isFinite(entityId)) continue;
+        const count = typeof entry['itemCount'] === 'number' && Number.isFinite(entry['itemCount'])
+          ? Math.max(1, Math.floor(entry['itemCount']))
+          : 1;
+        const distance = typeof entry['distance'] === 'number' && Number.isFinite(entry['distance']) ? entry['distance'] : 0;
+        drops.push({
+          entityId,
+          item,
+          displayName: item,
+          count,
+          position: pos,
+          distance,
+          inWater: false,
+          inLava: false,
+        });
+        summaryByItem[item] = (summaryByItem[item] ?? 0) + count;
+        totalCount += count;
+      }
+    }
+    drops.sort((a, b) => a.distance - b.distance);
+
+    return {
+      ok: true,
+      total: drops.length,
+      totalCount,
+      summaryByItem,
+      drops: drops.slice(0, limit),
+    };
+  };
+
+  const dropMatchesWanted = (itemName: string, wanted: string | null): boolean => {
+    if (wanted === null) return true;
+    const norm = normalizeItemName(itemName);
+    if (norm === wanted) return true;
+    const normShort = norm.includes(':') ? norm.slice(norm.indexOf(':') + 1) : norm;
+    const wantedShort = wanted.includes(':') ? wanted.slice(wanted.indexOf(':') + 1) : wanted;
+    return normShort === wantedShort;
+  };
+
+  const collectDropsImpl = async (
+    request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number },
+    ctx: ActionContext,
+  ): Promise<Record<string, unknown>> => {
+    assertContext('collect_drops', ctx, clock);
+    const wanted = request.item !== undefined && request.item.trim() !== ''
+      ? normalizeItemName(request.item)
+      : null;
+    const targetCount = wanted !== null && request.count !== undefined && Number.isFinite(request.count)
+      ? Math.max(1, Math.floor(request.count))
+      : null;
+    const radius = Math.max(1, Math.min(48, Math.floor(request.radius ?? 16)));
+    const maxDrops = Math.max(1, Math.min(32, Math.floor(request.maxDrops ?? 16)));
+
+    const beforeInv = await readInventoryCounts(ctx);
+    const initialList = await listDropsImpl({
+      ...(wanted !== null ? { item: wanted } : {}),
+      radius,
+      limit: 32,
+      ...(request.center !== undefined ? { center: request.center } : {}),
+    }, ctx);
+
+    const skippedDrops: { readonly entityId: number; readonly item: string; readonly position: Vec3; readonly reason: string }[] = [];
+    const skippedIds = new Set<number>();
+    const attemptCount = new Map<number, number>();
+    const navService = navigationServices.values().next().value ?? null;
+
+    const filterCollectible = (list: readonly NormalizedDrop[]): NormalizedDrop[] => {
+      const usable: NormalizedDrop[] = [];
+      for (const drop of list) {
+        if (skippedIds.has(drop.entityId)) continue;
+        if (drop.inLava) {
+          skippedIds.add(drop.entityId);
+          skippedDrops.push({ entityId: drop.entityId, item: drop.item, position: drop.position, reason: 'IN_LAVA' });
+          continue;
+        }
+        if (zoneGuard !== null) {
+          const check = zoneGuard.checkAction(
+            { x: Math.floor(drop.position.x), y: Math.floor(drop.position.y), z: Math.floor(drop.position.z) },
+            'enter',
+          );
+          if (!check.allowed) {
+            skippedIds.add(drop.entityId);
+            skippedDrops.push({
+              entityId: drop.entityId,
+              item: drop.item,
+              position: drop.position,
+              reason: check.reason ?? 'ZONE_NO_ENTRY',
+            });
+            continue;
+          }
+        }
+        usable.push(drop);
+      }
+      return usable;
+    };
+
+    const initialCollectible = filterCollectible(initialList.drops);
+    if (initialCollectible.length === 0) {
+      return {
+        ok: false,
+        action: 'get',
+        from: 'drops',
+        item: wanted ?? 'any',
+        requested: targetCount ?? 1,
+        withdrawn: 0,
+        verified: false,
+        pickedUp: {},
+        totalPickedUp: 0,
+        remainingDrops: [],
+        skippedDrops,
+        reason: skippedDrops.length > 0 ? skippedDrops[0]?.reason ?? 'NO_REACHABLE_DROPS' : 'NO_DROPS_FOUND',
+        message: skippedDrops.length > 0
+          ? `Nearby drops could not be entered safely (${skippedDrops.map((s) => `${s.item}:${s.reason}`).join(', ')})`
+          : `No dropped ${wanted ?? 'items'} found within ${radius} blocks`,
+      };
+    }
+
+    let collectedSteps = 0;
+    const countMatchedDelta = (afterCounts: Record<string, number>): number => {
+      let gained = 0;
+      for (const [k, afterVal] of Object.entries(afterCounts)) {
+        if (!dropMatchesWanted(k, wanted)) continue;
+        const delta = afterVal - (beforeInv.counts[k] ?? 0);
+        if (delta > 0) gained += delta;
+      }
+      return gained;
+    };
+
+    for (let step = 0; step < maxDrops; step += 1) {
+      assertContext('collect_drops', ctx, clock);
+      const currentList = step === 0
+        ? initialList
+        : await listDropsImpl({
+            ...(wanted !== null ? { item: wanted } : {}),
+            radius,
+            limit: 32,
+            ...(request.center !== undefined ? { center: request.center } : {}),
+          }, ctx);
+      const candidates = filterCollectible(currentList.drops);
+      const nextDrop = candidates[0];
+      if (nextDrop === undefined) break;
+
+      const prevTries = attemptCount.get(nextDrop.entityId) ?? 0;
+      if (prevTries >= 1) {
+        skippedIds.add(nextDrop.entityId);
+        skippedDrops.push({
+          entityId: nextDrop.entityId,
+          item: nextDrop.item,
+          position: nextDrop.position,
+          reason: 'UNCOLLECTED_AFTER_APPROACH',
+        });
+        continue;
+      }
+      attemptCount.set(nextDrop.entityId, prevTries + 1);
+
+      const readSelfPos = async (): Promise<Vec3 | null> => {
+        const stateFn = raw.state;
+        if (stateFn === undefined) return null;
+        const st = normalizeBackendState(
+          await runWithContext('drops.state', ctx, clock, () => stateFn.call(raw)),
+          'state',
+        );
+        return st?.position ?? null;
+      };
+      const distFrom = (selfPos: Vec3 | null): number => selfPos
+        ? Math.hypot(
+            nextDrop.position.x - selfPos.x,
+            nextDrop.position.y - selfPos.y,
+            nextDrop.position.z - selfPos.z,
+          )
+        : nextDrop.distance;
+
+      let selfPos = await readSelfPos();
+      let playerDist = distFrom(selfPos);
+      let movedOk = playerDist <= 1.6;
+      if (navService !== null && playerDist > 1.2) {
+        const approaches: readonly { readonly range: number; readonly allowBreak: boolean; readonly timeoutMs: number }[] = [
+          { range: 1.4, allowBreak: false, timeoutMs: 4500 },
+          { range: 1.8, allowBreak: true, timeoutMs: 5000 },
+        ];
+        for (const approach of approaches) {
+          try {
+            const goRes = await navService.goto({
+              target: {
+                kind: 'position',
+                x: nextDrop.position.x,
+                y: nextDrop.position.y,
+                z: nextDrop.position.z,
+              },
+              range: approach.range,
+              allowBreak: approach.allowBreak,
+              allowPlace: false,
+              timeoutMs: approach.timeoutMs,
+            }, ctx);
+            if (goRes.ok) {
+              movedOk = true;
+              break;
+            }
+          } catch {
+            // Try looser approach range or tunnel breaking for blocked tunnel drops.
+          }
+        }
+      }
+
+      // Close-range magnet nudge if still within ~3.4 blocks horizontally or slightly above/below.
+      selfPos = await readSelfPos();
+      playerDist = distFrom(selfPos);
+      if (raw.look !== undefined && raw.move !== undefined && selfPos !== null) {
+        const hDist = Math.hypot(nextDrop.position.x - selfPos.x, nextDrop.position.z - selfPos.z);
+        const vDiff = nextDrop.position.y - selfPos.y;
+        if (hDist > 0.2 && hDist <= 3.4 && Math.abs(vDiff) <= 3.0) {
+          const lookFn = raw.look;
+          const moveFn = raw.move;
+          try {
+            await runWithContext('drops.look', ctx, clock, () => lookFn.call(raw, withContext({
+              x: nextDrop.position.x,
+              y: nextDrop.position.y,
+              z: nextDrop.position.z,
+            }, ctx)));
+            const ticks = Math.max(4, Math.min(14, Math.round((Math.max(hDist, 0.8) / 4.2) * 20)));
+            await runWithContext('drops.nudge', ctx, clock, () => moveFn.call(raw, withContext({
+              forward: 1,
+              jump: vDiff > 0.5 || nextDrop.inWater,
+              allowWater: true,
+              ticks,
+            }, ctx)));
+            movedOk = true;
+          } catch {
+            // Best-effort nudge; safety aborts (lava) are respected automatically.
+          }
+        }
+      }
+
+      await pause(280, ctx, 'collect_drops.magnet');
+      collectedSteps += 1;
+
+      selfPos = await readSelfPos();
+      playerDist = distFrom(selfPos);
+      if (!movedOk && playerDist > 3.2) {
+        skippedIds.add(nextDrop.entityId);
+        skippedDrops.push({
+          entityId: nextDrop.entityId,
+          item: nextDrop.item,
+          position: nextDrop.position,
+          reason: 'UNREACHABLE',
+        });
+      }
+
+      const midInv = await readInventoryCounts(ctx);
+      if (targetCount !== null && countMatchedDelta(midInv.counts) >= targetCount) break;
+      if (midInv.emptySlots !== null && midInv.emptySlots <= 0 && wanted === null) {
+        // Check if inventory is completely full (can still stack into existing slots, so only stop if no progress).
+        if (prevTries >= 1) break;
+      }
+    }
+
+    const afterInv = await readInventoryCounts(ctx);
+    const pickedUp: Record<string, number> = {};
+    let totalPickedUp = 0;
+    let matchedPickedUp = 0;
+    for (const [k, afterVal] of Object.entries(afterInv.counts)) {
+      const delta = afterVal - (beforeInv.counts[k] ?? 0);
+      if (delta > 0) {
+        pickedUp[k] = delta;
+        totalPickedUp += delta;
+        if (dropMatchesWanted(k, wanted)) matchedPickedUp += delta;
+      }
+    }
+
+    const afterList = await listDropsImpl({
+      ...(wanted !== null ? { item: wanted } : {}),
+      radius,
+      limit: 16,
+      ...(request.center !== undefined ? { center: request.center } : {}),
+    }, ctx);
+
+    const withdrawn = wanted !== null ? matchedPickedUp : totalPickedUp;
+    const ok = targetCount !== null ? matchedPickedUp >= targetCount : totalPickedUp > 0;
+    return {
+      ok,
+      action: 'get',
+      from: 'drops',
+      item: wanted ?? 'all',
+      requested: targetCount ?? initialList.totalCount,
+      withdrawn,
+      verified: withdrawn > 0,
+      pickedUp,
+      totalPickedUp,
+      steps: collectedSteps,
+      remainingDrops: afterList.drops,
+      skippedDrops,
+      ...(!ok
+        ? {
+            reason: withdrawn > 0 ? 'QUANTITY_SHORTFALL' : 'NO_DROPS_COLLECTED',
+            message: withdrawn > 0
+              ? `Picked up ${withdrawn} ${wanted ?? 'items'} from nearby drops (requested ${targetCount ?? initialList.totalCount})`
+              : `Could not collect nearby ${wanted ?? 'drops'} (inventory full or unreachable)`,
+          }
+        : {}),
+    };
+  };
+
+  const navigation = createNavigationPorts(raw, zoneGuard);
   const bridge = createBackendPerceptionBridge(raw, clock);
 
   const adapter: SessionBackendAdapter = {
@@ -2149,6 +3023,8 @@ export function createSessionBackendAdapter(
     world: bridge,
     observe: bridge,
     getIdentity: resolveIdentity,
+    listDrops: listDropsImpl,
+    collectDrops: collectDropsImpl,
     registerNavigationService(service: NavigationService): void {
       navigationServices.add(service);
     },
@@ -2181,6 +3057,8 @@ export function createSessionBackendAdapter(
         ...(overrides.pathfinder !== undefined ? { pathfinder: overrides.pathfinder } : {}),
         ...(overrides.guard !== undefined ? { guard: overrides.guard } : {}),
         ...(overrides.protectedBlocks !== undefined ? { protectedBlocks: overrides.protectedBlocks } : {}),
+        ...(overrides.checkEnter !== undefined ? { checkEnter: overrides.checkEnter } : {}),
+        ...(overrides.hasForbiddenEnter !== undefined ? { hasForbiddenEnter: overrides.hasForbiddenEnter } : {}),
         ...(overrides.onTaskFinished !== undefined ? { onTaskFinished: overrides.onTaskFinished } : {}),
         ...(overrides.taskHistoryLimit !== undefined ? { taskHistoryLimit: overrides.taskHistoryLimit } : {}),
         ...(overrides.planner !== undefined ? { planner: overrides.planner } : {}),

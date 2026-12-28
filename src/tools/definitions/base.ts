@@ -262,7 +262,7 @@ export const useTool = defineTool({
   category: 'base',
   title: 'Use (right-click primitive)',
   description:
-    'Right-click/use primitive: use the held item (default), use a specific inventory item, interact with a block face or use an item on an entity. Purely mechanical: what the use does (placing, eating, opening, interacting) is decided by the game. holdMs controls how long the button is held.',
+    'Right-click/use primitive: use the held item (default), use a specific inventory item, interact with a block face or use an item on an entity. Block targets out of reach are approached automatically. Purely mechanical: what the use does is decided by the game; holdMs controls hold duration.',
   inputSchema: z.object({
     target: useTargetSchema.optional().describe('What to use; omit to use with the currently held item (same as kind="held")'),
     holdMs: z.number().int().min(0).max(30000).optional().describe('How long to hold the use button in ms (0 = single tap)'),
@@ -323,11 +323,11 @@ export const digTool = defineTool({
   category: 'base',
   title: 'Dig / break a block (left-click)',
   description:
-    'Hold left-click to break a block at exact coordinates, the nearest block of a type, or the block under the crosshair (default). Refuses blocks classified as structural. Targets one block per call.',
+    'Break a block at exact coordinates, the nearest block of a type, or the block under the crosshair (default). Automatically walks within dig reach if the target block is out of reach or occluded, equips a harvest-capable tool from inventory, and picks up dropped items (pass allowDrop:true to leave drops on ground). Refuses structural blocks. Targets one block per call.',
   inputSchema: z.object({
     target: digTargetSchema.optional().describe('Block to dig; omit for the block under the crosshair'),
-    holdMs: z.number().int().min(0).max(60000).optional().describe('Maximum hold time per block in ms'),
-    allowDrop: z.boolean().optional().describe('Allow drops to be left uncollected in the world (default true); false requires collecting drops or reporting a partial result'),
+    holdMs: z.number().int().min(0).max(300000).optional().describe('Maximum hold time per block in ms'),
+    allowDrop: z.boolean().optional().describe('Leave drops on the ground instead of collecting them (default false: automatically walk over and collect drops after digging)'),
   }),
   annotations: { ...DESTRUCTIVE_ANNOTATIONS, openWorldHint: true },
   requirements: { scope: 'in-world', backendCapabilities: ['dig'] },
@@ -341,17 +341,17 @@ export const clickTool = defineTool({
   category: 'base',
   title: 'Click a GUI/inventory slot or element',
   description:
-    'GUI click primitive. Click a container/inventory slot from mc_screen (mode click/shift/quick_move/number_key/swap/throw) or a native GUI element id (headless clients). Use mc_screen first to discover slots and element ids.',
+    'GUI click primitive. Click a container/inventory slot from mc_screen (mode click/shift/quick_move/number_key/swap/throw), close the open GUI window with mode="close", or click a native GUI element id (headless clients). Use mc_screen first to discover slots and element ids.',
   inputSchema: z.object({
-    slot: z.number().int().min(0).max(255).optional().describe('Inventory/container slot index from mc_screen'),
+    slot: z.number().int().min(0).max(255).optional().describe('Inventory/container slot index from mc_screen (omit when mode="close")'),
     elementId: z.number().int().optional().describe('Native GUI element id from mc_screen elements[] (headless clients)'),
     button: z.enum(['left', 'right', 'middle']).optional().default('left').describe('Mouse button (default left)'),
-    mode: z.enum(['click', 'shift', 'quick_move', 'number_key', 'swap', 'throw']).optional().default('click')
-      .describe('Slot click mode (default click): click, shift, quick_move, number_key, swap or throw'),
+    mode: z.enum(['click', 'shift', 'quick_move', 'number_key', 'swap', 'throw', 'close']).optional().default('click')
+      .describe('Slot click mode (default click): click, shift, quick_move, number_key, swap, throw, or close (closes open container/menu)'),
     key: z.number().int().min(0).max(8).optional().describe('Hotbar key 0-8 for mode="number_key" or "swap"'),
     count: z.number().int().min(1).max(64).optional().describe('For mode="throw": number of items to drop (default 1)'),
   }).superRefine((value, ctx) => {
-    if (value.slot === undefined && value.elementId === undefined) {
+    if (value.mode !== 'close' && value.slot === undefined && value.elementId === undefined) {
       ctx.addIssue({ code: 'custom', path: ['slot'], message: 'slot or elementId is required' });
     }
     if ((value.mode === 'number_key' || value.mode === 'swap') && value.key === undefined) {
@@ -388,10 +388,10 @@ export const observeTool = defineTool({
   category: 'base',
   title: 'Observe the world, perception atlas and map',
   description:
-    'Read-only perception and map tool. Use views to discover the available views, map_image for a 2D map PNG, drone for live 3D voxel data, and drone_image for a four-panel PNG (two oblique views, overhead and cutaway). Use drone_image when terrain is unclear or navigation is stuck. Other actions: state, scene (default), features, blocks, hotspots, inspect, legend.',
+    'Read-only perception and map tool. Use entities for nearby live mobs/players (position, health, isHostile), drops for nearby dropped items, map_image for a 2D map PNG, drone for live 3D voxel data, drone_image for a four-panel PNG, and drone_image when terrain is unclear. Other actions: state, scene (default), features, blocks (radius max 32; nearbyBlocks.positions lists up to 128 coordinates), hotspots, inspect, legend.',
   inputSchema: z.object({
-    action: z.enum(['state', 'scene', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image']).optional().default('scene'),
-    radius: z.number().min(1).max(256).optional().describe('Query radius in blocks'),
+    action: z.enum(['state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image', 'entities']).optional().default('scene'),
+    radius: z.number().min(1).max(256).optional().describe('Query radius in blocks (clamped to 32 for action="blocks", 16 for scene/drops default scans)'),
     center: positionSchema.optional().describe('Query center; defaults to the player position'),
     bounds: z.object({
       min: positionSchema,
@@ -425,11 +425,11 @@ export const inventoryTool = defineTool({
     'Inventory primitive. action: summary (default: counts, tools, food, empty slots), list (slot contents), equip (hold/wear an item or smart selector), eat (consume food, auto-select when item omitted), drop (discard an exact count or stack). summary/list are read-only; equip/eat/drop modify the inventory.',
   inputSchema: z.object({
     action: z.enum(['summary', 'list', 'equip', 'eat', 'drop']).optional().default('summary')
-      .describe('summary (default) | list | equip | eat | drop'),
+      .describe('summary (default: counts, tools, food/foods, bestTools) | list | equip | eat (auto-selects best food when item omitted; verifies consumption) | drop'),
     item: z.string().min(1).optional().describe('Item id/name or smart selector (best_pickaxe, best_sword, best_armor, food, ...) for equip/eat/drop'),
     count: z.number().int().min(1).max(2304).optional().describe('Exact quantity for drop'),
     slot: z.number().int().min(0).max(45).optional().describe('Inventory/hotbar slot index'),
-    destination: z.enum(['hand', 'offhand', 'head', 'torso', 'legs', 'feet']).optional().describe('Equip destination (default hand)'),
+    destination: z.enum(['hand', 'offhand', 'head', 'torso', 'legs', 'feet']).optional().describe('Equip destination (auto-detected for armor pieces and shield; default hand for other items)'),
     all: z.boolean().optional().describe('For drop: drop the full stack when count is omitted'),
     holdMs: z.number().int().min(0).max(10000).optional().describe('For eat: how long to hold use in ms'),
   }).superRefine((value, ctx) => {

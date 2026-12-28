@@ -16,12 +16,13 @@
 import { z } from 'zod';
 import type { SurvivalTask } from './survival-task.ts';
 import type { SessionIdentity } from '../../ports/index.ts';
-import type {
-  CustomPresetSource,
-  PresetCategoryManifest,
-  PresetDomainOptions,
-  PresetExecutionDeps,
-  PresetRegistry,
+import {
+  presetScopeKey,
+  type CustomPresetSource,
+  type PresetCategoryManifest,
+  type PresetDomainOptions,
+  type PresetExecutionDeps,
+  type PresetRegistry,
 } from '../../modules/automation/index.ts';
 import { defineTool } from '../../tools/core/index.ts';
 import type {
@@ -264,10 +265,14 @@ export function createDomainToolHandler(
     const audience = resolveToolAudience(ctx);
     const readOnly = audience === 'chat' || audience === 'plugin';
     const owner = options.owner ?? ctx.caller?.userId;
+    const identityForScope = ctx.session ?? options.fallbackIdentity;
     const domainOptions: PresetDomainOptions = {
       source: options.source ?? 'ai',
       readOnly,
       ...(owner !== undefined ? { owner } : {}),
+      ...(identityForScope !== undefined
+        ? { scopeKey: presetScopeKey({ serverKey: identityForScope.serverKey, host: identityForScope.host, port: identityForScope.port, dimension: identityForScope.dimension }) }
+        : {}),
       ...(options.execution ?? {}),
     };
     const task = options.survivalTask;

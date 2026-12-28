@@ -19,6 +19,7 @@ export const labels: Readonly<Record<string, string>> = Object.freeze({
   craft: '合成获取', obtain: '获取物品', mine: '采矿', goto: '移动', follow: '跟随',
   route: '矿道施工', build: '建造', queue: '任务队列', farm: '农田维护',
   combat: '战斗', inventory: '背包管理', smelt: '烧炼', container: '容器操作', goal: '目标',
+  dig: '挖掘', survival: '生存预设', get: '拿取', search: '搜索', use: '使用', place: '放置', eat: '进食',
 });
 
 function token(value: unknown, fallback: string): string {
@@ -102,6 +103,12 @@ export function summarizeExecution(
     if (/INVENTORY_FULL|CAPACITY/.test(reason)) lessons.push('执行前检查背包空位和可堆叠容量。');
     if (/NO_PATH|ROUTE|STUCK|REACH/.test(reason)) lessons.push('重新检查通道和可达站位，保留建筑与危险保护。');
     if (/SHORTFALL|PARTIAL|OUTPUT/.test(reason)) lessons.push('重新核对实际产量和缺口，避免按原数量重复执行。');
+    if (reason.includes('LINE_OF_SIGHT')) lessons.push('视线被方块遮挡：换到目标侧面或相邻高处站位再试，不要原地重复右键。');
+    if (/TIME_BUDGET|EXPANSION_LIMIT/.test(reason)) lessons.push('寻路搜索超时或节点耗尽：把长距离拆成 10-20 格中间点、开启 allowBreak/allowPlace，或先看 drone_image 地形。');
+    if (reason.includes('DROWN')) lessons.push('水下缺氧：先 mc_move({forward:0,jump:true,allowWater:true,ticks:40}) 纯上浮出水；挖井遇到相邻水源就停挖改道。');
+    if (/DIG_TOO_SLOW|HARVEST_TOOL/.test(reason)) lessons.push('挖掘过慢或缺对应采集工具：换匹配镐/斧或绕开方块，不要空手硬挖。');
+    if (/ZONE|PROTECTED|FORBIDDEN|DENIED/.test(reason)) lessons.push('受区域策略限制：用 mc_zone(check) 查禁采/禁入范围，改在矿区或保护圈外施工。');
+    if (/CONTAINER_NOT_OPENED|CONTAINER_BLOCKED/.test(reason)) lessons.push('容器打不开：检查上方遮挡并换侧面站位；有残留窗口时先 mc_click({mode:"close"})。');
   }
   return { performance, task, summary, lessons };
 }

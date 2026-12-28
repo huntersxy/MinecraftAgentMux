@@ -1,4 +1,4 @@
-export { ADVANCED_TOOLS, craftTool, followTool, getTool, gotoTargetSchema, gotoTool, searchTool, smeltTool } from './advanced.ts';
+export { ADVANCED_TOOLS, craftTool, followTool, getTool, gotoTargetSchema, gotoTool, memoryTool, searchTool, smeltTool } from './advanced.ts';
 export {
   BASE_TOOLS,
   attackTool,

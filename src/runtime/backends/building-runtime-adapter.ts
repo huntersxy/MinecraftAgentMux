@@ -32,7 +32,9 @@ import {
 } from '../../modules/building/index.ts';
 import type { GotoArgs } from '../../modules/navigation/index.ts';
 import type { MemoryModule } from '../../modules/memory/index.ts';
+import { isUtilityBlockItem } from '../../modules/perception/index.ts';
 import type { RawGameBackend } from './raw-backend-types.ts';
+import type { SessionZoneGuard } from './session-backend-adapter.ts';
 
 export interface BuildingNavigationLike {
   goto(args: GotoArgs, ctx: ActionContext): Promise<unknown>;
@@ -52,6 +54,7 @@ export interface CreateBuildingRuntimeOptions {
   readonly ids: IdPort;
   readonly logger?: LoggerPort;
   readonly wait?: (ms: number) => Promise<void>;
+  readonly zoneGuard?: SessionZoneGuard | null;
 }
 
 const MUTATING_BUILD_ACTIONS = new Set([
@@ -116,7 +119,8 @@ function assertNotAborted(ctx: ActionContext): void {
   }
 }
 
-function buildBackendPort(raw: RawGameBackend): BuildBackendPort {
+function buildBackendPort(raw: RawGameBackend, zoneGuard?: SessionZoneGuard | null): BuildBackendPort {
+  let lastEquippedItem: string | undefined;
   const port: BuildBackendPort = {
     async state(ctx: ActionContext): Promise<unknown> {
       assertNotAborted(ctx);
@@ -144,13 +148,46 @@ function buildBackendPort(raw: RawGameBackend): BuildBackendPort {
       if (typeof raw.interact !== 'function') {
         throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Backend does not support interact()');
       }
-      return await Promise.resolve(raw.interact({ ...params }));
+      const pos: Vec3 = { x: Math.floor(params.x), y: Math.floor(params.y), z: Math.floor(params.z) };
+      if (zoneGuard !== undefined && zoneGuard !== null) {
+        const actionType: string = params.action;
+        if (actionType === 'dig_block') {
+          const decision = zoneGuard.checkAction(pos, 'break');
+          if (!decision.allowed) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              decision.reason ?? `Building dig blocked by zone policy at ${pos.x},${pos.y},${pos.z}`,
+              { reason: decision.code ?? 'ZONE_PROTECTED', position: pos, blockingZone: decision.blockingZone },
+            );
+          }
+        } else if (actionType === 'place_block') {
+          const actionKind = lastEquippedItem !== undefined && isUtilityBlockItem(lastEquippedItem)
+            ? 'place_utility'
+            : 'place';
+          const decision = zoneGuard.checkAction(pos, actionKind, {
+            ...(lastEquippedItem !== undefined ? { itemName: lastEquippedItem } : {}),
+          });
+          if (!decision.allowed) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              decision.reason ?? `Building place blocked by zone policy at ${pos.x},${pos.y},${pos.z}`,
+              { reason: decision.code ?? 'ZONE_PROTECTED', position: pos, item: lastEquippedItem, blockingZone: decision.blockingZone },
+            );
+          }
+        }
+      }
+      const result = await Promise.resolve(raw.interact({ ...params }));
+      if (params.action === 'place_block' && isRecord(result) && (result['placed'] === true || result['ok'] === true)) {
+        zoneGuard?.recordSelfPlacement?.(pos);
+      }
+      return result;
     },
     async equip(item: string, ctx: ActionContext): Promise<unknown> {
       assertNotAborted(ctx);
       if (typeof raw.equip !== 'function') {
         throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Backend does not support equip()');
       }
+      lastEquippedItem = item;
       return await Promise.resolve(raw.equip({ item, destination: 'hand' }));
     },
     ...(typeof raw.look === 'function'
@@ -365,7 +402,7 @@ export function createBuildingRuntimeService(
   options: CreateBuildingRuntimeOptions,
 ): BuildingService {
   const waitFn = options.wait ?? defaultWait;
-  const backend = buildBackendPort(options.backend);
+  const backend = buildBackendPort(options.backend, options.zoneGuard);
   const approach = options.navigation !== undefined && options.navigation !== null
     ? buildApproachPort(options.backend, options.navigation, waitFn, options.logger)
     : undefined;

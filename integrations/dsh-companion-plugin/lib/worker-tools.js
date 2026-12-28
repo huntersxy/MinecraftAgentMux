@@ -21,7 +21,7 @@
 /** Tools hard-blocked for the Worker layer regardless of server metadata. */
 export const WORKER_FORBIDDEN_MCP_TOOLS = Object.freeze(['mc_chat', 'mc_connect', 'mc_disconnect']);
 
-/** New base (12 of 15) + advanced (6) tools allowed for the Worker. */
+/** Base + advanced memory tools allowed for the Worker. */
 export const WORKER_CORE_MCP_TOOLS = Object.freeze([
   'mc_status',
   'mc_wait',
@@ -42,6 +42,7 @@ export const WORKER_CORE_MCP_TOOLS = Object.freeze([
   'mc_goto',
   'mc_follow',
   'mc_survival',
+  'mc_memory',
 ]);
 
 /** Kept under the historical name: tools preloaded before the Worker's first step. */
@@ -63,7 +64,6 @@ export const LEGACY_REMOVED_MCP_TOOLS = Object.freeze([
   'mc_assist',
   'mc_lua',
   'mc_script',
-  'mc_memory',
   'mc_idle',
   'mc_mine',
   'mc_world',

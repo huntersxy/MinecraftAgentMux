@@ -55,10 +55,10 @@ DeepSeek Harness（DSH）原生双层陪伴插件：**Chat 层（当前 DSH 主�
 - 静态核心（19，预载）：基础 15 去掉 `mc_chat`/`mc_connect`/`mc_disconnect`（12）+ 进阶 7（`mc_search`/`mc_get`/`mc_craft`/`mc_smelt`/`mc_goto`/`mc_follow`/`mc_survival`）。
   ```
   mc_status, mc_wait, mc_stop, mc_look, mc_move, mc_use, mc_attack, mc_dig, mc_click, mc_screen,
-  mc_observe, mc_inventory, mc_search, mc_get, mc_craft, mc_smelt, mc_goto, mc_follow, mc_survival
+  mc_observe, mc_inventory, mc_search, mc_get, mc_craft, mc_smelt, mc_goto, mc_follow, mc_survival, mc_memory
   ```
 - 领域入口（如 `mc_fishing`）：插件 `start` 时通过新 MCP `/mcp`（`initialize` → `tools/list`）动态发现，只接受 `mc_<category>` 且不在移除清单/核心/硬禁止集合中的名字；**不预载**、在 Worker 需要时由 `load_tools` 按需加载。发现失败时退回静态 19 个。
-- 硬禁止：`mc_chat`、`mc_connect`、`mc_disconnect`。旧工具（`mc_companion`、`mc_assist`、`mc_lua`、`mc_script`、`mc_memory`、`mc_idle`、`mc_mine`、`mc_world`、`mc_nav_action` 等）在 `LEGACY_REMOVED_MCP_TOOLS` 中显式拒绝，不进入预载或白名单。
+- 硬禁止：`mc_chat`、`mc_connect`、`mc_disconnect`。旧工具（`mc_companion`、`mc_assist`、`mc_lua`、`mc_script`、`mc_idle`、`mc_mine`、`mc_world`、`mc_nav_action` 等）在 `LEGACY_REMOVED_MCP_TOOLS` 中显式拒绝，不进入预载或白名单（`mc_memory` 已作为跨会话记忆工具回归并纳入预载）。
 - 工具隔离：子代理创建时（`agent/created`）`restrict({allow})` + 调用级 `guard` 双重限制；`allow` 仅含 `load_tools`、核心 19、已发现领域工具、原生 `mc_worker_report`/`mc_worker_ack`；其他（连接、聊天、旧工具、终端/SSH/Magpie 等）一律拒绝。Worker 推理等级锁定 `low`。
 - Chat 通过 `minecraft-agent-mux-chat` 连接（`x-mc-audience: chat`）预载 `mc_status`、`mc_observe`、`mc_chat`、`mc_wait`。Worker 使用 `minecraft-agent-mux` 连接（`x-mc-audience: worker`）。两条连接复用同一个游戏会话。
 

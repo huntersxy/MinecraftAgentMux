@@ -171,7 +171,7 @@ export function evaluateDanger(
   }
   const inBoat = Boolean(vehicle) && isWaterVehicleName(firstTruthy(vehicle?.name, vehicle?.type));
   const waterContact = Boolean(inWater) || isWaterBlockName(feetBlock) || isWaterBlockName(headBlock);
-  const lowOxygen = typeof oxygen === 'number' && oxygen <= g.drowningOxygen;
+  const lowOxygen = typeof oxygen === 'number' && oxygen <= g.drowningOxygen && isWaterBlockName(headBlock);
   if (waterContact && ((!inBoat && g.avoidWater) || lowOxygen)) {
     const message = (!inBoat && g.avoidWater)
       ? 'Bot entered water while water avoidance is active'

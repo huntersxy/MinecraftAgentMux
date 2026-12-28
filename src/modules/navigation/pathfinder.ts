@@ -645,10 +645,14 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
     for (const dy of dySteps) {
       const next: PathPosition = { x: node.x + dx, y: node.y + dy, z: node.z + dz };
       if (!inBounds(next, bounds) || blockedNodes?.has(blockKey(next.x, next.y, next.z))) continue;
-      // Stepping up requires headroom above current node before jumping.
+      // Stepping up requires headroom above current node before jumping (or breakable ceiling in tunnels).
+      const headroomBreak: PathBreakPosition[] = [];
       if (dy === 1) {
         const currentHeadroom = blocks.get(blockKey(node.x, node.y + 2, node.z));
-        if (!isFree(currentHeadroom)) continue;
+        if (!isFree(currentHeadroom)) {
+          if (!currentHeadroom || !config.allowBreak || !canBreak(currentHeadroom, config, avoidSet)) continue;
+          headroomBreak.push({ x: node.x, y: node.y + 2, z: node.z, name: currentHeadroom.name });
+        }
       }
       // Dropping down requires intermediate vertical clearance above the landing column.
       if (dy < 0) {
@@ -683,7 +687,7 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
         place = { x: support.x, y: support.y, z: support.z, face, item: scaffold };
       }
       if (config.isRisky?.(next)) continue;
-      const breakPositions: PathBreakPosition[] = [];
+      const breakPositions: PathBreakPosition[] = [...headroomBreak];
       const openPositions: PathOpenPosition[] = [];
       if (!isFree(sideA)) {
         if (sideA && canOpenDoor(sideA, config)) {
@@ -707,7 +711,14 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
         return config.dontCreateFlow === true && (isLiquidBlockName(above)
           || CARDINAL_DIRECTIONS.some(([sx, sz]) => isLiquidBlockName(blocks.get(blockKey(cell.x + sx, cell.y, cell.z + sz)))));
       }))) continue;
-      if (config.avoidHazards && (isHazard(support) || isHazard(sideA) || isHazard(sideB))) continue;
+      const shallowWaterStep = dy === 0
+        && sideA !== undefined
+        && isWaterBlockName(sideA.name)
+        && sideB?.known === true
+        && !isWaterBlockName(sideB.name)
+        && (sideB.isAir || !sideB.solid)
+        && isSupport(support, config);
+      if (config.avoidHazards && (isHazard(support) || (!shallowWaterStep && isHazard(sideA)) || isHazard(sideB))) continue;
       const drop = node.y - next.y;
       const mobPenalty = entityPenalty(next, entities, config, node);
       if (!Number.isFinite(mobPenalty)) continue;
@@ -717,6 +728,48 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
         + openPositions.length * openDoorCost
         + mobPenalty;
       out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, openPositions, place });
+    }
+  }
+  // Vertical pillar-up (jump and place scaffold directly underfoot) when allowPlace + scaffold are enabled.
+  const scaffold = config.scaffold;
+  if (config.allowPlace && scaffold !== null && scaffold !== undefined && scaffold !== '') {
+    const upNext: PathPosition = { x: node.x, y: node.y + 1, z: node.z };
+    if (inBounds(upNext, bounds) && !blockedNodes?.has(blockKey(upNext.x, upNext.y, upNext.z))) {
+      const currentSupport = blocks.get(blockKey(node.x, node.y - 1, node.z));
+      const feetCell = blocks.get(blockKey(node.x, node.y, node.z));
+      const headCell = blocks.get(blockKey(node.x, node.y + 1, node.z));
+      const headroom = blocks.get(blockKey(node.x, node.y + 2, node.z));
+      const feetSafeToPlace = Boolean(feetCell?.known && (feetCell.isAir || !feetCell.solid))
+        && !config.isProtected?.(feetCell ?? { x: node.x, y: node.y, z: node.z, name: 'air', isAir: true, solid: false, known: true, properties: null })
+        && !(config.protectBuilds && isStructureBlockName(currentSupport));
+      if (isSupport(currentSupport, config) && feetSafeToPlace && isFree(headCell) && !config.isRisky?.(upNext)) {
+        const upBreaks: PathBreakPosition[] = [];
+        let headroomOk = isFree(headroom);
+        if (!headroomOk && headroom && config.allowBreak && canBreak(headroom, config, avoidSet)) {
+          const aboveHead = blocks.get(blockKey(node.x, node.y + 3, node.z));
+          const safeBreak = !(config.dontMineUnderFallingBlock === true && isFallingBlockName(aboveHead))
+            && !(config.dontCreateFlow === true && (isLiquidBlockName(aboveHead)
+              || CARDINAL_DIRECTIONS.some(([sx, sz]) => isLiquidBlockName(blocks.get(blockKey(node.x + sx, node.y + 2, node.z + sz))))));
+          if (safeBreak) {
+            upBreaks.push({ x: node.x, y: node.y + 2, z: node.z, name: headroom.name });
+            headroomOk = true;
+          }
+        }
+        const upHazard = config.avoidHazards && (isHazard(headCell) || isHazard(headroom));
+        const upMobPenalty = entityPenalty(upNext, entities, config, node);
+        if (headroomOk && !upHazard && Number.isFinite(upMobPenalty)) {
+          const cost = 1.8 + config.placeCost
+            + upBreaks.length * Math.max(0.1, numberOr(config.digCost, 3))
+            + upMobPenalty;
+          out.push({
+            node: upNext,
+            cost,
+            breakPositions: upBreaks,
+            openPositions: [],
+            place: { x: node.x, y: node.y, z: node.z, face: 'up', item: scaffold },
+          });
+        }
+      }
     }
   }
   return out;
@@ -785,26 +838,28 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
   // 2) Ledge overhang: a player's 0.6x0.6 horizontal AABB can rest on a neighboring solid block
   //    while the center point (floor(x), floor(y) - 1, floor(z)) hangs over air. If raw fractional
   //    X/Z coordinates overlap a standable neighbor cell, snap the start node to that cell.
-  const hasFractionalXZ = Number.isFinite(rawStartX) && Number.isFinite(rawStartZ)
-    && (rawStartX !== Math.floor(rawStartX) || rawStartZ !== Math.floor(rawStartZ));
-  if (hasFractionalXZ && (!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg))) {
-    const halfWidth = 0.305;
-    const minCx = Math.floor(rawStartX - halfWidth);
-    const maxCx = Math.floor(rawStartX + halfWidth);
-    const minCz = Math.floor(rawStartZ - halfWidth);
-    const maxCz = Math.floor(rawStartZ + halfWidth);
+  if ((!isFree(startFeet) || !isFree(startHead) || !isSupport(startSupport, cfg)) && Number.isFinite(rawStartX) && Number.isFinite(rawStartZ) && Number.isFinite(rawStartY)) {
+    // Also covers fractional Y on slabs/stairs where standable cells sit at s.y±1.
+    const minCx = Math.floor(rawStartX - 1);
+    const maxCx = Math.floor(rawStartX + 1);
+    const minCz = Math.floor(rawStartZ - 1);
+    const maxCz = Math.floor(rawStartZ + 1);
     let best: { x: number; y: number; z: number; dist: number; feet: NormalizedBlockRecord; head: NormalizedBlockRecord; support: NormalizedBlockRecord } | null = null;
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
         if (cx === s.x && cz === s.z) continue;
-        const cFeet = map.get(blockKey(cx, s.y, cz));
-        const cHead = map.get(blockKey(cx, s.y + 1, cz));
-        const cSupport = map.get(blockKey(cx, s.y - 1, cz));
-        if (!cFeet || !cHead || !cSupport) continue;
-        if (!isFree(cFeet) || !isFree(cHead) || !isSupport(cSupport, cfg)) continue;
-        const dist = Math.hypot(rawStartX - (cx + 0.5), rawStartZ - (cz + 0.5));
-        if (!best || dist < best.dist) {
-          best = { x: cx, y: s.y, z: cz, dist, feet: cFeet, head: cHead, support: cSupport };
+        for (const cy of [s.y, s.y + 1, s.y - 1]) {
+          const cFeet = map.get(blockKey(cx, cy, cz));
+          const cHead = map.get(blockKey(cx, cy + 1, cz));
+          const cSupport = map.get(blockKey(cx, cy - 1, cz));
+          if (!cFeet || !cHead || !cSupport) continue;
+          if (!isFree(cFeet) || !isFree(cHead) || !isSupport(cSupport, cfg)) continue;
+          if (cfg.isProtected?.(cFeet)) continue;
+          const dist = Math.hypot(rawStartX - (cx + 0.5), cy - rawStartY, rawStartZ - (cz + 0.5)) + Math.abs(cy - s.y) * 0.5;
+          if (dist > 3.5) continue;
+          if (!best || dist < best.dist) {
+            best = { x: cx, y: cy, z: cz, dist, feet: cFeet, head: cHead, support: cSupport };
+          }
         }
       }
     }
@@ -942,7 +997,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     const currentScore = gScore.get(current.key) ?? 0;
     if (h < best.heuristic) best = { key: current.key, node: current.node, heuristic: h };
     const distanceFromStart = pathDistanceFrom(s, current.node);
-    if (distanceFromStart >= 5) {
+    if (distanceFromStart >= 2) {
       for (const candidate of partialCandidates) {
         const score = h + currentScore / candidate.coefficient;
         if (candidate.score - score > 0.01) {
@@ -1007,16 +1062,21 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     };
   }
   if (Boolean(cfg.allowPartialPath)) {
-    for (const partial of partialCandidates) {
-      if (partial.candidate === null) continue;
-      const path = reconstruct(cameFrom, partial.candidate.key, s);
+    const candidates = partialCandidates
+      .map((partial) => partial.candidate)
+      .filter((candidate): candidate is BestNode => candidate !== null);
+    if (!candidates.some((candidate) => candidate.key === best.key) && best.key !== startKey) {
+      candidates.push(best);
+    }
+    for (const candidate of candidates) {
+      const path = reconstruct(cameFrom, candidate.key, s);
       if (path.length <= 1) continue;
       return {
         ok: true,
         reason: 'PARTIAL_PATH',
         partial: true,
         path,
-        cost: gScore.get(partial.candidate.key) ?? 0,
+        cost: gScore.get(candidate.key) ?? 0,
         expanded,
         durationMs: clock.nowMs() - startedAt,
         bounds: box,

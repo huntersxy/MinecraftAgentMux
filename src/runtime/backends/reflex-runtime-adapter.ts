@@ -1463,6 +1463,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     ...(options.config !== undefined ? { config: options.config } : {}),
   };
   const engine = createReflexEngine(deps);
+  engine.setMobWorkBusyProbe(() => options.isBusy?.() === true);
 
   /* ------------------------------- lifecycle ------------------------------ */
 
@@ -1474,6 +1475,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
       const busy = options.isBusy?.() === true;
       const merged: ReflexCycleOptions = {
         reflexOnly: options.reflexOnly ?? true,
+        suppressMobPreemption: busy,
         ...(cycleOptions ?? {}),
         includeNightSafety: cycleOptions?.includeNightSafety ?? (options.includeNightSafety !== false && !busy),
       };
