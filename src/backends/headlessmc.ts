@@ -311,6 +311,16 @@ function shellQuote(value: string): string {
   return `"${value.replace(/"/g, '\\"')}"`;
 }
 
+interface KeptHeadlessClient {
+  readonly client: Client;
+  readonly transport: StdioClientTransport;
+  readonly instance: string;
+  readonly gamePid: number | null;
+  readonly launchInfo: LaunchInfo | null;
+}
+
+const keptHeadlessClients = new Map<string, KeptHeadlessClient>();
+
 export class HeadlessMcBackend extends EventEmitter {
   readonly name = 'headlessmc';
   readonly config: UnknownRecord;
@@ -371,7 +381,7 @@ export class HeadlessMcBackend extends EventEmitter {
     if (this.baritone.bridgeJar && existsSync(this.baritone.bridgeJar)) return true;
     try {
       return readdirSync(path.join(this._profileDir(), 'mods')).some((f): boolean =>
-        /mcagent_baritone_bridge.*\.jar$/i.test(f),
+        /mcagent_(?:client|baritone)_bridge.*\.jar$/i.test(f),
       );
     } catch {
       return false;
@@ -965,6 +975,33 @@ export class HeadlessMcBackend extends EventEmitter {
 
   /* ------------------------------- lifecycle ------------------------------ */
 
+  private _keptClientKey(): string {
+    return path.resolve(this._profileDir()).toLowerCase();
+  }
+
+  private async _restoreKeptClient(): Promise<boolean> {
+    if (this.client !== null) return true;
+    const key = this._keptClientKey();
+    const kept = keptHeadlessClients.get(key);
+    if (kept === undefined) return false;
+    keptHeadlessClients.delete(key);
+    if (kept.gamePid !== null) {
+      try {
+        process.kill(kept.gamePid, 0);
+      } catch {
+        await kept.client.close().catch((): undefined => undefined);
+        await kept.transport.close().catch((): undefined => undefined);
+        return false;
+      }
+    }
+    this.client = kept.client;
+    this.transport = kept.transport;
+    this.instance = kept.instance;
+    this.gamePid = kept.gamePid;
+    this.launchInfo = kept.launchInfo;
+    return true;
+  }
+
   prepareRejoin(decision: unknown, serverConfig: UnknownRecord): void {
     this.decision = decision;
     this.serverConfig = asRecord(serverConfig);
@@ -990,6 +1027,7 @@ export class HeadlessMcBackend extends EventEmitter {
       : [...this.baseExtraMods];
 
     const t0 = Date.now();
+    await this._restoreKeptClient();
     const inst = await this._ensureInstance();
     this.bridge.reset();
     this.bridge.expectedPid = this.gamePid;
@@ -1166,7 +1204,7 @@ export class HeadlessMcBackend extends EventEmitter {
       } else {
         this.baritone.lastError = 'Baritone mod was not found in the client startup log (missing/incompatible jar?)';
       }
-      this.baritone.bridgeLoaded = /mc-agent Baritone bridge v|mc-agent client bridge|mc-agent-baritone-bridge|mcagent_baritone_bridge/i.test(
+      this.baritone.bridgeLoaded = /mc-agent Baritone bridge v|mc-agent client bridge|mc-agent-(?:client|baritone)-bridge|mcagent_(?:client|baritone)_bridge/i.test(
         log,
       );
       if (/warm-up READY|warm-up skipped|warm-up failed|server level stub initialised/i.test(log)) {
@@ -1275,7 +1313,7 @@ export class HeadlessMcBackend extends EventEmitter {
     if (!ok) {
       throw new AgentError(
         CODES.UNSUPPORTED_BY_MODE,
-        `Capability "${capability}" in headlessmc mode requires the MinecraftAgentMux client bridge mod (mcagent_baritone_bridge >= 0.2.0). Rebuild with "npm run build:baritone-bridge" and reconnect.`,
+        `Capability "${capability}" in headlessmc mode requires the MinecraftAgentMux client bridge mod (mcagent_client_bridge >= 0.2.0). Rebuild with "npm run build:client-bridge" and reconnect.`,
         {
           mode: 'headlessmc',
           backend: 'headlessmc',
@@ -2159,6 +2197,18 @@ export class HeadlessMcBackend extends EventEmitter {
       clientKeptRunning: keep,
       instanceLogTail,
     };
+    const keptKey = this._keptClientKey();
+    if (keep && this.client !== null && this.transport !== null && instance !== null) {
+      keptHeadlessClients.set(keptKey, {
+        client: this.client,
+        transport: this.transport,
+        instance,
+        gamePid: this.gamePid,
+        launchInfo: this.launchInfo,
+      });
+    } else if (!keep) {
+      keptHeadlessClients.delete(keptKey);
+    }
     if (!keep) {
       this.bridge.reset();
       this.instance = null;

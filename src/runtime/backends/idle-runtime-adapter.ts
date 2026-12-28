@@ -158,6 +158,12 @@ export interface CreateIdleRuntimeOptions {
   readonly reflexEngine?: ReflexEngine | null;
   /** Protocol perception bridge used for the perception threat port. */
   readonly protocolPerception?: ProtocolPerceptionBridge | null;
+  /** Optional owner player name used for `perception.owner()`. */
+  readonly owner?: string | null;
+  /** Optional world model supplying live hotspots for `perception.hotspots()`. */
+  readonly worldModel?: {
+    hotspots(atMs: number): readonly unknown[];
+  } | null;
   /** Process memory module or a narrow `{ world, chests }` view. */
   readonly memory?: IdleRuntimeMemoryLike | null;
   /** Preset to enable on `start()` (defaults to the controller's own default preset). */
@@ -1319,18 +1325,78 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
     return out;
   }
 
+  function defaultWaypointsPort(): IdleWaypointPort {
+    const store = new Map<string, { readonly name: string; readonly position: IdleVec3; readonly dimension?: string }>();
+    return {
+      get: (name: string): unknown => {
+        const key = name.trim().toLowerCase();
+        return store.get(key) ?? null;
+      },
+      setHome: (request): unknown => {
+        const pos = request.x !== undefined && request.y !== undefined && request.z !== undefined
+          ? { x: request.x, y: request.y, z: request.z }
+          : cachedPosition();
+        if (pos === null) return unsupported('POSITION_UNAVAILABLE');
+        const entry = {
+          name: 'home',
+          position: { ...pos },
+          ...(request.note !== undefined ? { note: request.note } : {}),
+        };
+        store.set('home', entry);
+        return { ok: true, waypoint: entry };
+      },
+    };
+  }
+
   function defaultPerceptionPort(): IdlePerceptionPort | null {
     const bridge = options.protocolPerception ?? null;
-    if (bridge === null) return null;
+    const worldModel = options.worldModel ?? null;
+    const ownerName = typeof options.owner === 'string' && options.owner.trim() !== '' ? options.owner.trim() : null;
+    if (bridge === null && worldModel === null && ownerName === null) return null;
     return {
-      threats: (): readonly IdleThreatRef[] => {
-        try {
-          return threatRefs(bridge.threats(clock.nowMs()));
-        } catch (error: unknown) {
-          safeDebug('idle-runtime: protocol threats failed', { error: reasonOf(error) });
-          return [];
-        }
-      },
+      ...(ownerName !== null
+        ? {
+            owner: () => ({
+              name: ownerName,
+              position: null,
+              present: true,
+              trust: 'owner' as const,
+            }),
+          }
+        : {}),
+      ...(worldModel !== null
+        ? {
+            hotspots: () => {
+              try {
+                const rows = worldModel.hotspots(clock.nowMs());
+                return rows
+                  .filter((row): row is Record<string, unknown> => isRecord(row))
+                  .map((row) => ({
+                    kind: typeof row['type'] === 'string' ? row['type'] : 'hotspot',
+                    label: typeof row['label'] === 'string' ? row['label'] : null,
+                    position: readVec3(row['position'] ?? row['centroid'] ?? row['pos']),
+                    affiliation: typeof row['affiliation'] === 'string' ? row['affiliation'] : null,
+                  }))
+                  .filter((item) => item.position !== null);
+              } catch (error: unknown) {
+                safeDebug('idle-runtime: world hotspots failed', { error: reasonOf(error) });
+                return [];
+              }
+            },
+          }
+        : {}),
+      ...(bridge !== null
+        ? {
+            threats: (): readonly IdleThreatRef[] => {
+              try {
+                return threatRefs(bridge.threats(clock.nowMs()));
+              } catch (error: unknown) {
+                safeDebug('idle-runtime: protocol threats failed', { error: reasonOf(error) });
+                return [];
+              }
+            },
+          }
+        : {}),
     };
   }
 
@@ -1409,7 +1475,7 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
   const customToolsPort: IdleCustomToolPort | null = overrides.tools ?? null;
   const waypointsPort: IdleWaypointPort | null = overrides.waypoints !== undefined
     ? overrides.waypoints
-    : (options.waypoints ?? null);
+    : (options.waypoints ?? defaultWaypointsPort());
   const worldMemoryPort = resolveOptional(overrides.worldMemory, defaultWorldMemoryPort());
   const chestMemoryPort = resolveOptional(overrides.chestMemory, defaultChestMemoryPort());
   const perceptionPort = resolveOptional(overrides.perception, defaultPerceptionPort());

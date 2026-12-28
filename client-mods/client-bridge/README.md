@@ -1,10 +1,8 @@
-# MinecraftAgentMux 客户端桥接模组（`mcagent_baritone_bridge` v0.3.0）
+# MinecraftAgentMux 客户端桥接模组（`mcagent_client_bridge` v0.3.0）
 
 [返回首页](../../README.md) · [HeadlessMC 配置](../../docs/headlessmc.md) · [导航与矿井](../../docs/navigation.md)
 
-面向 **Minecraft 1.21.1 NeoForge 真实客户端（HeadlessMC）** 的客户端侧模组。Mineflayer 协议端与游戏服务端均不需要此模组。
-
-> **命名说明**：为保持既有 HeadlessMC profile 的无缝原地升级，保留历史目录名 `client-mods/baritone-bridge/` 与模组 ID `mcagent_baritone_bridge`。从 v0.3.0 起，项目导航与挖掘已完全自主化，**不再依赖 Baritone**；本模组的核心职责是提供 `AgentBridgeServer` 客户端线程桥接 API。
+面向 **Minecraft 1.21.1 NeoForge 真实客户端（HeadlessMC）** 的客户端侧模组。Mineflayer 协议端与游戏服务端均不需要此模组。提供 `AgentBridgeServer` 客户端线程桥接 API，与 Mineflayer 协议端对齐。
 
 ---
 
@@ -29,16 +27,16 @@
 在仓库根目录执行（无需 Gradle、无需联网）：
 
 ```sh
-npm run build:baritone-bridge
+npm run build:client-bridge
 ```
 
 构建脚本 [build.mjs](build.mjs) 会编译源码并输出：
 
 ```text
-client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.3.0.jar
+client-mods/client-bridge/build/mcagent_client_bridge-0.3.0.jar
 ```
 
-重启 HeadlessMC 客户端实例即可加载新 JAR（也可用环境变量 `MC_AGENT_BARITONE_BRIDGE_JAR` 覆盖默认路径）。
+重启 HeadlessMC 客户端实例即可加载新 JAR（也可用环境变量 `MC_AGENT_CLIENT_BRIDGE_JAR` 覆盖默认路径）。
 
 ---
 

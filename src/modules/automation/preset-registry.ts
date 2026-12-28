@@ -199,6 +199,12 @@ export interface PresetExecutionDeps {
   readonly defaultTimeoutMs?: number;
   readonly defaultMaxSteps?: number;
   readonly maxStepExecutions?: number;
+  /** Optional runtime metadata used to enforce `manifest.requirements`. */
+  readonly backend?: string;
+  readonly adapter?: string;
+  readonly capabilities?: readonly string[];
+  readonly environment?: readonly string[];
+  readonly itemCounts?: Readonly<Record<string, number>>;
 }
 
 export interface PresetExecutionResult {
@@ -1445,6 +1451,40 @@ export class PresetRegistry {
       const category = this.categories.get(manifest.category);
       if (category === undefined) {
         return failResult({ code: PRESET_ERROR_CODES.INVALID, message: `Preset "${manifest.name}" belongs to unknown category "${manifest.category}".` });
+      }
+      const reqs = manifest.requirements;
+      if (reqs !== undefined) {
+        const unmet: string[] = [];
+        if (reqs.backends !== undefined && reqs.backends.length > 0 && deps.backend !== undefined) {
+          if (!reqs.backends.includes(deps.backend)) unmet.push(`backend(${reqs.backends.join('|')})`);
+        }
+        if (reqs.adapters !== undefined && reqs.adapters.length > 0 && deps.adapter !== undefined) {
+          if (!reqs.adapters.includes(deps.adapter)) unmet.push(`adapter(${reqs.adapters.join('|')})`);
+        }
+        if (reqs.capabilities !== undefined && reqs.capabilities.length > 0 && deps.capabilities !== undefined) {
+          for (const cap of reqs.capabilities) {
+            if (!deps.capabilities.includes(cap)) unmet.push(`capability:${cap}`);
+          }
+        }
+        if (reqs.environment !== undefined && reqs.environment.length > 0 && deps.environment !== undefined) {
+          for (const envTag of reqs.environment) {
+            if (!deps.environment.includes(envTag)) unmet.push(`env:${envTag}`);
+          }
+        }
+        if (reqs.items !== undefined && reqs.items.length > 0 && deps.itemCounts !== undefined) {
+          for (const reqItem of reqs.items) {
+            const need = reqItem.count ?? 1;
+            const have = deps.itemCounts[reqItem.name] ?? 0;
+            if (have < need) unmet.push(`item:${reqItem.name}<${String(need)}`);
+          }
+        }
+        if (unmet.length > 0) {
+          return failResult({
+            code: PRESET_ERROR_CODES.REQUIREMENTS_UNMET,
+            message: `Preset "${manifest.name}" requirements unmet: ${unmet.join(', ')}.`,
+            details: { unmet },
+          });
+        }
       }
 
       const resolvedParams = resolveSchemaValues(manifest.paramsSchema, paramsInput ?? {}, { path: 'args' });

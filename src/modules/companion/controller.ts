@@ -474,6 +474,8 @@ export class CompanionController {
   #loadPromise: Promise<void> | null = null;
   #disposed = false;
   #disposePromise: Promise<void> | null = null;
+  #mutationChain: Promise<void> = Promise.resolve();
+  #persistChain: Promise<void> = Promise.resolve();
   #unsubscribeEvents: (() => void) | null = null;
   readonly #affect: CompanionAffectEngine;
 
@@ -521,9 +523,19 @@ export class CompanionController {
     return this.#disposed;
   }
 
+  #serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.#mutationChain.then(operation, operation);
+    this.#mutationChain = run.then(
+      (): void => undefined,
+      (): void => undefined,
+    );
+    return run;
+  }
+
   /* ------------------------------- Config -------------------------------- */
 
-  async configure(patch: unknown): Promise<CompanionSummary> {
+  configure(patch: unknown): Promise<CompanionSummary> {
+    return this.#serialize(async (): Promise<CompanionSummary> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     let postureCheck: ((posture: string) => boolean) | undefined;
@@ -565,11 +577,13 @@ export class CompanionController {
     }
     await this.#persist();
     return this.#summary();
+    });
   }
 
   /* ------------------------------ Chat binding --------------------------- */
 
-  async attachChat(input: unknown): Promise<ChatBindingResult> {
+  attachChat(input: unknown): Promise<ChatBindingResult> {
+    return this.#serialize(async (): Promise<ChatBindingResult> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     let sessionId: string | null = null;
@@ -614,6 +628,7 @@ export class CompanionController {
     await this.#persist();
     const replacedSessionId = previous !== null && !sameSession ? previous.sessionId : null;
     return { binding, replacedSessionId, summary };
+    });
   }
 
   /** Compatibility alias for binding the single Chat layer. */
@@ -621,7 +636,8 @@ export class CompanionController {
     return this.attachChat(input);
   }
 
-  async unbind(input?: unknown): Promise<CompanionUnbindResult> {
+  unbind(input?: unknown): Promise<CompanionUnbindResult> {
+    return this.#serialize(async (): Promise<CompanionUnbindResult> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     let sessionId: string | null = null;
@@ -657,11 +673,13 @@ export class CompanionController {
     this.#emitStateFrame(summary);
     await this.#persist();
     return { unbound: current.sessionId, chat: null, stoppedWorkerTaskId, summary };
+    });
   }
 
   /* ------------------------------ Event intake --------------------------- */
 
-  async publishEvent(event: unknown): Promise<CompanionRouteResult> {
+  publishEvent(event: unknown): Promise<CompanionRouteResult> {
+    return this.#serialize(async (): Promise<CompanionRouteResult> => {
     await this.#ensureLoaded();
     if (this.#disposed) return { routed: false, reason: 'disposed' };
     this.#touch();
@@ -705,6 +723,7 @@ export class CompanionController {
       contexts: emitted.contexts,
       lifecycle: emitted.lifecycle,
     };
+    });
   }
 
   async onEvent(event: unknown): Promise<CompanionRouteResult> {
@@ -718,7 +737,8 @@ export class CompanionController {
 
   /* ------------------------------- Directives ---------------------------- */
 
-  async submitDirective(input: unknown): Promise<SubmitDirectiveResult> {
+  submitDirective(input: unknown): Promise<SubmitDirectiveResult> {
+    return this.#serialize(async (): Promise<SubmitDirectiveResult> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     if (!isRecord(input)) {
@@ -878,6 +898,7 @@ export class CompanionController {
       lifecycle: emitted.lifecycle,
       summary: this.#summary(),
     };
+    });
   }
 
   /** Compatibility alias matching the legacy Chat -> Worker method name. */
@@ -885,7 +906,8 @@ export class CompanionController {
     return this.submitDirective(input);
   }
 
-  async acknowledgeDirective(input: unknown): Promise<AcknowledgeDirectiveResult> {
+  acknowledgeDirective(input: unknown): Promise<AcknowledgeDirectiveResult> {
+    return this.#serialize(async (): Promise<AcknowledgeDirectiveResult> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     if (!isRecord(input)) {
@@ -943,11 +965,13 @@ export class CompanionController {
       await this.#persist();
     }
     return result;
+    });
   }
 
   /* -------------------------------- Reports ------------------------------ */
 
-  async deliverReport(raw: unknown): Promise<CompanionReportResult> {
+  deliverReport(raw: unknown): Promise<CompanionReportResult> {
+    return this.#serialize(async (): Promise<CompanionReportResult> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     const normalized = normalizeWorkerReport(raw);
@@ -1033,11 +1057,13 @@ export class CompanionController {
       lifecycle,
       summary: emitted.wakeup.summary,
     };
+    });
   }
 
   /* ------------------------------ Worker stop ---------------------------- */
 
-  async stopWorker(input?: unknown): Promise<StopWorkerResult> {
+  stopWorker(input?: unknown): Promise<StopWorkerResult> {
+    return this.#serialize(async (): Promise<StopWorkerResult> => {
     await this.#ensureLoaded();
     this.#assertNotDisposed();
     let taskId: string | null = null;
@@ -1082,6 +1108,7 @@ export class CompanionController {
       at: this.#clock.nowIso(),
       summary: text,
     };
+    });
   }
 
   /* -------------------------------- Queries ------------------------------ */
@@ -1335,6 +1362,7 @@ export class CompanionController {
     if (this.#disposePromise !== null) return this.#disposePromise;
     this.#disposed = true;
     this.#disposePromise = (async (): Promise<void> => {
+      await this.#mutationChain;
       this.#cancelInactivityTimer();
       if (this.#unsubscribeEvents !== null) {
         try {
@@ -1436,36 +1464,43 @@ export class CompanionController {
     this.#armInactivityTimer();
   }
 
-  async #persist(): Promise<void> {
+  #persist(): Promise<void> {
     const store = this.#store;
-    if (store === undefined) return;
-    const state: CompanionPersistedState = {
-      version: 1,
-      updatedAt: this.#clock.nowIso(),
-      config: {
-        ...this.#config,
-        companions: [...this.#config.companions],
-        trackedPlayers: [...this.#config.trackedPlayers],
-        cooldownsMs: { ...this.#config.cooldownsMs },
-      },
-      chat: this.#chat === null ? null : { ...this.#chat },
-      worker:
-        this.#workerTask === null
-          ? null
-          : { ...this.#workerTask, wakeupIds: [...this.#workerTask.wakeupIds] },
-      directives: this.#mailbox.exportState(),
-      reports: this.#reports.exportState(),
-      wakeups: { nextId: this.#nextWakeupId, entries: this.#wakeups.map((item) => ({ ...item })) },
-      frames: { nextId: this.#nextFrameId, entries: this.#frames.map((item) => ({ ...item })) },
-      lastActivityMs: this.#lastActivityMs,
-      lastActivityAt: this.#lastActivityAt,
-      affect: this.#affect.snapshot(),
-    };
-    try {
-      await store.save(state);
-    } catch (error: unknown) {
-      this.#logError('persist failed', error);
-    }
+    if (store === undefined) return Promise.resolve();
+    const run = this.#persistChain.then(async (): Promise<void> => {
+      const state: CompanionPersistedState = {
+        version: 1,
+        updatedAt: this.#clock.nowIso(),
+        config: {
+          ...this.#config,
+          companions: [...this.#config.companions],
+          trackedPlayers: [...this.#config.trackedPlayers],
+          cooldownsMs: { ...this.#config.cooldownsMs },
+        },
+        chat: this.#chat === null ? null : { ...this.#chat },
+        worker:
+          this.#workerTask === null
+            ? null
+            : { ...this.#workerTask, wakeupIds: [...this.#workerTask.wakeupIds] },
+        directives: this.#mailbox.exportState(),
+        reports: this.#reports.exportState(),
+        wakeups: { nextId: this.#nextWakeupId, entries: this.#wakeups.map((item) => ({ ...item })) },
+        frames: { nextId: this.#nextFrameId, entries: this.#frames.map((item) => ({ ...item })) },
+        lastActivityMs: this.#lastActivityMs,
+        lastActivityAt: this.#lastActivityAt,
+        affect: this.#affect.snapshot(),
+      };
+      try {
+        await store.save(state);
+      } catch (error: unknown) {
+        this.#logError('persist failed', error);
+      }
+    });
+    this.#persistChain = run.then(
+      (): void => undefined,
+      (): void => undefined,
+    );
+    return run;
   }
 
   #summary(): CompanionSummary {

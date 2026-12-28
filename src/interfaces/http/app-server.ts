@@ -144,6 +144,7 @@ export interface AppServerServices {
   readonly layer?: LayerApiServices;
   readonly drone?: DroneApiServices;
   readonly build?: (input: Record<string, unknown>, signal?: AbortSignal) => Awaitable<unknown>;
+  readonly idle?: (input: Record<string, unknown>, signal?: AbortSignal) => Awaitable<unknown>;
   readonly session?: SessionControlPort;
   /** Status payload returned under `result` by `GET /api/status`. */
   readonly status?: () => Awaitable<unknown>;
@@ -1412,6 +1413,27 @@ async function routeAppRequest(
     case '/api/build': {
       if (method !== 'POST') return methodNotAllowed(['POST']);
       return await handleBuildRequest(services, request);
+    }
+    case '/api/idle': {
+      if (services.idle === undefined) return errorResponse(503, 'CAPABILITY_UNAVAILABLE', 'Idle controller unavailable');
+      if (method === 'GET') {
+        try {
+          return jsonResponse(200, await services.idle({ action: 'status' }));
+        } catch (error: unknown) {
+          return errorResponse(500, 'INTERNAL_ERROR', error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (method === 'POST') {
+        try {
+          const body = await readJsonObjectBody(request, 'idle');
+          return jsonResponse(200, await services.idle(body));
+        } catch (error: unknown) {
+          return error instanceof AppHttpError
+            ? errorResponse(error.status, error.code, error.message)
+            : errorResponse(400, 'INVALID_ARGS', error instanceof Error ? error.message : String(error));
+        }
+      }
+      return methodNotAllowed(['GET', 'POST']);
     }
     case '/api/session/status': {
       if (method !== 'GET') return methodNotAllowed(['GET']);

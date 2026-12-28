@@ -29,7 +29,7 @@
     "lint": "eslint .",
     "check:arch": "node scripts/check-architecture.ts",
     "verify": "npm run typecheck && npm run lint && npm run check:arch",
-    "build:baritone-bridge": "node client-mods/baritone-bridge/build.mjs"
+    "build:client-bridge": "node client-mods/client-bridge/build.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

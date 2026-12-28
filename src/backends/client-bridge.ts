@@ -1,6 +1,6 @@
 /**
  * HTTP client for the embedded client-side NeoForge AgentBridgeServer
- * (`client-mods/baritone-bridge`).
+ * (`client-mods/client-bridge`).
  *
  * Discovers the running bridge via `<profileDir>/mcagent-bridge.json`,
  * verifies `/health`, and exposes unified world/inventory/container/interact/

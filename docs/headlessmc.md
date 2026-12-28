@@ -1,6 +1,6 @@
 # HeadlessMC 真实客户端与客户端桥接
 
-[返回首页](../README.md) · [配置与排错](configuration.md) · [客户端桥接模组](../client-mods/baritone-bridge/README.md)
+[返回首页](../README.md) · [配置与排错](configuration.md) · [客户端桥接模组](../client-mods/client-bridge/README.md)
 
 > HeadlessMC 真实客户端 + 客户端桥是 `SessionManager` 的 `headlessmc` 路由后端（实现位于 [src/backends/headlessmc.ts](../src/backends/headlessmc.ts)）。安装/Profile/桥接模组配置见下文；当前工具契约以 [tools.md](tools.md) 为准。
 
@@ -46,15 +46,15 @@
 
 ## 3. 构建客户端桥接模组（推荐）
 
-本项目常规导航与世界交互已完全自主化，不再依赖 Baritone；真实客户端通过内置的客户端桥接模组（`mcagent_baritone_bridge` v0.3.0，内含 `AgentBridgeServer`）向 Node 后端提供客户端线程的精确方块、实体、背包、容器、配方、视线与交互 API，实现与 Mineflayer 的能力对齐。
+本项目常规导航与世界交互已完全自主化，不再依赖 Baritone；真实客户端通过内置的客户端桥接模组（`mcagent_client_bridge` v0.3.0，内含 `AgentBridgeServer`）向 Node 后端提供客户端线程的精确方块、实体、背包、容器、配方、视线与交互 API，实现与 Mineflayer 的能力对齐。
 
 先成功启动一次 NeoForge 客户端生成 `.hmc-home/mc/libraries/` 并停止客户端，然后在仓库根目录构建：
 
 ```sh
-npm run build:baritone-bridge
+npm run build:client-bridge
 ```
 
-构建产物位于 `client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.3.0.jar`（可用 `MC_AGENT_BARITONE_BRIDGE_JAR` 覆盖路径），详见 [client-mods/baritone-bridge/README.md](../client-mods/baritone-bridge/README.md)。
+构建产物位于 `client-mods/client-bridge/build/mcagent_client_bridge-0.3.0.jar`（可用 `MC_AGENT_CLIENT_BRIDGE_JAR` 覆盖路径），详见 [client-mods/client-bridge/README.md](../client-mods/client-bridge/README.md)。
 
 ---
 

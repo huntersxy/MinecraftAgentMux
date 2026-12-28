@@ -31,6 +31,7 @@ import {
 import type { NavigationService, NavigationTaskResult } from '../../modules/navigation/index.ts';
 import {
   createCraftService as createCraftServiceFromDeps,
+  createObtainService as createObtainServiceFromDeps,
   createSmeltService as createSmeltServiceFromDeps,
   type BlocksAtQuery,
   type BlockFindQuery,
@@ -41,6 +42,7 @@ import {
   type CraftService,
   type GetItemExecutionPort,
   type MemoryChestPort,
+  type ObtainService,
   type OpenContainerPort,
   type SmeltBackendPort,
   type SmeltDeps,
@@ -107,6 +109,7 @@ export interface AcquisitionRuntimeOptions {
 export interface AcquisitionRuntimeCapabilities {
   readonly craft: boolean;
   readonly smelt: boolean;
+  readonly obtain: boolean;
   readonly get: boolean;
   readonly liveScan: boolean;
 }
@@ -116,6 +119,8 @@ export interface AcquisitionRuntimeServices {
   readonly craft: CraftService | null;
   /** Smelt service when the backend exposes the furnace menu slot workflow. */
   readonly smelt: SmeltService | null;
+  /** Obtain service when the backend exposes crafting/world primitives. */
+  readonly obtain: ObtainService | null;
   /** Combined structural service for the legacy `acquisition` service slot. */
   readonly acquisition: (CraftService & SmeltService) | null;
   /** Real `mc_get` execution port; `null` when core container methods are absent. */
@@ -1138,6 +1143,7 @@ export function createAcquisitionRuntimeServices(
   }
 
   let craftService: CraftService | null = null;
+  let obtainService: ObtainService | null = null;
   if (canCraft) {
     const waitPort: WaitPort = { sleep: wait };
     const craftDeps: CraftDeps = {
@@ -1154,6 +1160,26 @@ export function createAcquisitionRuntimeServices(
         : {}),
     };
     craftService = createCraftServiceFromDeps(craftDeps);
+    const activeCraft = craftService;
+    obtainService = createObtainServiceFromDeps({
+      backend: craftBackend,
+      clock,
+      ...(options.ids !== undefined ? { ids: options.ids } : {}),
+      ...(logger !== undefined ? { logger } : {}),
+      ...(containerWithdraw !== null ? { container: containerWithdraw } : {}),
+      ...(openContainerPort !== null ? { openContainer: openContainerPort } : {}),
+      wait: waitPort,
+      craft: {
+        craft: (args, ctx) => activeCraft.craft(args, ctx),
+      },
+      ...(smeltService !== null
+        ? {
+            smelt: {
+              smelt: (args, ctx) => smeltService.smelt(args, ctx),
+            },
+          }
+        : {}),
+    });
   }
 
   const acquisition: (CraftService & SmeltService) | null =
@@ -1202,6 +1228,7 @@ export function createAcquisitionRuntimeServices(
   const capabilities: AcquisitionRuntimeCapabilities = {
     craft: craftService !== null,
     smelt: smeltService !== null,
+    obtain: obtainService !== null,
     get: getExecutor !== null,
     liveScan: liveScanner.available,
   };
@@ -1209,6 +1236,7 @@ export function createAcquisitionRuntimeServices(
   return {
     craft: craftService,
     smelt: smeltService,
+    obtain: obtainService,
     acquisition,
     getExecutor,
     liveScanner,

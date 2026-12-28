@@ -209,8 +209,9 @@ export function loadConfig(overrides: ConfigOverrides = {}): SessionConfig {
     path.join(root, 'cache', 'baritone', 'baritone-standalone-neoforge-1.11.3.jar'),
     process.env['MC_AGENT_BARITONE_JAR'],
   );
-  const baritoneBridgeJar = pickString(
-    path.join(root, 'client-mods', 'baritone-bridge', 'build', 'mcagent_baritone_bridge-0.3.0.jar'),
+  const clientBridgeJar = pickString(
+    path.join(root, 'client-mods', 'client-bridge', 'build', 'mcagent_client_bridge-0.3.0.jar'),
+    process.env['MC_AGENT_CLIENT_BRIDGE_JAR'],
     process.env['MC_AGENT_BARITONE_BRIDGE_JAR'],
   );
   const java25 = pickString(path.join(root, 'cache', 'jdk-25', 'bin', javaBin), process.env['MC_AGENT_JAVA25']);
@@ -262,7 +263,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): SessionConfig {
       enabled: envBool('MC_AGENT_BARITONE_ENABLED', false),
       install: envBool('MC_AGENT_BARITONE_INSTALL', false),
       jar: baritoneJar,
-      bridgeJar: baritoneBridgeJar,
+      bridgeJar: clientBridgeJar,
       version: '1.11.3',
     },
     extraMods: envString('MC_AGENT_HMC_EXTRA_MODS', '').split(';').map((item) => item.trim()).filter(Boolean),

@@ -21,9 +21,11 @@ import { ToolRegistry, createToolRuntime } from '../../tools/core/index.ts';
 import type {
   AnyToolDefinition,
   ToolCallContext,
+  ToolCapabilityResolver,
   ToolExecutionGate,
   ToolHandler,
   ToolRuntime,
+  ToolSafetyGate,
   ToolTelemetry,
   ToolTelemetrySink,
 } from '../../tools/core/index.ts';
@@ -94,6 +96,8 @@ export interface BindToolRuntimeOptions {
   readonly presetOwner?: string;
   readonly logger?: LoggerPort;
   readonly gate?: ToolExecutionGate;
+  readonly capabilities?: ToolCapabilityResolver;
+  readonly safety?: ToolSafetyGate;
   readonly telemetry?: ToolTelemetry | ToolTelemetrySink;
 }
 
@@ -231,6 +235,8 @@ export function bindToolRuntime(options: BindToolRuntimeOptions = {}): BoundTool
   const runtime = existingRuntime ?? createToolRuntime({
     registry,
     ...(options.gate !== undefined ? { gate: options.gate } : {}),
+    ...(options.capabilities !== undefined ? { capabilities: options.capabilities } : {}),
+    ...(options.safety !== undefined ? { safety: options.safety } : {}),
     ...(options.telemetry !== undefined ? { telemetry: options.telemetry } : {}),
   });
   const definitions = registry.list();

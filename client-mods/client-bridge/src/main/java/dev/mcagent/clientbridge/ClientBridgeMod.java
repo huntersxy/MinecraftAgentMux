@@ -1,4 +1,4 @@
-package dev.mcagent.baritonebridge;
+package dev.mcagent.clientbridge;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
@@ -12,20 +12,19 @@ import org.slf4j.LoggerFactory;
 /**
  * Client-side NeoForge bridge for MinecraftAgentMux.
  *
- * The historical file/mod name is kept so existing HeadlessMC profiles can be
- * upgraded in place. Navigation no longer depends on Baritone. This mod only
- * exposes exact client-thread world, entity, inventory and interaction APIs.
+ * Exposes exact client-thread world, entity, inventory, container, recipe,
+ * digging and placement APIs for HeadlessMC real clients.
  */
-@Mod(value = BaritoneBridgeMod.MOD_ID, dist = { Dist.CLIENT })
-public class BaritoneBridgeMod {
-    public static final String MOD_ID = "mcagent_baritone_bridge";
+@Mod(value = ClientBridgeMod.MOD_ID, dist = { Dist.CLIENT })
+public class ClientBridgeMod {
+    public static final String MOD_ID = "mcagent_client_bridge";
     public static final String VERSION = "0.3.0";
     private static final Logger LOG = LoggerFactory.getLogger("mcagent-client-bridge");
     private static volatile String status = "ready";
     private static volatile String error = null;
     private final AgentBridgeServer bridgeServer;
 
-    public BaritoneBridgeMod(IEventBus modEventBus) {
+    public ClientBridgeMod(IEventBus modEventBus) {
         this.bridgeServer = new AgentBridgeServer();
         NeoForge.EVENT_BUS.addListener(this::onClientTickPost);
         NeoForge.EVENT_BUS.addListener(this::onClientChatReceived);

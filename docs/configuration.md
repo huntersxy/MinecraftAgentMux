@@ -155,7 +155,7 @@ MCP 客户端通过 Streamable HTTP 连接同一服务：
 | `MC_AGENT_HMC_JVM_ARGS` | `-Xms256M -Xmx1536M` | 真实客户端 JVM 内存参数 |
 | `MC_AGENT_HMC_LAUNCH_TIMEOUT` / `MC_AGENT_HMC_CONNECT_TIMEOUT` | `600` / `180` | 客户端启动与连服超时（**单位：秒**） |
 | `MC_AGENT_HMC_EXTRA_MODS` | 空 | 分号分隔的额外客户端模组 JAR 路径 |
-| `MC_AGENT_BARITONE_BRIDGE_JAR` | `client-mods/baritone-bridge/build/mcagent_baritone_bridge-0.3.0.jar` | 客户端桥接模组 JAR 路径 |
+| `MC_AGENT_CLIENT_BRIDGE_JAR` | `client-mods/client-bridge/build/mcagent_client_bridge-0.3.0.jar` | 客户端桥接模组 JAR 路径（兼容旧变量名 `MC_AGENT_BARITONE_BRIDGE_JAR`） |
 | `MC_AGENT_EPISODE_MAX` / `MC_AGENT_EXPERIENCE_MAX` | `2000` / `500` | 单次经历与经验记忆保留上限 |
 | `MC_AGENT_EMBEDDING_MODE` | `auto` | 经验检索模式：`auto` / `local` / `remote`（`local` 强制本地） |
 | `MC_AGENT_EMBEDDING_URL` | 空 | OpenAI 兼容 embedding 端点（如 `https://host/v1/embeddings`） |

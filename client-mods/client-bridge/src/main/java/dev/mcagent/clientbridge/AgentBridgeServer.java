@@ -1,4 +1,4 @@
-package dev.mcagent.baritonebridge;
+package dev.mcagent.clientbridge;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -878,11 +878,11 @@ public final class AgentBridgeServer {
             Minecraft mc = Minecraft.getInstance();
             JsonObject o = new JsonObject();
             o.addProperty("ok", true);
-            o.addProperty("modId", BaritoneBridgeMod.MOD_ID);
-            o.addProperty("version", BaritoneBridgeMod.VERSION);
+            o.addProperty("modId", ClientBridgeMod.MOD_ID);
+            o.addProperty("version", ClientBridgeMod.VERSION);
             o.addProperty("port", port);
-            o.addProperty("warmupStatus", BaritoneBridgeMod.getStatus());
-            o.addProperty("warmupError", BaritoneBridgeMod.getError());
+            o.addProperty("warmupStatus", ClientBridgeMod.getStatus());
+            o.addProperty("warmupError", ClientBridgeMod.getError());
             o.addProperty("inWorld", mc.player != null && mc.level != null);
             o.addProperty("playerName", mc.player != null ? mc.player.getName().getString() : null);
             return o;

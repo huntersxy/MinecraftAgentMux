@@ -1116,13 +1116,27 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     && core.presetRegistry !== null;
   const fallbackSandbox = registryFromCore ? undefined : core.presetSandbox;
   const sandboxForExecution = presetExecutionBase?.sandbox ?? fallbackSandbox;
+  const backendName = rawBackend !== null
+    ? (typeof (rawBackend as { name?: unknown }).name === 'string' ? (rawBackend as { name: string }).name : undefined)
+    : undefined;
   const presetExecution: PresetExecutionDeps | undefined = presetRegistry !== null
     ? {
       ...(presetExecutionBase ?? {}),
       ...(sandboxForExecution !== undefined ? { sandbox: sandboxForExecution } : {}),
+      ...(backendName !== undefined && presetExecutionBase?.backend === undefined ? { backend: backendName } : {}),
       invoker: presetExecutionBase?.invoker ?? deferredInvoker,
     }
     : undefined;
+  const capabilitiesResolver = {
+    check: (requirements: { readonly backendCapabilities?: readonly string[]; readonly adapterCapabilities?: readonly string[] }) => {
+      const requiredCaps = requirements.backendCapabilities ?? [];
+      if (requiredCaps.length === 0 || backendAdapter === null) return { ok: true, missing: [] };
+      const caps = (rawBackend as { capabilities?: (() => Record<string, unknown>) } | null)?.capabilities?.();
+      if (caps === undefined) return { ok: true, missing: [] };
+      const missing = requiredCaps.filter((cap) => caps[cap] === false);
+      return { ok: missing.length === 0, missing };
+    },
+  };
   const bindOptions: BindToolRuntimeOptions = {
     survivalTask,
     host,
@@ -1142,6 +1156,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     },
     presetRegistry,
     gate: toolExecutionGate,
+    capabilities: capabilitiesResolver,
     ...(presetExecution !== undefined ? { presetExecution } : {}),
     ...(presetOwner !== undefined ? { presetOwner } : {}),
     ...(logger !== undefined ? { logger } : {}),
@@ -1162,6 +1177,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         identity,
         reflexEngine: reflexRuntime?.engine ?? null,
         protocolPerception: protocolPerceptionBridge,
+        owner: owner?.name ?? null,
+        worldModel,
         memory,
         readContainer: acquisitionRuntime?.readContainer ?? null,
         scopeKey,

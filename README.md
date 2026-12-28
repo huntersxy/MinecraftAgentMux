@@ -129,7 +129,7 @@ npm run start:watch     # 开发热更新监督器（进程内重载，不断开
 | 开发、验证与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
 | 地图前端模块 | [src/web/README.md](src/web/README.md) |
 | 服务端 compat-mod（含 `/context/v1/*`） | [compat-mod/README.md](compat-mod/README.md) |
-| 客户端 Baritone 桥 | [client-mods/baritone-bridge/README.md](client-mods/baritone-bridge/README.md) |
+| 客户端桥接模组 | [client-mods/client-bridge/README.md](client-mods/client-bridge/README.md) |
 | 配置、环境变量与排错 | [docs/configuration.md](docs/configuration.md) |
 | 导航、矿井与高阶技能 | [docs/navigation.md](docs/navigation.md) |
 | HeadlessMC 真实客户端 | [docs/headlessmc.md](docs/headlessmc.md) |

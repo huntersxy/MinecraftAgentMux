@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Build the client-side Baritone warm-up bridge mod with plain javac/jar (no
- * Gradle, no network): compiles against the NeoForge 1.21.1 client libraries
- * already present in .hmc-home/mc/libraries, then packages a NeoForge mod jar.
+ * Build the client-side NeoForge bridge mod with plain javac/jar (no Gradle,
+ * no network): compiles against the NeoForge 1.21.1 client libraries already
+ * present in .hmc-home/mc/libraries, then packages a NeoForge mod jar.
  *
- *   node client-mods/baritone-bridge/build.mjs
+ *   node client-mods/client-bridge/build.mjs
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync, rmSync, copyFileSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const MOD_ID = 'mcagent_baritone_bridge';
+const MOD_ID = 'mcagent_client_bridge';
 const VERSION = '0.3.0';
 const BUILD = path.join(HERE, 'build');
 const CLASSES = path.join(BUILD, 'classes');

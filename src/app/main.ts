@@ -907,6 +907,14 @@ export async function startApplication(
           ...(signal !== undefined ? { signal } : {}),
         });
       },
+      idle: async (input) => {
+        const active = sessionManager.current();
+        const idleController = active?.runtime.idleController;
+        if (idleController === null || idleController === undefined) {
+          return { ok: false, error: 'NO_ACTIVE_SESSION' };
+        }
+        return await idleController.handle(input);
+      },
       session: sessionManager.bindServerHooks(),
       status: () => sessionManager.status(),
       logger,

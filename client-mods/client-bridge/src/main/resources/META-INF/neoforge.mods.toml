@@ -3,7 +3,7 @@ loaderVersion="[1,)"
 license="MIT"
 
 [[mods]]
-modId="mcagent_baritone_bridge"
+modId="mcagent_client_bridge"
 version="0.3.0"
 displayName="mc-agent Client Bridge"
 description='''
@@ -12,14 +12,14 @@ Exposes AgentBridgeServer over loopback HTTP for client-thread state, world,
 inventory, container, recipe, digging, and placement operations.
 '''
 
-[[dependencies.mcagent_baritone_bridge]]
+[[dependencies.mcagent_client_bridge]]
 modId="neoforge"
 type="required"
 versionRange="[21.1.248,)"
 ordering="NONE"
 side="CLIENT"
 
-[[dependencies.mcagent_baritone_bridge]]
+[[dependencies.mcagent_client_bridge]]
 modId="minecraft"
 type="required"
 versionRange="[1.21.1]"

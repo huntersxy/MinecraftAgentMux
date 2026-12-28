@@ -30,7 +30,13 @@ import type { ActionContext, ClockPort, IdPort, LoggerPort, SessionIdentity } fr
 import type { SessionToolHost, HostInventoryArgs } from '../tools/index.ts';
 import type { GotoArgs } from '../../modules/navigation/index.ts';
 import type { ThreatSignal } from '../../modules/perception/index.ts';
-import { evaluateCombatReadiness } from '../../modules/combat/index.ts';
+import {
+  createCombatService,
+  defaultCombatDamage,
+  defaultCombatKnowledge,
+  evaluateCombatReadiness,
+  type CombatStateView,
+} from '../../modules/combat/index.ts';
 import { createReflexEngine, isRunningEscapeTask, normalizeReflexState } from '../../modules/reflex/index.ts';
 import type {
   ReflexActionPort,
@@ -1164,7 +1170,133 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
 
   function buildMinimalCombat(): ReflexCombatPort | null {
     if (raw === null) return null;
-    if (asFunction(raw['interact']) === null) return null;
+    const interactFn = asFunction(raw['interact']);
+    if (interactFn === null) return null;
+    const stateFn = asFunction(raw['state']);
+    const observeFn = asFunction(raw['observe']);
+    if (stateFn !== null && observeFn !== null) {
+      const blocksAtFn = asFunction(raw['blocksAt']);
+      const lookFn = asFunction(raw['look']);
+      const moveFn = asFunction(raw['move']);
+      const service = createCombatService({
+        backend: {
+          state: async (): Promise<CombatStateView> => {
+            const value = await stateFn.call(raw);
+            return isRecord(value) ? value : {};
+          },
+          observe: async (query) => {
+            const value = await observeFn.call(raw, query);
+            return isRecord(value) ? value : null;
+          },
+          ...(blocksAtFn !== null
+            ? {
+                blocksAt: async (query) => {
+                  const value = await blocksAtFn.call(raw, query);
+                  return isRecord(value) ? value : { blocks: null };
+                },
+              }
+            : {}),
+        },
+        attack: {
+          attackEntity: async (req) => {
+            const value = await interactFn.call(raw, {
+              action: 'attack_entity',
+              radius: req.radius,
+              ...(req.entityId !== undefined && req.entityId !== null ? { entityId: req.entityId } : {}),
+            });
+            return isRecord(value) ? value : {};
+          },
+          useOffhandItem: async (req) => await interactFn.call(raw, {
+            action: 'use_item',
+            offhand: true,
+            holdTicks: req.holdTicks,
+          }),
+          ...(lookFn !== null
+            ? { lookAt: async (req) => await lookFn.call(raw, req) }
+            : {}),
+          ...(moveFn !== null
+            ? { move: async (req) => await moveFn.call(raw, { forward: req.forward, ticks: req.ticks }) }
+            : {}),
+        },
+        inventory: {
+          snapshot: async () => (inventoryCache.has ? inventoryCache.value : await readDefaultInventory()),
+          equip: async (req) => {
+            const inv = inventoryCache.has ? inventoryCache.value : await readDefaultInventory();
+            const readiness = evaluateCombatReadiness(inv);
+            const item = req.selector === 'shield' ? 'shield' : readiness.bestWeapon;
+            if (item === null || item === '') return null;
+            const ok = await equipWeapon(item);
+            return ok ? { ok: true, item, destination: req.destination ?? 'hand' } : { ok: false, item };
+          },
+        },
+        navigation: {
+          goto: async (req) => {
+            const res = await gotoPosition({
+              x: req.x,
+              y: req.y,
+              z: req.z,
+              range: req.range,
+              timeoutMs: req.timeoutMs,
+              allowBreak: req.allowBreak === true,
+              allowPlace: req.allowPlace === true,
+              background: false,
+            });
+            return {
+              ok: res.ok,
+              ...(res.taskId !== undefined ? { taskId: res.taskId } : {}),
+              ...(res.error !== undefined && res.error !== null
+                ? {
+                    error: {
+                      reason: typeof res.error.reason === 'string' ? res.error.reason : null,
+                      ...(res.error.details !== undefined ? { details: res.error.details } : {}),
+                    },
+                  }
+                : {}),
+            };
+          },
+          ...(navigationService !== null && typeof navigationService.stop === 'function'
+            ? {
+                stop: async (req) => await navigationService.stop?.(
+                  typeof req.taskId === 'string' ? req.taskId : undefined,
+                  req.cancelReason,
+                ),
+              }
+            : {}),
+        },
+        knowledge: defaultCombatKnowledge,
+        damage: defaultCombatDamage,
+        clock,
+        sleep: wait,
+      });
+      return {
+        engage: async (request: ReflexCombatRequest): Promise<ReflexCombatResult> => {
+          const entityId = typeof request.entityId === 'string' || typeof request.entityId === 'number' || request.entityId === null
+            ? request.entityId
+            : undefined;
+          const result = await service.engage({
+            ...(entityId !== undefined ? { entityId } : {}),
+            ...(request.targetName !== '' ? { name: request.targetName } : {}),
+            kill: request.kill,
+            maxHits: request.maxHits,
+            timeoutMs: request.timeoutMs,
+            autoEquip: request.autoEquip,
+            useShield: request.useShield,
+            autoFlee: request.autoFlee,
+            dangerHealth: request.dangerHealth,
+            allowTerrainModification: request.allowTerrainModification,
+          }, { identity: options.identity ?? { serverKey: 'reflex', host: 'local', port: 25565, dimension: 'minecraft:overworld' } });
+          return {
+            ok: result.ok,
+            hits: result.hits,
+            killed: result.killed,
+            fled: result.fled,
+            strategy: result.strategy,
+            ...(result.abortReason !== null ? { abortReason: result.abortReason } : {}),
+            ...(result.abortReason !== null ? { error: { reason: result.abortReason } } : {}),
+          };
+        },
+      };
+    }
     return {
       engage: minimalEngage,
     };
