@@ -134,6 +134,8 @@ export interface AppMcpOptions {
   readonly serverName?: string;
   readonly serverVersion?: string;
   readonly instructions?: string;
+  /** Audience-specific MCP `initialize` instructions; overrides `instructions` when present. */
+  readonly instructionsByAudience?: Partial<Record<ToolAudience, string>>;
 }
 
 /**
@@ -1156,14 +1158,15 @@ function createMcpProtocolServer(
   ctx: ToolCallContext,
 ): McpServer {
   const options = services.mcp;
+  const audience: ToolAudience = ctx.audience ?? ctx.caller?.audience ?? 'worker';
+  const instructions = options?.instructionsByAudience?.[audience] ?? options?.instructions;
   const server = new McpServer(
     {
       name: options?.serverName ?? MCP_SERVER_NAME,
       version: options?.serverVersion ?? services.version ?? MCP_SERVER_VERSION,
     },
-    options?.instructions !== undefined ? { instructions: options.instructions } : {},
+    instructions !== undefined ? { instructions } : {},
   );
-  const audience: ToolAudience = ctx.audience ?? ctx.caller?.audience ?? 'worker';
   const registrations = listMcpRegistrations(services, audience);
   if (registrations.length === 0) {
     // The SDK registers `tools/list` + `tools/call` lazily on the first

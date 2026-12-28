@@ -24,7 +24,7 @@ export const SURVIVAL_CATEGORY: PresetCategoryManifest = {
     { name: 'mc_follow', summary: 'Follow a player or entity.' },
     { name: 'mc_dig', summary: 'Break one block.' },
     { name: 'mc_attack', summary: 'Attack a hostile entity or mob.' },
-    { name: 'mc_search', summary: 'Search items, recipes or nearby containers.' },
+    { name: 'mc_search', summary: 'Find items stored in nearby containers (returns result ids for mc_get; does not look up crafting recipes).' },
     { name: 'mc_get', summary: 'Retrieve an item from nearby storage or drops.' },
     { name: 'mc_screen', summary: 'Inspect open GUI screens and slots.' },
     { name: 'mc_click', summary: 'Click a slot in an open GUI screen.' },

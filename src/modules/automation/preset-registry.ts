@@ -22,7 +22,6 @@ import {
   PRESET_ERROR_CODES,
   applySchemaDefaults,
   clonePresetManifest,
-  clonePresetJsonObject,
   clonePresetJsonValue,
   deepFreezePresetValue,
   emptyParamsSchema,
@@ -36,12 +35,9 @@ import {
   validatePresetManifest,
   validateSchemaValues,
   type CustomPresetSource,
-  type PresetApiDoc,
   type PresetCategoryManifest,
   type PresetErrorPayload,
-  type PresetFlowStepDoc,
   type PresetImplementationKind,
-  type PresetJsonObject,
   type PresetJsonValue,
   type PresetManifest,
   type PresetParamSpec,
@@ -52,16 +48,12 @@ import {
   type PresetValidationResult,
 } from './preset-types.ts';
 import {
-  PRESET_SANDBOX_CONTRACT,
   PRESET_SANDBOX_DEFAULTS,
   createSandboxToolGateway,
-  sandboxToolMethodEntries,
-  sandboxToolMethodName,
   type PresetSandboxPort,
   type PresetSandboxRunResult,
   type PresetSandboxStats,
   type PresetToolInvoker,
-  type SandboxApiMethod,
 } from './sandbox.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -145,50 +137,31 @@ export interface PresetParamDoc {
   readonly pattern?: string;
 }
 
-export interface PresetSkillPresetDoc {
-  readonly id: string;
+export interface PresetCatalogParam {
   readonly name: string;
-  readonly source: PresetSource;
-  readonly builtin: boolean;
-  readonly version: number;
-  readonly enabled: boolean;
-  readonly implementationKind: PresetImplementationKind;
+  readonly type: PresetParamType;
+  readonly required?: boolean;
+  readonly default?: PresetJsonValue;
+  readonly enum?: readonly PresetJsonValue[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly desc?: string;
+}
+
+export interface PresetCatalogItem {
+  readonly name: string;
   readonly description: string;
-  readonly params: readonly PresetParamDoc[];
-  readonly configOverrides: PresetJsonObject;
   readonly tags?: readonly string[];
-  readonly entry: PresetEntry;
+  readonly exampleArgs: Record<string, PresetJsonValue>;
+  readonly params: readonly PresetCatalogParam[];
 }
 
-export interface PresetSkillConfigDoc {
-  readonly schema: PresetParamsSchema;
-  readonly defaults: PresetJsonObject;
-  readonly items: readonly PresetParamDoc[];
-}
-
-export interface PresetSkillSandboxDoc {
-  readonly language: 'javascript';
-  readonly apiVersion: 1;
-  readonly contract: readonly string[];
-  /** Sugar methods exposed on `mc` for the category API allowlist. */
-  readonly methods: readonly SandboxApiMethod[];
-}
-
+/** Lean, model-facing preset catalog returned by domain `skill`. */
 export interface PresetSkillDoc {
-  readonly skillVersion: 1;
-  readonly generatedAt: string;
-  readonly category: string;
   readonly toolName: string;
-  readonly title: string;
   readonly summary: string;
-  readonly defaultFlow: readonly PresetFlowStepDoc[];
-  readonly usage: readonly string[];
-  readonly customGuide: readonly string[];
-  readonly config: PresetSkillConfigDoc;
-  readonly api: readonly PresetApiDoc[];
-  readonly sandbox: PresetSkillSandboxDoc;
-  readonly presets: readonly PresetSkillPresetDoc[];
-  readonly markdown: string;
+  readonly howToRun: string;
+  readonly presets: readonly PresetCatalogItem[];
 }
 
 export interface PresetExecutionDeps {
@@ -254,8 +227,6 @@ export interface PresetDomainResult {
   readonly category: string;
   readonly action: PresetDomainAction;
   readonly preset?: string;
-  readonly skill?: PresetSkillDoc;
-  readonly markdown?: string;
   readonly presets?: readonly PresetEntry[];
   readonly entry?: PresetEntry;
   readonly validation?: PresetValidationResult;
@@ -432,206 +403,64 @@ function requestedNameOf(input: unknown): string | undefined {
   return undefined;
 }
 
-function jsonInline(value: unknown): string {
-  try {
-    const text: unknown = JSON.stringify(value);
-    return typeof text === 'string' ? text : '';
-  } catch {
-    return '';
-  }
-}
-
-function escapeTableCell(text: string): string {
-  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-}
-
-function formatParamType(doc: PresetParamDoc): string {
-  const parts: string[] = [doc.type];
-  if (doc.minimum !== undefined || doc.maximum !== undefined) {
-    parts.push(`${doc.minimum !== undefined ? String(doc.minimum) : '-∞'}..${doc.maximum !== undefined ? String(doc.maximum) : '∞'}`);
-  }
-  if (doc.minLength !== undefined || doc.maxLength !== undefined) {
-    parts.push(`len ${doc.minLength !== undefined ? String(doc.minLength) : '0'}..${doc.maxLength !== undefined ? String(doc.maxLength) : '∞'}`);
-  }
-  if (doc.pattern !== undefined) parts.push(`pattern /${doc.pattern}/`);
-  if (doc.enum !== undefined) parts.push(`enum ${doc.enum.map((item) => jsonInline(item)).join(' | ')}`);
-  return parts.join(', ');
-}
-
-function formatDefaultCell(doc: PresetParamDoc): string {
-  if (doc.defaultValue === undefined) return '—';
-  return `\`${escapeTableCell(jsonInline(doc.defaultValue))}\``;
-}
-
-function renderParamTable(docs: readonly PresetParamDoc[]): string[] {
-  if (docs.length === 0) return ['_No parameters._'];
-  const lines: string[] = [
-    '| Name | Type | Required | Default | Description |',
-    '| --- | --- | --- | --- | --- |',
-  ];
-  for (const doc of docs) {
-    lines.push(
-      `| \`${doc.name}\` | ${escapeTableCell(formatParamType(doc))} | ${doc.required ? 'yes' : 'no'} | ${formatDefaultCell(doc)} | ${escapeTableCell(doc.description ?? '')} |`,
-    );
-  }
-  return lines;
-}
-
-function renderConfigTable(docs: readonly PresetParamDoc[]): string[] {
-  if (docs.length === 0) return ['_No configuration items._'];
-  const lines: string[] = [
-    '| Key | Type | Default | Description |',
-    '| --- | --- | --- | --- |',
-  ];
-  for (const doc of docs) {
-    lines.push(
-      `| \`${doc.name}\` | ${escapeTableCell(formatParamType(doc))} | ${formatDefaultCell(doc)} | ${escapeTableCell(doc.description ?? '')} |`,
-    );
-  }
-  return lines;
-}
-
-function renderSkillMarkdown(
-  category: PresetCategoryManifest,
-  doc: Omit<PresetSkillDoc, 'markdown'>,
-): string {
-  const lines: string[] = [];
-  const presetDocs = doc.presets;
-
-  lines.push(`# ${category.toolName} — ${category.title} skill`, '');
-  lines.push(category.summary, '');
-  lines.push(`_Skill document version ${String(doc.skillVersion)}; generated at ${doc.generatedAt}._`, '');
-
-  lines.push('## 调用方法 (Usage)', '');
-  lines.push(`- \`${category.toolName}({})\` returns this document.`);
-  for (const item of category.usage) lines.push(`- ${item}`);
-  lines.push('');
-
-  lines.push('## 默认流程 (Default flow)', '');
-  category.defaultFlow.forEach((flow, index) => {
-    const toolSuffix = flow.tools !== undefined && flow.tools.length > 0
-      ? ` (tools: ${flow.tools.map((tool) => `\`${tool}\``).join(', ')})`
-      : '';
-    lines.push(`${String(index + 1)}. **${flow.title}** — ${flow.detail}${toolSuffix}`);
-  });
-  lines.push('');
-
-  lines.push('## 可用预设 (Presets)', '');
-  lines.push('| Preset | Source | Version | Enabled | Implementation | Description |');
-  lines.push('| --- | --- | --- | --- | --- | --- |');
-  for (const preset of presetDocs) {
-    lines.push(
-      `| \`${preset.name}\` | ${preset.source} | v${String(preset.version)} | ${preset.enabled ? 'yes' : 'no'} | ${preset.implementationKind} | ${escapeTableCell(preset.description)} |`,
-    );
-  }
-  lines.push('');
-  for (const preset of presetDocs) {
-    lines.push(`### \`${preset.name}\``, '');
-    lines.push(preset.description, '');
-    lines.push(`- source: ${preset.source}${preset.builtin ? ' (built-in, read-only)' : ''}; version: v${String(preset.version)}; enabled: ${String(preset.enabled)}; implementation: ${preset.implementationKind}`);
-    if (preset.tags !== undefined && preset.tags.length > 0) {
-      lines.push(`- tags: ${preset.tags.map((tag) => `\`${tag}\``).join(', ')}`);
+function compactExampleArgs(params: readonly PresetParamDoc[]): Record<string, PresetJsonValue> {
+  const out: Record<string, PresetJsonValue> = {};
+  let count = 0;
+  for (const param of params) {
+    if (count >= 4) break;
+    if (param.defaultValue !== undefined && JSON.stringify(param.defaultValue).length <= 60) {
+      out[param.name] = param.defaultValue;
+      count += 1;
+    } else if (param.required) {
+      if (param.enum !== undefined && param.enum.length > 0) out[param.name] = param.enum[0] ?? '';
+      else if (param.type === 'integer' || param.type === 'number') out[param.name] = param.minimum ?? 1;
+      else if (param.type === 'boolean') out[param.name] = true;
+      else continue;
+      count += 1;
     }
-    if (Object.keys(preset.configOverrides).length > 0) {
-      lines.push(`- config overrides: \`${escapeTableCell(jsonInline(preset.configOverrides))}\``);
-    }
-    lines.push('', '**Parameters**', '');
-    lines.push(...renderParamTable(preset.params));
-    lines.push('');
   }
-
-  lines.push('## 配置项 (Configuration)', '');
-  lines.push(`Merged configuration = category defaults < preset \`configDefaults\` < per-call \`config\` overrides. Unknown keys are rejected.`, '');
-  lines.push(...renderConfigTable(doc.config.items));
-  lines.push('', '```json', JSON.stringify(doc.config.defaults, null, 2), '```', '');
-
-  lines.push('## 脚本 API (Script API)', '');
-  lines.push('Allowed tools for this category (also the sandbox allowlist):', '');
-  lines.push('| API | Sandbox call | Kind | Description |');
-  lines.push('| --- | --- | --- | --- |');
-  for (const apiDoc of doc.api) {
-    const method = sandboxToolMethodName(apiDoc.name);
-    const callExample = method === null
-      ? `\`mc.call("${apiDoc.name}", args)\``
-      : `\`mc.${method}(args)\` or \`mc.call("${apiDoc.name}", args)\``;
-    lines.push(`| \`${apiDoc.name}\` | ${callExample} | ${apiDoc.domain ?? 'domain'} | ${escapeTableCell(apiDoc.summary)} |`);
-  }
-  lines.push('', '### Sandbox contract', '');
-  for (const contractLine of doc.sandbox.contract) lines.push(`- ${contractLine}`);
-  lines.push('', '```js', 'async function (mc, params, ctx, config) {', '  const status = await mc.call("mc_status", {});', '  mc.log({ traceId: ctx.traceId });', '  return { status };', '}', '```', '');
-
-  lines.push('## 自定义预设 (Custom presets)', '');
-  for (const guideLine of doc.customGuide) lines.push(`- ${guideLine}`);
-  lines.push(
-    '- Parameter schema dialect: `{ "type": "object", "properties": { "name": { "type": "string|number|integer|boolean|object|array|json", "description"?, "required"?, "default"?, "enum"?, "minimum"?, "maximum"?, "minLength"?, "maxLength"?, "pattern"?, "items"?, "properties"?, "additionalProperties"? } }, "required"?: [...], "additionalProperties"?: boolean }`. Unknown parameter and config keys are rejected unless `additionalProperties` is `true`.',
-  );
-  lines.push('');
-  lines.push('### 调用示例', '');
-  lines.push('```json');
-  lines.push(`{ "tool": "${category.toolName}", "arguments": { "preset": "${presetDocs[0]?.name ?? `${category.toolName}_default`}", "args": {} } }`);
-  lines.push('```');
-  lines.push('');
-
-  return lines.join('\n');
+  return out;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Skill doc helper                                                           */
-/* -------------------------------------------------------------------------- */
-
-function buildSkillDocFromEntries(
+function buildSkillCatalog(
   category: PresetCategoryManifest,
   entries: readonly PresetEntry[],
-  generatedAt: string,
 ): PresetSkillDoc {
-  const apiNames = category.api.map((apiDoc) => apiDoc.name);
-  const presetDocs: PresetSkillPresetDoc[] = entries.map((entry): PresetSkillPresetDoc => {
-    const manifest = entry.manifest;
-    return {
-      id: manifest.id,
-      name: manifest.name,
-      source: manifest.source,
-      builtin: entry.builtin,
-      version: manifest.version,
-      enabled: manifest.enabled,
-      implementationKind: manifest.implementation.kind,
-      description: manifest.description,
-      params: describePresetParams(manifest.paramsSchema),
-      configOverrides: manifest.configDefaults !== undefined ? clonePresetJsonObject(manifest.configDefaults) : {},
-      ...(manifest.tags !== undefined ? { tags: [...manifest.tags] } : {}),
-      entry,
-    };
-  });
-
-  const base: Omit<PresetSkillDoc, 'markdown'> = {
-    skillVersion: 1,
-    generatedAt,
-    category: category.category,
+  const enabled = entries.filter((entry) => entry.manifest.enabled);
+  return {
     toolName: category.toolName,
-    title: category.title,
     summary: category.summary,
-    defaultFlow: category.defaultFlow,
-    usage: [...category.usage],
-    customGuide: [...category.customGuide],
-    config: {
-      schema: category.configSchema,
-      defaults: clonePresetJsonObject(category.configDefaults),
-      items: describePresetParams(category.configSchema),
-    },
-    api: category.api,
-    sandbox: {
-      language: 'javascript',
-      apiVersion: 1,
-      contract: [...PRESET_SANDBOX_CONTRACT],
-      methods: sandboxToolMethodEntries(apiNames),
-    },
-    presets: presetDocs,
+    howToRun: [
+      `执行：${category.toolName}({ preset: "<预设名>", args: { ... } })（每个预设已附 exampleArgs 可直接参考改参）`,
+      category.supportsBackground === true ? '长任务加 background:true 立即拿 taskId，再用 { action: "status", taskId } 查进度' : '',
+      '列出全部预设：{ action: "list" }',
+    ].filter(Boolean).join('；'),
+    presets: enabled.map((entry) => {
+      const manifest = entry.manifest;
+      const params = describePresetParams(manifest.paramsSchema);
+      return {
+        name: manifest.name,
+        description: manifest.description.length > 220 ? `${manifest.description.slice(0, 219)}…` : manifest.description,
+        ...(manifest.tags && manifest.tags.length > 0 ? { tags: manifest.tags.slice(0, 5) } : {}),
+        exampleArgs: compactExampleArgs(params),
+        params: params.map((param): PresetCatalogParam => {
+          const defaultJson = param.defaultValue !== undefined ? JSON.stringify(param.defaultValue) : undefined;
+          return {
+            name: param.name,
+            type: param.type,
+            ...(param.required ? { required: true } : {}),
+            ...(defaultJson !== undefined && defaultJson.length <= 60 ? { default: param.defaultValue } : {}),
+            ...(param.enum ? { enum: param.enum } : {}),
+            ...(param.minimum !== undefined ? { min: param.minimum } : {}),
+            ...(param.maximum !== undefined ? { max: param.maximum } : {}),
+            ...(param.description ? { desc: param.description.length > 120 ? `${param.description.slice(0, 119)}…` : param.description } : {}),
+          };
+        }),
+      };
+    }),
   };
-  return { ...base, markdown: renderSkillMarkdown(category, base) };
 }
 
-/* -------------------------------------------------------------------------- */
-/* Registry                                                                   */
 /* -------------------------------------------------------------------------- */
 
 interface BuildCandidateOptions {
@@ -981,9 +810,9 @@ export class PresetRegistry {
 
   /* ------------------------------ skill docs ----------------------------- */
 
-  async buildSkillDoc(
+  async buildSkillCatalog(
     category: string,
-    options: { readonly scopeKey: string; readonly includeDisabled?: boolean },
+    options: { readonly scopeKey: string },
   ): Promise<PresetSkillDoc> {
     const categoryManifest = this.categories.get(category);
     if (categoryManifest === undefined) {
@@ -993,12 +822,8 @@ export class PresetRegistry {
       });
     }
     const scopeKey = this.assertScopeKey(options.scopeKey);
-    const entries = await this.listPresets({
-      scopeKey,
-      category,
-      includeDisabled: options.includeDisabled === true,
-    });
-    return buildSkillDocFromEntries(categoryManifest, entries, this.clock.nowIso());
+    const entries = await this.listPresets({ scopeKey, category, includeDisabled: false });
+    return buildSkillCatalog(categoryManifest, entries);
   }
 
   /* ------------------------------ domain entry --------------------------- */
@@ -1065,8 +890,8 @@ export class PresetRegistry {
 
       switch (action) {
         case 'skill': {
-          const skill = await this.buildSkillDoc(category, { scopeKey, includeDisabled });
-          return { ok: true, category, action, skill, markdown: skill.markdown };
+          const skill = await this.buildSkillCatalog(category, { scopeKey });
+          return { ok: true, category, action, result: skill };
         }
         case 'list': {
           const presets = await this.listPresets({ scopeKey, category, includeDisabled });

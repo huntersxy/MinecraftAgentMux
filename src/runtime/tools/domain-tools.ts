@@ -70,7 +70,7 @@ export const domainToolInputSchema = z.looseObject({
   preset: z.union([z.string().min(1), presetRecordSchema]).optional()
     .describe('Preset id such as "mc_fishing_default" or "mc_fishing_1"; for save/validate a manifest object is also accepted'),
   name: z.string().min(1).optional().describe('Alias of preset id for get/delete/enable/disable/export/validate'),
-  args: presetRecordSchema.optional().describe('Preset parameters for execute (validated against the preset paramsSchema)'),
+  args: presetRecordSchema.optional().describe('预设的参数对象，例如 { logCount: 16 }（先用 action=skill 查每个预设支持哪些参数）'),
   params: presetRecordSchema.optional().describe('Alias of args for execute'),
   config: presetRecordSchema.optional().describe('Configuration overrides for execute'),
   manifest: presetRecordSchema.optional().describe('Custom preset manifest for save/validate'),
@@ -87,13 +87,16 @@ export const domainToolInputSchema = z.looseObject({
 export type DomainToolInput = z.infer<typeof domainToolInputSchema>;
 
 const survivalInput = domainToolInputSchema.extend({
-  action: z.enum([...DOMAIN_ACTION_NAMES, 'status']).optional(),
-  script: z.string().min(1).max(200000).optional().describe('One-shot async (mc, params) => { ... }. Use await mc.inventory({}), mc.observe, mc.goto, mc.dig, mc.craft and mc.wait in a loop.'),
-  preset: z.union([z.string().min(1), presetRecordSchema]).optional().describe('mc_survival_iron accepts args.ironCount from 1 to 64, default 64.'),
-  background: z.boolean().optional().describe('Return a taskId immediately. Use action status to read it, mc_stop to cancel.'),
-  taskId: z.string().min(1).optional(),
-  timeoutMs: z.number().int().min(1).max(600000).optional(),
-  maxSteps: z.number().int().min(1).max(10000).optional(),
+  action: z.enum([...DOMAIN_ACTION_NAMES, 'status']).optional()
+    .describe('执行预设/脚本默认走 execute（可不传）；查任务进度传 status（配 taskId）；查预设目录传 skill；列出预设传 list'),
+  script: z.string().min(1).max(200000).optional()
+    .describe('自定义脚本字符串，形如 async (mc, params) => { ... }。沙箱内用 mc.工具短名(参数对象) 调工具（不带 mc_ 前缀），如 mc.observe({action:"scene"})、mc.inventory({action:"summary"})、mc.goto({target:{kind:"position",x,y,z}})、mc.dig({target:{kind:"block",x,y,z}})，返回 Promise 需 await；检查返回的 ok:false 并抛错中止。'),
+  preset: z.union([z.string().min(1), presetRecordSchema]).optional()
+    .describe('内置预设名（字符串）：mc_survival_chop_tree（args.logCount 砍树）、mc_survival_iron（args.ironCount 挖铁）、mc_survival_mine_shaft（args.steps/targetY 挖竖井）等，完整列表用 action=skill 查'),
+  background: z.boolean().optional().describe('true 时立即返回 taskId 后台执行（推荐长任务使用），稍后用 { action: "status", taskId } 查结果'),
+  taskId: z.string().min(1).optional().describe('background:true 返回的任务 id，用于 action=status 查询'),
+  timeoutMs: z.number().int().min(1).max(600000).optional().describe('脚本/预设超时毫秒数'),
+  maxSteps: z.number().int().min(1).max(10000).optional().describe('脚本最大工具调用步数上限'),
 });
 
 /* -------------------------------------------------------------------------- */
@@ -161,14 +164,21 @@ export function describeDomainCategory(
 }
 
 function buildDomainDescription(descriptor: DomainCategoryDescriptor): string {
-  const parts: string[] = [
-    `${descriptor.title} domain entry (${descriptor.category}): call with {} or action "skill" to read the skill manual, execute a preset with { preset, args?, config? }, or manage custom presets with action list/get/validate/save/delete/enable/disable/export/import.`,
-  ];
-  const summary = descriptor.summary.trim();
-  if (summary !== '') parts.push(summary);
-  parts.push(
-    'Chat/plugin callers are read-only: execute and write actions are rejected with PRESET_READ_ONLY. Built-in presets are read-only; custom presets are saved per scope.',
-  );
+  const parts: string[] = [];
+  if (descriptor.allowInlineScript === true || descriptor.supportsBackground === true) {
+    parts.push(
+      'mc_survival 多步生存任务工具（可跑内置预设或自定义脚本，支持后台运行）。'
+      + '最快用法：直接传 preset + args，例如 { preset: "mc_survival_chop_tree", args: { logCount: 16 } } 砍树、{ preset: "mc_survival_iron", args: { ironCount: 32 } } 挖铁。'
+      + '查有哪些预设和参数：{ action: "skill" }（返回精简预设目录）；后台跑加 background:true 立即拿 taskId，再用 { action: "status", taskId } 查进度。'
+      + '自定义脚本：传 script 字符串（格式见 script 字段说明）。',
+    );
+  } else {
+    parts.push(
+      `${descriptor.title} 领域入口（mc_${descriptor.category}）。查预设目录与参数用 {} 或 { action: "skill" }（返回预设列表、参数与 exampleArgs 示例参数）；执行预设用 { preset: "<预设名>", args: { ... } }。`
+      + 'Chat/plugin 调用者只读：不能 execute/save/delete（会报 PRESET_READ_ONLY）。',
+    );
+  }
+  if (descriptor.summary.trim() !== '') parts.push(descriptor.summary);
   return parts.join(' ');
 }
 

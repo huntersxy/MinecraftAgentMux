@@ -39,7 +39,7 @@ export const searchTool = defineTool({
   category: 'advanced',
   title: 'Search for items in containers',
   description:
-    'Find where items are stored. Merges live scans of nearby containers with the persistent container index (including unloaded/remembered hits marked stale). Returns numbered result ids with item, count, container type/position, distance, source and freshness; pass an id to mc_get. Read-only: never withdraws items and never invents freshness.',
+    '查找箱子里存放的物品位置（只查不取，返回带序号的 id、坐标、数量、距离）。找到后用返回的 id 调 mc_get({ id, count }) 拿取。示例：{"item":"iron_ingot","count":32}。',
   inputSchema: z.object({
     item: z.string().min(1).describe('Item id/name to find (e.g. "iron_ingot")'),
     count: z.number().int().min(1).max(2304).optional().default(1).describe('Desired quantity (default 1)'),
@@ -71,7 +71,8 @@ export const getTool = defineTool({
   category: 'advanced',
   title: 'Pick up nearby drops or take items from a container',
   description:
-    'Move items into the inventory from nearby ground drops OR containers. For ground drops: call mc_get({ from: "drops" }) to pick up all nearby safe drops automatically (or filter with item/count/radius). For containers: prefer a result id from mc_search, or pass item + from:"containers" / {kind:"container",x,y,z}. With from:"auto" (default) and item (no id), nearby matching ground drops are picked up first before checking containers. Verifies inventory delta afterwards.',
+    '把物品拿到背包里（自动校验数量变化）：① 捡地上掉落物 {"from":"drops","radius":16}（全捡附近安全掉落）或加 item/count 筛选，如 {"from":"drops","item":"oak_log","count":16}；'
+    + '② 从容器拿物：优先传 mc_search 返回的 {"id":"结果id","count":16}，或传 item + from:"containers"。注意：from 不是 "drops" 时，id 和 item 至少要传一个。',
   inputSchema: z.object({
     id: z.union([z.string().min(1), z.number().int()]).optional().describe('Result id from mc_search (preferred for containers)'),
     item: z.string().min(1).optional().describe('Item id/name to pick up or withdraw (optional when from="drops" to pick up all nearby drops)'),
@@ -95,7 +96,8 @@ export const craftTool = defineTool({
   category: 'advanced',
   title: 'Plan or craft an item',
   description:
-    'Craft/acquire an item using inventory, nearby or indexed workstations and recipes. mode=plan (default) only inspects and returns actionable options (take_ready, craft_direct, withdraw_and_craft, smelt, gather_missing, ...); mode=execute runs the chosen/auto strategy, walks to the needed station and verifies the result. Missing materials return gaps and next-step suggestions.',
+    '合成/获取物品（自动找配方、工作台、附近材料）。mode="plan"（默认）只查方案不消耗材料，返回 options / suggestedCall / bestRecipe / 材料缺口；mode="execute" 才真正执行合成。'
+    + '推荐流程：先 {"item":"iron_pickaxe","count":1,"mode":"plan"} 看方案 → 再传 mode:"execute"（可加 strategy 或 plan 返回的 recipeIndex）执行。缺材料会返回 gaps 提示去挖/拿；某配方失败优先换 options 里的其他 recipeIndex，别原样连刷。',
   inputSchema: z.object({
     item: z.string().min(1).describe('Target item id/name (e.g. "iron_pickaxe", "torch")'),
     count: z.number().int().min(1).max(2304).optional().default(1)
@@ -124,7 +126,8 @@ export const smeltTool = defineTool({
   category: 'advanced',
   title: 'Plan, start, monitor or collect smelting',
   description:
-    'Smelting workflow around furnaces. action: plan (inspect recipe/fuel availability and return a plan), start (load input/fuel at the furnace and smelt, waiting or returning a task), status (inspect furnace progress) or collect (take smelted output and return leftovers). Provide input (e.g. raw_iron) for plan/start, or item (desired smelted output, e.g. iron_ingot) to look up a compatible recipe. Missing input/fuel returns structured gaps.',
+    '熔炉烧炼流程。action：plan（默认，查方案与燃料）→ start（放入原料/燃料开始烧）→ status（查进度）→ collect（取出成品）。'
+    + '区分参数：input 填要烧的**原料**（如 "raw_iron" 生铁、"iron_ore"）；item 填想要的**成品**（如 "iron_ingot"）。plan/start 需传 input 或 item 至少一个。示例：{"action":"start","input":"raw_iron","count":16}。',
   inputSchema: z.object({
     action: z.enum(['plan', 'start', 'status', 'collect']).optional().default('plan')
       .describe('plan (default) | start | status | collect'),
@@ -194,7 +197,8 @@ export const gotoTool = defineTool({
   category: 'advanced',
   title: 'Go to a position, block, entity, place or waypoint',
   description:
-    'One-shot arrival at a position, block, entity, place or waypoint in the current dimension. If stuck or no safe path is found, call mc_observe with action drone_image to inspect the terrain and cutaway. Enable allowBreak or allowPlace only when terrain changes are authorized. Build protection still applies. Use mc_follow for a moving target and mc_move for local input.',
+    '单次寻路走到目标（当前维度）。target 按 kind 填写：坐标 {"kind":"position","x":10,"y":64,"z":-5}；附近方块 {"kind":"block","block":"crafting_table","radius":32}；生物/玩家 {"kind":"entity","player":"Steve"}；区域地点 {"kind":"place","label":"基地"}；路点 {"kind":"waypoint","name":"家"}。'
+    + '需挖墙开路传 allowBreak:true，需自动垫方块传 allowPlace:true（默认均 false，建筑保护仍生效）。background:true 立即返回 taskId（不原地等到达）。卡住/没路时用 mc_observe({action:"drone_image"}) 看地形。',
   inputSchema: z.object({
     target: gotoTargetSchema.describe('Destination: position | block | entity | place | waypoint'),
     range: z.number().min(0).max(32).optional().describe('Arrival tolerance in blocks (default: navigation default)'),
@@ -230,7 +234,7 @@ export const followTool = defineTool({
   category: 'advanced',
   title: 'Follow a player or entity',
   description:
-    'Continuously follow a moving player/entity while keeping distance, until the stop condition, timeout, target loss or mc_stop. Returns a structured termination reason. Do not emulate following with repeated mc_goto calls; mc_goto is for a single destination.',
+    '持续跟随一个移动目标（玩家或实体），保持指定距离，直到超时、跟丢或被 mc_stop 停止。不要反复调 mc_goto 模拟跟随。示例：{"target":{"kind":"player","player":"Steve"},"distance":3}；后台跟随加 background:true。',
   inputSchema: z.object({
     target: followTargetSchema.describe('Moving target: kind="player" with player, or kind="entity" with entityId/player/type'),
     distance: z.number().min(1).max(64).optional().describe('Preferred follow distance in blocks (default 3)'),
@@ -273,7 +277,9 @@ export const zoneTool = defineTool({
   category: 'advanced',
   title: 'Manage passive/active world zones and nearby signs',
   description:
-    'Manage world zones and automatically read nearby signs. Passive discovery automatically detects other players\' buildings (`player_build`) AND nearby signs (e.g. a sign saying "这是农场 闲人勿进" auto-creates a no-entry `farm` zone with allowEnter=false). Use action="mark" to label areas (e.g. `public_building` for spawn house: interact/take/store/place utility blocks OK, NO mining within 24 blocks; `mine` for a deep-shaft mining zone). Actions: list (default, includes discovered signs), mark, update, unmark/delete, check (check enter/mine/break/place/interact/take/store), scan (scan buildings + signs), mining_plan (next deep-shaft steps).',
+    '区域标记与权限查询（自动读取附近告示牌）。常用 action：list（默认，列出区域与告示牌）、mark（标记区域，需 kind）、scan（扫描建筑/告示牌）、check（行动前检查某坐标能不能做，传 checkAction 与 position）、mining_plan（矿区下一步挖矿计划）。'
+    + 'kind 说明：mine 矿区（优先采矿）、public_building 公共建筑（可用工具方块/拿取，但禁破坏、周边24格禁挖矿）、base 基地、player_build 他人建筑（自动发现，禁破坏/私拿）、farm 农场、protected 保护区。'
+    + '示例：自检 {"action":"check","checkAction":"mine","position":{"x":-20,"y":50,"z":10}}；标矿区 {"action":"mark","kind":"mine","label":"一号矿区","radius":8}。挖矿井直接用 mc_survival({preset:"mc_survival_mine_shaft",...})。',
   inputSchema: z.object({
     action: z.enum(['list', 'mark', 'update', 'unmark', 'delete', 'check', 'scan', 'mining_plan']).optional().default('list')
       .describe('list (default) | mark | update | unmark | delete | check | scan | mining_plan'),
@@ -326,23 +332,25 @@ export const memoryTool = defineTool({
   category: 'advanced',
   title: 'Cross-session memory, experience and onboarding briefing',
   description:
-    'Persistent cross-session memory and distilled experience RAG (shared across bots on this server even when worldId changes). Start a new session with action="briefing" for base/stations coordinates, past lessons, hazards, mine zones, custom presets and learned strategy stats. Use action="search" (query) before unfamiliar tasks, "remember" (key/category/value/note/pos) to save coordinates/routes/facts, and "remember_experience" (task/summary/lessons/tags/tools/outcome, global:true for cross-server lessons) to save verified lessons. Also supports search_experiences, experiences, forget, forget_experience, context_pack, strategy_stats, episodes, stations and stats. Read calls never preempt running movement or tasks.',
+    '跨会话长期记忆与经验库。常用 action：briefing（开局简报：基地/箱子坐标、危险点、经验）、search（按 query 搜教训）、remember（存坐标/事实：传 key, category, note 或 value，坐标务必用 pos）、remember_experience（存经验教训：task 和 summary 至少传一个，建议带 lessons/tags；失败经验必须显式传 outcome:"failed" 或 "blocked"，否则会默认记成 completed）。'
+    + '示例：{"action":"remember","key":"chest:home","category":"station","pos":{"x":-255,"y":67,"z":-11},"note":"基地箱子"}；{"action":"remember_experience","task":"挖石镐","summary":"可达工作台直接合成","lessons":["先确认站位靠近工作台"],"tags":["craft"],"outcome":"completed"}。'
+    + '注意：chat/plugin 视角为只读，remember 等写入动作会被拒绝。',
   inputSchema: z.looseObject({
     action: z.string().min(1).max(40).optional()
-      .describe('briefing (default when empty) | search | context_pack | remember | recall | forget | remember_experience | search_experiences | experiences | forget_experience | strategy_stats | stations | episodes | stats'),
-    query: z.string().max(500).optional().describe('Natural language search query (Chinese or English; tool names like NO_PATH/mc_dig work well)'),
-    task: z.string().max(500).optional().describe('Experience task/topic title for remember_experience'),
-    summary: z.string().max(2000).optional().describe('Concise experience summary for remember_experience'),
-    lessons: z.array(z.string().min(1).max(500)).max(20).optional().describe('Actionable lessons for remember_experience'),
-    tags: z.array(z.string().min(1).max(80)).max(20).optional().describe('Keywords for retrieval (include tool names and English keywords)'),
+      .describe('briefing(默认) | search | remember | recall | forget | remember_experience | search_experiences | experiences | forget_experience | strategy_stats | stats'),
+    query: z.string().max(500).optional().describe('search 的自然语言关键词（中英文、工具名如 mc_dig / NO_PATH 均可）'),
+    task: z.string().max(500).optional().describe('remember_experience 的任务/主题名（task 与 summary 至少传一个）'),
+    summary: z.string().max(2000).optional().describe('remember_experience 的经验摘要（task 与 summary 至少传一个）'),
+    lessons: z.array(z.string().min(1).max(500)).max(20).optional().describe('remember_experience 的可复用教训列表（每条一句具体做法）'),
+    tags: z.array(z.string().min(1).max(80)).max(20).optional().describe('检索标签（含工具名与关键词，如 mc_craft）'),
     tools: z.array(z.string().min(1).max(60)).max(20).optional().describe('Related mc_* tool names'),
-    outcome: z.string().max(30).optional().describe('Outcome label such as completed / partial / blocked'),
-    key: z.string().max(200).optional().describe('World memory key (e.g. chest:home, mine:iron-east); auto-generated for remember when omitted'),
-    category: z.string().max(60).optional().describe('World memory category (station, base, mine, hazard, route, tip, general)'),
-    value: z.unknown().optional().describe('Structured value for world remember'),
-    note: z.string().max(1000).optional().describe('Human-readable note for world remember'),
-    pos: positionSchema.optional().describe('World position associated with a fact or hazard'),
-    position: positionSchema.optional().describe('Reference position for spatial ranking'),
+    outcome: z.string().max(30).optional().describe('经验结果：completed(默认) / failed / blocked / partial；失败教训务必传 failed 或 blocked'),
+    key: z.string().max(200).optional().describe('remember 的世界记忆键（如 chest:home）；不传自动生成'),
+    category: z.string().max(60).optional().describe('世界记忆分类：station / base / mine / hazard / route / tip / general'),
+    value: z.unknown().optional().describe('remember 存的结构化内容（不传 value 时会把 note 存成 {note}）'),
+    note: z.string().max(1000).optional().describe('remember 的文字说明'),
+    pos: positionSchema.optional().describe('remember 保存坐标/位置事实时用这个字段（形如 {x,y,z}）'),
+    position: positionSchema.optional().describe('仅 search/recall 检索时的距离排序参考点；remember 存坐标请用 pos'),
     domains: z.union([z.array(z.string()), z.string()]).optional().describe('Restrict RAG domains: world, experience, incidents, chests'),
     limit: z.number().int().min(1).max(50).optional().describe('Maximum results to return'),
     minScore: z.number().min(0).max(1).optional().describe('Minimum RAG score threshold'),

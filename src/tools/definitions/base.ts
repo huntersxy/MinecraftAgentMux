@@ -41,7 +41,7 @@ export const statusTool = defineTool({
   category: 'base',
   title: 'Session and agent status',
   description:
-    'Report session status: connection mode, backend, host/port, in-world state, capabilities and running tasks. Safe while disconnected; call it first when unsure whether the bot is connected.',
+    '查连接与会话状态（是否在线、服务器地址、后端类型、能力、后台任务、自动附带 memoryBriefing 历史简报）。注意：不返回实时坐标/血量/背包——查这些用 mc_observe。不确定是否在线时先调它。',
   inputSchema: z.object({}),
   annotations: READ_ANNOTATIONS,
   requirements: { scope: 'session' },
@@ -55,7 +55,7 @@ export const connectTool = defineTool({
   category: 'base',
   title: 'Connect to a Minecraft server',
   description:
-    'Connect to a server (or reuse the matching live session) and keep it alive across turns. mode=auto probes the server and routes to mineflayer, adapted:<id> or headlessmc. Do not disconnect after each task; disconnect only when the owner explicitly asks to leave.',
+    '连接 Minecraft 服务器（已连接同服会自动复用会话）。只在确认未连接时调用；连接后跨任务保持在线。示例：{"host":"example.org","port":25565} 或 {"hostPort":"example.org:25565"}。',
   inputSchema: z.object({
     host: z.string().min(1).optional().describe('Server host (required unless hostPort is given)'),
     port: z.number().int().min(1).max(65535).optional().describe('Server port; defaults to saved config or 25565'),
@@ -81,7 +81,7 @@ export const disconnectTool = defineTool({
   category: 'base',
   title: 'Disconnect from the server',
   description:
-    'Leave the current server/session. Only use when the owner explicitly asks to leave, switch servers or stop the client; never disconnect at the end of a task.',
+    '断开服务器连接。仅限主人明确要求退出/换服时调用；日常任务结束绝对不要调用。',
   inputSchema: z.object({
     keepClient: z.boolean().optional().describe('headlessmc only: keep the real client running, disconnect from the server only'),
   }),
@@ -97,7 +97,7 @@ export const chatTool = defineTool({
   category: 'base',
   title: 'Send chat or a server command',
   description:
-    'Send a chat message to the server/players, or a command when the message starts with "/". Use messageBase64 for lossless non-ASCII text on legacy shells. Chat is the owner-facing voice channel and is forbidden for the Worker profile.',
+    '在 Minecraft 游戏内聊天栏发送消息（或 / 开头的服务器指令），不是在宿主 AI 对话里打字回复。message 单行最长 256 字。示例：{"message":"好嘞，我这就去"}。Worker 执行端禁用此工具。',
   inputSchema: z.object({
     message: z.string().min(1).max(256).optional().describe('Chat message or /command (single line, max 256 chars)'),
     messageBase64: z.string().min(1).max(1024).optional()
@@ -120,7 +120,7 @@ export const waitTool = defineTool({
   category: 'base',
   title: 'Wait',
   description:
-    'Wait for a duration in milliseconds or game ticks (20 ticks = 1 second) and return the fresh state. Do not poll long-running work with wait; use background tasks and stop/wait for their results instead.',
+    '原地等待指定时长（ms 或 ticks，20 刻=1秒）后返回最新状态。禁止用它反复空轮询长任务进度。示例：{"ms":1000}。',
   inputSchema: z.object({
     ms: z.number().int().min(1).max(300000).optional().describe('Wait duration in milliseconds'),
     ticks: z.number().int().min(1).max(6000).optional().describe('Wait duration in game ticks (20 ticks = 1 second)'),
@@ -145,7 +145,7 @@ export const stopTool = defineTool({
   category: 'base',
   title: 'Stop running actions and tasks',
   description:
-    'Cancel running action(s), navigation task(s) and background work. Pass taskId to cancel only that task; omit it to stop everything. Stopping is always safe and idempotent.',
+    '取消正在运行的动作/寻路/后台任务。传 taskId 只取消单个任务；不传 taskId 会全局停止所有后台工作（慎用）。可安全重复调用。',
   inputSchema: z.object({
     taskId: z.string().min(1).optional().describe('Cancel only the task with this id; omit to stop all running tasks/actions'),
     reason: z.string().min(1).max(500).optional().describe('Reason recorded with the cancellation'),
@@ -177,7 +177,7 @@ export const lookTool = defineTool({
   category: 'base',
   title: 'Turn the view (aim)',
   description:
-    'Turn the player view: set absolute yaw/pitch or face a world position or entity (mutually exclusive). Aiming does not move the player; combine with mc_use/mc_attack/mc_dig for targeted actions.',
+    '转动视角瞄准（只转头不移动身体）：传 yaw/pitch 或 target 二选一（同时传会报错）。示例：{"target":{"kind":"position","x":10,"y":64,"z":20}} 或 {"target":{"kind":"entity","player":"Steve"}}。',
   inputSchema: z.object({
     yaw: z.number().optional().describe('Absolute yaw in degrees (0=south, 90=west, -90=east); normalized by the handler'),
     pitch: z.number().min(-90).max(90).optional().describe('Absolute pitch in degrees (-90=straight up, 90=straight down)'),
@@ -203,7 +203,7 @@ export const moveTool = defineTool({
   category: 'base',
   title: 'Local movement (open-loop)',
   description:
-    'Apply local movement input for a short duration: forward/back/strafe throttles with optional jump, sneak and sprint. This is open-loop body control: it does not pathfind, avoid obstacles or guarantee arrival; use mc_goto to reach a target and mc_follow to follow a moving target.',
+    '开环身体移动（按方向走一小段，不自动寻路、不避障、不保证到点）。到点用 mc_goto，跟随用 mc_follow。适用：上浮脱困 {"jump":true,"forward":0,"allowWater":true,"ticks":40} 或短距离微调。至少传一个动作参数（forward/back/strafe/jump/sneak/sprint）。',
   inputSchema: z.object({
     forward: z.number().min(0).max(1).optional().describe('Forward throttle 0..1'),
     back: z.number().min(0).max(1).optional().describe('Backward throttle 0..1 (cannot be combined with forward)'),
@@ -262,7 +262,7 @@ export const useTool = defineTool({
   category: 'base',
   title: 'Use (right-click primitive)',
   description:
-    'Right-click/use primitive: use the held item (default), use a specific inventory item, interact with a block face or use an item on an entity. Block targets out of reach are approached automatically. Purely mechanical: what the use does is decided by the game; holdMs controls hold duration.',
+    '右键使用/交互（开工作台/熔炉/门/箱子、右键方块某面太远会自动走近、使用物品或空手右键）。target 可选 kind:block / entity / item / held，不传默认右键主手物品。脚下垫高：主手拿方块后右键脚下格子的顶面 face:"up"。',
   inputSchema: z.object({
     target: useTargetSchema.optional().describe('What to use; omit to use with the currently held item (same as kind="held")'),
     holdMs: z.number().int().min(0).max(30000).optional().describe('How long to hold the use button in ms (0 = single tap)'),
@@ -282,7 +282,7 @@ export const attackTool = defineTool({
   category: 'base',
   title: 'Attack an entity (left-click)',
   description:
-    'Attack an entity selected by entityId, player name or entity type. Performs `times` hits with optional hold and interval; returns what was hit and the observed result. Does not choose combat strategy or auto-target threats.',
+    '近战攻击实体（entityId / player / type 至少传一个；近战距离有限，太远先用 mc_goto/mc_follow 靠近）。times 控制连击次数（默认 1）。示例：{"type":"zombie","times":3,"intervalMs":600}。',
   inputSchema: z.object({
     entityId: z.number().int().optional().describe('Entity id from mc_observe'),
     player: z.string().min(1).optional().describe('Player name to attack'),
@@ -323,7 +323,7 @@ export const digTool = defineTool({
   category: 'base',
   title: 'Dig / break a block (left-click)',
   description:
-    'Break a block at exact coordinates, the nearest block of a type, or the block under the crosshair (default). Automatically walks within dig reach if the target block is out of reach or occluded, equips a harvest-capable tool from inventory, and picks up dropped items (pass allowDrop:true to leave drops on ground). Refuses structural blocks. Targets one block per call.',
+    '挖掉 1 个方块（自动走近、自动换合适采集工具、自动捡掉落物；传 allowDrop:true 才不捡）。target 三选一：{kind:"block",x,y,z} 精确坐标、{kind:"nearest",block:"oak_log",radius:16} 最近方块、{kind:"look"} 准星方块（不传 target 默认准星）。批量砍树/挖矿用 mc_survival 预设。',
   inputSchema: z.object({
     target: digTargetSchema.optional().describe('Block to dig; omit for the block under the crosshair'),
     holdMs: z.number().int().min(0).max(300000).optional().describe('Maximum hold time per block in ms'),
@@ -341,7 +341,7 @@ export const clickTool = defineTool({
   category: 'base',
   title: 'Click a GUI/inventory slot or element',
   description:
-    'GUI click primitive. Click a container/inventory slot from mc_screen (mode click/shift/quick_move/number_key/swap/throw), close the open GUI window with mode="close", or click a native GUI element id (headless clients). Use mc_screen first to discover slots and element ids.',
+    '点击容器/背包槽位或关闭窗口。先用 mc_screen 查槽位号 slot。常用：快速在箱子和背包间转移 {"slot":0,"mode":"quick_move"}；关窗 {"mode":"close"}（无需 slot）。',
   inputSchema: z.object({
     slot: z.number().int().min(0).max(255).optional().describe('Inventory/container slot index from mc_screen (omit when mode="close")'),
     elementId: z.number().int().optional().describe('Native GUI element id from mc_screen elements[] (headless clients)'),
@@ -370,7 +370,7 @@ export const screenTool = defineTool({
   category: 'base',
   title: 'Read the current GUI/container screen',
   description:
-    'Read the currently open GUI/container: screen type, title, slot list with items and (when supported) clickable elements with ids. Read-only; use mc_click with the returned slot/elementId to interact.',
+    '读取当前已打开的箱子/容器界面（槽位号、物品、数量）。只读；看完用 mc_click 操作槽位，结束用 mc_click({"mode":"close"}) 关窗。',
   inputSchema: z.object({
     slots: z.boolean().optional().default(true).describe('Include slot details (default true); false omits the slot list'),
     minimize: z.boolean().optional().default(false).describe('Return a compact view: omit empty slots and verbose item metadata'),
@@ -388,9 +388,11 @@ export const observeTool = defineTool({
   category: 'base',
   title: 'Observe the world, perception atlas and map',
   description:
-    'Read-only perception and map tool. Use entities for nearby live mobs/players (position, health, isHostile), drops for nearby dropped items, map_image for a 2D map PNG, drone for live 3D voxel data, drone_image for a four-panel PNG, and drone_image when terrain is unclear. Other actions: state, scene (default), features, blocks (radius max 32; nearbyBlocks.positions lists up to 128 coordinates), hotspots, inspect, legend.',
+    '只读环境感知工具（查坐标/血量/周围怪/方块位置用它）。action：scene（默认，概览+玩家状态）、entities（附近生物与敌对怪，含坐标/血量/isHostile）、blocks（按 blockTypes 找方块坐标，radius≤32）、drops（地上掉落物）、state（详细状态）、drone_image（四视图看地形剖面，卡住时用）、map_image（2D地图）。'
+    + '示例：{"action":"blocks","blockTypes":["iron_ore","deepslate_iron_ore"],"radius":16}。',
   inputSchema: z.object({
-    action: z.enum(['state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image', 'entities']).optional().default('scene'),
+    action: z.enum(['state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image', 'entities']).optional().default('scene')
+      .describe('scene(默认概览) | entities(附近生物/怪) | blocks(找方块坐标，配blockTypes) | drops(地上掉落) | state(玩家状态) | drone_image(四视图判地形) | map_image(2D地图)'),
     radius: z.number().min(1).max(256).optional().describe('Query radius in blocks (clamped to 32 for action="blocks", 16 for scene/drops default scans)'),
     center: positionSchema.optional().describe('Query center; defaults to the player position'),
     bounds: z.object({
@@ -422,7 +424,7 @@ export const inventoryTool = defineTool({
   category: 'base',
   title: 'Inspect and manage the inventory',
   description:
-    'Inventory primitive. action: summary (default: counts, tools, food, empty slots), list (slot contents), equip (hold/wear an item or smart selector), eat (consume food, auto-select when item omitted), drop (discard an exact count or stack). summary/list are read-only; equip/eat/drop modify the inventory.',
+    '背包管理与吃饭装备：summary（默认，物品计数/最佳工具/食物）、list（逐槽位）、equip（装备或拿手上，支持 item:"best_sword"/"best_pickaxe"/"best_armor" 智能选择）、eat（吃饭：直接 {"action":"eat"} 自动选最佳食物）、drop（丢弃，需 item 或 slot）。equip 需 item 或 slot。',
   inputSchema: z.object({
     action: z.enum(['summary', 'list', 'equip', 'eat', 'drop']).optional().default('summary')
       .describe('summary (default: counts, tools, food/foods, bestTools) | list | equip | eat (auto-selects best food when item omitted; verifies consumption) | drop'),
