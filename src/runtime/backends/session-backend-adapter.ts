@@ -1343,7 +1343,11 @@ export function createSessionBackendAdapter(
     return typeof configured === 'function' ? configured() : configured;
   };
 
-  async function pause(ms: number, ctx: ActionContext, action: string): Promise<void> {
+  async function runTracked<T>(
+    action: string,
+    ctx: ActionContext,
+    operation: (derivedCtx: ActionContext) => Promise<T> | T,
+  ): Promise<T> {
     assertContext(action, ctx, clock);
     const controller = new AbortController();
     const parentSignal = ctx.signal;
@@ -1362,14 +1366,18 @@ export function createSessionBackendAdapter(
       ...(ctx.traceId !== undefined ? { traceId: ctx.traceId } : {}),
     };
     try {
-      await runWithContext(action, derived, clock, async () => {
-        if (sleep !== undefined) await sleep(ms, controller.signal);
-        else await timerSleep(ms, controller.signal, action);
-      });
+      return await runWithContext(action, derived, clock, () => operation(derived));
     } finally {
       activeWaits.delete(controller);
       if (parentSignal !== undefined) parentSignal.removeEventListener('abort', abortFromParent);
     }
+  }
+
+  async function pause(ms: number, ctx: ActionContext, action: string): Promise<void> {
+    await runTracked(action, ctx, async (derived) => {
+      if (sleep !== undefined) await sleep(ms, derived.signal);
+      else await timerSleep(ms, derived.signal, action);
+    });
   }
 
   function waitDurationMs(args: HostWaitArgs): number {
@@ -1591,7 +1599,9 @@ export function createSessionBackendAdapter(
         }
       }
       const rawStop = raw.stop;
+      const rawRelease = raw.releaseNavigationControls;
       let rawResult: unknown;
+      let controlsReleased = false;
       if (rawStop !== undefined) {
         const rawArgs = withContext({
           ...(args.taskId !== undefined ? { taskId: args.taskId } : {}),
@@ -1599,6 +1609,15 @@ export function createSessionBackendAdapter(
           ...(args.reason !== undefined ? { cancelReason: args.reason } : {}),
         }, ctx);
         rawResult = await runWithContext('stop', ctx, clock, () => rawStop.call(raw, rawArgs));
+      } else if (rawRelease !== undefined) {
+        try {
+          await runWithContext('stop.releaseControls', ctx, clock, () => rawRelease.call(raw));
+          controlsReleased = true;
+        } catch (error) {
+          logger?.warn('releaseNavigationControls failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       const record = isRecord(rawResult) ? rawResult : {};
       const rawStopped = record['stopped'] === true;
@@ -1607,11 +1626,12 @@ export function createSessionBackendAdapter(
         ...(rawResult !== undefined && !isRecord(rawResult) ? { result: rawResult } : {}),
         ok: record['ok'] === false ? false : true,
         action: 'stop',
-        stopped: rawStopped || canceledOperations > 0 || navigationStops.length > 0,
+        stopped: rawStopped || controlsReleased || canceledOperations > 0 || navigationStops.length > 0,
         canceledOperations,
         navigationTasksStopped: navigationStops.length,
+        ...(controlsReleased ? { controlsReleased: true } : {}),
         ...(navigationStops.length > 0 ? { navigationStops } : {}),
-        ...(rawStop === undefined ? { backendStopSupported: false } : {}),
+        ...(rawStop === undefined && rawRelease === undefined ? { backendStopSupported: false } : {}),
         ...(args.taskId !== undefined ? { taskId: args.taskId } : {}),
         ...(args.reason !== undefined ? { reason: args.reason } : {}),
       };
@@ -1646,8 +1666,7 @@ export function createSessionBackendAdapter(
           payload['pitch'] = args.pitch;
         }
       }
-      const rawArgs = withContext(payload, ctx);
-      const value = await runWithContext('look', ctx, clock, () => look.call(raw, rawArgs));
+      const value = await runTracked('look', ctx, (derived) => look.call(raw, withContext(payload, derived)));
       return ensureHostResult('look', value);
     },
 
@@ -1687,8 +1706,7 @@ export function createSessionBackendAdapter(
       if (args.emergencyEscape !== undefined) payload['emergencyEscape'] = args.emergencyEscape;
       if (args.ticks !== undefined) payload['ticks'] = args.ticks;
       else payload['durationMs'] = args.durationMs ?? 250;
-      const rawArgs = withContext(payload, ctx);
-      const value = await runWithContext('move', ctx, clock, () => move.call(raw, rawArgs));
+      const value = await runTracked('move', ctx, (derived) => move.call(raw, withContext(payload, derived)));
       return ensureHostResult('move', value);
     },
 
@@ -1713,14 +1731,13 @@ export function createSessionBackendAdapter(
         );
       }
       if (target.kind === 'block') {
-        const rawArgs = withContext({
+        const value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
           action: 'use_block',
           x: target.x,
           y: target.y,
           z: target.z,
           ...(target.face !== undefined ? { face: target.face } : {}),
-        }, ctx);
-        const value = await runWithContext('use', ctx, clock, () => interact.call(raw, rawArgs));
+        }, derived)));
         return ensureHostResult('use', value);
       }
 
@@ -1746,12 +1763,11 @@ export function createSessionBackendAdapter(
       const holdTicks = args.holdMs !== undefined
         ? Math.min(600, Math.max(0, Math.round(args.holdMs / 50)))
         : undefined;
-      const rawArgs = withContext({
+      const value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
         action: 'use_item',
         offhand,
         ...(holdTicks !== undefined ? { holdTicks } : {}),
-      }, ctx);
-      const value = await runWithContext('use', ctx, clock, () => interact.call(raw, rawArgs));
+      }, derived)));
       return ensureHostResult('use', value);
     },
 
@@ -1786,14 +1802,13 @@ export function createSessionBackendAdapter(
           await pause(args.intervalMs, ctx, 'attack.interval');
         }
         assertContext('attack', ctx, clock);
-        const rawArgs = withContext({
+        last = await runTracked('attack', ctx, (derived) => interact.call(raw, withContext({
           action: 'attack_entity',
           ...(args.entityId !== undefined ? { entityId: args.entityId } : {}),
           ...(args.type !== undefined ? { type: args.type } : {}),
           ...(args.player !== undefined ? { name: args.player } : {}),
           ...(radius !== undefined ? { radius } : {}),
-        }, ctx);
-        last = await runWithContext('attack', ctx, clock, () => interact.call(raw, rawArgs));
+        }, derived)));
         if (isRecord(last) && last['ok'] === false) return last;
       }
       return ensureHostResult('attack', last);
@@ -1907,15 +1922,14 @@ export function createSessionBackendAdapter(
         });
       }
       const timeoutMs = args.holdMs !== undefined && args.holdMs > 0 ? args.holdMs : undefined;
-      const rawArgs = withContext({
+      const value = await runTracked('dig', ctx, (derived) => interact.call(raw, withContext({
         action: 'dig_block',
         x,
         y,
         z,
         expectedBlock: block.name,
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      }, ctx);
-      const value = await runWithContext('dig', ctx, clock, () => interact.call(raw, rawArgs));
+      }, derived)));
       return ensureHostResult('dig', value);
     },
 

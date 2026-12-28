@@ -885,7 +885,7 @@ export function initTelemetryConsole() {
     if (!data) return;
     setText(els.layerState, data.state ?? '—');
     if (els.layerState) {
-      els.layerState.dataset.tone = data.state === 'bound' ? 'ok' : 'muted';
+      els.layerState.dataset.tone = (data.state === 'chat_bound' || data.state === 'worker_active') ? 'ok' : 'muted';
     }
     const postureLabel = POSTURES.find((p) => p.id === data.posture)?.label ?? data.posture ?? '—';
     setText(els.layerPosture, postureLabel);
@@ -944,7 +944,7 @@ export function initTelemetryConsole() {
           res = await fetchJson('/api/layers/directives', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ text, mode, urgency: 'normal', source: 'webui' }),
+            body: JSON.stringify({ text, mode, urgency: 'normal', source: 'api' }),
           });
         }
         if (!res.ok) {
@@ -1296,13 +1296,15 @@ export function initTelemetryConsole() {
         parsed = null;
       }
       if (eventName === 'heartbeat' || parsed?.type === 'heartbeat') return;
-      const summary = parsed?.summary ?? parsed?.type ?? eventName;
-      const detail = parsed?.text ?? parsed?.message ?? parsed?.status ?? '';
+      const payload = parsed?.payload && typeof parsed.payload === 'object' ? parsed.payload : null;
+      const item = payload?.wakeup ?? payload?.directive ?? payload?.report ?? null;
+      const summary = parsed?.event ?? parsed?.summary ?? parsed?.type ?? eventName;
+      const detail = item?.summary ?? item?.text ?? item?.kind ?? item?.status ?? parsed?.text ?? parsed?.message ?? parsed?.status ?? '';
       pushLog('SSE', 'info', String(summary), typeof detail === 'string' ? detail.slice(0, 120) : '');
     };
 
     es.onmessage = (ev) => handleFrame('message', ev.data);
-    for (const evType of ['ready', 'directive', 'report', 'wakeup', 'posture', 'status', 'event']) {
+    for (const evType of ['ready', 'layer_state', 'directive', 'report', 'wakeup', 'posture', 'status', 'event']) {
       es.addEventListener(evType, (ev) => handleFrame(evType, ev.data));
     }
 

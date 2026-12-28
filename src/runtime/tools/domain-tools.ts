@@ -14,12 +14,12 @@
  * handler can apply the read-only policy.
  */
 import { z } from 'zod';
+import type { SurvivalTask } from './survival-task.ts';
 import type { SessionIdentity } from '../../ports/index.ts';
 import type {
   CustomPresetSource,
   PresetCategoryManifest,
   PresetDomainOptions,
-  PresetDomainResult,
   PresetExecutionDeps,
   PresetRegistry,
 } from '../../modules/automation/index.ts';
@@ -85,6 +85,16 @@ export const domainToolInputSchema = z.looseObject({
 
 export type DomainToolInput = z.infer<typeof domainToolInputSchema>;
 
+const survivalInput = domainToolInputSchema.extend({
+  action: z.enum([...DOMAIN_ACTION_NAMES, 'status']).optional(),
+  script: z.string().min(1).max(200000).optional().describe('One-shot async (mc, params) => { ... }. Use await mc.inventory({}), mc.observe, mc.goto, mc.dig, mc.craft and mc.wait in a loop.'),
+  preset: z.union([z.string().min(1), presetRecordSchema]).optional().describe('mc_survival_iron accepts args.ironCount from 1 to 64, default 64.'),
+  background: z.boolean().optional().describe('Return a taskId immediately. Use action status to read it, mc_stop to cancel.'),
+  taskId: z.string().min(1).optional(),
+  timeoutMs: z.number().int().min(1).max(600000).optional(),
+  maxSteps: z.number().int().min(1).max(10000).optional(),
+});
+
 /* -------------------------------------------------------------------------- */
 /* Category descriptors and definitions                                       */
 /* -------------------------------------------------------------------------- */
@@ -95,6 +105,8 @@ export interface DomainCategoryDescriptor {
   readonly category: string;
   readonly title: string;
   readonly summary: string;
+  readonly allowInlineScript?: boolean;
+  readonly supportsBackground?: boolean;
 }
 
 export interface CreateDomainToolOptions {
@@ -135,7 +147,13 @@ export function describeDomainCategory(
     ? (presetRegistry?.getCategory(input) ?? null)
     : input;
   if (manifest !== null) {
-    return { category: manifest.category, title: manifest.title, summary: manifest.summary };
+    return {
+      category: manifest.category,
+      title: manifest.title,
+      summary: manifest.summary,
+      ...(manifest.allowInlineScript === true ? { allowInlineScript: true } : {}),
+      ...(manifest.supportsBackground === true ? { supportsBackground: true } : {}),
+    };
   }
   const category = typeof input === 'string' ? input : input.category;
   return { category, title: humanizeCategory(category), summary: '' };
@@ -159,7 +177,9 @@ function definitionFromDescriptor(descriptor: DomainCategoryDescriptor): AnyTool
     category: 'domain',
     title: `${descriptor.title} domain entry`,
     description: buildDomainDescription(descriptor),
-    inputSchema: domainToolInputSchema,
+    inputSchema: (descriptor.allowInlineScript === true || descriptor.supportsBackground === true)
+      ? survivalInput
+      : domainToolInputSchema,
     annotations: DOMAIN_ANNOTATIONS,
     requirements: { scope: 'session' },
     execution: DOMAIN_EXECUTION,
@@ -208,6 +228,7 @@ export function createDomainToolDefinitionsFromRegistry(
 /* -------------------------------------------------------------------------- */
 
 export interface DomainToolHandlerOptions {
+  readonly survivalTask?: SurvivalTask;
   readonly presetRegistry?: PresetRegistry | null;
   /** Default write source passed to `domainEntry` (default `ai`). */
   readonly source?: CustomPresetSource;
@@ -232,8 +253,8 @@ export interface DomainToolHandlerOptions {
 export function createDomainToolHandler(
   category: string,
   options: DomainToolHandlerOptions = {},
-): ToolHandler<DomainToolInput, PresetDomainResult> {
-  const handler: ToolHandler<DomainToolInput, PresetDomainResult> = async (args, ctx) => {
+): ToolHandler<DomainToolInput | z.infer<typeof survivalInput>> {
+  return async (args, ctx) => {
     const registry = options.presetRegistry ?? null;
     if (registry === null) throw bindingUnavailable(`mc_${category}`, 'preset registry');
     const actionCtx = toActionContext(ctx, {
@@ -249,7 +270,22 @@ export function createDomainToolHandler(
       ...(owner !== undefined ? { owner } : {}),
       ...(options.execution ?? {}),
     };
+    const task = options.survivalTask;
+    const categoryMeta = registry.getCategory(category);
+    const supportsBackground = categoryMeta?.supportsBackground === true;
+    const allowInlineScript = categoryMeta?.allowInlineScript === true;
+    if ((supportsBackground || allowInlineScript) && !readOnly && task && domainOptions.invoker) {
+      const parsed = survivalInput.safeParse(args);
+      if (parsed.success) {
+        const survivalArgs = parsed.data;
+        if (supportsBackground && survivalArgs.action === 'status') return task.status(survivalArgs.taskId);
+        if (survivalArgs.action === 'run' || survivalArgs.action === 'execute' ||
+          (survivalArgs.action === undefined && (survivalArgs.preset !== undefined || (allowInlineScript && survivalArgs.script !== undefined)))) {
+          return await task.run(supportsBackground && survivalArgs.background === true, actionCtx, domainOptions.invoker,
+            (context, invoker) => registry.domainEntry(category, args, context, { ...domainOptions, invoker }));
+        }
+      }
+    }
     return await registry.domainEntry(category, args, actionCtx, domainOptions);
   };
-  return handler;
 }

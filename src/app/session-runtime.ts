@@ -123,6 +123,7 @@ import {
 } from '../runtime/tools/index.ts';
 import { TOOL_ERROR_CODES } from '../tools/core/index.ts';
 import { createPresetSandbox } from '../runtime/sandbox/preset-sandbox.ts';
+import { SurvivalTask } from '../runtime/tools/survival-task.ts';
 import type {
   ToolAudience,
   ToolCallContext,
@@ -706,7 +707,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
             { reason: 'WORKSTATION_PLACEMENT_UNSUPPORTED', capability: 'placeWorkstation' },
           );
         }
-        return await buildingServiceRef.placeWorkstation(name, undefined, ctx);
+        // A distant table may be behind a wall or on the surface above a mine.
+        return await buildingServiceRef.placeWorkstation(name, { reuseRadius: 3 }, ctx);
       },
     });
 
@@ -896,12 +898,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   /* 8b. Explicit-work busy tracker shared across tool gate, building and reflex. */
   const EXPLICIT_WORK_BUSY_GRACE_MS = 5_000;
+  const survivalTask = new SurvivalTask(() => platform.ids.uuid());
   let explicitWorkCount = 0;
   let lastExplicitWorkAt = -Infinity;
   let retiring = false;
   let activeCalls = 0;
   const isExplicitWorkBusy = (): boolean => (
-    explicitWorkCount > 0 || (clock.nowMs() - lastExplicitWorkAt) < EXPLICIT_WORK_BUSY_GRACE_MS
+    survivalTask.running || explicitWorkCount > 0 || (clock.nowMs() - lastExplicitWorkAt) < EXPLICIT_WORK_BUSY_GRACE_MS
   );
 
   /* 8c. Idle ambient runtime handle (wired below once ToolRuntime is bound). */
@@ -1073,6 +1076,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     }
     : undefined;
   const bindOptions: BindToolRuntimeOptions = {
+    survivalTask,
     host,
     navigation,
     search: searchService,
@@ -1116,7 +1120,16 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         smelt,
         scriptSandbox: core.presetSandbox ?? createPresetSandbox({}),
         scriptInvoker: deferredInvoker,
-        scriptAllowedTools: bound.registry.list().map((definition) => definition.name),
+        scriptAllowedTools: bound.registry.list()
+          .filter((definition) => (
+            definition.category !== 'domain'
+            && definition.audiences.includes('worker')
+            && definition.mcpName !== 'mc_connect'
+            && definition.mcpName !== 'mc_disconnect'
+            && definition.mcpName !== 'mc_chat'
+            && definition.mcpName !== 'mc_stop'
+          ))
+          .map((definition) => definition.mcpName),
       });
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: idle runtime creation failed', {
@@ -1173,11 +1186,20 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   let disposed = false;
   let stopPromise: Promise<void> | null = null;
+  let stopIncludesBackend = false;
   let disposePromise: Promise<void> | null = null;
 
   const stop = (keepBackend = false): Promise<void> => {
-    if (stopPromise !== null) return stopPromise;
+    survivalTask.stop();
+    if (droneTimer !== null) {
+      clearInterval(droneTimer);
+      droneTimer = null;
+    }
+    if (stopPromise !== null && (keepBackend || stopIncludesBackend)) return stopPromise;
+    const previousStop = stopPromise;
+    if (!keepBackend) stopIncludesBackend = true;
     stopPromise = (async (): Promise<void> => {
+      if (previousStop !== null) await previousStop;
       try {
         passiveRuntime?.stop();
       } catch (error: unknown) {
@@ -1240,7 +1262,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   const isBusyForReload = async (): Promise<boolean> => {
     const navigating = await navigation?.isBusy?.() ?? false;
-    return navigating || activeCalls > 0 || explicitWorkCount > 0;
+    return survivalTask.running || navigating || activeCalls > 0 || explicitWorkCount > 0;
   };
 
   const stopForReload = async (): Promise<boolean> => {

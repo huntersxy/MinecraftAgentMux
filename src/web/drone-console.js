@@ -4,7 +4,7 @@
  * controls while adding a live aerospace telemetry strip from `/api/status`.
  */
 
-const THEME_STORAGE_KEY = 'mcagent.map.theme';
+const THEME_STORAGE_KEY = 'mam-map-theme';
 
 function byId(id) {
   return document.getElementById(id);

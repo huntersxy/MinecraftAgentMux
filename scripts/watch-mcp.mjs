@@ -7,7 +7,7 @@
  * changes and never tears down an active Minecraft session.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, closeSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -91,6 +91,14 @@ async function stopChild() {
   try { processRef.kill('SIGKILL'); } catch { /* already gone */ }
 }
 
+const startedAt = new Date().toISOString();
+function writeWatchPid(childPid) {
+  try {
+    mkdirSync(path.dirname(pidFile), { recursive: true });
+    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, childPid, host, port, startedAt, mode: 'watch' }, null, 2));
+  } catch { /* best effort */ }
+}
+
 async function startChild() {
   if (stopping) return;
   const childArgs = ['src/index.ts', 'serve', '--host', host, '--port', String(port)];
@@ -101,8 +109,12 @@ async function startChild() {
     windowsHide: true,
   });
   const processRef = child;
+  writeWatchPid(processRef.pid ?? null);
   processRef.once('exit', (code, signal) => {
-    if (child === processRef) child = null;
+    if (child === processRef) {
+      child = null;
+      writeWatchPid(null);
+    }
     if (!stopping) log(`服务进程退出 code=${code ?? 'null'} signal=${signal ?? 'none'}`);
   });
   try {
@@ -124,8 +136,7 @@ async function shutdown(signal) {
   log(`已停止 (${signal})`);
 }
 
-mkdirSync(path.dirname(pidFile), { recursive: true });
-writeFileSync(pidFile, JSON.stringify({ pid: process.pid, childPid: null, host, port, startedAt: new Date().toISOString(), mode: 'watch' }, null, 2));
+writeWatchPid(null);
 process.once('SIGINT', () => { void shutdown('SIGINT'); });
 process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
 

@@ -607,15 +607,28 @@ export function installCraftingSlotTimeoutFix(
   }
 
   if (client && typeof originalWrite === 'function') {
+    const activeWriteClears = new Map<string, () => void>();
     client.write = function patchedClientWrite(name: string, data?: unknown): unknown {
+      let key: string | null = null;
+      let clear: (() => void) | null = null;
       if (name === 'window_click' && isRecord(data)) {
         const slot = data['slot'];
         const windowId = data['windowId'];
         if (typeof slot === 'number' && Number.isInteger(slot)) {
-          armFallback(slot, typeof windowId === 'number' ? windowId : undefined);
+          const normalizedWindowId = typeof windowId === 'number' ? windowId : -1;
+          key = `${String(normalizedWindowId)}:${String(slot)}`;
+          activeWriteClears.get(key)?.();
+          clear = armFallback(slot, typeof windowId === 'number' ? windowId : undefined);
+          activeWriteClears.set(key, clear);
         }
       }
-      return originalWrite.call(this, name, data);
+      try {
+        return originalWrite.call(this, name, data);
+      } catch (error: unknown) {
+        if (key !== null) activeWriteClears.delete(key);
+        clear?.();
+        throw error;
+      }
     };
   }
 

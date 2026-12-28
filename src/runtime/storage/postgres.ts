@@ -47,7 +47,7 @@ export function createPostgresPool(options: PostgresConnectionOptions): PgPool {
  * `mca_schema_migrations`. Safe to call on every process start.
  */
 export async function applyPostgresMigrations(
-  pool: SqlQueryable,
+  pool: SqlQueryable & { connect?: () => Promise<PgPoolClient> },
   migrationsDir: string = DEFAULT_MIGRATIONS_DIR,
 ): Promise<string[]> {
   await pool.query(`
@@ -63,8 +63,30 @@ export async function applyPostgresMigrations(
   for (const file of files) {
     if (applied.has(file)) continue;
     const sql = readFileSync(path.join(migrationsDir, file), 'utf8');
-    await pool.query(sql);
-    await pool.query('INSERT INTO mca_schema_migrations (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [file]);
+    if (typeof pool.connect === 'function') {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(sql);
+        await client.query('INSERT INTO mca_schema_migrations (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [file]);
+        await client.query('COMMIT');
+      } catch (error: unknown) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    } else {
+      await pool.query('BEGIN');
+      try {
+        await pool.query(sql);
+        await pool.query('INSERT INTO mca_schema_migrations (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [file]);
+        await pool.query('COMMIT');
+      } catch (error: unknown) {
+        await pool.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+    }
     newlyApplied.push(file);
   }
   return newlyApplied;

@@ -18,6 +18,7 @@ import {
   type PresetManifest,
   type PresetParamsSchema,
 } from './preset-types.ts';
+import { SURVIVAL_CATEGORY, SURVIVAL_IRON } from './survival-presets.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Category: fishing                                                          */
@@ -399,11 +400,13 @@ const FISHING_PATIENCE: PresetManifest = {
 
 export const BUILTIN_CATEGORIES: readonly PresetCategoryManifest[] = deepFreezePresetValue([
   FISHING_CATEGORY,
+  SURVIVAL_CATEGORY,
 ] satisfies PresetCategoryManifest[]);
 
 export const BUILTIN_PRESETS: readonly PresetManifest[] = deepFreezePresetValue([
   FISHING_DEFAULT,
   FISHING_PATIENCE,
+  SURVIVAL_IRON,
 ] satisfies PresetManifest[]);
 
 export const BUILTIN_PRESET_IDS: readonly string[] = Object.freeze(

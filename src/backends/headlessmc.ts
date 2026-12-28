@@ -168,6 +168,7 @@ function readStringOrNull(value: unknown): string | null {
 }
 
 function readStringArray(value: unknown): string[] {
+  if (typeof value === 'string') return value.trim().split(/\s+/).filter((entry) => entry.length > 0);
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
 }
@@ -2169,6 +2170,6 @@ export class HeadlessMcBackend extends EventEmitter {
   }
 
   async shutdown(): Promise<UnknownRecord> {
-    return this.disconnect({ force: false });
+    return this.disconnect({ force: false, shutdown: true });
   }
 }

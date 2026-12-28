@@ -82,6 +82,7 @@ async function main() {
   const ownerInstructions = [
     instructions,
     'Use the Minecraft tools when the owner asks you to play, including multi-step tasks. Observe the world and inventory when needed.',
+    'For multi-step gathering prefer one mc_survival call. Use {preset:"mc_survival_iron",args:{ironCount:64},background:true} for a stack of raw iron, or pass a script as an async (mc,params) => {...} function with loops and inventory checks. Keep the taskId for action status or mc_stop. Running means dispatched, never completed.',
     'Work toward the current request, check actual tool results, and report partial progress or the concrete blocker honestly.',
     'Use mc_observe with action state for your position and vitals, or action blocks for nearby blocks and entities. If navigation times out, observe your new position before retrying.',
     'For gathering, get within reach before using mc_dig. Leave allowDrop at its default, approach the drops and verify collection with mc_inventory. A broken block alone is not proof of collection.',

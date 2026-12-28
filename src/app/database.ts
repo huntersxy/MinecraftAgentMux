@@ -37,6 +37,25 @@ export function resolveDatabaseUrl(env: Pick<EnvPort, 'get'>): string {
   return DEFAULT_LOCAL_DATABASE_URL;
 }
 
+const UNAVAILABLE_PG_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNRESET',
+  '57P03',
+]);
+
+function isDatabaseUnavailableError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && UNAVAILABLE_PG_CODES.has(code)) return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /connection terminated|timeout expired|connect econnrefused|server closed the connection/i.test(message);
+}
+
 export async function openDatabase(
   options: OpenDatabaseOptions = {},
 ): Promise<OpenDatabaseResult> {
@@ -56,6 +75,9 @@ export async function openDatabase(
     return { pool, connectionString, appliedMigrations };
   } catch (error: unknown) {
     await pool.end().catch(() => undefined);
+    if (!isDatabaseUnavailableError(error)) {
+      throw error;
+    }
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(
       `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) — using in-memory repositories (data resets on restart).`,

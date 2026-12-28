@@ -42,8 +42,13 @@ export class AsyncPathPlanner implements NavigationPlannerPort {
     signal?.throwIfAborted();
     if (this.closed) throw new Error('Async planner is closed');
     const isCancelled = (): boolean => signal?.aborted === true || options.shouldCancel?.() === true;
-    // Custom policy callbacks and clocks cannot be sent to a worker.
-    if (!this.workerFailed && options.config?.isProtected === undefined && options.config?.isRisky === undefined) {
+    // Custom policy callbacks, cancellation hooks and clocks cannot be sent to a worker.
+    if (
+      !this.workerFailed
+      && options.config?.isProtected === undefined
+      && options.config?.isRisky === undefined
+      && options.shouldCancel === undefined
+    ) {
       try {
         return await this.planInWorker(this.getWorker(), options, signal);
       } catch (error: unknown) {

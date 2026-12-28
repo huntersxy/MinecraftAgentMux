@@ -366,7 +366,16 @@ export async function combatEngage(
       : profile.archetype === 'ranged'
         ? 'shield_approach'
         : 'melee';
-    const matchDistance = Number(match.distance);
+    const rawDistance = Number(match.distance);
+    const matchDistance = Number.isFinite(rawDistance)
+      ? rawDistance
+      : (match.position && state.position
+          ? Math.hypot(
+              match.position.x - state.position.x,
+              match.position.y - state.position.y,
+              match.position.z - state.position.z,
+            )
+          : Number.POSITIVE_INFINITY);
 
     // Raise offhand shield briefly before closing in on ranged enemies
     if (

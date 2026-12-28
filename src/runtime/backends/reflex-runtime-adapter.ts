@@ -31,7 +31,7 @@ import type { SessionToolHost, HostInventoryArgs } from '../tools/index.ts';
 import type { GotoArgs } from '../../modules/navigation/index.ts';
 import type { ThreatSignal } from '../../modules/perception/index.ts';
 import { evaluateCombatReadiness } from '../../modules/combat/index.ts';
-import { createReflexEngine, normalizeReflexState } from '../../modules/reflex/index.ts';
+import { createReflexEngine, isRunningEscapeTask, normalizeReflexState } from '../../modules/reflex/index.ts';
 import type {
   ReflexActionPort,
   ReflexCombatPort,
@@ -85,6 +85,7 @@ export interface ReflexRuntimeTimerScheduler {
 export interface ReflexNavigationServiceLike {
   goto?(args: GotoArgs, ctx: ActionContext): unknown;
   stop?(taskId?: string, cancelReason?: string): unknown;
+  status?(taskId?: string): unknown;
 }
 
 /** Structural view of a threat feed (the protocol bridge or a fake). */
@@ -1033,9 +1034,20 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
       }
       const health = readHealth();
       if (health !== null && health <= request.dangerHealth) {
-        if (targetPos !== null && selfPos !== null && navigationService !== null) {
-          let dx = selfPos.x - targetPos.x;
-          let dz = selfPos.z - targetPos.z;
+        const freshSelfPos = readPosition() ?? selfPos;
+        let freshTargetPos = targetPos;
+        if (statePort.readEntities !== undefined) {
+          try {
+            const latestEntities = await statePort.readEntities(DEFAULT_REFLEX_ENTITY_RADIUS);
+            const resolved = entityPosition(asUnknownArray(latestEntities) ?? [], request);
+            if (resolved !== null) freshTargetPos = resolved;
+          } catch (error: unknown) {
+            safeDebug('reflex-runtime: flee entity refresh failed', { error: reasonOf(error) });
+          }
+        }
+        if (freshTargetPos !== null && freshSelfPos !== null && navigationService !== null) {
+          let dx = freshSelfPos.x - freshTargetPos.x;
+          let dz = freshSelfPos.z - freshTargetPos.z;
           let length = Math.hypot(dx, dz);
           if (length < 0.001) {
             dx = 1;
@@ -1043,9 +1055,9 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
             length = 1;
           }
           const fleeTarget = {
-            x: targetPos.x + (dx / length) * 12,
-            y: selfPos.y,
-            z: targetPos.z + (dz / length) * 12,
+            x: freshTargetPos.x + (dx / length) * 12,
+            y: freshSelfPos.y,
+            z: freshTargetPos.z + (dz / length) * 12,
           };
           const fledResult = await gotoPosition({
             x: fleeTarget.x,
@@ -1071,7 +1083,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
         }
         return {
           ok: false,
-          hits: 0,
+          hits,
           killed: false,
           fled: false,
           strategy: 'melee',
@@ -1199,8 +1211,16 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     });
     // Never cancel an active escape: only stop navigation when the engine
     // explicitly asks to preempt non-escape work.
-    if (!request.preemptTasks || request.preserveEscape) return;
+    if (!request.preemptTasks) return;
     if (navigationService !== null && typeof navigationService.stop === 'function') {
+      if (request.preserveEscape && typeof navigationService.status === 'function') {
+        try {
+          const activeStatus: unknown = navigationService.status();
+          if (isRunningEscapeTask(activeStatus)) return;
+        } catch (error: unknown) {
+          safeDebug('reflex-runtime: preempt status check failed', { error: reasonOf(error) });
+        }
+      }
       try {
         void Promise.resolve(navigationService.stop(undefined, request.reason)).catch((error: unknown) => {
           safeDebug('reflex-runtime: preempt navigation stop failed', { error: reasonOf(error) });

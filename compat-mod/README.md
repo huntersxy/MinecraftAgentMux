@@ -59,7 +59,7 @@ build.cmd jar
 | `registryHttpPort` | `25595` | HTTP 桥端口（设 `0` 则按 `serverPort + 30` 自动选择；端口占用时顺延 `+1..+5`） |
 | `registryWriteFile` | `true` | 同时在服务端目录写出 `mcagent-registry-snapshot.json` 作为零网络本地回退 |
 | `luaPlayer` | 空 | 允许调用只读 `/lua` 端点的机器人玩家名（需与连接用户名一致）；留空时读取环境变量 `MC_AGENT_LUA_PLAYER` |
-| `luaAllowRemote` | `true` | 允许来自非回环地址的 `/lua` 请求。端点没有令牌认证，仅校验 `luaPlayer` 与服务端游戏端口，必须用防火墙或可信内网保护 HTTP 桥；设 `false` 则只允许本机访问 |
+| `luaAllowRemote` | `true` | 允许来自非回环地址的 `/lua` 请求（默认开启，无令牌自动发现，仅校验 `luaPlayer` 与服务端游戏端口）；设 `false` 则只允许本机访问 |
 | `contextEnabled` | `true` | 启用 `/context/v1/*` 玩家与世界上下文 API 及事件收集；关闭后这些端点返回 HTTP 503 `context_disabled` 且不记录事件 |
 | `contextExposeInventory` | `false` | 是否在玩家快照的 `inventory.slots` 中暴露完整非空物品栏（含护甲/副手槽）；默认 `false` 仅暴露汇总计数以及手持/护手/护甲摘要 |
 | `contextAllowPlayers` | 空 | 允许通过上下文 API 的玩家名或 UUID 列表（逗号/分号/空白分隔）；留空或 `*` 允许所有在线玩家，设置后快照与事件均只对名单内玩家生效 |
@@ -204,4 +204,4 @@ build.cmd jar
 
 ## 可选 Lua 查询桥
 
-参见 [启用说明、权限与热加载示例](../docs/lua.md)。默认关闭。配置服务端 `MC_AGENT_LUA_TOKEN` 和 `MC_AGENT_LUA_PLAYER` 后，注册表 HTTP 服务额外接受经过鉴权的本机 `POST /lua`。运行 `.\build.cmd testLua jar` 可在不启动游戏服的情况下验证独立 Lua 运行包和桥接协议。
+参见 [启用说明与热加载示例](../docs/lua.md)。随注册表 HTTP 桥自动发现、无令牌认证（`POST /lua`），只需配置服务端 `luaPlayer`（或环境变量 `MC_AGENT_LUA_PLAYER`）；`luaAllowRemote` 默认为 `true`。

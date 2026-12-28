@@ -47,6 +47,7 @@ import { createObserveHandler } from './observe-tools.ts';
 import type { ObserveToolOptions } from './observe-tools.ts';
 import { createDomainToolDefinitions, createDomainToolHandler } from './domain-tools.ts';
 import type { DomainCategoryInput } from './domain-tools.ts';
+import type { SurvivalTask } from './survival-task.ts';
 import { buildToolProfiles } from './profiles.ts';
 import type { ToolProfileMap } from './profiles.ts';
 import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
@@ -69,6 +70,7 @@ import type {
 } from './session-tool-host.ts';
 
 export interface BindToolRuntimeOptions {
+  readonly survivalTask?: SurvivalTask;
   /** Registry to populate; defaults to the runtime's registry or a fresh one. */
   readonly registry?: ToolRegistry;
   /** Existing runtime to reuse; must wrap the same registry. */
@@ -166,8 +168,12 @@ export function bindToolRuntime(options: BindToolRuntimeOptions = {}): BoundTool
     await callHost('chat', ctx, (target, actionCtx) => target.chat(args, actionCtx)));
   bind('wait', async (args: HostWaitArgs, ctx: ToolCallContext): Promise<unknown> =>
     await callHost('wait', ctx, (target, actionCtx) => target.wait(args, actionCtx)));
-  bind('stop', async (args: HostStopArgs, ctx: ToolCallContext): Promise<unknown> =>
-    await callHost('stop', ctx, (target, actionCtx) => target.stop(args, actionCtx)));
+  bind('stop', async (args: HostStopArgs, ctx: ToolCallContext): Promise<unknown> => {
+    if (options.survivalTask?.stop(args.taskId) && args.taskId !== undefined) {
+      return options.survivalTask.status(args.taskId);
+    }
+    return await callHost('stop', ctx, (target, actionCtx) => target.stop(args, actionCtx));
+  });
 
   /* ------------------------------ base: actions ------------------------------ */
   bind('look', async (args: HostLookArgs, ctx: ToolCallContext): Promise<unknown> =>
@@ -213,6 +219,7 @@ export function bindToolRuntime(options: BindToolRuntimeOptions = {}): BoundTool
   /* -------------------------------- domain ----------------------------------- */
   for (const definition of domainDefinitions) {
     bind(definition.name, createDomainToolHandler(definition.name, {
+      ...(options.survivalTask ? { survivalTask: options.survivalTask } : {}),
       presetRegistry,
       ...(options.presetSource !== undefined ? { source: options.presetSource } : {}),
       ...(options.presetOwner !== undefined ? { owner: options.presetOwner } : {}),

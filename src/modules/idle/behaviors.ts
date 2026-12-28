@@ -441,6 +441,7 @@ async function runInspectChest(ctx: IdleBehaviorContext, params: Readonly<IdleJs
     ?? toFiniteNumber(recorded['totalItems'])
     ?? 0;
   if (record['ok'] === true && inspectedCount > 0) {
+    host.markPosCooldown(unindexed, 180000);
     host.record('idle_inspect_chest', { pos: { ...unindexed }, totalItems });
     return true;
   }

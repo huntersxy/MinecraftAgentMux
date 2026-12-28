@@ -164,6 +164,7 @@ export interface IdleMineRequest {
 
 export interface IdleAcquisitionPort {
   mine(request: IdleMineRequest): unknown;
+  cancelActive?(reason?: string): unknown;
 }
 
 export interface IdleContainerScanRequest {

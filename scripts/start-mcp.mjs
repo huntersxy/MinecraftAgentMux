@@ -4,7 +4,6 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import net from 'node:net';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const args = process.argv.slice(2);
@@ -13,7 +12,7 @@ const get = (name, def) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : def;
 };
 const port = Number(get('port', process.env.MC_AGENT_PORT || 8767));
-const host = get('host', '127.0.0.1');
+const host = get('host', process.env.MC_AGENT_HOST || '127.0.0.1');
 const PIDS = path.join(ROOT, 'run', 'pids');
 const LOGS = path.join(ROOT, 'run', 'logs');
 const pidFile = path.join(PIDS, 'mcp-server.json');
@@ -48,7 +47,7 @@ if (existing?.pid) {
 const fd = openSync(logFile, 'w');
 const child = spawn(process.execPath, ['src/index.ts', 'serve', '--port', String(port), '--host', host], {
   cwd: ROOT,
-  env: { ...process.env, MC_AGENT_PORT: String(port) },
+  env: { ...process.env, MC_AGENT_HOST: host, MC_AGENT_PORT: String(port) },
   detached: true,
   windowsHide: true,
   stdio: ['ignore', fd, fd],

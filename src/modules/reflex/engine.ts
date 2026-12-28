@@ -909,6 +909,8 @@ export class ReflexEngine {
 
   async #escapeWaterSurface(oxygen: number | null): Promise<ReflexDecision | null> {
     const epoch = this.#epoch;
+    await this.#preempt({ reason: 'Drowning escape', priority: 'critical', preserveEscape: true, preemptTasks: true });
+    if (epoch !== this.#epoch) return null;
     const result = await this.#callNavAction({
       action: 'surface',
       radius: DROWNING_SURFACE_RADIUS,
@@ -1045,6 +1047,8 @@ export class ReflexEngine {
       const hazard = normalizeHazardRef(rawHazard);
       if (hazard?.pos) {
         this.#markActivity('hazard_escape');
+        await this.#preempt({ reason: 'Hazard nearby', priority: 'high', preserveEscape: true, preemptTasks: true });
+        if (epoch !== this.#epoch) return noneDecision('stale');
         const result = await this.#callNavAction({
           action: 'flee',
           x: hazard.pos.x,
@@ -1094,6 +1098,8 @@ export class ReflexEngine {
           const escape = buildHazardFieldEscapePlan(position, field, attempt);
           this.#hazardFieldDirections.set(field.key, escape.nextAttempt);
           const nav = this.#navigation;
+          await this.#preempt({ reason: 'Dense hazard field nearby', priority: 'high', preserveEscape: true, preemptTasks: true });
+          if (epoch !== this.#epoch) return noneDecision('stale');
           let result: ReflexNavigationResult | null = null;
           if (typeof nav?.goto === 'function') {
             result = await this.#callGoto({
@@ -1413,6 +1419,13 @@ export class ReflexEngine {
     let navAttempted = false;
     if (typeof nav?.navAction === 'function') {
       navAttempted = true;
+      await this.#preempt({
+        reason: options.reason,
+        priority: 'high',
+        preserveEscape: true,
+        preemptTasks: true,
+      });
+      if (epoch !== this.#epoch) return null;
       const result = await this.#callNavAction({
         action: 'flee',
         x: from.x,

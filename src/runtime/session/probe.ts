@@ -305,7 +305,7 @@ function legacyPing(host: string, port: number, timeoutMs: number): Promise<Unkn
       if (buf.length < 3 || buf[0] !== 0xff) return;
       const length = buf.readUInt16BE(1);
       if (buf.length < 3 + length * 2) return;
-      const text = buf.subarray(3, 3 + length * 2).toString('utf16be' as BufferEncoding);
+      const text = Buffer.from(buf.subarray(3, 3 + length * 2)).swap16().toString('utf16le');
       const parts = text.split('\0');
       finish(null, {
         legacy: true,

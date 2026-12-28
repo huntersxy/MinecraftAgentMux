@@ -473,6 +473,7 @@ export class CompanionController {
   #loaded = false;
   #loadPromise: Promise<void> | null = null;
   #disposed = false;
+  #disposePromise: Promise<void> | null = null;
   #unsubscribeEvents: (() => void) | null = null;
   readonly #affect: CompanionAffectEngine;
 
@@ -1330,34 +1331,37 @@ export class CompanionController {
 
   /* -------------------------------- Dispose ------------------------------ */
 
-  async dispose(): Promise<void> {
-    if (this.#disposed) return;
+  dispose(): Promise<void> {
+    if (this.#disposePromise !== null) return this.#disposePromise;
     this.#disposed = true;
-    this.#cancelInactivityTimer();
-    if (this.#unsubscribeEvents !== null) {
-      try {
-        this.#unsubscribeEvents();
-      } catch (error: unknown) {
-        this.#logError('event unsubscribe failed', error);
+    this.#disposePromise = (async (): Promise<void> => {
+      this.#cancelInactivityTimer();
+      if (this.#unsubscribeEvents !== null) {
+        try {
+          this.#unsubscribeEvents();
+        } catch (error: unknown) {
+          this.#logError('event unsubscribe failed', error);
+        }
+        this.#unsubscribeEvents = null;
       }
-      this.#unsubscribeEvents = null;
-    }
-    await this.#ensureLoaded();
-    if (this.#workerTask !== null) {
-      const taskId = this.#workerTask.taskId;
-      const directiveId = this.#workerTask.directiveId;
-      await this.#stopWorkerInternal({
-        taskId,
-        reason: 'disposed',
-        directiveId,
-        note: 'controller disposed',
-        reportId: null,
-      });
-    }
-    const summary = this.#summary();
-    this.#emitStateFrame(summary);
-    this.#streamListeners.clear();
-    await this.#persist();
+      await this.#ensureLoaded();
+      if (this.#workerTask !== null) {
+        const taskId = this.#workerTask.taskId;
+        const directiveId = this.#workerTask.directiveId;
+        await this.#stopWorkerInternal({
+          taskId,
+          reason: 'disposed',
+          directiveId,
+          note: 'controller disposed',
+          reportId: null,
+        });
+      }
+      const summary = this.#summary();
+      this.#emitStateFrame(summary);
+      this.#streamListeners.clear();
+      await this.#persist();
+    })();
+    return this.#disposePromise;
   }
 
   /* ------------------------------- Internals ----------------------------- */
@@ -1761,13 +1765,23 @@ export class CompanionController {
     const data = isRecord(event['data']) ? event['data'] : {};
     let affectEvent: CompanionAffectEvent | null = null;
     if (type === 'under_attack' || type === 'health_low' || type === 'death') {
-      const attacker = firstTrimmed(data, ['attacker', 'source', 'lastDamageSource']);
+      let attacker = firstTrimmed(data, ['attacker', 'source', 'lastDamageSource']);
+      if (attacker === null && isRecord(data['attacker'])) {
+        attacker = firstTrimmed(data['attacker'], ['name', 'username', 'type']);
+      }
       if (attacker !== null && this.#config.owner !== null && attacker.toLowerCase() === this.#config.owner.toLowerCase()) affectEvent = 'hurt_by_owner';
       else if (attacker !== null) affectEvent = 'hurt_by_stranger';
       else affectEvent = 'hurt_by_world';
-    } else if (type === 'chat') {
-      const text = firstTrimmed(data, ['text', 'message', 'body']);
-      const sender = firstTrimmed(data, ['sender', 'username', 'player']);
+    } else if (type === 'chat' || type === 'player_chat') {
+      let text = firstTrimmed(data, ['text', 'message', 'body']);
+      let sender = firstTrimmed(data, ['sender', 'username', 'player']);
+      if (sender === null && text !== null) {
+        const vanilla = /^<([^>\s]+)>\s*(.+)$/.exec(text);
+        if (vanilla !== null) {
+          sender = vanilla[1] ?? null;
+          text = vanilla[2] ?? text;
+        }
+      }
       if (text !== null && sender !== null && this.#config.owner !== null && sender.toLowerCase() === this.#config.owner.toLowerCase()) {
         const lower = text.toLowerCase();
         if (/(sorry|apolog|my fault|对不起|抱歉|我错了)/.test(lower)) affectEvent = 'owner_apology';
@@ -1779,6 +1793,11 @@ export class CompanionController {
     else if (type === 'owner_praise') affectEvent = 'owner_praise';
     if (affectEvent !== null) this.#affect.apply(affectEvent);
     else if (type === 'idle_opportunity') this.#affect.recover();
+  }
+
+  #clearWorkerTaskIf(taskId: string): void {
+    const current = this.#workerTask;
+    if (current?.taskId === taskId) this.#workerTask = null;
   }
 
   #affectContextItem(nowMs: number): ContextItem {
@@ -1886,6 +1905,7 @@ export class CompanionController {
         await port.startWorker({ taskId, wakeup: view, directive, context: workerContext });
         return 'started';
       } catch (error: unknown) {
+        this.#clearWorkerTaskIf(taskId);
         this.#logError('worker start failed', error);
         return 'failed';
       }

@@ -1635,6 +1635,8 @@ export function createAppServer(
     reloadPromise = (async (): Promise<AppServerReloadResult> => {
       let importer: ReturnType<typeof createVersionedModuleImporter> | undefined;
       try {
+        const runtimeReload = await services.reloadRuntime?.(reason);
+        if (runtimeReload?.ok === false) return { ...runtimeReload, reason, reloadedAt: Date.now() };
         importer = createVersionedModuleImporter();
         const [mapModule, layerModule, droneModule] = await Promise.all([
           importer.importModule<typeof MapApiModule>(new URL('./map-api.ts', import.meta.url)),
@@ -1647,8 +1649,6 @@ export function createAppServer(
           layerHandler: services.layer !== undefined ? layerModule.createLayerApiHandler(services.layer) : undefined,
           droneHandler: services.drone !== undefined ? droneModule.createDroneApiHandler(services.drone) : undefined,
         };
-        const runtimeReload = await services.reloadRuntime?.(reason);
-        if (runtimeReload?.ok === false) return { ...runtimeReload, reason, reloadedAt: Date.now() };
         internals = nextInternals;
         return {
           ok: true,

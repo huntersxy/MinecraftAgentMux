@@ -1,7 +1,7 @@
 const playableTools = new Set([
   'mc_status', 'mc_observe', 'mc_inventory', 'mc_look', 'mc_move', 'mc_goto', 'mc_follow', 'mc_stop',
   'mc_dig', 'mc_use', 'mc_attack', 'mc_screen', 'mc_click', 'mc_search', 'mc_get', 'mc_craft',
-  'mc_smelt', 'mc_fishing',
+  'mc_smelt', 'mc_fishing', 'mc_survival',
 ]);
 const fishingActions = new Set(['skill', 'list', 'get', 'execute', 'run']);
 const verboseFields = new Set(['protocolDiagnostics', 'moddedRegistry', 'recipeBypass', 'keepAlive']);
@@ -26,6 +26,13 @@ export async function discoverGameTools(baseUrl, fetchImpl, signal) {
 export function gameToolArgs(name, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw new Error('Minecraft tools require an arguments object.');
+  }
+  if (name === 'mc_survival') {
+    if (('action' in args && args.action !== 'status' && !fishingActions.has(args.action))
+      || ('preset' in args && typeof args.preset !== 'string') || 'definition' in args || 'manifest' in args) {
+      throw new Error('Use mc_survival to run a script, inspect a preset or check progress.');
+    }
+    if (args.preset || args.script) return { ...args, background: args.background ?? true };
   }
   if (name === 'mc_fishing' && (('action' in args && !fishingActions.has(args.action))
     || ('preset' in args && typeof args.preset !== 'string') || 'definition' in args || 'manifest' in args)) {

@@ -305,6 +305,16 @@ export class ToolRuntime {
     let primaryError: AgentError | undefined;
     let output: ToolCallResult | undefined;
     try {
+      const checkAborted = (): boolean => ctx.signal?.aborted === true;
+      if (checkAborted()) {
+        throw new AgentError(CODES.CANCELLED, `${tool} was cancelled while waiting to execute`, { tool });
+      }
+      if (ctx.deadlineMs !== undefined && Date.now() >= ctx.deadlineMs) {
+        throw new AgentError(CODES.TIMEOUT, `${tool} exceeded deadline while waiting to execute`, {
+          tool,
+          deadlineMs: ctx.deadlineMs,
+        });
+      }
       if (this.#safety !== undefined) {
         let decision: ToolSafetyDecision | undefined;
         try {

@@ -41,6 +41,7 @@ export const WORKER_CORE_MCP_TOOLS = Object.freeze([
   'mc_smelt',
   'mc_goto',
   'mc_follow',
+  'mc_survival',
 ]);
 
 /** Kept under the historical name: tools preloaded before the Worker's first step. */

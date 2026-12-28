@@ -2425,6 +2425,18 @@ export class NavigationService {
         };
       }
       const current = state.position ?? task.position ?? { x: 0, y: 0, z: 0 };
+      const cell = blockKey(current.x, current.y, current.z);
+      if (lastCell !== cell) {
+        lastCell = cell;
+        lastCellAt = this.deps.clock.nowMs();
+      } else if (this.deps.clock.nowMs() - lastCellAt >= stuckMs) {
+        return {
+          ok: false,
+          reason: NAV_REASONS.STUCK,
+          message: 'Repeated movement failed to leave the current cell',
+          position: current,
+        };
+      }
       // When already swimming, steer directly toward the goal and let the
       // backend surface-aware swimmer carry us across the water. A* treats
       // open water as an obstacle, which otherwise traps a swimmer before it
@@ -2458,18 +2470,6 @@ export class NavigationService {
         task.position = swimState.position ?? current;
         await this.deps.sleep(40);
         continue;
-      }
-      const cell = blockKey(current.x, current.y, current.z);
-      if (lastCell !== cell) {
-        lastCell = cell;
-        lastCellAt = this.deps.clock.nowMs();
-      } else if (this.deps.clock.nowMs() - lastCellAt >= stuckMs) {
-        return {
-          ok: false,
-          reason: NAV_REASONS.STUCK,
-          message: 'Repeated movement failed to leave the current cell',
-          position: current,
-        };
       }
       const planned = await this.planSegment(task, current, goal, options);
       if (planned === null) return null;

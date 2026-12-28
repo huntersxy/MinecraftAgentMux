@@ -298,6 +298,7 @@ export function validateRoutePlan(plan: unknown): RouteValidationResult {
     const dx = Math.abs(stand.x - previous.x);
     const dz = Math.abs(stand.z - previous.z);
     const dy = stand.y - previous.y;
+    if (dx + dz === 0) return { ok: false, reason: 'VERTICAL_ONLY_STEP', stepIndex: i };
     if (dx + dz !== 1 || Math.abs(dy) > 1) return { ok: false, reason: 'NON_ADJACENT_TREAD', stepIndex: i };
     const carve = step['carve'];
     const clear = step['clear'];
@@ -319,8 +320,6 @@ export function validateRoutePlan(plan: unknown): RouteValidationResult {
         preserve.add(key);
       }
     }
-    const dxz = Math.abs(stand.x - previous.x) + Math.abs(stand.z - previous.z);
-    if (dxz !== 1) return { ok: false, reason: 'VERTICAL_ONLY_STEP', stepIndex: i };
     previous = stand;
   }
   const shape = typeof plan['shape'] === 'string' ? plan['shape'] : undefined;

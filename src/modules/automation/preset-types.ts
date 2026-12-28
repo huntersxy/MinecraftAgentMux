@@ -342,6 +342,8 @@ export interface PresetCategoryManifest {
   readonly configSchema: PresetParamsSchema;
   readonly configDefaults: PresetJsonObject;
   readonly api: readonly PresetApiDoc[];
+  readonly allowInlineScript?: boolean;
+  readonly supportsBackground?: boolean;
   readonly examples?: readonly PresetExampleDoc[];
   readonly metadata?: PresetJsonObject;
 }
@@ -1622,6 +1624,18 @@ export function parseCategoryManifest(input: unknown): ParsedCategoryManifest {
     }
   }
 
+  let allowInlineScript: boolean | undefined;
+  if (input['allowInlineScript'] !== undefined) {
+    if (typeof input['allowInlineScript'] === 'boolean') allowInlineScript = input['allowInlineScript'];
+    else bag.add('allowInlineScript', 'INVALID_TYPE', 'allowInlineScript must be a boolean when provided.');
+  }
+
+  let supportsBackground: boolean | undefined;
+  if (input['supportsBackground'] !== undefined) {
+    if (typeof input['supportsBackground'] === 'boolean') supportsBackground = input['supportsBackground'];
+    else bag.add('supportsBackground', 'INVALID_TYPE', 'supportsBackground must be a boolean when provided.');
+  }
+
   let metadata: PresetJsonObject | undefined;
   if (input['metadata'] !== undefined) metadata = parseJsonObject(input['metadata'], 'metadata', bag);
 
@@ -1652,6 +1666,8 @@ export function parseCategoryManifest(input: unknown): ParsedCategoryManifest {
     configSchema,
     configDefaults,
     api,
+    ...(allowInlineScript !== undefined ? { allowInlineScript } : {}),
+    ...(supportsBackground !== undefined ? { supportsBackground } : {}),
     ...(examples !== undefined ? { examples } : {}),
     ...(metadata !== undefined ? { metadata } : {}),
   };

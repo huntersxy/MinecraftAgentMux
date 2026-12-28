@@ -27,6 +27,7 @@ import { AgentError, CODES } from '../shared/errors.ts';
 import type { ContextPacket, PassiveSchedulerPort } from '../modules/perception/index.ts';
 import type { CompanionPosturePort, CompanionStatusSnapshot } from '../modules/companion/index.ts';
 import { getIdlePreset } from '../modules/idle/index.ts';
+import { createDomainToolDefinitionsFromRegistry } from '../runtime/tools/index.ts';
 import { ALL_TOOL_DEFINITIONS, connectTool, disconnectTool } from '../tools/definitions/index.ts';
 import { ToolRegistry, TOOL_ERROR_CODES } from '../tools/core/index.ts';
 import type { ToolAudience, ToolCallContext, ToolCallResult, ToolRuntime } from '../tools/core/index.ts';
@@ -808,6 +809,12 @@ export async function startApplication(
 
     /* Stable dynamic services: every getter reads `manager.current()` per request. */
     const staticRegistry = createStaticToolRegistry();
+    // Clients often cache tools/list before a player has joined the world.
+    if (processCore.presetRegistry) {
+      for (const definition of createDomainToolDefinitionsFromRegistry(processCore.presetRegistry)) {
+        staticRegistry.register(definition);
+      }
+    }
     const toolRuntime = createDynamicToolRuntime(
       (): SessionManager | null => manager,
       { onOutgoingChat: (message: string): void => { companion.companion.noteOutgoingChat(message); } },
@@ -909,7 +916,7 @@ export async function startApplication(
         serverName: 'minecraft-agent-mux',
         serverVersion: APP_VERSION,
         instructions:
-          'Call mc_status first. Inspect terrain with mc_observe: views lists visual tools, map_image returns the 2D map, drone returns live 3D voxels, and drone_image returns a four-panel image with a cutaway. If navigation is stuck, inspect drone_image before choosing a new route.',
+          'Check mc_status for connection. Prefer mc_survival for multi-step work. Submit one async script with loops and inventory checks or use preset mc_survival_iron. For long runs set background:true and check action status by taskId. Use mc_observe drone_image for blocked routes.',
       },
       resolveCaller,
       shutdown: () => {

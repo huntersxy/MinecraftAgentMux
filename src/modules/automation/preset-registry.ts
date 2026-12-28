@@ -1010,7 +1010,7 @@ export class PresetRegistry {
         }
         action = normalized;
       } else {
-        action = args['preset'] === undefined ? 'skill' : 'execute';
+        action = args['preset'] === undefined && args['script'] === undefined ? 'skill' : 'execute';
       }
 
       if (action === 'execute' || action === 'get' || action === 'export' || action === 'delete' || action === 'enable' || action === 'disable') {
@@ -1163,11 +1163,25 @@ export class PresetRegistry {
           return { ok: true, category, action, preset: name, exportDocument };
         }
         case 'execute': {
-          const name = this.requirePresetName(args, 'execute');
-          presetForResponse = name;
-          const entry = await this.getEntryInCategory(name, scopeKey, category);
-          if (entry === null) {
-            throw new AgentError(PRESET_ERROR_CODES.NOT_FOUND, `Preset "${name}" was not found in category "${category}" for this scope.`, { name, category });
+          let entry: PresetEntry;
+          if (args['script'] !== undefined) {
+            if (categoryManifest.allowInlineScript !== true || args['preset'] !== undefined || args['name'] !== undefined) {
+              throw new AgentError(PRESET_ERROR_CODES.INVALID, `Category "${category}" does not accept inline scripts alongside or without a preset.`);
+            }
+            const built = this.buildCustomCandidate({
+              name: `mc_${category}_inline`, description: `One-shot ${category} script`,
+              paramsSchema: { type: 'object', properties: {}, additionalProperties: true },
+              implementation: {
+                kind: 'sandbox', language: 'javascript', apiVersion: 1, source: args['script'],
+                maxSteps: args['maxSteps'] ?? 1000, timeoutMs: args['timeoutMs'] ?? 600000,
+              },
+            }, { source: 'ai', existing: null, nowIso: this.clock.nowIso(), expectedCategory: category });
+            if (built.manifest === null) throw new AgentError(PRESET_ERROR_CODES.INVALID, formatPresetIssues(built.issues));
+            entry = { manifest: built.manifest, builtin: false, scopeKey };
+          } else {
+            const name = this.requirePresetName(args, 'execute');
+            presetForResponse = name;
+            entry = await this.requireEntryInCategory(name, scopeKey, category, action);
           }
           const paramsInput = args['args'] ?? args['params'];
           const deps = mergeExecutionDeps(this.execution, options);

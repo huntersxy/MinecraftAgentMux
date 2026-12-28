@@ -4,14 +4,14 @@
 
 `mc_lua` 让 Agent 在本机 NeoForge 服务器上组合查询、调试和热替换脚本。脚本可以找到没电的机器、筛选背包材料、核对配方和读取模组教程。实际操作继续使用 `mc_inventory`、`mc_container`、`mc_mine` 等已有工具。
 
-`mc_lua` 支持本机和远程 NeoForge 服务器，不需要令牌。兼容模组会在 Server List Ping 的 MOTD 附加 `[minecraftagentmux:adapter=minecraftagentmux-compat]` 与 `[minecraftagentmux:bridge=<实际端口>]`；客户端连接探测时自动读取服务器配置的 HTTP 桥端口，并复用它访问 `/registry/*` 与 `/lua`，无需在 `config/servers.json` 里手写端口。`/lua` 只接受配置玩家名与服务器游戏端口匹配的请求；服务端必须启用桥并以防火墙或可信内网保护，`/health` 的 `registry.luaEnabled` 应为 `true`。桥未启用或端口未知时返回 `UNSUPPORTED_BY_MODE`，请改用 `mc_script` 或 `mc_world`。
+`mc_lua` 支持本机和远程 NeoForge 服务器，无鉴权自动发现。兼容模组会在 Server List Ping 的 MOTD 附加 `[minecraftagentmux:adapter=minecraftagentmux-compat]` 与 `[minecraftagentmux:bridge=<实际端口>]`；客户端连接探测时自动读取服务器配置的 HTTP 桥端口，并复用它访问 `/registry/*` 与 `/lua`，无需在 `config/servers.json` 里手写端口。`/lua` 只核对配置的玩家名与服务器游戏端口，`/health` 的 `registry.luaEnabled` 应为 `true`。桥未启用或端口未知时返回 `UNSUPPORTED_BY_MODE`，请改用 `mc_script` 或 `mc_world`。
 
 ## 首次启用
 
-1. 在 `compat-mod` 下用 JDK 21 运行 `.\build.cmd testLua jar`。将生成的兼容模组替换到服务器，首次升级需重启。LuaJ 运行包已内嵌。
-2. 保持 HTTP 桥开启（`registryHttpEnabled = true`）。本机服可保持 `registryHttpBind = 127.0.0.1`；远程服需监听 Agent 可达的地址（如内网/VPN 地址或端口映射），保持 `luaAllowRemote = true`（默认），并用防火墙限制来源。在模组配置 `luaPlayer` 填机器人的实际玩家名（区分大小写），留空时回退到环境变量 `MC_AGENT_LUA_PLAYER`。通常只需在模组配置或启动变量中改 `registryHttpPort`，端口占用时会自动顺延；MOTD 会广播实际绑定端口。
-3. Agent 不需要额外令牌或端口配置。兼容模组 ≥0.4.2 的 SLP 标记会携带 `bridge=<port>`，连接探测时自动发现并用于注册表与 Lua。如连接的是旧版模组或服务器隐藏了 MOTD 标记，仍可在 `config/servers.json` 对应服务器项显式配置 `lua.url`/`lua.port`、`moddedRegistry.url`/`moddedRegistry.port` 或 `MC_AGENT_LUA_URL` 作为兜底；本机回环在无标记时回退到 `MC_AGENT_LUA_PORT`（默认 25595）。
-4. 连接游戏服后查看桥接 `/health` 的 `registry.luaEnabled`，再调用 `mc_lua` 的 `discover`。`/lua` 没有令牌认证，仅核对配置的 `luaPlayer` 与服务端端口，因此不要把 HTTP 桥裸露公网；请用防火墙/内网限制来源，必要时在服务端设置 `luaAllowRemote = false` 仅允许本机访问。
+1. 在 `compat-mod` 下用 JDK 21 运行 `.\build.cmd jar`。将生成的兼容模组替换到服务器，首次升级需重启。LuaJ 运行包已内嵌。
+2. 保持 HTTP 桥开启（`registryHttpEnabled = true`），`luaAllowRemote = true`（默认）。在模组配置 `luaPlayer` 填机器人的实际玩家名（区分大小写），留空时回退到环境变量 `MC_AGENT_LUA_PLAYER`。通常只需在模组配置或启动变量中改 `registryHttpPort`，端口占用时会自动顺延；MOTD 会广播实际绑定端口。
+3. Agent 无需额外配置。兼容模组 ≥0.4.2 的 SLP 标记会携带 `bridge=<port>`，连接探测时自动发现并用于注册表与 Lua。如连接的是旧版模组或服务器隐藏了 MOTD 标记，仍可在 `config/servers.json` 对应服务器项显式配置 `lua.url`/`lua.port`、`moddedRegistry.url`/`moddedRegistry.port` 或 `MC_AGENT_LUA_URL` 作为兜底；本机回环在无标记时回退到 `MC_AGENT_LUA_PORT`（默认 25595）。
+4. 连接游戏服后查看桥接 `/health` 的 `registry.luaEnabled`，再调用 `mc_lua` 的 `discover`。如需仅限本机访问，可在服务端设置 `luaAllowRemote = false`。
 
 ## 编写和调试
 

@@ -41,7 +41,6 @@ import {
   type IdleKnowledgePort,
   type IdleLookRequest,
   type IdleMineRequest,
-  type IdleNavActionRequest,
   type IdleNavigationPort,
   type IdleOpportunity,
   type IdlePerceptionPort,
@@ -69,6 +68,7 @@ import type { SessionToolHost } from '../../runtime/tools/index.ts';
 import type { ContainerSnapshotReader } from './search-ports.ts';
 import { BED_BLOCKS, CONTAINER_BLOCKS } from '../../modules/knowledge/index.ts';
 import {
+  createSandboxToolGateway,
   runDeclarativePreset,
   type PresetSandboxPort,
   type PresetToolInvoker,
@@ -230,7 +230,6 @@ export interface IdleScriptRunnerOptions {
 export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScriptPort | null {
   const { sandbox, invoker } = options;
   const allowedTools = options.allowedTools;
-  const actionCtx: ActionContext = { identity: options.identity };
   let activeAbort: AbortController | null = null;
 
   return {
@@ -239,6 +238,11 @@ export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScr
       const abort = new AbortController();
       activeAbort = abort;
       try {
+        const gateway = createSandboxToolGateway({
+          invoker,
+          allowedTools,
+          maxCalls: Math.max(1, Math.trunc(request.maxCalls)),
+        });
         const result = await sandbox.run({
           source: request.code,
           apiVersion: 1,
@@ -246,6 +250,7 @@ export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScr
           ctx: { identity: options.identity, signal: abort.signal },
           timeoutMs: request.timeoutMs,
           maxSteps: request.maxCalls,
+          gateway,
         });
         if (result.ok) return { ok: true, value: result.value ?? null, stats: result.stats ?? null };
         return {
@@ -260,12 +265,26 @@ export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScr
       }
     },
     runSteps: async (request): Promise<unknown> => {
+      const abort = new AbortController();
+      activeAbort = abort;
+      const timeoutMs = Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? request.timeoutMs : 0;
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            abort.abort('timeout');
+          }, timeoutMs)
+        : null;
+      timer?.unref();
       try {
+        const stepCtx: ActionContext = {
+          identity: options.identity,
+          signal: abort.signal,
+          ...(timeoutMs > 0 ? { deadlineMs: Date.now() + timeoutMs } : {}),
+        };
         const result = await runDeclarativePreset(
           [...request.steps] as Parameters<typeof runDeclarativePreset>[0],
           {
             invoker,
-            ctx: actionCtx,
+            ctx: stepCtx,
             maxStepExecutions: Math.max(1, Math.min(200, request.steps.length * 4)),
           },
         );
@@ -278,6 +297,9 @@ export function createIdleScriptsPort(options: IdleScriptRunnerOptions): IdleScr
         };
       } catch (error: unknown) {
         return unsupported('SCRIPT_STEPS_FAILED', { error: reasonOf(error) });
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+        if (activeAbort === abort) activeAbort = null;
       }
     },
     cancelActive: (reason: string): void => {
@@ -389,10 +411,11 @@ export function createIdleMiningPort(options: {
   const interactFn = asFunction(raw['interact']);
   if (findFn === null || interactFn === null) return null;
   const navigation = options.navigation ?? null;
-  const actionCtx: ActionContext = { identity: options.identity };
   const wait = options.wait ?? ((ms: number): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
   let sequence = 0;
   let active: Promise<void> | null = null;
+  let activeController: AbortController | null = null;
+  let activeTaskId: string | null = null;
   let running = false;
   let last: unknown = null;
 
@@ -412,6 +435,22 @@ export function createIdleMiningPort(options: {
     lastResult: (): unknown => last,
     whenIdle: async (): Promise<void> => {
       if (active !== null) await active;
+    },
+    cancelActive: async (reason = 'IDLE_MINE_CANCELLED'): Promise<{ ok: boolean; cancelled: boolean; taskId: string | null }> => {
+      const controller = activeController;
+      const taskId = activeTaskId;
+      if (!running || controller === null) {
+        return { ok: true, cancelled: false, taskId: null };
+      }
+      if (!controller.signal.aborted) controller.abort(reason);
+      if (navigation !== null && typeof navigation.stop === 'function') {
+        try {
+          await Promise.resolve(navigation.stop(undefined, reason));
+        } catch {
+          // ignore mining navigation stop failure
+        }
+      }
+      return { ok: true, cancelled: true, taskId };
     },
     mine: async (request: IdleMineRequest): Promise<unknown> => {
       if (running) return { ok: false, reason: 'MINE_BUSY' };
@@ -439,6 +478,14 @@ export function createIdleMiningPort(options: {
       }
       sequence += 1;
       const taskId = `idle-mine-${String(sequence)}`;
+      const controller = new AbortController();
+      const isAborted = (): boolean => controller.signal.aborted;
+      const abortReason = (): string => (
+        typeof controller.signal.reason === 'string' ? controller.signal.reason : 'CANCELLED'
+      );
+      const mineCtx: ActionContext = { identity: options.identity, signal: controller.signal };
+      activeController = controller;
+      activeTaskId = taskId;
       running = true;
       active = (async (): Promise<void> => {
         let mined = 0;
@@ -446,6 +493,10 @@ export function createIdleMiningPort(options: {
         let failure: string | null = null;
         try {
           for (const target of targets.slice(0, Math.max(1, request.count))) {
+            if (isAborted()) {
+              failure = abortReason();
+              break;
+            }
             if (navigation !== null && typeof navigation.goto === 'function') {
               try {
                 const nav: unknown = await navigation.goto({
@@ -455,15 +506,23 @@ export function createIdleMiningPort(options: {
                   allowBreak: false,
                   allowPlace: false,
                   background: false,
-                }, actionCtx);
+                }, mineCtx);
+                if (isAborted()) {
+                  failure = abortReason();
+                  break;
+                }
                 if (isRecord(nav) && nav['ok'] === false) {
                   failure = typeof nav['reason'] === 'string' ? nav['reason'] : 'NAVIGATION_FAILED';
                   break;
                 }
               } catch (error: unknown) {
-                failure = reasonOf(error);
+                failure = isAborted() ? abortReason() : reasonOf(error);
                 break;
               }
+            }
+            if (isAborted()) {
+              failure = abortReason();
+              break;
             }
             try {
               const result: unknown = await interactFn.call(raw, {
@@ -473,6 +532,7 @@ export function createIdleMiningPort(options: {
                 z: target.z,
                 ...(target.name !== '' ? { expectedBlock: target.name } : {}),
                 timeoutMs: Math.max(1000, Math.min(request.timeoutMs, 10000)),
+                signal: controller.signal,
               });
               if (isRecord(result) && result['ok'] === true) {
                 mined += 1;
@@ -482,13 +542,15 @@ export function createIdleMiningPort(options: {
                 break;
               }
             } catch (error: unknown) {
-              failure = reasonOf(error);
+              failure = isAborted() ? abortReason() : reasonOf(error);
               break;
             }
-            if (request.waitMs > 0) await wait(request.waitMs);
+            if (request.waitMs > 0 && !isAborted()) await wait(request.waitMs);
           }
         } finally {
           running = false;
+          if (activeController === controller) activeController = null;
+          if (activeTaskId === taskId) activeTaskId = null;
           last = {
             ok: mined > 0,
             taskId,
@@ -916,6 +978,35 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
     return null;
   }
 
+  let containerOpen = false;
+  let screenRefreshInFlight = false;
+
+  function refreshContainerOpen(): void {
+    if (raw === null || screenRefreshInFlight) return;
+    const screenFn = asFunction(raw['screen']);
+    if (screenFn === null) return;
+    try {
+      const value: unknown = screenFn.call(raw);
+      if (isPromiseLike(value)) {
+        screenRefreshInFlight = true;
+        void Promise.resolve(value)
+          .then((resolved: unknown) => {
+            containerOpen = isRecord(resolved) && resolved['open'] === true;
+          })
+          .catch((error: unknown) => {
+            safeDebug('idle-runtime: screen read failed', { error: reasonOf(error) });
+          })
+          .finally(() => {
+            screenRefreshInFlight = false;
+          });
+      } else {
+        containerOpen = isRecord(value) && value['open'] === true;
+      }
+    } catch {
+      containerOpen = false;
+    }
+  }
+
   async function refreshState(): Promise<boolean> {
     stateReads += 1;
     try {
@@ -927,6 +1018,11 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
       }
       stateCache.value = unwrapState(value);
       stateCache.has = true;
+      if (isRecord(stateCache.value) && typeof stateCache.value['containerOpen'] === 'boolean') {
+        containerOpen = stateCache.value['containerOpen'];
+      } else {
+        refreshContainerOpen();
+      }
       return true;
     } catch (error: unknown) {
       stateErrors += 1;
@@ -947,21 +1043,11 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
         return stateCache.value['connected'] !== false && stateCache.value['inWorld'] !== false;
       },
       hasOpenContainer: (): boolean => {
-        if (raw === null) return false;
-        const screenFn = asFunction(raw['screen']);
-        if (screenFn === null) return false;
-        try {
-          const value: unknown = screenFn.call(raw);
-          if (isPromiseLike(value)) {
-            void Promise.resolve(value).catch((error: unknown) => {
-              safeDebug('idle-runtime: screen read failed', { error: reasonOf(error) });
-            });
-            return false;
-          }
-          return isRecord(value) && value['open'] === true;
-        } catch {
-          return false;
+        if (stateCache.has && isRecord(stateCache.value) && typeof stateCache.value['containerOpen'] === 'boolean') {
+          return stateCache.value['containerOpen'];
         }
+        refreshContainerOpen();
+        return containerOpen;
       },
       isScriptRunning: (): boolean => false,
       isQueueRunning: (): boolean => false,
@@ -1122,8 +1208,6 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
           return unsupported(reasonOf(error));
         }
       },
-      navAction: (request: IdleNavActionRequest): unknown =>
-        unsupported('UNSUPPORTED_NAV_ACTION', { action: request.action }),
       stop: async (request: IdleStopRequest): Promise<unknown> => {
         if (navigationService === null || typeof navigationService.stop !== 'function') {
           return unsupported('NAVIGATION_UNAVAILABLE');
@@ -1365,8 +1449,9 @@ export function createIdleRuntimeServices(options: CreateIdleRuntimeOptions): Id
         case 'tend_farm':
           return overrides.navigation?.navAction !== undefined;
         case 'script':
-        case 'custom_tool':
           return scriptsPort !== null && scriptsPort !== unsupportedScripts;
+        case 'custom_tool':
+          return customToolsPort !== null && typeof scriptsPort?.runCustomTool === 'function';
         case 'follow_player':
         case 'collect_drops':
         case 'explore':

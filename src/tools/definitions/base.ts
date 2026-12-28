@@ -57,7 +57,7 @@ export const connectTool = defineTool({
   description:
     'Connect to a server (or reuse the matching live session) and keep it alive across turns. mode=auto probes the server and routes to mineflayer, adapted:<id> or headlessmc. Do not disconnect after each task; disconnect only when the owner explicitly asks to leave.',
   inputSchema: z.object({
-    host: z.string().min(1).optional().describe('Server host; defaults to saved server config'),
+    host: z.string().min(1).optional().describe('Server host (required unless hostPort is given)'),
     port: z.number().int().min(1).max(65535).optional().describe('Server port; defaults to saved config or 25565'),
     hostPort: z.string().regex(/^.+:\d{1,5}$/, 'expected "host:port"').optional()
       .describe('Alternative to host+port, e.g. "127.0.0.1:25565"'),

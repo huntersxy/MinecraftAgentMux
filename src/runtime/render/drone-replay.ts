@@ -259,10 +259,24 @@ export class DroneReplayRecorder {
         bytes: data.length,
       };
       this.videos.set(id, result);
+      while (this.videos.size > 16) {
+        const oldestKey = this.videos.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = this.videos.get(oldestKey);
+        this.videos.delete(oldestKey);
+        if (oldest !== undefined) rmSync(oldest.path, { force: true });
+      }
       return result;
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
+  }
+
+  dispose(): void {
+    for (const entry of this.videos.values()) {
+      rmSync(entry.path, { force: true });
+    }
+    this.videos.clear();
   }
 }
 

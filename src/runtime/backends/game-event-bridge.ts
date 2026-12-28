@@ -222,6 +222,7 @@ export function createGameEventBridge(options: GameEventBridgeOptions): GameEven
         }
       }
       if (isRecord(chatResult) && Array.isArray(chatResult['chatLog'])) {
+        const isBaseline = lastChatAt === null;
         let skip = seenAtLastTime;
         for (const entry of chatResult['chatLog'] as unknown[]) {
           if (!isRecord(entry)) continue;
@@ -238,7 +239,7 @@ export function createGameEventBridge(options: GameEventBridgeOptions): GameEven
             skip = 0;
           }
           seenAtLastTime += 1;
-          dispatch({ type: 'chat', at: options.clock.nowIso(), data: entry });
+          if (!isBaseline) dispatch({ type: 'chat', at: options.clock.nowIso(), data: entry });
         }
       }
     } catch (error: unknown) {

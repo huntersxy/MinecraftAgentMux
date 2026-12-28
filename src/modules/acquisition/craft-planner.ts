@@ -721,8 +721,8 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     let suggestedCall: AcquireOption['suggestedCall'] = null;
     if (firstMissing && firstMissing.gatherHint.mineBlocks.length > 0) {
       suggestedCall = {
-        tool: 'mc_mine',
-        args: { block: firstMissing.gatherHint.mineBlocks, count: firstMissing.missing },
+        tool: 'mc_observe',
+        args: { action: 'blocks', blockTypes: firstMissing.gatherHint.mineBlocks, radius: 16 },
       };
     }
     options.push({

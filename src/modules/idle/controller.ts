@@ -74,6 +74,7 @@ import type {
   IdleVec3,
 } from './types.ts';
 import type {
+  IdleAcquisitionPort,
   IdleActiveTask,
   IdleBehaviorContext,
   IdleBehaviorHost,
@@ -288,6 +289,7 @@ export class IdleController {
   readonly #events: IdleEventPort | undefined;
   readonly #logger: LoggerPort | undefined;
   readonly #scripts: IdleScriptPort | undefined;
+  readonly #acquisition: IdleAcquisitionPort | undefined;
   readonly #tools: IdleCustomToolPort | undefined;
   readonly #waypoints: IdleWaypointPort | undefined;
   readonly #scriptValidator: IdleScriptValidatorPort | undefined;
@@ -341,6 +343,7 @@ export class IdleController {
     this.#events = deps.events;
     this.#logger = deps.logger;
     this.#scripts = deps.scripts;
+    this.#acquisition = deps.acquisition;
     this.#tools = deps.tools;
     this.#waypoints = deps.waypoints;
     this.#scriptValidator = deps.scriptValidator;
@@ -1582,6 +1585,14 @@ export class IdleController {
     }
     const taskId = this.#idleTaskId;
     this.#idleTaskId = null;
+    if (taskId !== null && taskId.startsWith('idle-mine-') && this.#acquisition?.cancelActive) {
+      try {
+        await Promise.resolve(this.#acquisition.cancelActive(reason));
+      } catch {
+        /* ignore mining cancel failure */
+      }
+      return;
+    }
     if (taskId === null) return;
     const active = this.#getActiveBackendNav();
     const activeId = active ? toKey(active.taskId) : '';
@@ -1961,6 +1972,7 @@ export class IdleController {
   }
 
   #scheduleNextTick(): void {
+    this.#cancelTimer();
     if (!this.#isActive()) return;
     this.#timerCancel = this.#scheduler.schedule(this.#nextTickDelayMs(), () => {
       this.#timerCancel = null;

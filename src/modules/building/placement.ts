@@ -425,8 +425,9 @@ export class PlacementRunner {
     const axisRaw = scalarText(properties['axis']).toLowerCase();
     const axis: 'x' | 'y' | 'z' | undefined = axisRaw === 'x' || axisRaw === 'y' || axisRaw === 'z' ? axisRaw : undefined;
     const pitch = half === 'top' ? -60 : half === 'bottom' ? 60 : undefined;
+    const partRaw = scalarText(properties['part']).toLowerCase();
     const footprint = doesBlockCollideOnPlacement(name)
-      ? placementFootprint(target, name, facing ?? null)
+      ? placementFootprint(target, name, facing ?? null, partRaw ? { part: partRaw } : undefined)
       : [];
     await this.clearPlacementCells(target, footprint, options.replaceExisting, options.skipApproach === true, ctx);
     await this.deps.backend.equip(name, ctx);
@@ -550,8 +551,9 @@ export class PlacementRunner {
     const approach = this.deps.approach;
     if (!approach) return false;
     const facing = scalarText(target.properties?.['facing']).toLowerCase();
+    const partRaw = scalarText(target.properties?.['part']).toLowerCase();
     const footprint = doesBlockCollideOnPlacement(target.name)
-      ? placementFootprint(target, target.name, facing || null)
+      ? placementFootprint(target, target.name, facing || null, partRaw ? { part: partRaw } : undefined)
       : [];
     const stateNow = await readState(this.deps.backend, ctx).catch(() => null);
     const currentPos = readStatePosition(stateNow);
