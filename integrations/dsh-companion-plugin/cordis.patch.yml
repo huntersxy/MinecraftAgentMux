@@ -2,7 +2,8 @@
 # The MCP connector loads the new Minecraft tool surface on demand (base 15 +
 # advanced 6 + dynamic domain entries); the Host plugin owns the native
 # `mc_layers` control tool, the Chat/Worker `/api/layers/stream` SSE bridge,
-# audience ContextPacket injection, and per-agent prompt sections.
+# audience ContextPacket injection, static per-agent prompt sections, and
+# cache-preserving ephemeral live state context via `llm/stream` tail injection.
 - insert:
     - id: preset-mc-companion-worker
       name: '@deepseek-ai/dsh-agent-preset'
@@ -26,6 +27,11 @@
           minPriority: normal
           title: Minecraft Worker (Companion)
           joinWorkspace: true
+        liveContext:
+          enabled: true
+          maxAgeMs: 1500
+          fetchTimeoutMs: 180
+          maxChars: 1100
         runtime:
           autoStart: true
           autoInstall: true

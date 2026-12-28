@@ -9,6 +9,22 @@ DeepSeek Harness（DSH）原生双层陪伴插件：**Chat 层（当前 DSH 主�
 
 ---
 
+## 实时临时上下文注入（`llm/stream` 尾部注入，不破坏缓存、不写历史）
+
+在保持 `mc_status` / `mc_layers({action:"status"|"context"})` 和 SSE `ContextPacket` 支持不变的基础上，插件对绑定后的 Chat 与 Worker 会话自动做底层实时状态注入：
+
+- **机制**：在 `llm/stream` waterfall 最外层（`{global:true, prepend:true}`）拦截目标会话的**主模型请求**（跳过 `purpose` 非空的辅助/压缩请求），派生新请求对象 `{...options, messages: [...options.messages, 临时快照消息]}` 并调用 `ctx.llm.stream(derived)` 返回其流，不调用外层 `next()`。
+- **缓存友好**：`systemPrompt.section` 角色段保持纯静态；系统提示词、工具 schema 与 `options.messages` 中的历史消息保持引用不变、顺序不变，只在请求最末尾追加一条 `<system-reminder>`——前缀缓存保留，只有末尾小快照不命中。
+- **不持久化**：快照不调用 `session.append`、不进入会话日志，不会在历史里堆积过期快照，每次推理只看到最新一份。
+- **跨通道去重（同一信息只走一个通道）**：开启 `liveContext.enabled`（默认）时自动启用，关闭时回退原格式：
+  - **指令原文 / 任务目标**：只由 wakeup / 指令更新 / 陪伴节拍消息传递；临时快照不再输出 `当前目标`，也不再重复每轮的“用法说明”教学句（已写入静态指南）。
+  - **ContextPacket**：`self`（自身坐标/血/饱食）与 `threat`（敌对怪）项不再写入会话历史，改由更及时的临时快照承担；ContextPacket 只携带快照没有的 `memory`（经验）、`zone`（区域政策/边界）、`signal` 等。手动 `mc_layers({action:"context"})` 与初始绑定上下文同样过滤这两项。
+  - **wakeup 的 `Bot state`**：省略已由临时快照覆盖的 `online/posture/hp/food/pos/pendingDirectives`，只在队列运行中或有活动目标时输出一行精简 `Queue state: ...`（避免历史里残留过期血量/坐标误导后续轮次）。
+  - **陪伴节拍 `formatCompanionBeat`**：`当前进展` 去掉重复的 `血量`/`姿态`，保留进度、在线玩家与最近经历。
+  - **同轮工具结果去重**：扫描最近一次真实 user/wakeup 消息之后的 `role:"tool"` 结果——若本回合工具结果（如 `mc_observe`）已包含 `position/health/food/heldItem`，临时快照自动省略生命/坐标/主手/威胁行，只补工具结果没有的 `姿态/Worker 忙闲/待处理指令数`；若工具结果已带 `_awareness.currentZones`（MCP 通用附带字段），同时省略 `当前区域` 和 `区域提醒`，不重复传递。
+- **实时数据源**：`GET /api/layers/live?audience=chat|worker` 在服务端纯内存直读 bot 坐标/血/饱食/氧气/主手耐久/姿态/Worker 任务/附近 14 格敌对怪/区域提醒（服务端 1s 缓存）；插件侧再做 `maxAgeMs`（默认 1.5s）单飞缓存与 `fetchTimeoutMs`（默认 180ms）有界超时降级——超时优先用带时间标记的旧快照，无旧快照直接原样走 `next()`，不阻塞模型请求。
+- **配置**：插件配置 `liveContext`（`enabled`、`maxAgeMs`、`fetchTimeoutMs`、`maxChars`）。`mc_layers({action:"status"})` 会显示 `Ephemeral live context` 注入统计。
+
 ## 1. 双层结构（不变量）
 
 - **Chat 层**：当前 DSH 主会话，是唯一面向玩家说话的层（仅通过 MCP `mc_chat`）。读取 Chat SSE 唤醒与 ContextPacket；通过原生控制工具 `mc_layers` 下发非破坏性指令、查看状态与上下文；只读，不直接操作世界。

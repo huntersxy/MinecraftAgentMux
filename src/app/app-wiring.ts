@@ -522,6 +522,126 @@ const MCP_PLAYBOOK_INSTRUCTIONS = [
   '   - 多步采集/砍树/挖矿/长任务：优先用 mc_survival（内置 mc_survival_chop_tree、mc_survival_iron、mc_survival_mine_shaft，或传自定义 async script + background:true），通过 mc_survival({ action: "status", taskId }) 查进度。',
 ].join('\n');
 
+function roundCoord(value: unknown, digits = 1): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(value * (digits === 1 ? 10 : 100)) / (digits === 1 ? 10 : 100)
+    : null;
+}
+
+async function buildLiveSnapshotPayload(
+  active: ReturnType<SessionManager['current']>,
+  companion: CompanionRuntime,
+  audience: string,
+): Promise<Record<string, unknown>> {
+  let summary: Record<string, unknown> | null = null;
+  try {
+    summary = companion.companion.summary() as unknown as Record<string, unknown>;
+  } catch {
+    // summary is best-effort
+  }
+  const posture = typeof summary?.['posture'] === 'string' ? summary['posture'] : null;
+  const workerSummary = isRecord(summary?.['worker']) ? summary['worker'] as Record<string, unknown> : null;
+  const workerBrief = workerSummary !== null
+    ? {
+        status: workerSummary['status'] ?? null,
+        ...(workerSummary['taskId'] ? { taskId: workerSummary['taskId'] } : {}),
+      }
+    : null;
+  const common = {
+    online: active !== null,
+    posture,
+    layerState: summary?.['state'] ?? null,
+    pendingDirectives: typeof summary?.['pendingDirectives'] === 'number' ? summary['pendingDirectives'] : 0,
+    worker: workerBrief,
+  };
+  if (active === null) return { ...common, inWorld: false };
+
+  const rawStateFn = (active.runtime.backend as { state?: unknown } | null)?.state;
+  let st: Record<string, unknown> | null = null;
+  if (typeof rawStateFn === 'function') {
+    try {
+      const raw = await Promise.race([
+        Promise.resolve((rawStateFn as () => unknown).call(active.runtime.backend)),
+        new Promise<null>((resolve) => {
+          const t = setTimeout(() => { resolve(null); }, 80);
+          t.unref();
+        }),
+      ]);
+      if (isRecord(raw)) st = raw;
+    } catch {
+      // fall through with offline partial snapshot
+    }
+  }
+  if (st === null) return { ...common, inWorld: false };
+
+  const posRec = isRecord(st['position']) ? st['position'] : null;
+  const pos = posRec !== null
+    ? { x: roundCoord(posRec['x']) ?? 0, y: roundCoord(posRec['y']) ?? 0, z: roundCoord(posRec['z']) ?? 0 }
+    : null;
+  const heldRaw = isRecord(st['heldItem']) ? st['heldItem'] : null;
+  let held: Record<string, unknown> | null = null;
+  if (heldRaw !== null && typeof heldRaw['name'] === 'string') {
+    const maxDur = typeof heldRaw['maxDurability'] === 'number' ? heldRaw['maxDurability'] : null;
+    const usedDur = typeof heldRaw['durabilityUsed'] === 'number' ? heldRaw['durabilityUsed'] : 0;
+    held = {
+      name: heldRaw['zhName'] ?? heldRaw['name'],
+      id: heldRaw['name'],
+      count: heldRaw['count'] ?? 1,
+      ...(maxDur !== null ? { durabilityLeft: maxDur - usedDur, maxDurability: maxDur } : {}),
+    };
+  }
+
+  const threats: { name: string; distance: number }[] = [];
+  if (pos !== null) {
+    try {
+      const snap = active.runtime.captureDroneSnapshot({ radius: 12, yBelow: 4, yAbove: 6 });
+      for (const e of snap?.entities ?? []) {
+        if (e.isHostile !== true) continue;
+        const d = Math.hypot(e.x - pos.x, e.y - pos.y, e.z - pos.z);
+        if (d <= 14) threats.push({ name: e.name, distance: Math.round(d * 10) / 10 });
+      }
+      threats.sort((a, b) => a.distance - b.distance);
+    } catch {
+      // threat scan optional
+    }
+  }
+
+  let zoneWarnings: string[] = [];
+  const currentZones: { label: string; kind: string; relation: string }[] = [];
+  if (pos !== null) {
+    try {
+      const awareness = active.runtime.zoneManager.buildAwarenessSummary(pos);
+      zoneWarnings = awareness.warnings.slice(0, 3).map((w) => w.slice(0, 120));
+      for (const z of awareness.currentZones.slice(0, 3)) {
+        currentZones.push({ label: z.label, kind: z.kind, relation: z.relation });
+      }
+    } catch {
+      // zone awareness optional
+    }
+  }
+
+  return {
+    ...common,
+    inWorld: st['inWorld'] === true,
+    dead: st['dead'] === true,
+    dimension: st['dimension'] ?? null,
+    position: pos,
+    blockPosition: isRecord(st['blockPosition']) ? st['blockPosition'] : null,
+    health: typeof st['health'] === 'number' ? Math.round(st['health'] * 10) / 10 : null,
+    food: st['food'] ?? null,
+    oxygen: st['oxygen'] ?? null,
+    inWater: st['inWater'] === true,
+    headInWater: st['headInWater'] === true,
+    onGround: st['onGround'] ?? null,
+    isDay: isRecord(st['time']) ? st['time']['isDay'] : null,
+    raining: isRecord(st['weather']) ? st['weather']['isRaining'] : null,
+    held,
+    threats: threats.slice(0, 4),
+    zoneWarnings,
+    currentZones: audience === 'worker' || currentZones.length > 0 ? currentZones : [],
+  };
+}
+
 /**
  * Constructs all request-bound `AppServerServices` fresh from the current
  * module graph. Safe to invoke on startup and on every hot reload.
@@ -552,14 +672,26 @@ export function buildAppWiringServices(deps: AppWiringDeps): AppServerServices {
     });
   };
 
-  const layerServices: LayerApiServices = companion.layerServices({
-    context: dynamicContext,
-    identity: () => manager.current()?.identity ?? null,
-    ...(core.presetRegistry !== null ? { presets: core.presetRegistry } : {}),
-    clock: core.platform.clock,
-    logger,
-    stream: { heartbeatMs: 15_000 },
-  });
+  const liveCache = new Map<string, { at: number; value: Record<string, unknown> }>();
+  const liveSnapshotProvider: NonNullable<LayerApiServices['liveSnapshot']> = async (query) => {
+    const cached = liveCache.get(query.audience);
+    if (cached !== undefined && Date.now() - cached.at < 1000) return cached.value;
+    const value = await buildLiveSnapshotPayload(manager.current(), companion, query.audience);
+    liveCache.set(query.audience, { at: Date.now(), value });
+    return value;
+  };
+
+  const layerServices: LayerApiServices = {
+    ...companion.layerServices({
+      context: dynamicContext,
+      identity: () => manager.current()?.identity ?? null,
+      ...(core.presetRegistry !== null ? { presets: core.presetRegistry } : {}),
+      clock: core.platform.clock,
+      logger,
+      stream: { heartbeatMs: 15_000 },
+    }),
+    liveSnapshot: liveSnapshotProvider,
+  };
 
   const makeFallbackZones = async (scopeKey: string): Promise<ZoneManager> => {
     const fallback = createZoneManager({

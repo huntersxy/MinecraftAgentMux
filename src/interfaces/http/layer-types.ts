@@ -107,6 +107,10 @@ export interface LayerStreamOptions {
   readonly heartbeatMs?: number;
 }
 
+export interface LayerLiveSnapshotQuery {
+  readonly audience: ContextAudience;
+}
+
 /** Injected services bundle for {@link LayerApiServices}. */
 export interface LayerApiServices {
   readonly companion: LayerCompanion;
@@ -122,6 +126,8 @@ export interface LayerApiServices {
   /** Alias for {@link identity}; `resolveIdentity` takes precedence when both are set. */
   readonly resolveIdentity?: LayerIdentityProvider;
   readonly stream?: LayerStreamOptions;
+  /** In-memory live game snapshot for per-request ephemeral prompt context (`GET /api/layers/live`). */
+  readonly liveSnapshot?: (query: LayerLiveSnapshotQuery) => unknown;
 }
 
 /* -------------------------------------------------------------------------- */

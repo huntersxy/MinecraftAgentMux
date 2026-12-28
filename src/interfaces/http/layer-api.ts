@@ -599,6 +599,30 @@ function handleStatus(services: LayerApiServices): Response {
   return jsonResponse(200, buildStatus(services));
 }
 
+async function handleLiveSnapshot(url: URL, services: LayerApiServices): Promise<Response> {
+  const rawAudience = (url.searchParams.get('audience') ?? 'chat').trim().toLowerCase();
+  if (!isConsumerAudience(rawAudience)) {
+    throw new LayerApiError(400, 'INVALID_ARGS', '"audience" must be chat, worker, plugin or reflex');
+  }
+  const audience: ContextAudience = rawAudience;
+  if (services.liveSnapshot !== undefined) {
+    try {
+      const value = await services.liveSnapshot({ audience });
+      const body = isRecord(value) ? { ...value } : { value };
+      return jsonResponse(200, { ok: true, audience, ...body });
+    } catch (error: unknown) {
+      services.logger?.debug('http layer api live snapshot failed', { error: describeError(error) });
+    }
+  }
+  let posture: unknown = null;
+  try {
+    posture = services.companion.summary().posture;
+  } catch {
+    // posture fallback is optional
+  }
+  return jsonResponse(200, { ok: true, audience, online: false, degraded: true, posture });
+}
+
 /* -------------------------------------------------------------------------- */
 /* Context pack                                                               */
 /* -------------------------------------------------------------------------- */
@@ -1421,6 +1445,9 @@ async function routeLayerRequest(
     case '/api/layers/status':
       requireMethod(request, 'GET');
       return handleStatus(services);
+    case '/api/layers/live':
+      requireMethod(request, 'GET');
+      return handleLiveSnapshot(url, services);
     case '/api/context/pack':
       requireMethod(request, 'GET');
       return handleContextPack(url, services);

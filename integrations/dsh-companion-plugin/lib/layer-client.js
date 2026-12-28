@@ -138,6 +138,13 @@ export function createLayerHttpClient({ baseUrl, fetchImpl = globalThis.fetch, t
     async status() {
       return await request('GET', '/api/layers/status');
     },
+    async liveSnapshot(audience = 'chat', { signal, timeout = 2000 } = {}) {
+      return await request('GET', '/api/layers/live', {
+        query: { audience },
+        signal,
+        timeout,
+      });
+    },
     /** GET /api/context/pack?audience=... — returns the ContextPacket (or null). */
     async contextPack(audience, { query, scopeKey } = {}) {
       const response = await request('GET', '/api/context/pack', {

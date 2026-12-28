@@ -42,3 +42,4 @@ build/
 
 # Local PostgreSQL runtime (binaries, data, logs)
 /.local/
+/.workbuddy
