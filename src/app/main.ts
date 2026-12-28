@@ -920,7 +920,11 @@ export async function startApplication(
       logger,
       mcp: {
         enabled: true,
-        audience: 'worker',
+        // Standalone MCP clients send no `x-mc-audience` header and need
+        // lifecycle tools (`mc_connect`/`mc_disconnect`/`mc_chat`). Layered
+        // Chat/Worker plugins explicitly send `x-mc-audience: chat|worker`
+        // to stay strictly isolated.
+        audience: 'admin',
         serverName: 'minecraft-agent-mux',
         serverVersion: APP_VERSION,
         instructions:
