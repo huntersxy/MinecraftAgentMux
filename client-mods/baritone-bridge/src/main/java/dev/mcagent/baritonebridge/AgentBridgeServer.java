@@ -1250,6 +1250,7 @@ public final class AgentBridgeServer {
                     Minecraft mc = Minecraft.getInstance();
                     if (mc.player == null) return errObj("NOT_IN_WORLD", "Player is not in a world");
                     if (optSlot >= 0 && optSlot <= 8) mc.player.getInventory().selected = optSlot;
+                    else if (optSlot >= 36 && optSlot <= 44) mc.player.getInventory().selected = optSlot - 36;
                     ItemStack before = mc.player.getMainHandItem().copy();
                     if (before.isEmpty()) return errObj("ACTION_FAILED", "No item held to drop");
                     int count = all

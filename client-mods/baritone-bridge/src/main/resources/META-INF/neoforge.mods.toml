@@ -4,13 +4,12 @@ license="MIT"
 
 [[mods]]
 modId="mcagent_baritone_bridge"
-version="0.1.0"
-displayName="mc-agent Baritone Bridge"
+version="0.3.0"
+displayName="mc-agent Client Bridge"
 description='''
-Client-side helper for mc-agent headless real clients running Baritone 1.11.x on
-Minecraft 1.21.1. It warms up Baritone's lazy loot/registry loader on a background
-thread so that Baritone command handling on the client thread (#mine, #goto <block>)
-does not deadlock on the reloadable server-registry barrier.
+Client-side helper for mc-agent HeadlessMC real clients on Minecraft 1.21.1.
+Exposes AgentBridgeServer over loopback HTTP for client-thread state, world,
+inventory, container, recipe, digging, and placement operations.
 '''
 
 [[dependencies.mcagent_baritone_bridge]]

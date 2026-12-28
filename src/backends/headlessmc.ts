@@ -1657,7 +1657,7 @@ export class HeadlessMcBackend extends EventEmitter {
     if (/headless|not render|rendering|disabled|only if the game renders|not supported/i.test(text) || failed !== null) {
       throw new AgentError(
         CODES.UNSUPPORTED_BY_MODE,
-        "Screenshot is unavailable in HeadlessMC headless mode: LWJGL is patched so nothing is rendered, and HMC-Specifics disables its screenshot command. Use mc_screen (GUI element tree), mc_observe (renderedText from Minecraft's font renderer), mc_state and sidecar process/log evidence instead.",
+        "Screenshot is unavailable in HeadlessMC headless mode: LWJGL is patched so nothing is rendered, and HMC-Specifics disables its screenshot command. Use mc_screen (GUI element tree), mc_observe (renderedText from Minecraft's font renderer), mc_status and sidecar process/log evidence instead.",
         { mode: 'headlessmc', backend: 'headlessmc', capability: 'screenshot', supported: false, hmcOutput: truncate(text, 1200) },
       );
     }
@@ -2024,7 +2024,7 @@ export class HeadlessMcBackend extends EventEmitter {
     if (!allowed.has(tool)) {
       throw new AgentError(
         CODES.INVALID_ARGS,
-        `Tool "${tool}" is not allowed through mc_backend_raw. Allowed: ${[...allowed].join(', ')}`,
+        `Tool "${tool}" is not allowed through the raw backend bridge. Allowed: ${[...allowed].join(', ')}`,
       );
     }
     const rawArgs: UnknownRecord = { ...asRecord(args['args']) };

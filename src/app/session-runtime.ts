@@ -588,20 +588,48 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
 
   const asyncPlanner = backendAdapter !== null ? new AsyncPathPlanner() : null;
 
-  /* 1b. Navigation: override or adapter-backed real NavigationService. */
+  /* 1b. Session world model (created before navigation so place targets can resolve). */
+  const worldModel = new WorldModel({ clock });
+
+  /* 1c. Navigation: override or adapter-backed real NavigationService. */
   let navigation: SessionNavigationOverride | null;
   if (overrides.navigation !== undefined) {
     navigation = overrides.navigation;
   } else if (options.navigation !== undefined) {
     navigation = options.navigation;
   } else if (backendAdapter !== null) {
-    navigation = backendAdapter.createNavigationService({ ...(asyncPlanner !== null ? { planner: asyncPlanner } : {}) });
+    const placeResolver = {
+      resolve: (query: { readonly placeId?: string; readonly placeType?: string; readonly label?: string; readonly dimension?: string }) => {
+        const direct = query.placeId !== undefined ? worldModel.getPlace(query.placeId) : undefined;
+        let match = direct;
+        if (match === undefined) {
+          const wantedType = query.placeType?.trim().toLowerCase();
+          const wantedLabel = query.label?.trim().toLowerCase();
+          const candidates = worldModel.places().filter((place) => {
+            if (wantedType !== undefined && wantedType !== '' && place.type.toLowerCase() !== wantedType) return false;
+            if (wantedLabel !== undefined && wantedLabel !== '' && !place.label.toLowerCase().includes(wantedLabel)) return false;
+            return true;
+          });
+          match = candidates[0];
+        }
+        if (match === undefined) return null;
+        return {
+          position: { x: match.centroid.x, y: match.centroid.y, z: match.centroid.z },
+          label: match.label,
+          ...(query.dimension !== undefined ? { dimension: query.dimension } : {}),
+          info: { placeId: match.id, type: match.type, confidence: match.confidence },
+        };
+      },
+    };
+    navigation = backendAdapter.createNavigationService({
+      ...(asyncPlanner !== null ? { planner: asyncPlanner } : {}),
+      places: placeResolver,
+    });
   } else {
     navigation = null;
   }
 
-  /* 2. Session world model + map service (live world + persisted atlas hotspots). */
-  const worldModel = new WorldModel({ clock });
+  /* 2. Map service (live world + persisted atlas hotspots). */
   const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
   const atlasTerrainWriter = atlasRepository !== null
     ? createAtlasTerrainWriter({ atlas: atlasRepository, scopeKey, clock, ...(logger !== undefined ? { logger } : {}) })
@@ -851,6 +879,28 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
           return { x, y, z };
         };
+    const resolvedMemoryChests: MemoryChestPort | null = overrides.memoryChests !== undefined
+      ? overrides.memoryChests
+      : (memory !== null
+          ? {
+              listMemoryChests: async (query) => {
+                const rows = await memory.chests.listNearby({
+                  serverKey: query.scope.serverKey,
+                  dimension: query.scope.dimension,
+                  ...(query.scope.worldId !== undefined ? { worldId: query.scope.worldId } : {}),
+                  radius: null,
+                });
+                return rows.map((entry) => ({
+                  scopeKey: query.scopeKey,
+                  position: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
+                  ...(entry.block ? { containerType: entry.block } : {}),
+                  counts: entry.counts,
+                  ...(entry.lastInspectedAt ? { lastInspectedAt: entry.lastInspectedAt } : {}),
+                  ...(entry.title ? { sourceId: entry.title } : {}),
+                }));
+              },
+            }
+          : null);
     searchService = createSearchService({
       clock,
       ids: platform.ids,
@@ -858,9 +908,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ...(atlasRepository !== null ? { index: atlasRepository } : {}),
       ...(liveScanner !== null ? { liveScanner } : {}),
       ...(resolveOrigin !== undefined ? { resolveOrigin } : {}),
-      ...(overrides.memoryChests !== undefined && overrides.memoryChests !== null
-        ? { memoryChests: overrides.memoryChests }
-        : {}),
+      ...(resolvedMemoryChests !== null ? { memoryChests: resolvedMemoryChests } : {}),
       ...(getExecutor !== null ? { getExecutor } : {}),
     });
   }

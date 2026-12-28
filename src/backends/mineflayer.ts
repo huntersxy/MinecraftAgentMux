@@ -1865,7 +1865,7 @@ export class MineflayerBackend extends EventEmitter {
         containerSlotCount: 0,
         slots: c['slots'],
         selectedSlot: c['selectedSlot'],
-        note: 'No container/window open. Mineflayer bots have no rendered GUI; use mc_observe/mc_state for world data.',
+        note: 'No container/window open. Mineflayer bots have no rendered GUI; use mc_observe/mc_status for world data.',
       };
     }
     return {
@@ -2698,7 +2698,7 @@ export class MineflayerBackend extends EventEmitter {
     return Promise.reject(
       new AgentError(
         CODES.UNSUPPORTED_BY_MODE,
-        'Mineflayer is a headless protocol bot: it has no renderer, framebuffer or window, so no screenshot can be captured. Use mc_observe / mc_state / mc_screen for structured world data, or connect with mode="headlessmc" when a real client rendering surface is required.',
+        'Mineflayer is a headless protocol bot: it has no renderer, framebuffer or window, so no screenshot can be captured. Use mc_observe / mc_status / mc_screen for structured world data, or connect with mode="headlessmc" when a real client rendering surface is required.',
         { mode: this.mode, backend: 'mineflayer', capability: 'screenshot', supported: false },
       ),
     );
