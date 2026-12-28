@@ -14,6 +14,7 @@
  * MCP, HTTP and DSH entry points. `close()` is idempotent: it flushes pending
  * memory work and closes the adapter context (if closable) and an owned pool.
  */
+import type { DatabaseSync } from 'node:sqlite';
 import type { AdapterContextPort } from '../ports/context.ts';
 import type { EnvPort, LoggerPort, PlatformPorts } from '../ports/platform.ts';
 import { AgentError, CODES } from '../shared/errors.ts';
@@ -53,11 +54,16 @@ import { createPostgresAtlasRepository } from '../runtime/storage/postgres-atlas
 import { createPostgresMemoryRepository } from '../runtime/storage/postgres-memory-repository.ts';
 import { createPostgresPresetRepository } from '../runtime/storage/postgres-preset-repository.ts';
 import {
+  createSqliteAtlasRepository,
+  createSqliteMemoryRepository,
+  createSqlitePresetRepository,
+} from '../runtime/storage/sqlite-repositories.ts';
+import {
   applyPostgresMigrations,
   DEFAULT_MIGRATIONS_DIR,
   type SqlQueryable,
 } from '../runtime/storage/postgres.ts';
-import { openDatabase, type OpenDatabaseOptions } from './database.ts';
+import { openDatabase, type DatabaseKind, type OpenDatabaseOptions } from './database.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public option and result types                                             */
@@ -71,6 +77,8 @@ export interface SqlPoolLike extends SqlQueryable {
 /** Result of the injectable database opener; the default `openDatabase` satisfies it. */
 export interface ProcessOpenDatabaseResult {
   readonly pool: SqlPoolLike | null;
+  readonly sqlite?: DatabaseSync | null;
+  readonly kind?: DatabaseKind;
   readonly connectionString: string;
   readonly appliedMigrations: readonly string[];
 }
@@ -147,6 +155,8 @@ export type ProcessCoreOptions = ProcessCoreMemoryOptions & {
 /** Process-wide PostgreSQL handle exposed by the core. */
 export interface ProcessDatabase {
   readonly pool: SqlPoolLike | null;
+  readonly sqlite?: DatabaseSync | null;
+  readonly kind?: DatabaseKind;
   readonly connectionString?: string;
   readonly appliedMigrations: readonly string[];
   /** True when `close()` ends the pool (opened databases are always owned). */
@@ -180,6 +190,8 @@ export interface ProcessCore {
 
 interface BootstrappedDatabase {
   readonly pool: SqlPoolLike | null;
+  readonly sqlite?: DatabaseSync | null;
+  readonly kind?: DatabaseKind;
   readonly connectionString?: string;
   readonly appliedMigrations: readonly string[];
   readonly owned: boolean;
@@ -267,11 +279,15 @@ async function bootstrapDatabase(
     ...(options.connectionString !== undefined ? { connectionString: options.connectionString } : {}),
   };
   const opened = await open(openOptions);
+  const sqlite = opened.sqlite ?? null;
+  const kind: DatabaseKind = opened.kind ?? (opened.pool !== null ? 'postgres' : (sqlite !== null ? 'sqlite' : 'memory'));
   return {
     pool: opened.pool,
+    sqlite,
+    kind,
     connectionString: opened.connectionString,
     appliedMigrations: opened.appliedMigrations,
-    owned: opened.pool !== null,
+    owned: opened.pool !== null || sqlite !== null,
   };
 }
 
@@ -283,13 +299,20 @@ function createDatabaseHandle(
   const close = (): Promise<void> => {
     closePromise ??= (async (): Promise<void> => {
       const pool = boot.pool;
-      if (pool === null || !boot.owned || pool.end === undefined) return;
-      await safely('database pool', () => endPool(pool), logger);
+      if (pool !== null && boot.owned && pool.end !== undefined) {
+        await safely('database pool', () => endPool(pool), logger);
+      }
+      const sqlite = boot.sqlite ?? null;
+      if (sqlite !== null && boot.owned) {
+        await safely('sqlite database', () => { sqlite.close(); }, logger);
+      }
     })();
     return closePromise;
   };
   return {
     pool: boot.pool,
+    ...(boot.sqlite !== undefined ? { sqlite: boot.sqlite } : {}),
+    ...(boot.kind !== undefined ? { kind: boot.kind } : {}),
     ...(boot.connectionString !== undefined ? { connectionString: boot.connectionString } : {}),
     appliedMigrations: boot.appliedMigrations,
     owned: boot.owned,
@@ -423,19 +446,26 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
 
   try {
     const pool = boot.pool;
-    const memoryFallback = pool === null && options.memory === undefined;
+    const sqlite = boot.sqlite ?? null;
+    const memoryFallback = pool === null && sqlite === null && options.memory === undefined;
     const memoryRepository = options.memoryRepository
       ?? (pool !== null
         ? createPostgresMemoryRepository(pool)
-        : (memoryFallback ? createInMemoryMemoryRepository() : null));
+        : sqlite !== null
+          ? createSqliteMemoryRepository(sqlite)
+          : (memoryFallback ? createInMemoryMemoryRepository() : null));
     const atlasRepository = options.atlasRepository
       ?? (pool !== null
         ? createPostgresAtlasRepository(pool)
-        : (memoryFallback ? createInMemoryAtlasRepository() : null));
+        : sqlite !== null
+          ? createSqliteAtlasRepository(sqlite)
+          : (memoryFallback ? createInMemoryAtlasRepository() : null));
     const presetRepository = options.presetRepository
       ?? (pool !== null
         ? createPostgresPresetRepository(pool)
-        : (memoryFallback ? createInMemoryPresetRepository() : null));
+        : sqlite !== null
+          ? createSqlitePresetRepository(sqlite)
+          : (memoryFallback ? createInMemoryPresetRepository() : null));
 
     let memory = options.memory ?? null;
     if (memory === null) {

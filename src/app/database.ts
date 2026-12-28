@@ -1,10 +1,13 @@
 /**
  * Database bootstrap for the composition root.
  *
- * The repository layer and every domain module only see the `MemoryRepository`
- * port; this module is the single place that resolves the PostgreSQL URL,
- * creates the pool and applies SQL migrations before services start.
+ * Resolves PostgreSQL first, applies SQL migrations, and when PostgreSQL is
+ * unavailable automatically falls back to a local SQLite file (via Node's
+ * built-in `node:sqlite`) so memories, atlas data and custom presets still
+ * persist across restarts. In-memory repositories are used only if SQLite
+ * itself cannot be opened.
  */
+import type { DatabaseSync } from 'node:sqlite';
 import type { EnvPort } from '../ports/platform.ts';
 import type { PgPool } from '../runtime/storage/postgres.ts';
 import {
@@ -12,19 +15,28 @@ import {
   createPostgresPool,
   DEFAULT_MIGRATIONS_DIR,
 } from '../runtime/storage/postgres.ts';
+import {
+  defaultSqlitePath,
+  openSqliteDatabase,
+} from '../runtime/storage/sqlite-repositories.ts';
 
 export const DEFAULT_LOCAL_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/mcagent';
+
+export type DatabaseKind = 'postgres' | 'sqlite' | 'memory';
 
 export interface OpenDatabaseOptions {
   env?: EnvPort;
   migrationsDir?: string;
   connectionString?: string;
+  sqlitePath?: string;
   max?: number;
   connectionTimeoutMillis?: number;
 }
 
 export interface OpenDatabaseResult {
   pool: PgPool | null;
+  sqlite?: DatabaseSync | null;
+  kind?: DatabaseKind;
   connectionString: string;
   appliedMigrations: string[];
 }
@@ -35,6 +47,12 @@ export function resolveDatabaseUrl(env: Pick<EnvPort, 'get'>): string {
   const fallback = env.get('DATABASE_URL')?.trim();
   if (fallback) return fallback;
   return DEFAULT_LOCAL_DATABASE_URL;
+}
+
+export function resolveSqlitePath(env?: Pick<EnvPort, 'get'>): string {
+  const explicit = env?.get('MC_AGENT_SQLITE_PATH')?.trim();
+  if (explicit) return explicit;
+  return defaultSqlitePath();
 }
 
 const UNAVAILABLE_PG_CODES = new Set([
@@ -72,21 +90,39 @@ export async function openDatabase(
       pool,
       options.migrationsDir ?? DEFAULT_MIGRATIONS_DIR,
     );
-    return { pool, connectionString, appliedMigrations };
+    return { pool, sqlite: null, kind: 'postgres', connectionString, appliedMigrations };
   } catch (error: unknown) {
     await pool.end().catch(() => undefined);
     if (!isDatabaseUnavailableError(error)) {
       throw error;
     }
     const reason = error instanceof Error ? error.message : String(error);
-    console.warn(
-      `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) — using in-memory repositories (data resets on restart).`,
-    );
-    return {
-      pool: null,
-      connectionString,
-      appliedMigrations: [],
-    };
+    const sqlitePath = options.sqlitePath ?? resolveSqlitePath(env);
+    try {
+      const sqlite = openSqliteDatabase(sqlitePath);
+      console.warn(
+        `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) — falling back to SQLite (${sqlitePath}).`,
+      );
+      return {
+        pool: null,
+        sqlite,
+        kind: 'sqlite',
+        connectionString: `sqlite:${sqlitePath}`,
+        appliedMigrations: [],
+      };
+    } catch (sqliteError: unknown) {
+      const sqliteReason = sqliteError instanceof Error ? sqliteError.message : String(sqliteError);
+      console.warn(
+        `[MinecraftAgentMux] PostgreSQL unavailable (${reason}) and SQLite failed (${sqliteReason}) — using in-memory repositories.`,
+      );
+      return {
+        pool: null,
+        sqlite: null,
+        kind: 'memory',
+        connectionString,
+        appliedMigrations: [],
+      };
+    }
   }
 }
 
