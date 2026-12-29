@@ -172,7 +172,9 @@ export function mapGotoArgs(args: GotoToolArgs): GotoArgs {
     ...(args.dimension !== undefined ? { dimension: args.dimension } : {}),
     allowBreak: args.allowBreak,
     allowPlace: args.allowPlace,
+    allowWater: args.allowWater,
     background: args.background,
+    ...(args.emergencyEscape !== undefined ? { emergencyEscape: args.emergencyEscape } : {}),
   };
 }
 

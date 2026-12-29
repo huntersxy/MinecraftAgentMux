@@ -13,6 +13,8 @@ import {
   classifyHostile,
   evaluateCombatReadiness,
   filterReachableHostiles,
+  isCombatEngageActive,
+  isProjectileEntityName,
   decideEncounterAction,
   computeFleeOrigin,
   isPlayerSource,
@@ -27,7 +29,6 @@ import {
   AUTO_EAT_UNKNOWN_INVENTORY_RETRY_MS,
   AUTO_SLEEP_COOLDOWN_MS,
   BODYGUARD_MAX_HITS,
-  COMBAT_ENGAGE_TIMEOUT_MS,
   DEATH_SAFETY_LOCK_MS,
   DEATH_SAFETY_RECORD_INTERVAL_MS,
   DEFENSE_SAFE_CONFIRM_MS,
@@ -53,7 +54,6 @@ import {
   NIGHT_SAFETY_TIMEOUT_MS,
   OWNER_ONLINE_SCAN_RADIUS,
   REFLEX_DECISION_PRIORITY,
-  REFLEX_MAX_HITS,
   RESPAWN_SAFETY_TIMEOUT_MS,
   THREAT_DEFAULT_DEBOUNCE_MS,
   THREAT_DEFAULT_MAX_AGE_MS,
@@ -433,7 +433,7 @@ export class ReflexEngine {
     if (!this.#config.enabled || !this.#config.underAttackDefense) {
       return this.#decide(noneDecision(this.#config.enabled ? 'defense_disabled' : 'disabled'));
     }
-    if (!isHazardThreatKind(threat.kind) && this.#mobWorkBusyProbe?.() === true) {
+    if (!isHazardThreatKind(threat.kind) && this.#mobWorkBusyProbe?.() === true && !this.#defense.active) {
       return this.#decide(noneDecision('mob_threat_yielded_to_explicit_work'));
     }
     this.#record('reflex_alert', {
@@ -739,25 +739,33 @@ export class ReflexEngine {
       ...(options.unattributed !== undefined ? { unattributed: options.unattributed } : {}),
     });
     if (context.attacker && !isPlayerSource(context.attacker)) {
-      this.#deps.entities?.markAttackerProvoked?.(context.attacker);
+      const attackerName = typeof context.attacker === 'object' && context.attacker !== null
+        ? (context.attacker as Record<string, unknown>)['name']
+        : undefined;
+      if (!isProjectileEntityName(attackerName)) {
+        this.#deps.entities?.markAttackerProvoked?.(context.attacker);
+      }
     }
     this.#defense = noteDefenseHit(this.#defense, now, {
       ...(context.attacker ? { attacker: context.attacker } : {}),
       ...(context.evadeFrom ? { evadeFrom: context.evadeFrom } : {}),
       unattributed: context.unattributed,
     });
-    if (this.#isEscapeInProgress()) {
+    if (this.#isEscapeInProgress() || isCombatEngageActive() || this.#navigation?.isRecentlyStopped?.(6000) === true) {
       return this.#decide({
         action: 'wait',
-        reason: 'escape_in_progress',
+        reason: isCombatEngageActive()
+          ? 'explicit_attack_in_progress'
+          : this.#navigation?.isRecentlyStopped?.(6000) === true
+            ? 'nav_recently_stopped'
+            : 'escape_in_progress',
         priority: REFLEX_DECISION_PRIORITY.defensePending,
         urgency: 'high',
         detail: { damageReason: damage.reason },
       });
     }
-    if (this.#mobWorkBusyProbe?.() === true) {
-      return this.#decide(noneDecision('mob_attack_yielded_to_explicit_work'));
-    }
+    // Being hit is never yielded to explicit work: standing still taking damage while
+    // "busy" is how bots die mid-task or mid-thought. Always preempt and defend.
     await this.#preempt({
       reason: 'Preempted by under_attack self-defense',
       priority: 'high',
@@ -1217,10 +1225,14 @@ export class ReflexEngine {
     fromThreatSignal: boolean,
   ): Promise<ReflexDecision> {
     if (!this.#config.enabled || !this.#config.underAttackDefense) return noneDecision('defense_disabled');
-    if (this.#isEscapeInProgress()) {
+    if (this.#isEscapeInProgress() || isCombatEngageActive() || this.#navigation?.isRecentlyStopped?.(6000) === true) {
       return {
         action: 'wait',
-        reason: 'escape_in_progress',
+        reason: isCombatEngageActive()
+          ? 'explicit_attack_in_progress'
+          : this.#navigation?.isRecentlyStopped?.(6000) === true
+            ? 'nav_recently_stopped'
+            : 'escape_in_progress',
         priority: REFLEX_DECISION_PRIORITY.defensePending,
         urgency: 'high',
       };
@@ -1303,10 +1315,13 @@ export class ReflexEngine {
     if (epoch !== this.#epoch) return noneDecision('stale');
     const reachableThreats = decisionThreats.filter((t) => !this.isTargetUnreachable(t.entity.id));
     if (reachableThreats.length === 0) return noneDecision('all_threats_unreachable');
+    const readiness = evaluateCombatReadiness(inventory);
+    const fleeHp = readiness.bestWeapon || readiness.shieldEquipped ? 5 : 8;
     const encounter = decideEncounterAction<ReflexEntityRecord>({
       state: { health: normalized.health, position: normalized.position },
       threats: reachableThreats,
-      readiness: evaluateCombatReadiness(inventory),
+      readiness,
+      fleeHealth: fleeHp,
       mode: reflexOnly ? 'free' : this.#policy.mode,
       preset: reflexOnly ? null : this.#policy.preset,
       ownerPos,
@@ -1339,13 +1354,13 @@ export class ReflexEngine {
     const request: ReflexCombatRequest = {
       entityId: target.id,
       targetName,
-      kill: false,
-      maxHits: isBodyguard ? BODYGUARD_MAX_HITS : REFLEX_MAX_HITS,
-      timeoutMs: COMBAT_ENGAGE_TIMEOUT_MS,
+      kill: true,
+      maxHits: isBodyguard ? Math.max(BODYGUARD_MAX_HITS, 20) : 24,
+      timeoutMs: 20_000,
       autoEquip: true,
       useShield: plan.useShield,
       autoFlee: true,
-      dangerHealth: DANGER_HEALTH,
+      dangerHealth: fleeHp,
       allowTerrainModification: false,
     };
     const result = await this.#callCombat(request);
@@ -1427,6 +1442,7 @@ export class ReflexEngine {
     options: FleeDecisionOptions,
   ): Promise<ReflexDecision | null> {
     if (this.#isOnCooldown('idle_flee', FLEE_COOLDOWN_MS)) return null;
+    if (this.#navigation?.isRecentlyStopped?.(6000) === true) return null;
     const position = normalized.position;
     const rawOrigin = readOriginXZ(options.origin);
     const from = rawOrigin ?? (position ? { x: position.x, y: position.y, z: position.z } : null);

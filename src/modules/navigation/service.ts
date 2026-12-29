@@ -130,7 +130,11 @@ export interface GotoArgs {
   readonly allowBreak?: boolean;
   /** Placement is opt-in and additionally requires config + blockOps + inventory. */
   readonly allowPlace?: boolean;
+  /** Allow swimming/wading through water pools instead of detouring or failing. */
+  readonly allowWater?: boolean;
   readonly background?: boolean;
+  /** Lift low-health and damage-spike aborts so critically injured bots can path to safety. */
+  readonly emergencyEscape?: boolean;
   readonly stepMs?: number;
   readonly nodesPerPlan?: number;
   readonly progressive?: boolean;
@@ -151,6 +155,7 @@ export interface FollowArgs {
   readonly dimension?: string;
   readonly allowBreak?: boolean;
   readonly allowPlace?: boolean;
+  readonly allowWater?: boolean;
   readonly background?: boolean;
   /** End as soon as the target is within range instead of following continuously. */
   readonly once?: boolean;
@@ -210,6 +215,8 @@ export interface NavigationTaskResult {
   readonly verified?: boolean;
   readonly route?: NavigationRouteSummary;
   readonly progress?: NavigationProgress;
+  readonly nextToolCall?: { readonly tool: string; readonly arguments: Readonly<Record<string, unknown>> };
+  readonly hint?: string;
 }
 
 export type GotoResult = NavigationTaskResult;
@@ -269,6 +276,8 @@ export interface NavigationServiceDeps {
   readonly guard?: NavigationGuardInput;
   /** Optional build/route protection hook from memory/building modules. */
   readonly protectedBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
+  /** Zone 'place' permission check for navigation scaffold placement (distinct from break permission). */
+  readonly protectedPlaceBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
   /** Optional zone entry guard (`allowEnter: false` zones such as "闲人勿进"). */
   readonly checkEnter?: (position: NavigationPosition) => { readonly allowed: boolean; readonly reason?: string } | null;
   /** Optimization hint: skip pathfinder `isRisky` callback when no no-entry zones exist. */
@@ -292,6 +301,7 @@ interface TaskRecord {
   readonly resolveDone: (result: NavigationTaskResult) => void;
   readonly sequence: number;
   readonly blockedNodes: Set<string>;
+  emergencyEscape: boolean;
   state: NavigationTaskState;
   endedAt: number | null;
   position: NavigationPosition | null;
@@ -356,7 +366,9 @@ interface NormalizedGotoOptions {
   readonly dimension: string | undefined;
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
+  readonly allowWater: boolean;
   readonly background: boolean;
+  readonly emergencyEscape: boolean;
   readonly stepMs: number | undefined;
   readonly nodesPerPlan: number | undefined;
   readonly progressive: boolean | undefined;
@@ -371,6 +383,7 @@ interface NormalizedFollowOptions {
   readonly dimension: string | undefined;
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
+  readonly allowWater: boolean;
   readonly background: boolean;
   readonly once: boolean;
   readonly pollMs: number;
@@ -421,6 +434,7 @@ type FindEntityResult =
 interface RunToGoalOptions {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
+  readonly allowWater?: boolean | undefined;
   readonly stepMs?: number | undefined;
   readonly nodesPerPlan?: number | undefined;
   readonly progressive?: boolean | undefined;
@@ -731,7 +745,9 @@ function validateGotoArgs(args: GotoArgs): Parsed<NormalizedGotoOptions> {
       dimension: dimension.value,
       allowBreak: args.allowBreak === true,
       allowPlace: args.allowPlace === true,
+      allowWater: args.allowWater === true,
       background: args.background === true,
+      emergencyEscape: args.emergencyEscape === true,
       stepMs: stepMs.value,
       nodesPerPlan: nodesPerPlan.value,
       progressive: progressive.value,
@@ -769,6 +785,7 @@ function validateFollowArgs(args: FollowArgs): Parsed<NormalizedFollowOptions> {
       dimension: dimension.value,
       allowBreak: args.allowBreak === true,
       allowPlace: args.allowPlace === true,
+      allowWater: args.allowWater === true,
       background: args.background === true,
       once: once.value === true,
       pollMs: pollMs.value ?? DEFAULT_POLL_MS,
@@ -860,6 +877,7 @@ export class NavigationService {
   private activeTaskId: string | null = null;
   private admissionPending = false;
   private sequence = 0;
+  private lastManualStopAt = 0;
   private releasePromise: Promise<void> = Promise.resolve();
 
   constructor(deps: NavigationServiceDeps) {
@@ -920,6 +938,7 @@ export class NavigationService {
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS;
     const task = this.createTask('goto', ctx, timeoutMs);
+    task.emergencyEscape = options.emergencyEscape;
     this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
     const resolved = await this.resolveTarget(options.target, {
@@ -1027,7 +1046,15 @@ export class NavigationService {
     return result;
   }
 
+  isRecentlyStopped(windowMs = 6000): boolean {
+    if (this.lastManualStopAt <= 0) return false;
+    return this.deps.clock.nowMs() - this.lastManualStopAt < windowMs;
+  }
+
   async stop(taskId?: string, cancelReason = 'Navigation cancelled by mc_stop'): Promise<NavigationStopResult> {
+    if (!/Preempted by|Self-defense|Drowning escape|Hazard nearby|Dense hazard/i.test(cancelReason)) {
+      this.lastManualStopAt = this.deps.clock.nowMs();
+    }
     if (taskId !== undefined) {
       const task = this.tasks.get(taskId);
       if (!task) {
@@ -1171,6 +1198,7 @@ export class NavigationService {
       resolveDone: resolve,
       sequence: ++this.sequence,
       blockedNodes: new Set<string>(),
+      emergencyEscape: false,
       state: 'running',
       endedAt: null,
       position: null,
@@ -1228,6 +1256,9 @@ export class NavigationService {
       ...(task.targetPosition !== null ? { target: task.targetPosition } : {}),
       ...(task.route !== null ? { route: task.route } : {}),
     };
+    const navReason = task.reason ?? '';
+    const wantsTerrainView = (task.state === 'failed' || task.state === 'timeout')
+      && !/^(DANGER_|CANCELLED|DISCONNECTED|BUSY|INVALID_ARGS|DIMENSION_MISMATCH|SAFETY|ZONE_|PROTECTED)/.test(navReason);
     return {
       ok: task.state === 'running' || task.state === 'completed',
       action: task.action,
@@ -1245,7 +1276,9 @@ export class NavigationService {
       ...(task.targetLabel !== null ? { targetLabel: task.targetLabel } : {}),
       ...(task.distance !== null ? { distance: task.distance } : {}),
       ...(task.reason !== null ? { reason: task.reason } : {}),
-      ...(task.message !== null ? { message: task.message } : {}),
+      ...(task.message !== null
+        ? { message: wantsTerrainView && !task.message.includes('drone_image') ? `${task.message}（先看地形：mc_observe({"action":"drone_image","radius":10}) 或无视觉模型用 action:"slices"）` : task.message }
+        : {}),
       ...(task.error !== null ? { error: task.error } : {}),
       ...(task.arrived !== null ? { arrived: task.arrived } : {}),
       ...(task.following !== null ? { following: task.following } : {}),
@@ -1253,6 +1286,12 @@ export class NavigationService {
       ...(task.stale !== null ? { stale: task.stale } : {}),
       ...(task.verified !== null ? { verified: task.verified } : {}),
       ...(task.route !== null ? { route: task.route } : {}),
+      ...(wantsTerrainView
+        ? {
+            nextToolCall: { tool: 'mc_observe', arguments: { action: 'drone_image', radius: 10 } },
+            hint: '寻路受阻先看清地形：调用 nextToolCall 看四格三视图（俯视图+双斜视图+水平剖切面）；若图片显示 [image unavailable] 或你不支持看图，改调 mc_observe({"action":"slices","radius":10}) 看纯文字三视图，然后按图中连通洞道分段 mc_goto。',
+          }
+        : {}),
     };
   }
 
@@ -1978,6 +2017,7 @@ export class NavigationService {
     const result = await this.runToGoal(task, goal, {
       allowBreak,
       allowPlace,
+      allowWater: options.allowWater,
       stepMs: options.stepMs,
       nodesPerPlan: options.nodesPerPlan,
       progressive: options.progressive,
@@ -2076,11 +2116,12 @@ export class NavigationService {
       }
       const safety = await this.checkSafety(task, state);
       if (safety.danger) {
+        const abort = this.safetyAbortInfo(task, safety.danger);
         return {
           state: 'failed',
           reason: safety.danger.reason,
-          message: safety.danger.message,
-          errorDetails: { kind: safety.danger.kind, ...(safety.danger.details !== undefined ? { details: safety.danger.details } : {}) },
+          message: abort.message,
+          errorDetails: abort.details,
           following: wasFollowing,
           endedBy: 'danger',
           position: state.position ?? null,
@@ -2162,6 +2203,7 @@ export class NavigationService {
       const step = await this.runToGoal(task, goal, {
         allowBreak,
         allowPlace,
+        allowWater: options.allowWater,
         stepMs: options.stepMs,
         segmentDeadlineMs,
       });
@@ -2332,6 +2374,7 @@ export class NavigationService {
       ...this.deps.pathfinder,
       allowBreak: options.allowBreak,
       allowPlace: options.allowPlace,
+      allowWater: options.allowWater === true,
       allowParkour: this.config.allowParkour,
       allowSprint: this.config.allowSprint,
       canOpenDoors: this.config.canOpenDoors && typeof this.deps.blockOps?.useBlock === 'function',
@@ -2353,6 +2396,12 @@ export class NavigationService {
         ? {
           isProtected: (block: NormalizedBlockRecord): boolean =>
             protectedBlocks({ x: block.x, y: block.y, z: block.z }, block.name),
+        }
+        : {}),
+      ...(options.allowPlace
+        ? {
+          isPlaceProtected: (block: NormalizedBlockRecord): boolean =>
+            this.isPlaceProtectedPosition({ x: block.x, y: block.y, z: block.z }),
         }
         : {}),
       ...(this.deps.checkEnter !== undefined && this.deps.hasForbiddenEnter?.() !== false
@@ -2440,7 +2489,7 @@ export class NavigationService {
     let resampledAtMove = -1;
     let stalledReplans = 0;
     let buoyancyPulses = 0;
-    const cellVisits = new Map<string, number>();
+    const cellVisits = new Map<string, { count: number; lastAt: number }>();
     for (;;) {
       if (!this.checkpoint(task)) return null;
       if (this.deps.clock.nowMs() >= limit) {
@@ -2475,11 +2524,12 @@ export class NavigationService {
       if (state === null) return null;
       const safety = await this.checkSafety(task, state);
       if (safety.danger) {
+        const abort = this.safetyAbortInfo(task, safety.danger);
         return {
           ok: false,
           reason: safety.danger.reason,
-          message: safety.danger.message,
-          details: { kind: safety.danger.kind, ...(safety.danger.details !== undefined ? { details: safety.danger.details } : {}) },
+          message: abort.message,
+          details: abort.details,
           ...(state.position ? { position: state.position } : {}),
         };
       }
@@ -2498,8 +2548,14 @@ export class NavigationService {
       }
       const current = state.position ?? task.position ?? { x: 0, y: 0, z: 0 };
       const cell = blockKey(current.x, current.y, current.z);
-      const visits = (cellVisits.get(cell) ?? 0) + 1;
-      cellVisits.set(cell, visits);
+      const nowVisitMs = this.deps.clock.nowMs();
+      const prevVisit = cellVisits.get(cell);
+      const visits = prevVisit === undefined
+        ? 1
+        : (cell !== lastCell || nowVisitMs - prevVisit.lastAt >= 1000 ? prevVisit.count + 1 : prevVisit.count);
+      if (prevVisit === undefined || visits !== prevVisit.count) {
+        cellVisits.set(cell, { count: visits, lastAt: nowVisitMs });
+      }
       if (visits > 10) {
         return {
           ok: false,
@@ -2744,12 +2800,13 @@ export class NavigationService {
       if (!this.checkpoint(task)) return null;
       const safety = await this.checkSafety(task, currentState);
       if (safety.danger) {
+        const abort = this.safetyAbortInfo(task, safety.danger);
         return {
           ok: false,
           reason: safety.danger.reason,
-          message: safety.danger.message,
+          message: abort.message,
           state: currentState,
-          details: { kind: safety.danger.kind, ...(safety.danger.details !== undefined ? { details: safety.danger.details } : {}) },
+          details: abort.details,
         };
       }
       const prevPosition = currentState.position ?? task.position;
@@ -2767,9 +2824,9 @@ export class NavigationService {
       const snappedStartMatch = index === 1 && (
         (from.x === expectedFrom.x && from.z === expectedFrom.z && expectedFrom.y === from.y + 1 && (prevPosition.y - from.y) > 0.25)
         || (
-          expectedFrom.y === from.y
-          && Math.abs(prevPosition.x - (expectedFrom.x + 0.5)) <= 0.85
-          && Math.abs(prevPosition.z - (expectedFrom.z + 0.5)) <= 0.85
+          Math.abs(prevPosition.x - (expectedFrom.x + 0.5)) <= 1.5
+          && Math.abs(prevPosition.z - (expectedFrom.z + 0.5)) <= 1.5
+          && Math.abs(expectedFrom.y - prevPosition.y) <= 2
         )
       );
       if (!exactMatch && !snappedStartMatch) {
@@ -2795,7 +2852,10 @@ export class NavigationService {
           if (!this.checkpoint(task)) return null;
         }
         const placeOutcome = await this.applyPlacement(task, place, options, currentState);
-        if (placeOutcome !== true) return placeOutcome;
+        if (placeOutcome !== true) {
+          await this.reclaimScaffoldBlock(task, place);
+          return placeOutcome;
+        }
         if (!this.checkpoint(task)) return null;
         const postPillar = await this.readState();
         if (!postPillar?.position) {
@@ -2809,6 +2869,7 @@ export class NavigationService {
         }
         const postFloor = floorPosition(postPillar.position);
         if (postFloor.y < next.y) {
+          await this.reclaimScaffoldBlock(task, place);
           task.failedMoves += 1;
           return {
             ok: false,
@@ -2820,9 +2881,14 @@ export class NavigationService {
         }
         continue;
       }
+      let placedBridge: PathPlacement | null = null;
       if (place) {
         const placeOutcome = await this.applyPlacement(task, place, options, currentState);
-        if (placeOutcome !== true) return placeOutcome;
+        if (placeOutcome !== true) {
+          await this.reclaimScaffoldBlock(task, place);
+          return placeOutcome;
+        }
+        placedBridge = place;
         if (!this.checkpoint(task)) return null;
       }
       for (const block of breakPositions) {
@@ -2837,8 +2903,12 @@ export class NavigationService {
         if (!this.checkpoint(task)) return null;
       }
       const step = await this.moveOne(task, prevPosition, effectivePrevFloor, next, options, currentState.inWater === true);
-      if (step === null) return null;
+      if (step === null) {
+        if (placedBridge !== null) await this.reclaimScaffoldBlock(task, placedBridge);
+        return null;
+      }
       if (!step.ok) {
+        if (placedBridge !== null) await this.reclaimScaffoldBlock(task, placedBridge);
         return {
           ok: false,
           reason: step.reason,
@@ -2869,7 +2939,15 @@ export class NavigationService {
         };
       }
       const actualFloor = floorPosition(actual);
-      if (actualFloor.x !== next.x || actualFloor.y !== next.y || actualFloor.z !== next.z) {
+      const inWaterBobbing = currentState.inWater === true
+        && actualFloor.x === next.x
+        && actualFloor.z === next.z
+        && Math.abs(actualFloor.y - next.y) <= 1;
+      if (!inWaterBobbing && (actualFloor.x !== next.x || actualFloor.y !== next.y || actualFloor.z !== next.z)) {
+        if (placedBridge !== null
+          && !(placedBridge.x === actualFloor.x && placedBridge.z === actualFloor.z && placedBridge.y === actualFloor.y - 1)) {
+          await this.reclaimScaffoldBlock(task, placedBridge);
+        }
         return { ok: true, arrived: positionSatisfies(actual, goal), state: currentState, replanned: true };
       }
     }
@@ -2902,7 +2980,9 @@ export class NavigationService {
     if (!state) return { ok: false, reason: NAV_REASONS.DISCONNECTED, message: 'World state unavailable before clearing a blocked start' };
     const safety = await this.checkSafety(task, state);
     if (safety.danger) {
-      return { ok: false, reason: safety.danger.reason, message: safety.danger.message, state, details: safety.danger.details };
+      if (result.startPlace !== undefined) await this.reclaimScaffoldBlock(task, result.startPlace);
+      const abort = this.safetyAbortInfo(task, safety.danger);
+      return { ok: false, reason: safety.danger.reason, message: abort.message, state, details: abort.details };
     }
     for (const door of result.startOpenPositions ?? []) {
       const opened = await this.applyOpen(task, door, result.path[0] ?? { x: 0, y: 0, z: 0 }, state);
@@ -2943,11 +3023,11 @@ export class NavigationService {
         state: currentState,
       };
     }
-    if (this.isProtectedPosition(place)) {
+    if (this.isPlaceProtectedPosition(place)) {
       return {
         ok: false,
         reason: 'PROTECTED_BLOCK',
-        message: `Refusing to place a block at protected position ${place.x},${place.y},${place.z}`,
+        message: `Refusing to place scaffold at position ${place.x},${place.y},${place.z} (place or cleanup not permitted)`,
         state: currentState,
       };
     }
@@ -3200,10 +3280,10 @@ export class NavigationService {
     await this.deps.mover.look(lookRequest);
     if (!this.checkpoint(task)) return null;
     const climbing = next.y > from.y;
-    // Calibrate step duration from actual distance to target center (~4.317 blocks/s walk speed).
-    const estimatedMs = Math.round((aimDist / 4.317) * 1000) + (climbing ? 110 : 25);
+    // Calibrate step duration from actual distance to target center (~4.317 blocks/s walk, ~2.2 blocks/s swim).
+    const estimatedMs = Math.round((aimDist / (startingInWater ? 2.2 : 4.317)) * 1000) + (climbing ? 110 : 25);
     const defaultDuration = startingInWater
-      ? Math.max(420, Math.min(600, estimatedMs + 150))
+      ? Math.max(520, Math.min(800, estimatedMs + 100))
       : climbing
         ? Math.max(280, Math.min(480, estimatedMs))
         : Math.max(180, Math.min(420, estimatedMs));
@@ -3212,8 +3292,9 @@ export class NavigationService {
       forward: 1,
       durationMs,
       signal: task.controller.signal,
-      ...(climbing || (startingInWater && next.y >= from.y) ? { jump: true } : {}),
+      ...(climbing || startingInWater ? { jump: true } : {}),
       allowWater: true,
+      ...(task.emergencyEscape ? { emergencyEscape: true } : {}),
       ...(this.config.allowSprint ? { sprint: false } : {}),
     };
     let moved: NavigationMoveResult | null | undefined;
@@ -3277,6 +3358,7 @@ export class NavigationService {
             forward: 1,
             durationMs: 100,
             signal: task.controller.signal,
+            ...(task.emergencyEscape ? { emergencyEscape: true } : {}),
           });
           task.moves += 1;
           if (extraMove?.ok === false) {
@@ -3302,12 +3384,13 @@ export class NavigationService {
     }
     const safety = await this.checkSafety(task, state);
     if (safety.danger) {
+      const abort = this.safetyAbortInfo(task, safety.danger);
       return {
         ok: false,
         reason: safety.danger.reason,
-        message: safety.danger.message,
+        message: abort.message,
         state,
-        details: { kind: safety.danger.kind, ...(safety.danger.details !== undefined ? { details: safety.danger.details } : {}) },
+        details: abort.details,
       };
     }
     if (state.position) {
@@ -3403,7 +3486,16 @@ export class NavigationService {
         this.deps.logger?.debug('navigation safety block read failed', { error: messageOf(error) });
       }
     }
-    const guard: NavigationGuardConfig = { ...this.dangerGuard(null), drowningOxygen: -100 };
+    const baseGuard = this.dangerGuard(null);
+    // Low health and damage spikes never freeze navigation: the bot must still be able
+    // to pathfind to food/chests/base or away from mobs at critical HP.
+    // Lava, drowning, avoidWater and death checks remain active.
+    const guard: NavigationGuardConfig = {
+      ...baseGuard,
+      dangerHealth: 0,
+      damageWindowMax: Number.POSITIVE_INFINITY,
+      drowningOxygen: -100,
+    };
     const now = this.deps.clock.nowMs();
     task.damageWindow = updateDamageWindow(task.damageWindow, {
       health: state.health,
@@ -3426,6 +3518,67 @@ export class NavigationService {
       guard,
     );
     return { danger };
+  }
+
+  private safetyAbortInfo(task: TaskRecord, danger: DangerResult): {
+    readonly message: string;
+    readonly details: Record<string, unknown>;
+  } {
+    const lowHealthBlocked = danger.reason === NAV_REASONS.DANGER_LOW_HEALTH && !task.emergencyEscape;
+    return {
+      message: lowHealthBlocked
+        ? `${danger.message}. Retreat with mc_goto emergencyEscape:true`
+        : danger.message,
+      details: {
+        kind: danger.kind,
+        ...(danger.details !== undefined ? { details: danger.details } : {}),
+        ...(lowHealthBlocked
+          ? { suggestion: '血量过低触发寻路保护。撤退回基地/水源/安全处可用 mc_goto 并传 emergencyEscape:true（仍拦截岩浆/死亡）。无服务器 OP 权限时 /heal、/kill 无效，不要反复尝试；不要在低血下继续挖矿或远行。' }
+          : {}),
+      },
+    };
+  }
+
+  private isPlaceProtectedPosition(position: { readonly x: number; readonly y: number; readonly z: number }): boolean {
+    try {
+      // Check zone 'place' permission via protectedPlaceBlocks; fallback to legacy callback only if absent.
+      if (this.deps.protectedPlaceBlocks !== undefined) {
+        if (this.deps.protectedPlaceBlocks(position, 'cobblestone')) return true;
+      } else if (this.deps.protectedBlocks?.(position, 'cobblestone') === true) {
+        return true;
+      }
+      // Only auto-scaffold where we are also allowed to clean our own blocks back afterwards.
+      return this.deps.protectedBlocks?.(position, 'cobblestone') === true;
+    } catch (error) {
+      this.deps.logger?.debug('navigation place protection check failed', { error: messageOf(error) });
+      return true;
+    }
+  }
+
+  private async reclaimScaffoldBlock(
+    task: TaskRecord,
+    place: { readonly x: number; readonly y: number; readonly z: number; readonly item: string },
+  ): Promise<void> {
+    const blockOps = this.deps.blockOps;
+    if (!blockOps) return;
+    try {
+      // Never touch blocks in zones where breaking them is forbidden.
+      if (this.deps.protectedBlocks?.({ x: place.x, y: place.y, z: place.z }, place.item) === true) return;
+      const live = await this.readBlockAt(place.x, place.y, place.z);
+      // Strict identity check: only dig if the live block IS the exact scaffold block we placed.
+      if (!live?.known || live.isAir || normalizeBlockName(live.name) !== normalizeBlockName(place.item)) return;
+      await blockOps.dig({
+        x: place.x,
+        y: place.y,
+        z: place.z,
+        expectedName: place.item,
+        taskId: task.taskId,
+        reason: 'rollback failed navigation scaffold',
+        signal: task.controller.signal,
+      });
+    } catch (error) {
+      this.deps.logger?.debug('navigation scaffold rollback failed', { error: messageOf(error) });
+    }
   }
 
   private isProtectedPosition(position: { readonly x: number; readonly y: number; readonly z: number }): boolean {

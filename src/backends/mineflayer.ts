@@ -255,6 +255,7 @@ interface MineflayerBotLike {
   equip(item: MineflayerItemLike, destination: string): Promise<void>;
   updateHeldItem?: () => void;
   setQuickBarSlot(slot: number): void;
+  unequip?: (destination: string) => Promise<void>;
   _syncWindow?: (window: MineflayerWindowLike) => Promise<void>;
   recipesAll(itemId: number, metadata: null, craftingTable: boolean): MineflayerRecipeLike[];
   recipesFor(itemId: number, metadata: null, minResultCount: number, craftingTable: MineflayerBlockLike | null): MineflayerRecipeLike[];
@@ -330,6 +331,15 @@ interface TaskRuntimeLike {
 const CHAT_LOG_LIMIT = 300;
 const MAX_REACH = 4.5;
 
+interface WaterSourceInfo {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly distance: number;
+  readonly openAbove: boolean;
+  readonly visibleNow: boolean;
+}
+
 const CAPABILITIES = Object.freeze({
   connect: true,
   status: true,
@@ -378,7 +388,7 @@ function parseActionBarMetrics(text: string): Record<string, number> {
   return metrics;
 }
 
-function readActiveEffects(bot: MineflayerBotLike): UnknownRecord[] {
+function readActiveEffects(bot: MineflayerBotLike, effectNames?: ReadonlyMap<number, string>): UnknownRecord[] {
   const raw = bot.entity?.effects;
   if (!raw || typeof raw !== 'object') return [];
   const regEffects = (bot.registry as unknown as { effects?: Record<string, { name?: string } | undefined> } | null)?.effects;
@@ -387,7 +397,7 @@ function readActiveEffects(bot: MineflayerBotLike): UnknownRecord[] {
     const eff = raw[key];
     if (!eff) continue;
     const id = typeof eff.id === 'number' ? eff.id : Number(key);
-    const name = (Number.isFinite(id) ? regEffects?.[String(id)]?.name : undefined) ?? `effect_${key}`;
+    const name = (Number.isFinite(id) ? (effectNames?.get(id) ?? regEffects?.[String(id)]?.name) : undefined) ?? `effect_${key}`;
     out.push({
       id: Number.isFinite(id) ? id : null,
       name,
@@ -548,6 +558,14 @@ export class MineflayerBackend extends EventEmitter {
   private _pendingDeathMessage: { at: number; text: string } | null = null;
   private _lastActionBar: { at: number; text: string; metrics: Record<string, number> } | null = null;
   private readonly _damageTypeNames = new Map<number, string>();
+  private readonly _mobEffectNames = new Map<number, string>();
+  private _customPayloadCounts: Map<string, number> | undefined;
+  private _waterSourceCache: { at: number; key: string; sources: WaterSourceInfo[] } | null = null;
+  private _bridgeHttpOrigin: string | null = null;
+  private _serverModVitals: { at: number; data: UnknownRecord | null } | null = null;
+  private _serverModVitalsInflight: Promise<void> | null = null;
+  private _serverDigSpeedCache: Map<string, { at: number; info: UnknownRecord }> | undefined;
+  private _regenStall: { health: number; since: number } | null = null;
   private readonly _observedHostileIds = new Set<number>();
   private readonly _observedHostileNames = new Set<string>();
 
@@ -626,6 +644,9 @@ export class MineflayerBackend extends EventEmitter {
     this.moddedRegistry = null;
     this.worldIdentity = null;
     this._damageTypeNames.clear();
+    this._mobEffectNames.clear();
+    this._customPayloadCounts?.clear();
+    this._waterSourceCache = null;
 
     // Pre-fetch modded registry snapshot BEFORE createBot() so bot.registry can be patched
     // before prismarine-block / prismarine-item / prismarine-recipe initialize on inject_allowed.
@@ -674,6 +695,14 @@ export class MineflayerBackend extends EventEmitter {
         this.logger.warn('modded registry fetch failed (continuing without it)', errorMessage(e));
       }
     }
+    if (fetchedModReg?.url && /^https?:\/\//.test(fetchedModReg.url)) {
+      try {
+        this._bridgeHttpOrigin = new URL(fetchedModReg.url).origin;
+      } catch {
+        this._bridgeHttpOrigin = null;
+      }
+    }
+    this._serverModVitals = null;
 
     const t0 = Date.now();
     try {
@@ -782,23 +811,31 @@ export class MineflayerBackend extends EventEmitter {
         bot._client.on('update_view_distance', captureViewDistance);
         bot._client.on('simulation_distance', captureViewDistance);
 
-        // Capture dynamic minecraft:damage_type registry sent during configuration
-        // (1.20.5+ segmented registry_data). Works for vanilla and all mod damage types.
-        const captureDamageTypeRegistry = (packet: unknown): void => {
+        // Capture dynamic damage_type and modded mob_effect registries from registry_data.
+        const captureDynamicRegistries = (packet: unknown): void => {
           const pkt = asRecord(packet);
           const regId = typeof pkt['id'] === 'string' ? pkt['id'].replace(/^minecraft:/, '') : '';
-          if (regId === 'damage_type' && Array.isArray(pkt['entries'])) {
-            this._damageTypeNames.clear();
+          if ((regId === 'damage_type' || regId === 'mob_effect') && Array.isArray(pkt['entries'])) {
+            const target = regId === 'damage_type' ? this._damageTypeNames : this._mobEffectNames;
+            target.clear();
             for (let i = 0; i < pkt['entries'].length; i += 1) {
               const entry = asRecord(pkt['entries'][i]);
               const key = entry['key'];
               if (typeof key === 'string' && key.trim() !== '') {
-                this._damageTypeNames.set(i, key.trim());
+                target.set(i, key.trim());
               }
             }
           }
         };
-        bot._client.on('registry_data', captureDamageTypeRegistry);
+        bot._client.on('registry_data', captureDynamicRegistries);
+        bot._client.on('custom_payload', (packet: unknown): void => {
+          const ch = asRecord(packet)['channel'];
+          if (typeof ch === 'string' && ch.length > 0) {
+            const map = this._customPayloadCounts ?? new Map<string, number>();
+            map.set(ch, (map.get(ch) ?? 0) + 1);
+            this._customPayloadCounts = map;
+          }
+        });
 
         if (fetchedModReg?.snapshot) {
           const snapshot = fetchedModReg.snapshot;
@@ -1233,7 +1270,7 @@ export class MineflayerBackend extends EventEmitter {
         const selfPos = bot.entity?.position;
         const freshSource = source && Date.now() - source.at <= 1500 ? source : null;
         source = null;
-        const activeEffects = readActiveEffects(bot);
+        const activeEffects = readActiveEffects(bot, this._mobEffectNames);
         this._lastDamage = {
           at: Date.now(),
           damage,
@@ -1433,20 +1470,292 @@ export class MineflayerBackend extends EventEmitter {
       lastDamage: this._lastDamage,
       lastDeath: this._lastDeath,
       observedHostiles: [...this._observedHostileNames],
-      activeEffects: readActiveEffects(bot),
+      activeEffects: readActiveEffects(bot, this._mobEffectNames),
       actionBar: this._lastActionBar,
-      modVitals: {
-        actionBarMetrics: this._lastActionBar?.metrics ?? {},
-        activeEffects: readActiveEffects(bot),
-        source: this._lastActionBar ? 'actionbar' : 'none',
-      },
+      modVitals: ((): UnknownRecord => {
+        const srvData = this._serverModVitals?.data ?? null;
+        const hyd = this._extractThirstInfoFromServerMod(srvData);
+        return {
+          actionBarMetrics: this._lastActionBar?.metrics ?? {},
+          activeEffects: readActiveEffects(bot, this._mobEffectNames),
+          source: srvData ? 'server-compat-snapshot' : (this._lastActionBar ? 'actionbar' : 'none'),
+          thirst: hyd?.level ?? this._thirstMetric(),
+          thirstMax: hyd?.max ?? 20,
+          quenched: hyd?.quenched ?? null,
+          nutrition: this._extractNutritionFromServerMod(srvData),
+          customPayloadChannels: [...(this._customPayloadCounts ?? new Map<string, number>()).keys()].slice(0, 8),
+        };
+      })(),
       entityCount: Object.keys(bot.entities ?? {}).length,
       playerCount: Object.keys(playersMap).length,
       players: Object.keys(playersMap)
         .slice(0, 20)
         .map((name) => ({ name, ping: playersMap[name]?.ping ?? null })),
+      nearbyWater: ((): UnknownRecord => {
+        const list = this._nearbyWaterSources(bot, 10, 8);
+        const usable = list.filter((w) => w.visibleNow && w.openAbove);
+        const nearestUsable = usable[0] ?? null;
+        const nearestAny = list[0] ?? null;
+        return {
+          nearest: nearestUsable,
+          nearestAny,
+          sources: list.slice(0, 4),
+          hasReachableWaterHere: usable.some((w) => w.distance <= 4.1),
+          hint: nearestUsable
+            ? (usable.some((w) => w.distance <= 4.1)
+              ? `当前位置可直接右键水源 (${nearestUsable.x},${nearestUsable.y},${nearestUsable.z}) 装水`
+              : `附近有露天可见水源 (${nearestUsable.x},${nearestUsable.y},${nearestUsable.z})，先 mc_goto 走到其旁 2~3 格岸边再装水`)
+            : nearestAny
+              ? `附近水源均被石头遮挡（最近 (${nearestAny.x},${nearestAny.y},${nearestAny.z})），当前石缝/墙后位置装不到水，请绕到水源露天侧再装`
+              : '附近 10 格内没有水源，不要原地尝试装水',
+        };
+      })(),
+      warnings: this._healthWarnings(bot.health ?? null, bot.food ?? null),
       capabilities: this.capabilities(),
     };
+  }
+
+  private _thirstMetric(): number | null {
+    const m = this._lastActionBar?.metrics;
+    if (!m) return null;
+    const v = m['thirst'] ?? m['water'];
+    return typeof v === 'number' ? v : null;
+  }
+
+  private async _refreshServerModVitals(bot: MineflayerBotLike): Promise<void> {
+    const base = this._bridgeHttpOrigin;
+    const playerName = bot.username;
+    if (!base || !playerName) return;
+    const now = Date.now();
+    if (this._serverModVitals && now - this._serverModVitals.at < 3000) return;
+    if (this._serverModVitalsInflight !== null) return this._serverModVitalsInflight;
+    this._serverModVitalsInflight = (async () => {
+      try {
+        const res = await fetch(`${base}/context/v1/players/${encodeURIComponent(playerName)}/snapshot`, {
+          signal: AbortSignal.timeout(1200),
+        });
+        if (!res.ok) {
+          this._serverModVitals = { at: Date.now(), data: null };
+          return;
+        }
+        const body = asRecord(await res.json());
+        const mv = body['modVitals'];
+        this._serverModVitals = { at: Date.now(), data: isRecord(mv) ? mv : null };
+      } catch {
+        this._serverModVitals = { at: Date.now(), data: null };
+      } finally {
+        this._serverModVitalsInflight = null;
+      }
+    })();
+    return this._serverModVitalsInflight;
+  }
+
+  private _extractThirstInfoFromServerMod(
+    data: UnknownRecord | null,
+  ): { level: number; max: number; quenched: number | null; exhaustion: number | null } | null {
+    if (!data) return null;
+    const att = data['attachments'];
+    if (isRecord(att)) {
+      for (const [k, v] of Object.entries(att)) {
+        if (!k.startsWith('thirst:') || !isRecord(v)) continue;
+        const level = v['thirst'];
+        if (typeof level === 'number' && Number.isFinite(level)) {
+          return {
+            level,
+            max: 20,
+            quenched: typeof v['quenched'] === 'number' ? v['quenched'] : null,
+            exhaustion: typeof v['exhaustion'] === 'number' ? v['exhaustion'] : null,
+          };
+        }
+      }
+    }
+    const nbt = data['nbtSummary'];
+    if (isRecord(nbt) && typeof nbt['thirst'] === 'number') {
+      return { level: nbt['thirst'], max: 20, quenched: typeof nbt['thirst_quenched'] === 'number' ? nbt['thirst_quenched'] : null, exhaustion: null };
+    }
+    return null;
+  }
+
+  private _extractNutritionFromServerMod(data: UnknownRecord | null): UnknownRecord | null {
+    if (!data) return null;
+    const att = data['attachments'];
+    if (isRecord(att)) {
+      for (const [k, v] of Object.entries(att)) {
+        if (isRecord(v) && /dynamicnutrition/i.test(k) && isRecord(v['values'])) {
+          return {
+            values: v['values'],
+            status: typeof v['lastStatus'] === 'string' ? v['lastStatus'] : null,
+            categoryStatus: isRecord(v['effectStatus']) ? v['effectStatus'] : null,
+            savedFoodPoints: typeof v['savedFoodPoints'] === 'number' ? v['savedFoodPoints'] : null,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  private async _fetchServerDigSpeeds(
+    bot: MineflayerBotLike,
+    positions: readonly { x: number; y: number; z: number }[],
+    force = false,
+  ): Promise<void> {
+    const base = this._bridgeHttpOrigin;
+    const playerName = bot.username;
+    if (!base || !playerName || positions.length === 0) return;
+    const now = Date.now();
+    const need = force
+      ? positions
+      : positions.filter((p) => !this._serverDigSpeedFresh(p.x, p.y, p.z, bot, now));
+    if (need.length === 0) return;
+    try {
+      const res = await fetch(`${base}/context/v1/players/${encodeURIComponent(playerName)}/dig-speed`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ positions: need.slice(0, 32).map((p) => ({ x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) })) }),
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!res.ok) return;
+      const body = asRecord(await res.json());
+      if (!Array.isArray(body['entries'])) return;
+      const cache = this._serverDigSpeedCache ?? new Map<string, { at: number; info: UnknownRecord }>();
+      this._serverDigSpeedCache = cache;
+      if (cache.size > 256) cache.clear();
+      for (const row of body['entries']) {
+        if (!isRecord(row)) continue;
+        const rx = Number(row['x']);
+        const ry = Number(row['y']);
+        const rz = Number(row['z']);
+        if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) continue;
+        if (row['loaded'] === false) continue;
+        const rawSpeeds = row['itemSpeeds'];
+        const normSpeeds: Record<string, number> = {};
+        if (isRecord(rawSpeeds)) {
+          for (const [sk, sv] of Object.entries(rawSpeeds)) {
+            if (typeof sv === 'number' && Number.isFinite(sv)) normSpeeds[normalizeItemName(sk)] = sv;
+          }
+        }
+        cache.set(`${rx},${ry},${rz}`, { at: Date.now(), info: { ...row, itemSpeeds: normSpeeds } });
+      }
+    } catch {
+      /* fall back to local digTime / local tool table */
+    }
+  }
+
+  private _serverDigSpeedFresh(x: number, y: number, z: number, bot: MineflayerBotLike, now = Date.now()): boolean {
+    const entry = this._serverDigSpeedCache?.get(`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`);
+    if (!entry || now - entry.at > 3000) return false;
+    const rawCachedHeld = entry.info['heldItem'];
+    const cachedHeld = typeof rawCachedHeld === 'string' ? normalizeItemName(rawCachedHeld) : '';
+    const currentHeld = normalizeItemName(bot.heldItem?.name ?? '');
+    const norm = (n: string): string => (n === 'air' || n === 'minecraft:air' ? '' : n);
+    return norm(cachedHeld) === norm(currentHeld);
+  }
+
+  private _cachedServerDig(x: number, y: number, z: number, bot: MineflayerBotLike): UnknownRecord | null {
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    const fz = Math.floor(z);
+    if (!this._serverDigSpeedFresh(fx, fy, fz, bot)) return null;
+    return this._serverDigSpeedCache?.get(`${fx},${fy},${fz}`)?.info ?? null;
+  }
+
+  private _inventoryItemCounts(bot: MineflayerBotLike): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const slot of bot.inventory?.slots ?? []) {
+      if (!slot || typeof slot.name !== 'string' || slot.name === '') continue;
+      const name = normalizeItemName(slot.name);
+      counts.set(name, (counts.get(name) ?? 0) + (typeof slot.count === 'number' ? slot.count : 1));
+    }
+    return counts;
+  }
+
+  private _diffInventoryCounts(before: Map<string, number>, after: Map<string, number>): { added: { name: string; count: number }[]; removed: { name: string; count: number }[] } {
+    const names = new Set<string>([...before.keys(), ...after.keys()]);
+    const added: { name: string; count: number }[] = [];
+    const removed: { name: string; count: number }[] = [];
+    for (const n of names) {
+      const d = (after.get(n) ?? 0) - (before.get(n) ?? 0);
+      if (d > 0) added.push({ name: n, count: d });
+      else if (d < 0) removed.push({ name: n, count: -d });
+    }
+    return { added, removed };
+  }
+
+  private _nearbyWaterSources(
+    bot: MineflayerBotLike,
+    radius = 10,
+    maxCount = 4,
+  ): WaterSourceInfo[] {
+    const ent = bot.entity;
+    if (!ent) return [];
+    const cx = Math.floor(ent.position.x);
+    const cy = Math.floor(ent.position.y);
+    const cz = Math.floor(ent.position.z);
+    const key = `${String(cx)},${String(cy)},${String(cz)},${String(radius)}`;
+    const now = Date.now();
+    if (this._waterSourceCache?.key === key && now - this._waterSourceCache.at < 2500) {
+      return this._waterSourceCache.sources.slice(0, maxCount);
+    }
+    const eye = ent.position.offset(0, 1.62, 0);
+    const found: WaterSourceInfo[] = [];
+    for (let dy = -6; dy <= 5; dy += 1) {
+      const y = cy + dy;
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        for (let dx = -radius; dx <= radius; dx += 1) {
+          const pos = new Vec3(cx + dx, y, cz + dz);
+          const block = bot.blockAt(pos, false);
+          if (!block || !isWaterBlockName(block.name)) continue;
+          const meta = asRecord(block)['metadata'];
+          if (typeof meta === 'number' && meta > 0) continue;
+          const above = bot.blockAt(pos.offset(0, 1, 0), false);
+          const openAbove = above?.boundingBox !== 'block';
+          let visibleNow = false;
+          try {
+            visibleNow = this._checkLineOfSight(bot, pos.offset(0.5, 0.85, 0.5), [pos]);
+          } catch {
+            visibleNow = false;
+          }
+          found.push({
+            x: pos.x, y: pos.y, z: pos.z,
+            distance: r3(eye.distanceTo(pos.offset(0.5, 0.5, 0.5))),
+            openAbove, visibleNow,
+          });
+        }
+      }
+    }
+    found.sort((a, b) => {
+      const rankA = (a.visibleNow ? 2 : 0) + (a.openAbove ? 1 : 0);
+      const rankB = (b.visibleNow ? 2 : 0) + (b.openAbove ? 1 : 0);
+      return rankB !== rankA ? rankB - rankA : a.distance - b.distance;
+    });
+    const sources = found.slice(0, Math.max(maxCount, 6));
+    this._waterSourceCache = { at: now, key, sources };
+    return sources.slice(0, maxCount);
+  }
+
+  private _healthWarnings(health: number | null, food: number | null): UnknownRecord[] {
+    const warnings: UnknownRecord[] = [];
+    if (typeof health === 'number' && health > 0 && health <= DANGER_HEALTH) {
+      warnings.push({
+        code: 'LOW_HEALTH',
+        message: `Health is low (${Math.round(health * 10) / 10}/20). Movement and combat are NOT locked: eat food via mc_inventory({action:"eat"}) to regenerate or retreat to a safe area; /heal and /kill do not work without server permission.`,
+      });
+    }
+    if (typeof health === 'number' && health > 0 && health < 20 && typeof food === 'number' && food >= 18) {
+      const now = Date.now();
+      const stall = this._regenStall ?? null;
+      if (!stall || health >= stall.health) {
+        this._regenStall = { health, since: now };
+      } else if (now - stall.since >= 45000) {
+        warnings.push({
+          code: 'REGEN_STALLED',
+          message: 'HP has not increased for 45s despite food>=18 (server natural regen may be off or blocked by a mod/debuff). Retreat to a safe spot with mc_goto emergencyEscape:true; do not spam /kill or /heal.',
+        });
+      }
+    } else {
+      this._regenStall = null;
+    }
+    return warnings;
   }
 
   async observe(args: UnknownRecord = {}): Promise<UnknownRecord> {
@@ -1458,6 +1767,7 @@ export class MineflayerBackend extends EventEmitter {
     const includeEntities = args['includeEntities'] !== false;
     const includeInventory = args['includeInventory'] !== false;
     const chatLimit = clampInt(args['chatLimit'], 0, 50, 5);
+    await this._refreshServerModVitals(bot);
     const st = this.state();
     const out: UnknownRecord = {
       backend: 'mineflayer',
@@ -1491,15 +1801,11 @@ export class MineflayerBackend extends EventEmitter {
     if (includeInventory) out['inventory'] = this._inventorySnapshot();
     if (chatLimit > 0) out['chat'] = this.chatLog.slice(-chatLimit);
 
-    const warnings: UnknownRecord[] = [];
+    const warnings: UnknownRecord[] = Array.isArray(st['warnings']) ? (st['warnings'] as UnknownRecord[]) : [];
     const gameRec = asRecord(st['game']);
     const gm = typeof gameRec['gameMode'] === 'string' ? gameRec['gameMode'].toLowerCase() : '';
     if (gm !== 'creative' && gm !== 'spectator') {
-      const health = st['health'];
       const food = st['food'];
-      if (typeof health === 'number' && health <= DANGER_HEALTH) {
-        warnings.push({ code: 'LOW_HEALTH', message: `Health is critically low (${health}/20)` });
-      }
       if (typeof food === 'number' && food <= 8) {
         warnings.push({ code: 'LOW_FOOD', message: `Hunger is low (${food}/20)` });
       }
@@ -1904,7 +2210,7 @@ export class MineflayerBackend extends EventEmitter {
       : serverRadius;
     // Always respect the server's view-distance limit.
     const radius = Math.max(8, Math.min(reqRadius, serverRadius));
-    const maxColumns = clampInt(args['maxColumns'], 64, 20_000, 12_000);
+    const maxColumns = clampInt(args['maxColumns'], 64, 120_000, 80_000);
     const step = Math.max(1, Math.ceil(Math.sqrt((radius * 2 + 1) * (radius * 2 + 1) / maxColumns)));
     const ox = Math.floor(entity.position.x);
     const oy = Math.floor(entity.position.y);
@@ -1919,8 +2225,10 @@ export class MineflayerBackend extends EventEmitter {
     const cells: { x: number; z: number; kind: string; blockName: string; height: number; observedAt: number }[] = [];
     const observedAt = Date.now();
     const columnLoaded = new Map<string, boolean>();
+    const probe = new Vec3(0, 0, 0);
     for (let x = minX; x <= maxX; x += step) {
       const cx = Math.floor(x / 16);
+      probe.x = x;
       for (let z = minZ; z <= maxZ; z += step) {
         const cz = Math.floor(z / 16);
         if (typeof getColumn === 'function') {
@@ -1933,11 +2241,13 @@ export class MineflayerBackend extends EventEmitter {
           }
           if (!loaded) continue;
         }
+        probe.z = z;
         for (let y = yTop; y >= yBottom; y -= 1) {
-          const block = bot.blockAt(new Vec3(x, y, z), false);
+          probe.y = y;
+          const block = bot.blockAt(probe, false);
           if (!block) continue;
           const name = block.name;
-          if (!name || isAirBlockName(name)) continue;
+          if (!name || name === 'air' || name === 'cave_air' || name === 'void_air' || isAirBlockName(name)) continue;
           cells.push({ x, z, kind: name, blockName: name, height: y, observedAt });
           break;
         }
@@ -2036,7 +2346,7 @@ export class MineflayerBackend extends EventEmitter {
         for (let x = minX; x <= maxX; x += 1) {
           const name = names[idxOf(x, y, z)] ?? '';
           if (!name) continue;
-          if (!exposed(x, y, z)) continue;
+          if (args['includeInterior'] !== true && !exposed(x, y, z)) continue;
           let pi = paletteIdx.get(name);
           if (pi === undefined) {
             pi = palette.length;
@@ -3153,7 +3463,6 @@ export class MineflayerBackend extends EventEmitter {
       || isWaterBlockName(bot.blockAt(startFeet)?.name)
       || isWaterBlockName(bot.blockAt(startFeet.offset(0, 1, 0))?.name);
     const allowWater = args['allowWater'] === true || startInWater;
-    const emergencyEscape = args['emergencyEscape'] === true;
     const signal = isRecord(args['signal']) ? (args['signal'] as { aborted?: boolean }) : undefined;
     if (
       (typeof args['yaw'] === 'number' && Number.isFinite(args['yaw']))
@@ -3226,14 +3535,8 @@ export class MineflayerBackend extends EventEmitter {
           };
           break;
         }
-        if (!emergencyEscape && typeof bot.health === 'number' && bot.health > 0 && bot.health <= DANGER_HEALTH) {
-          safetyAbort = {
-            reason: 'DANGER_LOW_HEALTH',
-            message: 'Movement stopped at critically low health',
-            details: { health: bot.health },
-          };
-          break;
-        }
+        // Never halt movement solely because HP is low: the bot must still be able
+        // to walk to food, water, base, or away from danger to survive.
       }
     } finally {
       for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) {
@@ -3526,6 +3829,17 @@ export class MineflayerBackend extends EventEmitter {
         : null,
       selectedSlot: bot.quickBarSlot ?? null,
     };
+    const bx = Math.floor(block.position.x);
+    const by = Math.floor(block.position.y);
+    const bz = Math.floor(block.position.z);
+    await this._fetchServerDigSpeeds(bot, [{ x: bx, y: by, z: bz }]);
+    const srvInfo = this._cachedServerDig(bx, by, bz, bot);
+    const serverDig = srvInfo
+      ? {
+          preferredTool: typeof srvInfo['preferredTool'] === 'string' ? srvInfo['preferredTool'] : null,
+          ...(isRecord(srvInfo['itemSpeeds']) ? { itemSpeeds: srvInfo['itemSpeeds'] as Record<string, number> } : {}),
+        }
+      : null;
     const plan = planDigTool({
       block,
       inventory,
@@ -3533,6 +3847,7 @@ export class MineflayerBackend extends EventEmitter {
       moddedTools,
       harvest,
       preserveRequiredHeldWeapon: true,
+      serverDig,
     });
     if (plan.selectedName) {
       if (!plan.needsEquip) return { tool: plan.selectedName, restoreQuickBarSlot: null };
@@ -3584,24 +3899,42 @@ export class MineflayerBackend extends EventEmitter {
     }
     if (plan.needsUnequip) {
       const slots = bot.inventory.slots ?? [];
-      let safeSlot = -1;
       for (let quick = 0; quick < 9; quick++) {
         if (!slots[36 + quick]) {
-          safeSlot = quick;
+          bot.setQuickBarSlot(quick);
+          bot.updateHeldItem?.();
+          await this._waitTicks(1).catch((): void => undefined);
+          if (!bot.heldItem) return { tool: 'bare_hand', restoreQuickBarSlot: null };
           break;
         }
       }
-      if (safeSlot < 0) {
-        return { tool: plan.heldName ?? 'held', restoreQuickBarSlot: null };
+      // Hotbar full: move held tool into an empty main-inventory slot via unequip('hand')
+      // (pre-check guarantees a main-inventory slot exists so nothing is tossed).
+      const hasMainInvSpace = slots.slice(9, 36).some((slot) => !slot);
+      if (hasMainInvSpace && typeof bot.unequip === 'function') {
+        try {
+          await bot.unequip('hand');
+          bot.updateHeldItem?.();
+          await this._waitTicks(1).catch((): void => undefined);
+          if (!bot.heldItem) return { tool: 'bare_hand', restoreQuickBarSlot: null };
+        } catch {
+          /* fall back to non-durability hotbar item */
+        }
       }
-      const priorQuickBar = typeof bot.quickBarSlot === 'number' ? bot.quickBarSlot : null;
-      bot.setQuickBarSlot(safeSlot);
-      const heldAfter = bot.heldItem;
-      if (heldAfter && isDurabilityItem(heldAfter, ctx)) {
-        if (priorQuickBar !== null) bot.setQuickBarSlot(priorQuickBar);
-        return { tool: plan.heldName ?? 'held', restoreQuickBarSlot: null };
+      // Last fallback: a non-durability stack (food/blocks) in hotbar digs at hand speed with zero tool wear.
+      for (let quick = 0; quick < 9; quick++) {
+        const item = slots[36 + quick];
+        if (item && !isDurabilityItem(item, ctx)) {
+          bot.setQuickBarSlot(quick);
+          bot.updateHeldItem?.();
+          await this._waitTicks(1).catch((): void => undefined);
+          const nowHeld = bot.heldItem;
+          if (!nowHeld || !isDurabilityItem(nowHeld, ctx)) {
+            return { tool: nowHeld ? String(nowHeld.name) : 'bare_hand', restoreQuickBarSlot: null };
+          }
+        }
       }
-      return { tool: 'bare_hand', restoreQuickBarSlot: priorQuickBar };
+      return { tool: plan.heldName ?? 'held', restoreQuickBarSlot: null };
     }
     return { tool: plan.heldName ?? 'bare_hand', restoreQuickBarSlot: null };
   }
@@ -3629,11 +3962,31 @@ export class MineflayerBackend extends EventEmitter {
       case 'use_item': {
         const offhand = Boolean(args['offhand']);
         const holdTicks = clampInt(args['holdTicks'], 0, 600, 0);
+        const untilConsumed = args['untilConsumed'] === true;
         const before = itemObj(offhand ? bot.inventory?.slots?.[45] : bot.heldItem);
         if (!before) throw new AgentError(CODES.ACTION_FAILED, 'No item held; nothing to use');
+        const beforeSlot = bot.quickBarSlot;
         bot.activateItem(offhand);
+        let consumedNow = false;
         try {
-          await this._waitTicks(Math.max(2, holdTicks));
+          if (untilConsumed) {
+            const cap = Math.max(2, holdTicks);
+            for (let t = 0; t < cap; t += 2) {
+              await this._waitTicks(Math.min(2, cap - t));
+              const cur = itemObj(offhand ? bot.inventory?.slots?.[45] : bot.heldItem);
+              if (!cur) {
+                consumedNow = true;
+                break;
+              }
+              if (cur.name !== before.name || (typeof cur.count === 'number' && typeof before.count === 'number' && cur.count < before.count)) {
+                consumedNow = true;
+                break;
+              }
+              if (!offhand && bot.quickBarSlot !== beforeSlot) break;
+            }
+          } else {
+            await this._waitTicks(Math.max(2, holdTicks));
+          }
         } finally {
           try {
             bot.deactivateItem();
@@ -3642,12 +3995,56 @@ export class MineflayerBackend extends EventEmitter {
           }
         }
         await this._waitTicks(1).catch((): void => undefined);
+        let autoFilledFrom: { x: number; y: number; z: number } | null = null;
+        let autoFillAdded: { name: string; count: number } | null = null;
+        if (!consumedNow && !offhand && (before.name === 'glass_bottle' || before.name === 'bucket')) {
+          const candidates = this._nearbyWaterSources(bot, 6, 5).filter((w) => w.distance <= 4.1 && w.visibleNow);
+          for (const w of candidates) {
+            const invBefore = this._inventoryItemCounts(bot);
+            await bot.lookAt(new Vec3(w.x + 0.5, w.y + 0.85, w.z + 0.5), true).catch((): void => undefined);
+            await this._waitTicks(2).catch((): void => undefined);
+            bot.activateItem(false);
+            await this._waitTicks(6).catch((): void => undefined);
+            bot.deactivateItem();
+            await this._waitTicks(2).catch((): void => undefined);
+            const diff = this._diffInventoryCounts(invBefore, this._inventoryItemCounts(bot));
+            const producedFilled = diff.added.find((a) => a.name !== before.name && /potion|water|bowl|bucket/.test(a.name));
+            if (producedFilled || diff.removed.some((r) => r.name === before.name)) {
+              consumedNow = true;
+              autoFilledFrom = { x: w.x, y: w.y, z: w.z };
+              autoFillAdded = producedFilled ?? diff.added[0] ?? null;
+              break;
+            }
+          }
+          if (!consumedNow) {
+            const waterSources = this._nearbyWaterSources(bot, 10, 5);
+            const nearest = waterSources[0] ?? null;
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              nearest
+                ? `手持 ${before.name} 未装到水（附近水源距离 ${String(nearest.distance)} 格或视线被挡）`
+                : `手持 ${before.name} 直接对空气/石头右键无法装水：附近 10 格内没有水源`,
+              {
+                reason: 'WATER_SOURCE_REQUIRED',
+                heldItem: before,
+                nearbyWaterSources: waterSources,
+                nearestWater: nearest,
+                suggestion: nearest
+                  ? `先 mc_goto 走到最近水源 ${String(nearest.x)},${String(nearest.y)},${String(nearest.z)} 旁的岸边（离水 2~3 格、不要站进水里），再调 mc_use({target:{kind:"block",x:${String(nearest.x)},y:${String(nearest.y)},z:${String(nearest.z)},face:"up"}})`
+                  : '先用 mc_observe({action:"blocks",blockTypes:["water"],radius:24}) 或三视图找水源位置，走到水源旁再装水，不要原地对石头/空气右键',
+              },
+            );
+          }
+        }
         return {
           backend: 'mineflayer',
           action,
           ok: true,
           used: true,
           holdTicks,
+          consumed: consumedNow,
+          ...(autoFilledFrom !== null ? { autoFilledFrom } : {}),
+          ...(autoFillAdded !== null ? { filledWith: autoFillAdded.name, itemAddedToInventory: autoFillAdded } : {}),
           itemBefore: before,
           itemAfter: itemObj(offhand ? bot.inventory?.slots?.[45] : bot.heldItem),
           state: this.state(),
@@ -3688,10 +4085,37 @@ export class MineflayerBackend extends EventEmitter {
         const dist = this._checkReach(bot, hitPoint);
         if (isDoor) await bot.lookAt(hitPoint, true).catch((): void => undefined);
         if (!isDoor) {
-          if (faceVec) {
-            this._checkFaceLineOfSight(bot, target, faceVec, [target]);
-          } else {
-            this._checkAnyVisibleFaceLineOfSight(bot, target, [target]);
+          try {
+            if (faceVec) {
+              this._checkFaceLineOfSight(bot, target, faceVec, [target]);
+            } else {
+              this._checkAnyVisibleFaceLineOfSight(bot, target, [target]);
+            }
+          } catch (losErr) {
+            const heldNow = normalizeItemName(bot.heldItem?.name ?? '');
+            if (heldNow === 'glass_bottle' || heldNow === 'bucket') {
+              const waterSources = this._nearbyWaterSources(bot, 12, 8);
+              const openWater = waterSources.filter((w) => w.visibleNow && w.openAbove);
+              const alt = openWater[0] ?? null;
+              const details = isRecord(losErr) && isRecord(losErr['details']) ? asRecord(losErr['details']) : {};
+              const rawBlockerName = asRecord(details['blocker'])['name'];
+              const blockerName = typeof rawBlockerName === 'string' ? rawBlockerName : '石头';
+              throw new AgentError(
+                CODES.ACTION_FAILED,
+                `装水失败：从当前站位看不到这格水的可点面（视线被 ${blockerName} 挡住），隔着墙/石头装不了水`,
+                {
+                  reason: 'WATER_LINE_OF_SIGHT_BLOCKED',
+                  blocker: details['blocker'] ?? null,
+                  target: posObj(target),
+                  nearbyWaterSources: waterSources.slice(0, 4),
+                  nearestOpenWater: alt,
+                  suggestion: alt
+                    ? `不要继续对这块被挡的水右键！附近有一处视线通畅的水源 (${alt.x},${alt.y},${alt.z})（距 ${alt.distance} 格）：先 mc_goto 到其旁 2~3 格岸边（避开深水），再对水源 face:"up" 右键装水`
+                    : '当前所在石缝/遮挡区附近没有可直接看到的水面：先 mc_goto 走出石缝或到河边开阔处（或用三视图 drone_image 看地形剖面找洞口水面），再装水',
+                },
+              );
+            }
+            throw losErr;
           }
         }
         const heldBefore = normalizeItemName(bot.heldItem?.name ?? '');
@@ -3706,6 +4130,43 @@ export class MineflayerBackend extends EventEmitter {
           || isOpenableBlock(block)
           || isWorkstationBlockName(block)
           || isBedBlockName(block);
+        if (isFluidContainer && !interactiveTarget && !isCollectibleFluid) {
+          const waterSources = this._nearbyWaterSources(bot, 10, 5);
+          const nearest = waterSources[0] ?? null;
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `容器装水失败：右键目标方块是 ${block.name ?? '未知'}（不是水/液体），对石头等实体方块右键不会装水`,
+            {
+              reason: 'USE_FLUID_TARGET_NOT_FLUID',
+              block: block.name,
+              target: posObj(target),
+              heldItem: heldBefore,
+              nearbyWaterSources: waterSources,
+              nearestWater: nearest,
+              suggestion: nearest
+                ? `当前位置附近其实有水源！最近水源在 (${String(nearest.x)},${String(nearest.y)},${String(nearest.z)})（距离 ${String(nearest.distance)} 格），先 mc_goto 到水源旁 2~3 格岸边，再对水方块本身右键装水，别右键石头`
+                : '附近 10 格内没有水源，先用 mc_observe({action:"blocks",blockTypes:["water"],radius:24}) 找水并走近，别对石头右键',
+            },
+          );
+        }
+        const waterMeta = asRecord(block)['metadata'];
+        if (fillingContainer && isWaterBlockName(block.name) && typeof waterMeta === 'number' && waterMeta > 0) {
+          const waterSources = this._nearbyWaterSources(bot, 10, 5);
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            '这是流动水（非静止水源），玻璃瓶/桶只能装 source 水源',
+            {
+              reason: 'WATER_FLOWING_NOT_SOURCE',
+              block: block.name,
+              metadata: waterMeta,
+              target: posObj(target),
+              nearbyWaterSources: waterSources,
+              suggestion: waterSources.length > 0
+                ? `改用最近静止水源坐标 (${String(waterSources[0]?.x)},${String(waterSources[0]?.y)},${String(waterSources[0]?.z)}) 装水`
+                : '附近 10 格内未找到静止水源，先用水桶倒出水制造水源或扩大搜索范围',
+            },
+          );
+        }
         const shouldPillarInUseBlock = args['allowPillar'] !== false
           && !interactiveTarget
           && !fillingContainer
@@ -3716,7 +4177,42 @@ export class MineflayerBackend extends EventEmitter {
           && this._canPillarJumpPlace(bot, entity, adjacentForPillar, faceVec);
         const wantSneak = args['sneak'] === true;
         const prevSneak = wantSneak ? bot.getControlState('sneak') : false;
+        // Minecraft 1.21.1 AxeItem.playerHasShieldUseIntent blocks right-click stripping/scraping
+        // whenever a shield is in the offhand (slot 45). Temporarily stash the shield into an empty
+        // inventory slot while using an axe on a strippable log/wood block, then restore it.
+        const rawBlockName = normalizeItemName(block.name ?? '');
+        const bareBlockName = rawBlockName.includes(':') ? rawBlockName.slice(rawBlockName.indexOf(':') + 1) : rawBlockName;
+        const isStrippableLog = heldBefore.endsWith('_axe')
+          && !bareBlockName.startsWith('stripped_')
+          && (/_(log|wood|stem|hyphae)$/.test(bareBlockName) || bareBlockName === 'bamboo_block');
+        const offhandItem = bot.inventory?.slots?.[45];
+        const offhandIsShield = isStrippableLog && normalizeItemName(offhandItem?.name ?? '') === 'shield';
+        let stowedShieldSlot: number | null = null;
+        if (offhandIsShield) {
+          for (let s = 9; s <= 35; s += 1) {
+            if (!bot.inventory?.slots?.[s]) {
+              stowedShieldSlot = s;
+              break;
+            }
+          }
+          if (stowedShieldSlot !== null) {
+            try {
+              await bot.clickWindow(45, 0, 0);
+              await bot.clickWindow(stowedShieldSlot, 0, 0);
+              await this._waitTicks(2).catch((): void => undefined);
+            } catch {
+              stowedShieldSlot = null;
+            }
+          } else {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              '无法剥皮：副手持有盾牌且背包已满（0 个空槽），无法临时收纳盾牌绕过 Minecraft 1.21.1 剥皮拦截；请先腾出至少 1 个背包空槽后重试',
+              { reason: 'OFFHAND_SHIELD_INVENTORY_FULL', block: block.name, target: posObj(target) },
+            );
+          }
+        }
         let pillared = false;
+        const invBeforeFill = fillingContainer ? this._inventoryItemCounts(bot) : null;
         try {
           if (shouldPillarInUseBlock) {
             pillared = await this._performPillarJumpPlace(bot, block, adjacentForPillar);
@@ -3741,24 +4237,57 @@ export class MineflayerBackend extends EventEmitter {
               /* ignore */
             }
           }
+          if (stowedShieldSlot !== null) {
+            try {
+              await this._waitTicks(2).catch((): void => undefined);
+              await bot.clickWindow(stowedShieldSlot, 0, 0);
+              await bot.clickWindow(45, 0, 0);
+            } catch {
+              /* best effort restore */
+            }
+          }
         }
         if (!pillared) await this._waitTicks(4);
-        if (fillingContainer && normalizeItemName(bot.heldItem?.name ?? '') === heldBefore) {
-          await bot.lookAt(hitPoint, true).catch((): void => undefined);
+        const checkFillDelta = (): { added: { name: string; count: number }[]; removed: { name: string; count: number }[] } => invBeforeFill !== null
+          ? this._diffInventoryCounts(invBeforeFill, this._inventoryItemCounts(bot))
+          : { added: [], removed: [] };
+        const hasNewFluidItem = (diff: { added: { name: string; count: number }[] }): boolean =>
+          diff.added.some((a) => a.name !== heldBefore && /potion|water|bucket|bowl|bottle/.test(a.name));
+        let fillDiff = checkFillDelta();
+        if (fillingContainer && !hasNewFluidItem(fillDiff) && normalizeItemName(bot.heldItem?.name ?? '') === heldBefore) {
+          await bot.lookAt(target.offset(0.5, 0.88, 0.5), true).catch((): void => undefined);
+          await this._waitTicks(2).catch((): void => undefined);
           bot.activateItem();
-          await this._waitTicks(4);
+          await this._waitTicks(5);
+          try {
+            bot.deactivateItem();
+          } catch {
+            /* ignore */
+          }
+          await this._waitTicks(2).catch((): void => undefined);
+          fillDiff = checkFillDelta();
         }
         const heldAfterInteraction = normalizeItemName(bot.heldItem?.name ?? '');
-        const containerFilled = fillingContainer && heldAfterInteraction !== heldBefore;
+        const containerFilled = fillingContainer && (
+          hasNewFluidItem(fillDiff)
+          || heldAfterInteraction !== heldBefore
+          || (heldAfterInteraction === heldBefore && fillDiff.removed.some((r) => r.name === heldBefore))
+        );
+        const filledAddedItem = fillDiff.added.find((a) => a.name !== heldBefore) ?? null;
         if (fillingContainer && !containerFilled) {
+          const waterSources = this._nearbyWaterSources(bot, 10, 5);
           throw new AgentError(
             CODES.ACTION_FAILED,
-            'Fluid container interaction was not confirmed by the inventory state',
+            '对水源右键了但背包里的瓶子/桶没有变成装水状态（可能被旁边方块挡住或站位偏远）',
             {
               reason: 'BUCKET_FILL_NOT_CONFIRMED',
               block: block.name,
+              metadata: waterMeta ?? null,
               target: posObj(target),
+              distance: r3(dist),
               heldItem: itemObj(bot.heldItem, bot.registry ?? null),
+              nearbyWaterSources: waterSources,
+              suggestion: '先退到水源侧面或正上方 2~3 格开阔无遮挡位置（不要贴着石头缝），再对同一水源 face:"up" 重试；也可调 mc_observe({action:"drone_image",radius:8}) 看四格图确认水面位置',
             },
           );
         }
@@ -3788,7 +4317,13 @@ export class MineflayerBackend extends EventEmitter {
             ? { opened: afterProperties?.['open'] === true || afterProperties?.['open'] === 'true' }
             : {}),
           ...(fillingContainer
-            ? { filled: containerFilled, heldItemAfter: itemObj(bot.heldItem, bot.registry ?? null) }
+            ? {
+                filled: containerFilled,
+                heldItemAfter: itemObj(bot.heldItem, bot.registry ?? null),
+                ...(containerFilled && filledAddedItem !== null
+                  ? { filledWith: filledAddedItem.name, itemAddedToInventory: filledAddedItem, inventoryChanges: fillDiff }
+                  : {}),
+              }
             : {}),
           screen: await this.screen(),
           container: await this.container(),
@@ -3867,8 +4402,15 @@ export class MineflayerBackend extends EventEmitter {
           block = live;
           const t0 = Date.now();
           const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 300000, 30000);
-          let estimatedDigMs = 0;
-          if (typeof bot.digTime === 'function') {
+          if (!this._serverDigSpeedFresh(target.x, target.y, target.z, bot)) {
+            await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
+          }
+          const srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
+          const rawSrvMs = srvDigInfo && typeof srvDigInfo['digTimeMs'] === 'number' ? srvDigInfo['digTimeMs'] : NaN;
+          const serverDigMs = Number.isFinite(rawSrvMs) && rawSrvMs > 0 ? Math.ceil(rawSrvMs) : null;
+          const digTimeSource = serverDigMs !== null ? 'server' : 'local';
+          let estimatedDigMs = serverDigMs ?? 0;
+          if (estimatedDigMs <= 0 && typeof bot.digTime === 'function') {
             try {
               const rawDigMs = bot.digTime(block);
               if (typeof rawDigMs === 'number' && Number.isFinite(rawDigMs) && rawDigMs > 0) {
@@ -3884,20 +4426,35 @@ export class MineflayerBackend extends EventEmitter {
             throw new AgentError(
               CODES.ACTION_FAILED,
               `Block ${block.name} would take ~${estimatedDigMs}ms to dig with ${toolChoice?.tool ?? 'held item'}; refusing to stand still`,
-              { reason: 'DIG_TOO_SLOW', block: block.name, estimatedDigMs, tool: toolChoice?.tool ?? null },
+              { reason: 'DIG_TOO_SLOW', block: block.name, estimatedDigMs, digTimeSource, tool: toolChoice?.tool ?? null },
             );
           }
           const timeoutMs = strictTimeout
             ? requestedTimeoutMs
             : Math.min(capMs, Math.max(requestedTimeoutMs, estimatedDigMs + 5000));
-          if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
-            bot.stopDigging?.();
-            throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
-              reason: 'DIG_TIMEOUT',
-              block: block.name,
-              estimatedDigMs,
-              tool: toolChoice?.tool ?? null,
-            });
+          const origDigTime = bot.digTime;
+          if (serverDigMs !== null && typeof origDigTime === 'function') {
+            bot.digTime = (b: MineflayerBlockLike): number => {
+              const bp = b.position;
+              if (Math.floor(bp.x) === target.x && Math.floor(bp.y) === target.y && Math.floor(bp.z) === target.z) {
+                return serverDigMs;
+              }
+              return origDigTime(b);
+            };
+          }
+          try {
+            if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
+              bot.stopDigging?.();
+              throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
+                reason: 'DIG_TIMEOUT',
+                block: block.name,
+                estimatedDigMs,
+                digTimeSource,
+                tool: toolChoice?.tool ?? null,
+              });
+            }
+          } finally {
+            if (serverDigMs !== null && typeof origDigTime === 'function') bot.digTime = origDigTime;
           }
           await this._waitTicks(1).catch((): void => undefined);
           const after = bot.blockAt(target);
@@ -3914,6 +4471,9 @@ export class MineflayerBackend extends EventEmitter {
             elapsedMs: Date.now() - t0,
             clearedOccluders: clearedOccluders.size,
             tool: toolChoice?.tool ?? null,
+            digTimeMs: estimatedDigMs,
+            digTimeSource,
+            ...(srvDigInfo ? { serverDigSpeed: { preferredTool: srvDigInfo['preferredTool'] ?? null, canHarvestDrops: srvDigInfo['canHarvestDrops'] ?? null, hardness: srvDigInfo['hardness'] ?? null } } : {}),
             state: this.state(),
           };
         } finally {

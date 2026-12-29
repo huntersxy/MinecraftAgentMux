@@ -1115,6 +1115,7 @@ class DefaultSearchService implements SearchService {
     let indexedCandidates = 0;
     let liveScanned = 0;
     let liveScanSucceeded = false;
+    let liveScanError: string | null = null;
     const liveObserved = new Set<string>();
 
     /* 1. persistent index + legacy memory supplement */
@@ -1239,6 +1240,11 @@ class DefaultSearchService implements SearchService {
           liveObserved.clear();
           liveScanned = 0;
           warnings.push(SEARCH_WARNINGS.LIVE_SCAN_FAILED);
+          const errRec = error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+          const rawDet = errRec?.['details'];
+          const det = rawDet && typeof rawDet === 'object' ? (rawDet as Record<string, unknown>) : null;
+          const errs = det && Array.isArray(det['errors']) ? (det['errors'] as unknown[]).slice(0, 2).map((x) => String(x)) : [];
+          liveScanError = [error instanceof Error ? error.message : String(error), ...errs].filter(Boolean).join(' | ').slice(0, 300);
           this.logWarn('acquisition.search: live container scan failed', error);
         }
       }
@@ -1318,6 +1324,7 @@ class DefaultSearchService implements SearchService {
       limit: parsed.limit,
       truncated: total > results.length,
       warnings,
+      ...(liveScanError !== null ? { liveScanError } : {}),
       searchedAt: nowIso,
     };
   }

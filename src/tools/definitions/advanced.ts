@@ -127,12 +127,12 @@ export const smeltTool = defineTool({
   title: 'Plan, start, monitor or collect smelting',
   description:
     '熔炉烧炼流程。action：plan（默认，查方案与燃料）→ start（放入原料/燃料开始烧）→ status（查进度）→ collect（取出成品）。'
-    + '区分参数：input 填要烧的**原料**（如 "raw_iron" 生铁、"iron_ore"）；item 填想要的**成品**（如 "iron_ingot"）。plan/start 需传 input 或 item 至少一个。示例：{"action":"start","input":"raw_iron","count":16}。',
+    +     '区分参数：plan 查方案时必须传 item 指定目标产物（如 {"action":"plan","item":"iron_ingot"}），可加 input 过滤原料；start 投料可传 input 指定原料（如 {"action":"start","input":"raw_iron","count":16}）或传 item 自动选原料。',
   inputSchema: z.object({
     action: z.enum(['plan', 'start', 'status', 'collect']).optional().default('plan')
       .describe('plan (default) | start | status | collect'),
-    input: z.string().min(1).optional().describe('Item to smelt (required for plan/start, e.g. "raw_iron")'),
-    item: z.string().min(1).optional().describe('Optional smelted output item id/name to narrow recipes (alternative to input for plan/start)'),
+    input: z.string().min(1).optional().describe('要烧的原料名（start 投料用，如 raw_iron；plan 里仅作过滤条件，不能单独让 plan 列出配方）'),
+    item: z.string().min(1).optional().describe('想烧成的成品名（plan 必传才能列出 smeltingRecipes，如 iron_ingot）'),
     count: z.number().int().min(1).max(2304).optional().describe('Quantity to smelt or collect'),
     fuel: z.string().min(1).optional().describe('Fuel item id/name (default: best available fuel)'),
     fuelCount: z.number().int().min(1).max(2304).optional().describe('Fuel quantity to load (default: enough for count)'),
@@ -198,7 +198,7 @@ export const gotoTool = defineTool({
   title: 'Go to a position, block, entity, place or waypoint',
   description:
     '单次寻路走到目标（当前维度）。target 按 kind 填写：坐标 {"kind":"position","x":10,"y":64,"z":-5}；附近方块 {"kind":"block","block":"crafting_table","radius":32}；生物/玩家 {"kind":"entity","player":"Steve"}；区域地点 {"kind":"place","label":"基地"}；路点 {"kind":"waypoint","name":"家"}。'
-    + '需挖墙开路传 allowBreak:true，需自动垫方块传 allowPlace:true（默认均 false，建筑保护仍生效）。background:true 立即返回 taskId（不原地等到达）。卡住/没路时用 mc_observe({action:"drone_image"}) 看地形。',
+    + '需挖墙开路传 allowBreak:true，需自动垫方块传 allowPlace:true（默认均 false）。background:true 立即返回 taskId。寻路不会因低血锁死：残血也可直接寻路去食物箱/水源/安全屋回血或撤离（仍保护岩浆/溺水/死亡）。卡住/NO_PATH 时按返回的 nextToolCall 调 mc_observe({"action":"drone_image","radius":10}) 看三视图（不能看图的模型用 action:"slices"）。',
   inputSchema: z.object({
     target: gotoTargetSchema.describe('Destination: position | block | entity | place | waypoint'),
     range: z.number().min(0).max(32).optional().describe('Arrival tolerance in blocks (default: navigation default)'),
@@ -206,8 +206,11 @@ export const gotoTool = defineTool({
     dimension: z.string().min(1).optional().describe('Dimension the target belongs to; omit for the current dimension (no cross-dimension travel)'),
     allowBreak: z.boolean().optional().default(false).describe('Allow breaking blocks to open a route (default false)'),
     allowPlace: z.boolean().optional().default(false).describe('Allow placing temporary blocks to open a route (default false)'),
+    allowWater: z.boolean().optional().default(false).describe('Allow swimming/wading through water pools to reach the target (default false)'),
     background: z.boolean().optional().default(false)
       .describe('Return immediately with a taskId instead of waiting for arrival (cancel with mc_stop)'),
+    emergencyEscape: z.boolean().optional()
+      .describe('低血撤退寻路：true 时解除低血与受伤峰值打断（仍保留死亡/岩浆/溺水/区域保护），用于残血逃回基地/水源/安全处'),
   }),
   annotations: { ...DESTRUCTIVE_ANNOTATIONS, openWorldHint: true },
   requirements: { scope: 'in-world', backendCapabilities: ['goto'] },
@@ -255,8 +258,8 @@ const zoneOriginSchema = z.enum(['active', 'passive']);
 const zoneActionSchema = z.enum(['enter', 'break', 'mine', 'place', 'place_utility', 'interact', 'take', 'store']);
 const zonePolicyOverrideSchema = z.object({
   allowEnter: z.boolean().optional(),
-  allowBreak: z.boolean().optional(),
-  allowMine: z.boolean().optional(),
+  allowBreak: z.boolean().optional().describe('对 base/player_build 强制为 false（保护建筑），传 true 也会被忽略'),
+  allowMine: z.boolean().optional().describe('对 base/player_build 强制为 false（禁止在房屋内挖矿），传 true 也会被忽略'),
   allowPlace: z.boolean().optional(),
   allowPlaceUtility: z.boolean().optional(),
   allowInteract: z.boolean().optional(),
@@ -279,7 +282,7 @@ export const zoneTool = defineTool({
   description:
     '区域标记与权限查询（自动读取附近告示牌）。常用 action：list（默认，列出区域与告示牌）、mark（标记区域，需 kind）、scan（扫描建筑/告示牌）、check（行动前检查某坐标能不能做，传 checkAction 与 position）、mining_plan（矿区下一步挖矿计划）。'
     + 'kind 说明：mine 矿区（优先采矿）、public_building 公共建筑（可用工具方块/拿取，但禁破坏、周边24格禁挖矿）、base 基地、player_build 他人建筑（自动发现，禁破坏/私拿）、farm 农场、protected 保护区。'
-    + '示例：自检 {"action":"check","checkAction":"mine","position":{"x":-20,"y":50,"z":10}}；标矿区 {"action":"mark","kind":"mine","label":"一号矿区","radius":8}。挖矿井直接用 mc_survival({preset:"mc_survival_mine_shaft",...})。',
+    + '示例：自检 {"action":"check","checkAction":"mine","position":{"x":-20,"y":50,"z":10}}；标矿区 {"action":"mark","kind":"mine","label":"一号矿区","radius":8}。挖矿井直接用 mc_survival({preset:"mc_survival_mine_shaft",...})。标记自家基地用 kind:"base" 默认策略（强制禁破坏/禁挖矿），严禁传 policy 放宽挖掘。',
   inputSchema: z.object({
     action: z.enum(['list', 'mark', 'update', 'unmark', 'delete', 'check', 'scan', 'mining_plan']).optional().default('list')
       .describe('list (default) | mark | update | unmark | delete | check | scan | mining_plan'),
@@ -300,7 +303,7 @@ export const zoneTool = defineTool({
       .describe('Horizontal no-mining buffer radius around non-mine zones (default: public_building=24, protected/base=16, player_build=4, farm=12, mine=0; extends at most 10 blocks below foundation, setting 0 disables buffer)'),
     ownerRef: z.string().min(1).max(64).optional().describe('Optional player name associated with the zone'),
     note: z.string().max(500).optional().describe('Optional notes or instructions for AI'),
-    policy: zonePolicyOverrideSchema.optional(),
+    policy: zonePolicyOverrideSchema.optional().describe('通常无需传！base 默认禁止破坏与挖掘，切勿为了方便而覆盖成 true'),
     checkAction: zoneActionSchema.optional().describe('Action to check for action="check" (default "mine")'),
     blockName: z.string().min(1).optional().describe('Target block name when checking break/mine'),
     itemName: z.string().min(1).optional().describe('Item/block name being placed when checking place'),
@@ -332,7 +335,8 @@ export const memoryTool = defineTool({
   category: 'advanced',
   title: 'Cross-session memory, experience and onboarding briefing',
   description:
-    '跨会话长期记忆与经验库。常用 action：briefing（开局简报：基地/箱子坐标、危险点、经验）、search（按 query 搜教训）、remember（存坐标/事实：传 key, category, note 或 value，坐标务必用 pos）、remember_experience（存经验教训：task 和 summary 至少传一个，建议带 lessons/tags；失败经验必须显式传 outcome:"failed" 或 "blocked"，否则会默认记成 completed）。'
+    '跨会话长期记忆与经验库。常用 action：briefing（开局简报）、search（按 query 搜经验）、remember（存坐标/事实：key/category/note/pos，坐标用 pos）、remember_experience（存稳定经验：task 与 summary 至少一个 + lessons；outcome 默认 completed，失败须传 failed/blocked）、forget_experience（清理过期经验：传 id 或 task）。'
+    + '写入铁律：只记稳定的游戏规则/配方/地理/通用操作技巧；禁止记录 MCP 或某工具的临时 bug、保护拦截、临时失败计数或“以后都别用某工具”的结论（修复后会误导后续 bot），这类请求会被拒绝。'
     + '示例：{"action":"remember","key":"chest:home","category":"station","pos":{"x":-255,"y":67,"z":-11},"note":"基地箱子"}；{"action":"remember_experience","task":"挖石镐","summary":"可达工作台直接合成","lessons":["先确认站位靠近工作台"],"tags":["craft"],"outcome":"completed"}。'
     + '注意：chat/plugin 视角为只读，remember 等写入动作会被拒绝。',
   inputSchema: z.looseObject({

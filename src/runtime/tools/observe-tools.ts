@@ -62,7 +62,7 @@ import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
 /* Public types                                                               */
 /* -------------------------------------------------------------------------- */
 
-export type ObserveAction = 'state' | 'scene' | 'drops' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend' | 'views' | 'drone' | 'drone_image' | 'entities';
+export type ObserveAction = 'state' | 'scene' | 'drops' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend' | 'views' | 'drone' | 'drone_image' | 'slices' | 'three_view' | 'entities';
 
 export interface ObserveArgs {
   readonly action?: ObserveAction;
@@ -94,7 +94,7 @@ export interface ObserveToolOptions {
   /** Optional renderer override (defaults to the real PNG renderer). */
   readonly renderer?: ObserveRenderer;
   /** Optional live 3D voxel source. */
-  readonly captureDrone?: (options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string }) => DroneVoxelSnapshot | null;
+  readonly captureDrone?: (options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string; readonly includeInterior?: boolean }) => DroneVoxelSnapshot | null;
   /** Optional session zone manager exposing discovered signs and marked zones. */
   readonly zoneManager?: ZoneManager | null;
 }
@@ -631,36 +631,219 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
   function availableViews(): readonly Record<string, unknown>[] {
     const hasVoxels = deps.captureDrone !== undefined;
     return [
-      { id: 'map_2d', available: mapService !== undefined, action: 'map_image', endpoint: '/api/map/scene' },
-      { id: 'world_3d', available: hasVoxels, action: 'drone', endpoint: '/api/drone/voxels' },
-      { id: 'drone_quad', available: hasVoxels, action: 'drone_image', endpoint: '/api/drone/image?mode=quad' },
+      {
+        id: 'drone_quad', available: hasVoxels, action: 'drone_image',
+        name: '无人机四格三视图（PNG）',
+        purpose: '卡地形、找不到路、看不清洞穴/矿道走向时首选；返回俯视+双斜视角+水平剖切图片',
+        call: 'mc_observe({"action":"drone_image","radius":10})',
+      },
+      {
+        id: 'ascii_slices', available: hasVoxels, action: 'slices',
+        name: '纯文字三视图（ASCII 正交剖面）',
+        purpose: '模型不支持看图或图片显示 [image unavailable] 时使用；返回俯视层+东西竖剖+南北竖剖三张字符图',
+        call: 'mc_observe({"action":"slices","radius":10})',
+      },
+      { id: 'map_2d', available: mapService !== undefined, action: 'map_image', name: '2D 区域地图 PNG', call: 'mc_observe({"action":"map_image"})' },
+      { id: 'world_3d', available: hasVoxels, action: 'drone', name: '原始体素 JSON（数据量大，非必要不调）', call: 'mc_observe({"action":"drone","radius":8})' },
     ];
   }
 
-  function captureDrone(action: 'drone' | 'drone_image' | 'entities', args: ObserveArgs): DroneVoxelSnapshot {
+  function captureDrone(
+    action: 'drone' | 'drone_image' | 'slices' | 'entities',
+    args: ObserveArgs,
+    extra?: { readonly yBelow?: number; readonly yAbove?: number; readonly includeInterior?: boolean; readonly defaultRadius?: number },
+  ): DroneVoxelSnapshot {
     if (deps.captureDrone === undefined) throw bindingUnavailable(
       `mc_observe action="${action}"`, 'backend voxel capture',
+      `当前后端不支持 3D 体素捕获（非临时故障）。可改用 mc_observe({"action":"map_image"}) 查看 2D 区域地图。`,
     );
-    const snapshot = deps.captureDrone(args.radius === undefined ? undefined : { radius: args.radius });
-    if (snapshot === null) throw bindingUnavailable(`mc_observe action="${action}"`, 'live in-world voxel data');
+    const radius = args.radius ?? extra?.defaultRadius;
+    const droneArgs = {
+      ...(radius !== undefined ? { radius } : {}),
+      ...(extra?.yBelow !== undefined ? { yBelow: extra.yBelow } : {}),
+      ...(extra?.yAbove !== undefined ? { yAbove: extra.yAbove } : {}),
+      ...(extra?.includeInterior !== undefined ? { includeInterior: extra.includeInterior } : {}),
+    };
+    let snapshot: DroneVoxelSnapshot | null = null;
+    try {
+      snapshot = deps.captureDrone(droneArgs);
+    } catch (error: unknown) {
+      const errCode = error instanceof AgentError ? error.code : 'VOXEL_CAPTURE_FAILED';
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      throw new AgentError(
+        errCode === 'CAPABILITY_UNAVAILABLE' ? CODES.NOT_IN_WORLD : errCode,
+        `mc_observe action="${action}" 暂时无法采集体素数据：${rawMsg}（drone_image/map_image/slices 渲染能力本身已支持，不是未配置）`,
+        {
+          tool: `mc_observe.${action}`,
+          retryable: true,
+          cause: rawMsg,
+          suggestion: '这通常发生在服务器重启或 bot 断线重连尚未进入世界的窗口期。先调 mc_status 确认 connected=true，再直接重试本调用即可；若急需看平面地形，可先调 mc_observe({"action":"map_image","radius":32}) 或 {"action":"slices"}。',
+          alternatives: ['map_image', 'slices'],
+        },
+      );
+    }
+    if (snapshot === null) {
+      throw new AgentError(
+        CODES.NOT_IN_WORLD,
+        `mc_observe action="${action}" 暂时无法采集体素数据：bot 当前未在世界中或正在重连（渲染能力本身已支持，非未配置）`,
+        {
+          tool: `mc_observe.${action}`,
+          retryable: true,
+          suggestion: '先调 mc_status 确认 connected=true；若刚经历服务器重启，等待 bot 重连进入世界后直接重试本调用即可。急需看平面地形可先试 mc_observe({"action":"map_image","radius":32})。',
+          alternatives: ['map_image', 'slices'],
+        },
+      );
+    }
     return snapshot;
   }
 
   function handleDroneImage(args: ObserveArgs): ToolCallResult {
     const snapshot = captureDrone('drone_image', args);
     const rendered = renderDronePng(snapshot, { mode: 'quad' });
+    const cutY = Math.floor(snapshot.self.y) + 1;
     const metadata = {
-      ok: true, action: 'drone_image', dimension: snapshot.dimension, capturedAt: snapshot.capturedAt,
-      self: snapshot.self, origin: snapshot.origin, radius: snapshot.radius, yMin: snapshot.yMin, yMax: snapshot.yMax,
-      width: rendered.width, height: rendered.height, voxelCount: snapshot.voxels.length,
+      ok: true,
+      action: 'drone_image',
+      title: '无人机四格地形视图（三视图/透视剖面）',
+      dimension: snapshot.dimension,
+      capturedAt: snapshot.capturedAt,
+      self: snapshot.self,
+      origin: snapshot.origin,
+      radius: snapshot.radius,
+      width: rendered.width,
+      height: rendered.height,
+      panels: {
+        topLeft: '左上 SE 3/4：从东南偏上方斜看，看通道朝向与高度差',
+        topRight: '右上 NW 3/4：从西北偏上方斜看，换角度交叉确认洞道',
+        bottomLeft: '左下 TOP DOWN 正俯视：上北(-Z) 下南(+Z) 左西(-X) 右东(+X)，看平面走位路线',
+        bottomRight: `右下 CUT Y=${String(cutY)} 水平剖切：隐藏高于 ${String(cutY)} 的方块，直接看穿头顶岩层/地表盖住的洞穴`,
+      },
+      legend: [
+        '红衣白脸小人 = 你自己(bot)，白色小十字 = 你的精确坐标位置',
+        '暗紫色小人带红色信标 = 敌对怪（危险），绿色信标小人 = 其他玩家',
+        '蓝色半透明 = 水，橙红色 = 岩浆；灰/棕/深色方块 = 石头泥土等实体墙',
+        '黑色空区 = 空气/洞腔/可通行空间（沿着连通的黑色空洞找路线）',
+      ],
+      howToUse: '从四格里找与脚下黑色空洞连通的走廊和下一脚落脚点，用 mc_goto 分段走（每段 8~15 格，看不清就少开 allowBreak）。若图片位置显示 [image unavailable]（当前模型不支持看图），立即改调 mc_observe({"action":"slices"}) 获取纯文字三视图。',
     };
     return {
       content: [
-        { type: 'text', text: JSON.stringify(metadata) },
+        { type: 'text', text: JSON.stringify(metadata, null, 2) },
         { type: 'image', data: rendered.png.toString('base64'), mimeType: 'image/png' },
       ],
       structured: metadata,
     };
+  }
+
+  function handleDroneSlices(args: ObserveArgs): ToolCallResult {
+    const radius = Math.max(4, Math.min(14, Math.round(args.radius ?? 10)));
+    const snapshot = captureDrone('slices', args, {
+      defaultRadius: radius,
+      yBelow: 6,
+      yAbove: 7,
+      includeInterior: true,
+    });
+    const r = snapshot.radius;
+    const px = Math.floor(snapshot.self.x);
+    const py = Math.floor(snapshot.self.y);
+    const pz = Math.floor(snapshot.self.z);
+    const ox = snapshot.origin.x;
+    const oz = snapshot.origin.z;
+    const yMin = snapshot.yMin;
+    const yMax = snapshot.yMax;
+
+    const cellMap = new Map<string, string>();
+    for (const [vx, vy, vz, pIdx] of snapshot.voxels) {
+      const rawName = snapshot.palette[pIdx] ?? '';
+      const name = rawName.replace(/^minecraft:/, '');
+      let ch = '#';
+      if (/^(air|cave_air|void_air)$/.test(name)) ch = ' ';
+      else if (name.includes('water')) ch = '~';
+      else if (name.includes('lava')) ch = '^';
+      else if (name.includes('_ore') || /coal_block|diamond_block/.test(name)) ch = 'o';
+      else if (/log|wood|plank|leaves|stem|hyphae/.test(name)) ch = 'W';
+      else if (/torch|flower|tall_grass|short_grass|grass$|fern|sapling|carpet|snow|vine|ladder|rail|sign|banner|button|lever|chain|lantern|candle|fungus|roots|kelp|seagrass|berry|wheat|carrots|potatoes|cocoa|bed|cobweb/.test(name)) ch = '.';
+      cellMap.set(`${String(vx)},${String(vy)},${String(vz)}`, ch);
+    }
+
+    const symAt = (x: number, y: number, z: number): string => cellMap.get(`${String(x)},${String(y)},${String(z)}`) ?? ' ';
+    const entitySym = (x: number, y: number, z: number, planeAxis: 'xz' | 'xy' | 'zy', planeCoord: number): string | null => {
+      for (const e of snapshot.entities) {
+        const nearPlane = planeAxis === 'xz'
+          ? Math.abs(e.y - (y + 0.5)) <= 1.6
+          : planeAxis === 'xy'
+            ? Math.abs(e.z - (planeCoord + 0.5)) <= 0.85
+            : Math.abs(e.x - (planeCoord + 0.5)) <= 0.85;
+        if (!nearPlane) continue;
+        const ex = Math.floor(e.x);
+        const ey = Math.floor(e.y);
+        const ez = Math.floor(e.z);
+        if (planeAxis === 'xz' && ex === x && ez === z && Math.abs(ey - y) <= 1) return e.isHostile ? '!' : 'P';
+        if (planeAxis === 'xy' && ex === x && (ey === y || ey - 1 === y)) return e.isHostile ? '!' : 'P';
+        if (planeAxis === 'zy' && ez === z && (ey === y || ey - 1 === y)) return e.isHostile ? '!' : 'P';
+      }
+      return null;
+    };
+
+    const cutY = py + 1;
+    const topRows: string[] = [];
+    for (let z = oz - r; z <= oz + r; z += 1) {
+      let row = '';
+      for (let x = ox - r; x <= ox + r; x += 1) {
+        if (x === px && z === pz) { row += '@'; continue; }
+        row += entitySym(x, cutY, z, 'xz', cutY) ?? symAt(x, cutY, z);
+      }
+      topRows.push(row);
+    }
+
+    const xyRows: string[] = [];
+    for (let y = yMax; y >= yMin; y -= 1) {
+      let row = `${String(y).padStart(4, ' ')} |`;
+      for (let x = ox - r; x <= ox + r; x += 1) {
+        if (x === px && y === py) { row += '@'; continue; }
+        row += entitySym(x, y, pz, 'xy', pz) ?? symAt(x, y, pz);
+      }
+      xyRows.push(row);
+    }
+
+    const zyRows: string[] = [];
+    for (let y = yMax; y >= yMin; y -= 1) {
+      let row = `${String(y).padStart(4, ' ')} |`;
+      for (let z = oz - r; z <= oz + r; z += 1) {
+        if (z === pz && y === py) { row += '@'; continue; }
+        row += entitySym(px, y, z, 'zy', px) ?? symAt(px, y, z);
+      }
+      zyRows.push(row);
+    }
+
+    const legend = '图例：@ =你 | 空格 =空气/可走的洞腔 | # =石头/泥土等实心墙 | ~ =水 | ^ =岩浆 | o =矿石 | W =木头/原木/树叶 | . =火把/花草/梯子装饰 | ! =敌对怪 | P =玩家';
+    const text = [
+      `三视图（纯文字正交剖面，以你为中心，半径=${String(r)}格，你的位置 self=(${snapshot.self.x.toFixed(1)},${py},${snapshot.self.z.toFixed(1)})）`,
+      legend,
+      '怎么用：优先找与 @ 相邻或连通的空格(洞道)方向；# 是挡路实体墙（挖 1~2 格可穿墙，或用 allowBreak:true 绕开），竖剖图看哪边有向下/向上的通道。',
+      '',
+      `【1. 俯视图 XZ · 水平切在身体层 Y=${String(cutY)}】上=北(-Z) 下=南(+Z) 左=西(-X) 右=东(+X)（@ 为你的平面位置）`,
+      '```',
+      ...topRows,
+      '```',
+      '',
+      `【2. 东西向竖剖面 XY · 在 Z=${String(pz)} 切一刀（从南往北看）】上=高Y天空 下=低Y地下 左=西(-X) 右=东(+X)`,
+      '```',
+      ...xyRows,
+      '```',
+      '',
+      `【3. 南北向竖剖面 ZY · 在 X=${String(px)} 切一刀（从东往西看）】上=高Y 下=低Y 左=北(-Z) 右=南(+Z)`,
+      '```',
+      ...zyRows,
+      '```',
+      `提示：想看更大/更小范围调 mc_observe({"action":"slices","radius":8})（4~14）；能看图的模型也可用 {"action":"drone_image"} 拿彩色 PNG 四格图。`,
+    ].join('\n');
+
+    const structured = {
+      ok: true, action: 'slices', dimension: snapshot.dimension, self: snapshot.self, cutY, radius: r,
+      planes: { topY: cutY, xyZ: pz, zyX: px },
+    };
+    return { content: [{ type: 'text', text }], structured };
   }
 
   function assertNeverAction(action: never): never {
@@ -705,9 +888,12 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
       }
       case 'drone_image':
         return handleDroneImage(args);
+      case 'slices':
+      case 'three_view':
+        return handleDroneSlices(args);
       case 'entities': {
         const snapshot = captureDrone('entities', args);
-        const radius = Math.max(1, Math.min(128, Math.floor(args.radius ?? 16)));
+        const radius = Math.max(1, Math.min(512, Math.floor(args.radius ?? 16)));
         const sx = snapshot.self.x;
         const sy = snapshot.self.y;
         const sz = snapshot.self.z;
@@ -715,6 +901,9 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
           .map((e) => ({ ...e, distance: Math.round(Math.hypot(e.x - sx, e.y - sy, e.z - sz) * 10) / 10 }))
           .filter((e) => e.distance <= radius + 0.5)
           .sort((a, b) => a.distance - b.distance);
+        const hint = entities.length === 0
+          ? '本结果只含客户端数据包视野内的实体，且实体只存在于服务端已加载区块。单点半径内没找到不等于世界没有：先用 Lua mc.entity.find({query:"<生物名>", radius:0}) 查服务端所有已加载实体；仍没有就朝目标生物群系（如草原找羊）方向用 mc_goto 分段走出去（每段 60~80 格），每停一段重新查一次，走出去加载新区块后才能看到远处的生物。'
+          : '实体按距离升序；超出客户端视距的目标需朝目标坐标分段 mc_goto 靠近后才能用本工具看到。';
         return {
           ok: true,
           action: 'entities',
@@ -725,6 +914,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
           count: entities.length,
           hostileCount: entities.filter((e) => e.isHostile).length,
           entities,
+          hint,
         };
       }
       default:

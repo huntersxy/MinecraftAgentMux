@@ -714,6 +714,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     readonly allowBreak: boolean;
     readonly allowPlace: boolean;
     readonly background: boolean;
+    readonly emergencyEscape?: boolean;
     readonly progressive?: boolean;
     readonly progressiveStep?: number;
     readonly progressiveThreshold?: number;
@@ -730,6 +731,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
       allowBreak: input.allowBreak,
       allowPlace: input.allowPlace,
       background: input.background,
+      ...(input.emergencyEscape !== undefined ? { emergencyEscape: input.emergencyEscape } : {}),
       ...(input.progressive !== undefined ? { progressive: input.progressive } : {}),
       ...(input.progressiveStep !== undefined ? { progressiveStep: input.progressiveStep } : {}),
       ...(input.progressiveThreshold !== undefined ? { progressiveThreshold: input.progressiveThreshold } : {}),
@@ -856,6 +858,9 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     navAction: defaultNavAction,
     move: defaultMove,
     stop: defaultStop,
+    ...(navigationService !== null && typeof (navigationService as { isRecentlyStopped?: unknown }).isRecentlyStopped === 'function'
+      ? { isRecentlyStopped: (windowMs?: number): boolean => (navigationService as { isRecentlyStopped: (w?: number) => boolean }).isRecentlyStopped(windowMs) }
+      : {}),
   };
   const navigationPort: ReflexNavigationPort = { ...defaultNavigationPort, ...options.navigationPort };
 
@@ -906,10 +911,13 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
 
   const wait = options.wait ?? defaultWait;
 
-  async function equipWeapon(weapon: string): Promise<boolean> {
+  async function equipWeapon(
+    weapon: string,
+    destination: 'hand' | 'offhand' | 'head' | 'torso' | 'legs' | 'feet' = 'hand',
+  ): Promise<boolean> {
     if (host !== null && ctx !== null) {
       try {
-        await host.inventory({ action: 'equip', item: weapon, destination: 'hand' }, ctx);
+        await host.inventory({ action: 'equip', item: weapon, destination }, ctx);
         return true;
       } catch (error: unknown) {
         safeDebug('reflex-runtime: host equip failed', { error: reasonOf(error) });
@@ -919,7 +927,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
       const equipFn = asFunction(raw['equip']);
       if (equipFn !== null) {
         try {
-          const result: unknown = await equipFn.call(raw, { item: weapon, destination: 'hand' });
+          const result: unknown = await equipFn.call(raw, { item: weapon, destination });
           return !(isRecord(result) && result['ok'] === false);
         } catch (error: unknown) {
           safeDebug('reflex-runtime: raw equip failed', { error: reasonOf(error) });
@@ -998,6 +1006,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
           allowBreak: false,
           allowPlace: false,
           background: false,
+          emergencyEscape: true,
         });
         if (approach.ok === false) {
           const reason = approach.error?.reason;
@@ -1074,6 +1083,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
             allowBreak: false,
             allowPlace: false,
             background: true,
+            emergencyEscape: true,
           });
           if (fledResult.ok === true) {
             return {
@@ -1223,13 +1233,28 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
           equip: async (req) => {
             const inv = inventoryCache.has ? inventoryCache.value : await readDefaultInventory();
             const readiness = evaluateCombatReadiness(inv);
-            const item = req.selector === 'shield' ? 'shield' : readiness.bestWeapon;
+            const item = req.item ?? (req.selector === 'shield' ? 'shield' : readiness.bestWeapon);
             if (item === null || item === '') return null;
-            const ok = await equipWeapon(item);
+            const ok = await equipWeapon(item, req.destination ?? 'hand');
             return ok ? { ok: true, item, destination: req.destination ?? 'hand' } : { ok: false, item };
           },
         },
         navigation: {
+          flee: async (req) => {
+            const res = await gotoPosition({
+              x: req.x,
+              y: req.y,
+              z: req.z,
+              range: 2,
+              timeoutMs: Math.min(6000, req.timeoutMs || 5000),
+              allowBreak: false,
+              allowPlace: false,
+              background: false,
+              emergencyEscape: true,
+            });
+            if (req.waitMs > 0) await wait(Math.min(1200, req.waitMs));
+            return { ok: res.ok };
+          },
           goto: async (req) => {
             const res = await gotoPosition({
               x: req.x,
@@ -1240,6 +1265,7 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
               allowBreak: req.allowBreak === true,
               allowPlace: req.allowPlace === true,
               background: false,
+              emergencyEscape: true,
             });
             return {
               ok: res.ok,

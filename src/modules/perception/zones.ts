@@ -305,23 +305,33 @@ export function isMineShaftStyle(value: unknown): value is MineShaftStyle {
   return value === 'staircase' || value === 'quarry' || value === 'branch';
 }
 
+export function sanitizePolicyOverrides(
+  kind: ZoneKind,
+  overrides?: ZonePolicyOverrides,
+): ZonePolicyOverrides | undefined {
+  if (overrides === undefined) return undefined;
+  if (kind !== 'base' && kind !== 'player_build') return { ...overrides };
+  return { ...overrides, allowBreak: false, allowMine: false };
+}
+
 export function resolveZonePolicy(
   kind: ZoneKind,
   overrides?: ZonePolicyOverrides,
 ): ZonePolicy {
   const base = DEFAULT_ZONE_SPECS[kind].policy;
-  if (overrides === undefined) return { ...base };
-  return {
-    allowEnter: overrides.allowEnter ?? base.allowEnter,
-    allowBreak: overrides.allowBreak ?? base.allowBreak,
-    allowMine: overrides.allowMine ?? base.allowMine,
-    allowPlace: overrides.allowPlace ?? base.allowPlace,
-    allowPlaceUtility: overrides.allowPlaceUtility ?? base.allowPlaceUtility,
-    allowInteract: overrides.allowInteract ?? base.allowInteract,
-    allowTake: overrides.allowTake ?? base.allowTake,
-    allowStore: overrides.allowStore ?? base.allowStore,
-    miningPreferred: overrides.miningPreferred ?? base.miningPreferred,
+  const safeOverrides = sanitizePolicyOverrides(kind, overrides);
+  const merged: ZonePolicy = {
+    allowEnter: safeOverrides?.allowEnter ?? base.allowEnter,
+    allowBreak: safeOverrides?.allowBreak ?? base.allowBreak,
+    allowMine: safeOverrides?.allowMine ?? base.allowMine,
+    allowPlace: safeOverrides?.allowPlace ?? base.allowPlace,
+    allowPlaceUtility: safeOverrides?.allowPlaceUtility ?? base.allowPlaceUtility,
+    allowInteract: safeOverrides?.allowInteract ?? base.allowInteract,
+    allowTake: safeOverrides?.allowTake ?? base.allowTake,
+    allowStore: safeOverrides?.allowStore ?? base.allowStore,
+    miningPreferred: safeOverrides?.miningPreferred ?? base.miningPreferred,
   };
+  return merged;
 }
 
 export function defaultBufferRadiusForKind(kind: ZoneKind): number {
@@ -624,8 +634,15 @@ export function evaluateZoneAction(
   const effectiveCore = activeCore.length > 0 ? activeCore : passiveCore;
   const insideActiveMine = activeCore.some((m) => m.zone.kind === 'mine' && m.zone.policy.allowMine);
 
+  // Harvesting cobwebs (string resource) never damages a building; allow it inside
+  // passively discovered player_build zones (active user-marked protections still apply).
+  const isCobwebHarvest = (effectiveAction === 'break' || effectiveAction === 'mine')
+    && options.blockName !== undefined
+    && stripMinecraftNamespace(options.blockName).toLowerCase() === 'cobweb';
+
   // 1. Check effective core zones first.
   for (const match of effectiveCore) {
+    if (isCobwebHarvest && match.zone.origin === 'passive' && match.zone.kind === 'player_build') continue;
     if (!policyAllowsAction(match.zone.policy, effectiveAction)) {
       const hint = computeSafeAwayHint(pos, match.zone);
       const mineHint = (effectiveAction === 'mine' || effectiveAction === 'break') && nearestMineZone !== undefined
@@ -661,11 +678,11 @@ export function evaluateZoneAction(
     }
   }
 
-  // 2. Check no-mining buffer around nearby non-mine zones (unless inside an active mine zone).
+  // 2. Check no-mining buffer around nearby non-mine zones (unless inside an active mine zone or harvesting cobwebs).
   const isTerrainMiningAction = effectiveAction === 'mine'
     || (effectiveAction === 'break' && options.blockName !== undefined && isNaturalMiningTarget(options.blockName));
 
-  if (isTerrainMiningAction && !insideActiveMine) {
+  if (isTerrainMiningAction && !insideActiveMine && !isCobwebHarvest) {
     // Active zones checked before passive zones.
     const sortedBuffers = [...bufferMatches].sort((a, b) => {
       if (a.zone.origin !== b.zone.origin) return a.zone.origin === 'active' ? -1 : 1;
@@ -898,6 +915,8 @@ export function detectPassiveBuildings(
   const fixtureFlags: boolean[] = [];
   for (const sample of all) {
     if (vegetationLogKeys.has(sample.key)) continue;
+    if (sample.path === 'cobweb' || sample.path === 'rail' || sample.path === 'powered_rail'
+      || sample.path === 'detector_rail' || sample.path === 'activator_rail') continue;
     const check = isManMadeShellOrFixture(sample);
     if (check.manMade) {
       manMadeSamples.push(sample);
@@ -948,6 +967,21 @@ export function detectPassiveBuildings(
     const bounds = boundsOfPositions(positions);
     const centroid = centroidOfPositions(positions);
     if (bounds === null || centroid === null) continue;
+
+    // Generated ruins / abandoned mineshafts (e.g. Structory taiga ruins, Repurposed
+    // Structures mineshafts) are full of stairs, planks, fences, chests and banners that
+    // otherwise masquerade as player houses. Clusters embedded in dense cobweb or rail
+    // pockets are natural structure loot targets, not player homes.
+    let nearbyCobwebs = 0;
+    let nearbyRails = 0;
+    for (const s of all) {
+      if (s.pos.x < bounds.min.x - 3 || s.pos.x > bounds.max.x + 3
+        || s.pos.y < bounds.min.y - 3 || s.pos.y > bounds.max.y + 3
+        || s.pos.z < bounds.min.z - 3 || s.pos.z > bounds.max.z + 3) continue;
+      if (s.path === 'cobweb') nearbyCobwebs += 1;
+      else if (s.path.endsWith('rail') || s.path === 'rail') nearbyRails += 1;
+    }
+    if (nearbyCobwebs >= 3 || nearbyRails >= 5) continue;
 
     const spanX = bounds.max.x - bounds.min.x + 1;
     const spanY = bounds.max.y - bounds.min.y + 1;
@@ -1371,7 +1405,7 @@ export function zoneFromAtlasHotspot(record: AtlasHotspotRecord): MarkedZone | n
   const centroid = readVec3Obj(rawZone?.['centroid']) ?? (record.centroid !== undefined ? copyVec3(record.centroid) : boundsCentroid(bounds));
   const rawOrigin = rawZone?.['origin'] ?? record.metadata['zoneOrigin'] ?? (record.source === 'zone-passive' ? 'passive' : 'active');
   const origin: ZoneOrigin = isZoneOrigin(rawOrigin) ? rawOrigin : 'active';
-  const policyOverrides = readPolicyOverrides(rawZone?.['policyOverrides']);
+  const policyOverrides = sanitizePolicyOverrides(rawKind, readPolicyOverrides(rawZone?.['policyOverrides']));
   const policy = resolveZonePolicy(rawKind, policyOverrides);
   const rawBuffer = toFiniteNumber(rawZone?.['bufferRadius']) ?? toFiniteNumber(record.metadata['bufferRadius']);
   const bufferRadius = rawBuffer !== undefined && rawBuffer >= 0 ? Math.floor(rawBuffer) : defaultBufferRadiusForKind(rawKind);

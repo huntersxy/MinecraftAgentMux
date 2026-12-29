@@ -284,6 +284,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
         const entries = await memory.experience.listEntries(currentScope(), 'server');
         const index: { tokens: Set<string>; entry: ExperienceRecord }[] = [];
         for (const entry of entries.slice(0, 400)) {
+          if (entry.performance || entry.source === 'execution') continue;
           if (!text(entry.summary) && !(entry.lessons?.length)) continue;
           const joined = `${entry.task ?? ''} ${entry.summary ?? ''} ${(entry.lessons ?? []).join(' ')} ${(entry.tags ?? []).join(' ')} ${(entry.tools ?? []).join(' ')}`;
           index.push({ tokens: tokensOf(joined), entry });
@@ -300,7 +301,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
   void ensureLessonCache();
 
   const findHint = (query: string): string | null => {
-    const generic = new Set(['mc', 'craft', 'dig', 'goto', 'move', 'item', 'block', 'mine', 'use', 'get']);
+    const generic = new Set(['mc', 'craft', 'dig', 'goto', 'move', 'item', 'block', 'mine', 'use', 'get', 'line', 'sight', 'blocked', 'action', 'failed', 'error', 'code']);
     const qTokens = tokensOf(query);
     if (!qTokens.size || cachedLessons.index.length === 0) return null;
     let best: { score: number; specific: number; entry: ExperienceRecord } | null = null;
@@ -380,13 +381,15 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
       curated = found?.experiences ?? [];
     } else {
       curated = expEntries
-        .filter((e) => !e.performance && ((e.lessons !== undefined && e.lessons.length > 0) || text(e.summary) !== ''))
+        .filter((e) => !e.performance && e.source !== 'execution'
+          && (!e.outcome || e.outcome === 'completed' || e.outcome === 'partial')
+          && ((e.lessons !== undefined && e.lessons.length > 0) || text(e.summary) !== ''))
         .sort((a, b) => (b.lessons?.length ?? 0) - (a.lessons?.length ?? 0) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
         .slice(0, 8);
     }
 
     const strategyStats = expEntries
-      .flatMap((e) => (e.performance && (e.performance.attempts ?? 0) > 0 ? [e.performance] : []))
+      .flatMap((e) => (e.performance && (e.performance.attempts ?? 0) >= 3 ? [e.performance] : []))
       .sort((a, b) => (b.attempts ?? 0) - (a.attempts ?? 0))
       .slice(0, 8)
       .map((p) => ({
@@ -436,7 +439,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
     const hzLine = entityHazardsLine(hazards);
     if (hzLine !== null) lines.push(hzLine);
     if (curated.length) {
-      lines.push(`已验证经验（按相关度）：${curated.slice(0, 6).map((e, i) => {
+      lines.push(`可复用经验（历史参考，与当前实测冲突时以实测为准）：${curated.slice(0, 6).map((e, i) => {
         const firstLesson = e.lessons?.[0];
         return `${i + 1}. ${(e.summary ?? e.task ?? '').slice(0, 90)}${firstLesson ? ` -> ${firstLesson.slice(0, 80)}` : ''}`;
       }).join(' | ')}`);
@@ -447,7 +450,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
     if (strategyStats.length) {
       lines.push(`工具策略统计：${strategyStats.map((s) => `${s.tool ?? ''}:${s.target ?? ''}/${s.strategy ?? ''} 成功率${Math.round((s.successRate ?? 0) * 100)}%(${s.attempts ?? 0}次)`).join('，')}`);
     }
-    lines.push('查细节：mc_memory({action:"search",query:"..."})；新坐标用 remember，新经验用 remember_experience（跨服通用加 global:true）。');
+    lines.push('查细节：mc_memory({action:"search",query:"..."})；新坐标用 remember，新经验用 remember_experience（跨服通用加 global:true；只记稳定游戏规律，不记工具 bug/临时保护现象）；发现过期经验用 action:"forget_experience" 传 id 或 task 清理。');
 
     return {
       ok: true,
@@ -499,7 +502,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             scopeMode: args['strictScope'] === true ? 'exact' : 'server',
           });
           if (action === 'context_pack') return { ok: true, action, count: res.count, contextBlock: res.contextBlock, hits: res.hits.map(slimHit) };
-          return { ok: true, action: 'search', mode: res.mode, count: res.count, totalCandidates: res.totalCandidates, contextBlock: res.contextBlock, hits: res.hits.map(slimHit) };
+          return { ok: true, action: 'search', mode: res.mode, count: res.count, totalCandidates: res.totalCandidates, contextBlock: res.contextBlock, hits: res.hits.map(slimHit), note: '历史经验仅供参考，与当前工具实测冲突时以实测为准；过期经验可用 forget_experience(id) 删除' };
         }
 
         case 'search_experiences':
@@ -603,8 +606,29 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
         }
 
         case 'forget_experience':
-        case 'experience_forget':
-          return await memory.experience.forget({ id: args['id'], scope: args['allScopes'] === true ? null : scope });
+        case 'experience_forget': {
+          const fScope = args['allScopes'] === true ? null : scope;
+          const rawId = text(args['id']).trim();
+          if (rawId) {
+            invalidate();
+            void ensureLessonCache();
+            return await memory.experience.forget({ id: rawId, scope: fScope });
+          }
+          const taskText = text(args['task']).trim();
+          if (taskText) {
+            const list = await memory.experience.listEntries(fScope, 'server');
+            const matches = list.filter((e) => e.task === taskText || (taskText.length >= 4 && text(e.task).includes(taskText)));
+            let removed = 0;
+            for (const item of matches.slice(0, 10)) {
+              const r = await memory.experience.forget({ id: item.id, scope: fScope });
+              if (r.removed) removed += r.removed;
+            }
+            invalidate();
+            void ensureLessonCache();
+            return { ok: removed > 0, action: 'forget_experience', removed };
+          }
+          return await memory.experience.forget({ id: rawId, scope: fScope });
+        }
 
         case 'forget':
         case 'delete':
@@ -719,7 +743,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
               const hint = findHint(`${learnToolName} ${code} ${text(recordArgs['item'])}`);
               if (hint) {
                 const details = isRecord(error['details']) ? error['details'] : {};
-                error['details'] = { ...details, experienceHint: hint };
+                if (!text(details['suggestion'])) error['details'] = { ...details, experienceHint: hint };
               }
             }
           }
@@ -740,7 +764,9 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
 function slimHit(hit: unknown): Record<string, unknown> {
   if (!isRecord(hit)) return {};
   const data = isRecord(hit['data']) ? hit['data'] : null;
+  const rawId = text(hit['id']).replace(/^experience:/, '');
   return {
+    ...(rawId ? { id: rawId } : {}),
     domain: hit['domain'],
     summary: text(hit['summary']).slice(0, 320),
     ...(data?.['lessons'] ? { lessons: data['lessons'] } : {}),

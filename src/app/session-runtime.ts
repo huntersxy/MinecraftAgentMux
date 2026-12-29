@@ -396,7 +396,7 @@ export interface SessionRuntime {
   /** Session-scoped 3D drone replay recorder. */
   readonly droneRecorder: DroneReplayRecorder;
   /** Captures a live 3D voxel snapshot from the active backend (null when unavailable). */
-  captureDroneSnapshot(options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string }): DroneVoxelSnapshot | null;
+  captureDroneSnapshot(options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string; readonly includeInterior?: boolean }): DroneVoxelSnapshot | null;
   readonly contextBroker: ContextBroker;
   readonly toolRegistry: ToolRegistry;
   readonly toolRuntime: ToolRuntime;
@@ -664,6 +664,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         const action = blockName !== undefined && isNaturalMiningTarget(blockName) ? 'mine' : 'break';
         return !zoneManager.checkAction(pos, action, blockName !== undefined ? { blockName } : {}).allowed;
       },
+      protectedPlaceBlocks: (pos, blockName) =>
+        !zoneManager.checkAction(pos, 'place', blockName !== undefined ? { blockName } : {}).allowed,
       checkEnter: (pos) => {
         const res = zoneManager.checkAction(pos, 'enter');
         return res.allowed ? { allowed: true } : { allowed: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
@@ -709,11 +711,14 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   const droneRecorder = options.droneRecorder ?? new DroneReplayRecorder({ maxFrames: 360 });
   let droneTimer: ReturnType<typeof setInterval> | null = null;
   let zoneScanTimer: ReturnType<typeof setInterval> | null = null;
+  let surfaceMapTimer: ReturnType<typeof setInterval> | null = null;
+  let lastSurfaceMapAt = 0;
   const captureDroneSnapshot = (options?: {
     readonly radius?: number;
     readonly yBelow?: number;
     readonly yAbove?: number;
     readonly label?: string;
+    readonly includeInterior?: boolean;
     readonly x?: number;
     readonly y?: number;
     readonly z?: number;
@@ -726,6 +731,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         ...(options?.radius !== undefined ? { radius: options.radius } : {}),
         ...(options?.yBelow !== undefined ? { yBelow: options.yBelow } : {}),
         ...(options?.yAbove !== undefined ? { yAbove: options.yAbove } : {}),
+        ...(options?.includeInterior !== undefined ? { includeInterior: options.includeInterior } : {}),
         ...(options?.x !== undefined ? { x: options.x } : {}),
         ...(options?.y !== undefined ? { y: options.y } : {}),
         ...(options?.z !== undefined ? { z: options.z } : {}),
@@ -1317,7 +1323,24 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ...(atlasRepository !== null ? { atlas: atlasRepository } : {}),
       clock,
       ...(typeof (rawBackend as { voxelRegion?: unknown } | null)?.voxelRegion === 'function'
-        ? { captureDrone: captureDroneSnapshot }
+        ? {
+            captureDrone: (droneOpts?: Parameters<typeof captureDroneSnapshot>[0]): DroneVoxelSnapshot | null => {
+              if (rawBackend === null) return null;
+              const fn = (rawBackend as { voxelRegion?: unknown }).voxelRegion;
+              if (typeof fn !== 'function') return null;
+              // Propagate real errors (e.g. NOT_IN_WORLD during reconnect) instead of
+              // collapsing them into null and misreporting CAPABILITY_UNAVAILABLE.
+              return (fn as (args?: Record<string, unknown>) => unknown).call(rawBackend, {
+                ...(droneOpts?.radius !== undefined ? { radius: droneOpts.radius } : {}),
+                ...(droneOpts?.yBelow !== undefined ? { yBelow: droneOpts.yBelow } : {}),
+                ...(droneOpts?.yAbove !== undefined ? { yAbove: droneOpts.yAbove } : {}),
+                ...(droneOpts?.includeInterior !== undefined ? { includeInterior: droneOpts.includeInterior } : {}),
+                ...(droneOpts?.x !== undefined ? { x: droneOpts.x } : {}),
+                ...(droneOpts?.y !== undefined ? { y: droneOpts.y } : {}),
+                ...(droneOpts?.z !== undefined ? { z: droneOpts.z } : {}),
+              }) as DroneVoxelSnapshot | null;
+            },
+          }
         : {}),
     },
     zone: {
@@ -1456,6 +1479,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clearInterval(zoneScanTimer);
       zoneScanTimer = null;
     }
+    if (surfaceMapTimer !== null) {
+      clearInterval(surfaceMapTimer);
+      surfaceMapTimer = null;
+    }
     if (stopPromise !== null && (keepBackend || stopIncludesBackend)) return stopPromise;
     const previousStop = stopPromise;
     if (!keepBackend) stopIncludesBackend = true;
@@ -1551,6 +1578,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clearInterval(zoneScanTimer);
       zoneScanTimer = null;
     }
+    if (surfaceMapTimer !== null) {
+      clearInterval(surfaceMapTimer);
+      surfaceMapTimer = null;
+    }
     disposePromise ??= (async (): Promise<void> => {
       await stop(keepBackend);
       try {
@@ -1641,6 +1672,17 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           });
         }, 15_000);
         zoneScanTimer.unref();
+      }
+      if (surfaceMapTimer === null) {
+        surfaceMapTimer = setInterval(() => {
+          if (disposed) return;
+          const now = Date.now();
+          const needFast = liveSurfaceTerrain === undefined || liveSurfaceTerrain.cells.length < 500;
+          if (!needFast && now - lastSurfaceMapAt < 30_000) return;
+          lastSurfaceMapAt = now;
+          refreshSurfaceMap();
+        }, 5_000);
+        surfaceMapTimer.unref();
       }
     }
     if (reflexRuntime !== null) {

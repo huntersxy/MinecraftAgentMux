@@ -154,6 +154,8 @@ export interface ReflexNavigationPort {
   path?(request: { readonly taskId: unknown; readonly probe: true }): unknown;
   /** Optional current navigation task snapshot for escape-preservation checks. */
   activeTask?(): unknown;
+  /** Optional check: true shortly after an explicit mc_stop so reflex yields briefly to follow-up mc_goto. */
+  isRecentlyStopped?(windowMs?: number): boolean;
   stop?(request: { readonly taskId?: unknown; readonly cancelReason: string }): Promise<unknown>;
 }
 
@@ -165,7 +167,7 @@ export interface ReflexHazardSensePort {
 export interface ReflexCombatRequest {
   readonly entityId: unknown;
   readonly targetName: string;
-  readonly kill: false;
+  readonly kill: boolean;
   readonly maxHits: number;
   readonly timeoutMs: number;
   readonly autoEquip: true;

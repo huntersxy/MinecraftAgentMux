@@ -17,7 +17,7 @@ public final class LuaWorker {
 
     private static void send(JsonObject event) {
         String line = JSON.toJson(event);
-        if (line.length() > 65536) throw new LuaError("output exceeds 64 KiB");
+        if (line.length() > 262144) throw new LuaError("output exceeds 256 KiB");
         System.out.println(line);
     }
 
@@ -41,7 +41,7 @@ public final class LuaWorker {
     }
 
     private static JsonElement encode(LuaValue v, int depth) {
-        if (depth > 12 || ++units > 32768) throw new LuaError("cyclic or oversized result");
+        if (depth > 12 || ++units > 262144) throw new LuaError("cyclic or oversized result");
         switch (v.type()) {
             case LuaValue.TNIL: return JsonNull.INSTANCE;
             case LuaValue.TBOOLEAN: return new JsonPrimitive(v.toboolean());
@@ -50,7 +50,7 @@ public final class LuaWorker {
                 return new JsonPrimitive(v.todouble());
             case LuaValue.TSTRING:
                 units += v.rawlen();
-                if (units > 32768) throw new LuaError("string limit");
+                if (units > 262144) throw new LuaError("string limit");
                 return new JsonPrimitive(v.tojstring());
             case LuaValue.TTABLE:
                 LuaTable t = v.checktable();
@@ -99,7 +99,7 @@ public final class LuaWorker {
         g.load(new StringLib());
         g.load(new JseMathLib());
         g.load(new DebugLib() {
-            int budget = 500000;
+            int budget = 10000000;
             @Override public void onInstruction(int pc, Varargs v, int top) {
                 if (--budget <= 0) throw new Error("instruction limit");
                 super.onInstruction(pc, v, top);

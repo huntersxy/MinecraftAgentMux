@@ -78,7 +78,7 @@ final class LuaRuntime implements AutoCloseable {
                 return Map.of("ok", true, "methods", found, "language", "LuaJ 3 / Lua 5.2 subset",
                     "usage", "One table argument per function. args = params. print() for logs. Return one JSON value. Positions are absolute {x,y,z}.",
                     "example", "local p = mc.player.state(); print(p.name); return mc.world.block(p.pos)",
-                    "limits", "48 calls, 500000 instructions, 5 seconds, 48 MiB heap, 32 named scripts");
+                    "limits", "unlimited API calls, 10000000 instructions, 10 seconds wall time, 96 MiB heap, 32 named scripts");
             case "list": return Map.of("ok", true, "names", new TreeSet<>(sources.keySet()), "busy", busy.get());
             case "stop": return Map.of("ok", true, "stopped", stop());
             case "run", "load", "get", "unload", "check": break;
@@ -121,7 +121,7 @@ final class LuaRuntime implements AutoCloseable {
     private synchronized Process start() throws IOException {
         if (closed) throw new IOException("server stopped");
         ProcessBuilder pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Xmx48m", "-Xss512k", "-XX:ActiveProcessorCount=1", "-XX:+ExitOnOutOfMemoryError",
+                "-Xmx96m", "-Xss512k", "-XX:ActiveProcessorCount=1", "-XX:+ExitOnOutOfMemoryError",
                 "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-jar", worker.toString());
         pb.environment().clear();
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -132,7 +132,7 @@ final class LuaRuntime implements AutoCloseable {
         long started = System.nanoTime();
         Process p = start();
         AtomicBoolean expired = new AtomicBoolean();
-        CompletableFuture.delayedExecutor(5, TimeUnit.SECONDS).execute(() -> {
+        CompletableFuture.delayedExecutor(10, TimeUnit.SECONDS).execute(() -> {
             if (p.isAlive()) {
                 expired.set(true);
                 p.destroyForcibly();
@@ -159,12 +159,8 @@ final class LuaRuntime implements AutoCloseable {
                         if (event.has(key)) out.put(key, event.get(key));
                     break;
                 }
-                if (trace.size() >= 48) {
-                    out.put("error", "API call limit");
-                    break;
-                }
                 String method = field(event, "call");
-                trace.add(method);
+                if (trace.size() < 64) trace.add(method);
                 try {
                     if (!methods.containsKey(method)) throw new IllegalArgumentException("unknown API");
                     JsonElement params = event.get("params");
@@ -172,7 +168,7 @@ final class LuaRuntime implements AutoCloseable {
                     JsonObject reply = new JsonObject();
                     reply.add("value", JSON.toJsonTree(value));
                     line = JSON.toJson(reply);
-                    if (line.length() > 65536) throw new IllegalArgumentException("API response too large");
+                    if (line.length() > 262144) throw new IllegalArgumentException("API response too large");
                 } catch (Exception e) {
                     String msg = e instanceof IllegalArgumentException ? e.getMessage() : "query failed or timed out";
                     line = JSON.toJson(Map.of("error", method + ": " + msg));

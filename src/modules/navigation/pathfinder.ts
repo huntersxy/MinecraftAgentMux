@@ -107,6 +107,7 @@ export interface PathNode {
 export interface PathfinderConfig {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
+  readonly allowWater?: boolean;
   readonly allowParkour: boolean;
   readonly allowSprint: boolean;
   readonly canOpenDoors: boolean;
@@ -127,6 +128,7 @@ export interface PathfinderConfig {
   /** Building material item used when `allowPlace` permits bridging a sampled gap. */
   readonly scaffold?: string | null;
   readonly isProtected?: (block: NormalizedBlockRecord) => unknown;
+  readonly isPlaceProtected?: (block: NormalizedBlockRecord) => unknown;
   readonly isRisky?: (position: PathPosition) => unknown;
   readonly dontMineUnderFallingBlock?: boolean;
   readonly dontCreateFlow?: boolean;
@@ -538,6 +540,16 @@ function addOpenPosition(list: PathOpenPosition[], block: NormalizedBlockRecord)
   list.push({ x: block.x, y: block.y, z: block.z, name: block.name });
 }
 
+function isPlaceBlocked(block: NormalizedBlockRecord, config: PathfinderConfig): boolean {
+  const fn = config.isPlaceProtected ?? config.isProtected;
+  return fn ? Boolean(fn(block)) : false;
+}
+
+function isFarmlandOrCropName(name: string): boolean {
+  const n = normalizeBlockName(name);
+  return n === 'farmland' || n === 'wheat' || n === 'carrots' || n === 'potatoes' || n === 'beetroots' || n.endsWith('_crop');
+}
+
 function canBreak(
   block: NormalizedBlockRecord | undefined,
   config: PathfinderConfig,
@@ -672,9 +684,20 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       // chunks must never turn into hypothetical floors.
       let place: PathPlacement | null = null;
       const scaffold = config.scaffold;
-      if (!isSupport(support, config)) {
+      const supportIsWater = support !== undefined
+        && isWaterBlockName(support.name)
+        && !isHazardBlockName(support, { includeWater: false, includeTnt: true });
+      const swimStep = config.allowWater === true
+        && ((sideA !== undefined && isWaterBlockName(sideA.name) && !isHazardBlockName(sideA, { includeWater: false, includeTnt: true }))
+          || supportIsWater);
+      if (!isSupport(support, config) && !swimStep) {
         if (!config.allowPlace || scaffold === null || scaffold === undefined || scaffold === ''
-          || !support?.known || !support.isAir || dy < 0 || config.isProtected?.(support)) continue;
+          || !support?.known || !support.isAir || dy < 0 || isPlaceBlocked(support, config)) continue;
+        // Never bridge through or over farmland/crop rows (bridges crush crops and clutter fields).
+        if (isFarmlandOrCropName(support.name) || CARDINAL_DIRECTIONS.some(([sx, sz]) => {
+          const adjacent = blocks.get(blockKey(support.x + sx, support.y, support.z + sz));
+          return adjacent !== undefined && isFarmlandOrCropName(adjacent.name);
+        })) continue;
         const reference = dy === 0
           ? blocks.get(blockKey(node.x, node.y - 1, node.z))
           : blocks.get(blockKey(next.x, next.y - 2, next.z));
@@ -689,7 +712,7 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       if (config.isRisky?.(next)) continue;
       const breakPositions: PathBreakPosition[] = [...headroomBreak];
       const openPositions: PathOpenPosition[] = [];
-      if (!isFree(sideA)) {
+      if (!isFree(sideA) && !(swimStep && sideA !== undefined && isWaterBlockName(sideA.name))) {
         if (sideA && canOpenDoor(sideA, config)) {
           addOpenPosition(openPositions, sideA);
         } else {
@@ -697,7 +720,7 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
           breakPositions.push({ x: next.x, y: next.y, z: next.z, name: sideA.name });
         }
       }
-      if (!isFree(sideB)) {
+      if (!isFree(sideB) && !(swimStep && sideB !== undefined && isWaterBlockName(sideB.name))) {
         if (sideB && canOpenDoor(sideB, config)) {
           addOpenPosition(openPositions, sideB);
         } else {
@@ -711,19 +734,24 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
         return config.dontCreateFlow === true && (isLiquidBlockName(above)
           || CARDINAL_DIRECTIONS.some(([sx, sz]) => isLiquidBlockName(blocks.get(blockKey(cell.x + sx, cell.y, cell.z + sz)))));
       }))) continue;
-      const shallowWaterStep = dy === 0
+      const shallowWaterStep = dy >= -1
+        && dy <= 0
         && sideA !== undefined
         && isWaterBlockName(sideA.name)
         && sideB?.known === true
         && !isWaterBlockName(sideB.name)
         && (sideB.isAir || !sideB.solid)
         && isSupport(support, config);
-      if (config.avoidHazards && (isHazard(support) || (!shallowWaterStep && isHazard(sideA)) || isHazard(sideB))) continue;
+      const nonWaterHazard = isHazardBlockName(support, { includeWater: false, includeTnt: true })
+        || isHazardBlockName(sideA, { includeWater: false, includeTnt: true })
+        || isHazardBlockName(sideB, { includeWater: false, includeTnt: true });
+      if (config.avoidHazards && (swimStep ? nonWaterHazard : (isHazard(support) || (!shallowWaterStep && isHazard(sideA)) || isHazard(sideB)))) continue;
       const drop = node.y - next.y;
       const mobPenalty = entityPenalty(next, entities, config, node);
       if (!Number.isFinite(mobPenalty)) continue;
       const openDoorCost = Math.max(0.1, numberOr(config.openDoorCost, 1.5));
-      const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7
+      const waterCost = swimStep ? (sideB !== undefined && isWaterBlockName(sideB.name) ? 4.5 : 1.8) : 0;
+      const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7 + waterCost
         + breakPositions.length * Math.max(0.1, numberOr(config.digCost, 3))
         + openPositions.length * openDoorCost
         + mobPenalty;
@@ -739,8 +767,11 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       const feetCell = blocks.get(blockKey(node.x, node.y, node.z));
       const headCell = blocks.get(blockKey(node.x, node.y + 1, node.z));
       const headroom = blocks.get(blockKey(node.x, node.y + 2, node.z));
-      const feetSafeToPlace = Boolean(feetCell?.known && (feetCell.isAir || !feetCell.solid))
-        && !config.isProtected?.(feetCell ?? { x: node.x, y: node.y, z: node.z, name: 'air', isAir: true, solid: false, known: true, properties: null })
+      // Strictly pure air: wheat/water/tall grass/flowers have solid=false and must NEVER be replaced.
+      const feetSafeToPlace = feetCell !== undefined
+        && Boolean(feetCell.known && feetCell.isAir)
+        && !isPlaceBlocked(feetCell, config)
+        && normalizeBlockName(currentSupport?.name) !== 'farmland'
         && !(config.protectBuilds && isStructureBlockName(currentSupport));
       if (isSupport(currentSupport, config) && feetSafeToPlace && isFree(headCell) && !config.isRisky?.(upNext)) {
         const upBreaks: PathBreakPosition[] = [];
@@ -871,8 +902,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     }
   }
   const inShallowWater = (isWaterBlockName(startFeet) || isWaterBlockName(startSupport))
-    && isFree(startHead)
-    && !isWaterBlockName(startHead)
+    && (cfg.allowWater === true || (isFree(startHead) && !isWaterBlockName(startHead)))
     && !isHazardBlockName(startFeet, { includeWater: false })
     && !isHazardBlockName(startSupport, { includeWater: false });
   const startBreakPositions: PathBreakPosition[] = [];
@@ -926,7 +956,8 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
       && startSupport.known
       && startSupport.isAir
       && isSupport(lowerSupport, cfg)
-      && !Boolean(cfg.isProtected?.(startSupport))
+      && !Boolean(cfg.isPlaceProtected ? cfg.isPlaceProtected(startSupport) : cfg.isProtected?.(startSupport))
+      && normalizeBlockName(startSupport.name) !== 'farmland'
       && !(cfg.protectBuilds && (isStructureBlockName(lowerSupport)
         || CARDINAL_DIRECTIONS.some(([dx, dz]) => isStructureBlockName(map.get(blockKey(s.x + dx, s.y - 1, s.z + dz))))));
     if (supportCanBePlaced && scaffold) {

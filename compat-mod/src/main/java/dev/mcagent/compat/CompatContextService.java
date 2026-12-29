@@ -279,6 +279,11 @@ public final class CompatContextService {
     // ---------------------------------------------------------------------
 
     public static void handleSnapshot(HttpExchange ex) throws IOException {
+        String reqPath = ex.getRequestURI().getPath();
+        if (reqPath != null && reqPath.endsWith("/dig-speed")) {
+            handleDigSpeed(ex);
+            return;
+        }
         if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
             methodNotAllowed(ex);
             return;
@@ -355,6 +360,98 @@ public final class CompatContextService {
         return new HttpResult(200, buildSnapshot(found));
     }
 
+    public static void handleDigSpeed(HttpExchange ex) throws IOException {
+        String method = ex.getRequestMethod();
+        if (!"POST".equalsIgnoreCase(method) && !"GET".equalsIgnoreCase(method)) {
+            methodNotAllowed(ex);
+            return;
+        }
+        if (!enabled()) {
+            sendError(ex, 503, "context_disabled");
+            return;
+        }
+        String rawPath = ex.getRequestURI().getRawPath();
+        final String suffix = "/dig-speed";
+        if (rawPath == null || !rawPath.startsWith(SNAPSHOT_PREFIX) || !rawPath.endsWith(suffix)) {
+            sendError(ex, 404, "not_found");
+            return;
+        }
+        String middle = rawPath.substring(SNAPSHOT_PREFIX.length(), rawPath.length() - suffix.length());
+        if (middle.isEmpty() || middle.indexOf('/') >= 0 || middle.length() > 128) {
+            sendError(ex, 400, "invalid_player");
+            return;
+        }
+        final String target;
+        try {
+            target = URLDecoder.decode(middle, StandardCharsets.UTF_8).trim();
+        } catch (IllegalArgumentException e) {
+            sendError(ex, 400, "invalid_player");
+            return;
+        }
+        final List<BlockPos> positions = new ArrayList<>();
+        try {
+            if ("POST".equalsIgnoreCase(method)) {
+                String bodyText = new String(ex.getRequestBody().readNBytes(65537), StandardCharsets.UTF_8);
+                if (bodyText.length() > 65536) {
+                    sendError(ex, 413, "request_too_large");
+                    return;
+                }
+                var obj = com.google.gson.JsonParser.parseString(bodyText).getAsJsonObject();
+                var arr = obj.getAsJsonArray("positions");
+                if (arr != null) {
+                    for (int i = 0; i < arr.size() && i < 32; i++) {
+                        var el = arr.get(i).getAsJsonObject();
+                        positions.add(new BlockPos(el.get("x").getAsInt(), el.get("y").getAsInt(), el.get("z").getAsInt()));
+                    }
+                }
+            } else {
+                String query = ex.getRequestURI().getRawQuery();
+                if (query != null && query.startsWith("positions=")) {
+                    String raw = URLDecoder.decode(query.substring("positions=".length()), StandardCharsets.UTF_8);
+                    for (String part : raw.split(";")) {
+                        String[] xyz = part.split(",");
+                        if (xyz.length == 3) positions.add(new BlockPos(Integer.parseInt(xyz[0].trim()), Integer.parseInt(xyz[1].trim()), Integer.parseInt(xyz[2].trim())));
+                        if (positions.size() >= 32) break;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            sendError(ex, 400, "invalid_positions");
+            return;
+        }
+        if (positions.isEmpty() || positions.size() > 32) {
+            sendError(ex, 400, "positions_required_max_32");
+            return;
+        }
+        MinecraftServer srv = server;
+        if (srv == null) {
+            sendError(ex, 503, "context_unavailable");
+            return;
+        }
+        try {
+            HttpResult result = callOnServer(srv, () -> {
+                ServerPlayer found = null;
+                String targetUuid = normalizeUuid(target);
+                for (ServerPlayer p : srv.getPlayerList().getPlayers()) {
+                    if (target.equalsIgnoreCase(p.getGameProfile().getName())
+                        || (!targetUuid.isEmpty() && targetUuid.equals(p.getUUID().toString().replace("-", "").toLowerCase(Locale.ROOT)))) {
+                        found = p;
+                        break;
+                    }
+                }
+                if (found == null) return new HttpResult(404, baseError("player_not_found"));
+                if (!isPlayerAllowed(found.getUUID(), found.getGameProfile().getName())) return new HttpResult(403, baseError("player_not_allowed"));
+                return new HttpResult(200, DigSpeed.forPositions(found, positions));
+            });
+            sendJson(ex, result.status(), result.body());
+        } catch (TimeoutException e) {
+            sendError(ex, 503, "server_timeout");
+        } catch (Throwable t) {
+            LOG.warn("[minecraftagentmux-compat] dig-speed failed: {}", t.toString());
+            sendError(ex, 500, "dig_speed_failed");
+        }
+    }
+
     private static String normalizeUuid(String raw) {
         if (raw == null) return "";
         String compact = raw.trim().replace("-", "").toLowerCase(Locale.ROOT);
@@ -386,6 +483,7 @@ public final class CompatContextService {
         }
         m.put("food", food);
         m.put("saturation", round3(saturation));
+        m.put("modVitals", ModVitals.read(p));
         m.put("xpLevel", p.experienceLevel);
         String gameMode = "unknown";
         try {

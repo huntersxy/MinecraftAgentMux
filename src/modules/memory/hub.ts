@@ -368,6 +368,7 @@ export class MemoryHub {
     const docs: MemoryDocument[] = [];
     const entries = await this.experience.listEntries(scope);
     for (const entry of entries) {
+      if (entry.performance || entry.source === 'execution') continue;
       const lessons = entry.lessons ?? [];
       const tags = entry.tags ?? [];
       const tools = entry.tools ?? [];
@@ -405,7 +406,6 @@ export class MemoryHub {
           outcome: entry.outcome,
           attempts: Number(entry.attempts) || 1,
           source: entry.source,
-          ...(entry.performance ? { performance: entry.performance } : {}),
         },
       });
     }

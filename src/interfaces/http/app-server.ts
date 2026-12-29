@@ -931,9 +931,17 @@ function resolveWebRoot(webRoot: string | undefined): string | undefined {
 }
 
 function isInsideDirectory(root: string, candidate: string): boolean {
-  if (candidate === root) return true;
-  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-  return candidate.startsWith(prefix);
+  // Windows paths are case-insensitive: realpathSync and fs.promises.realpath can
+  // disagree on drive-letter casing (d:\ vs D:\) when cwd has a lowercase drive.
+  const fold = (value: string): string => {
+    const normalized = path.resolve(value).replace(/^\\\\\?\\/, '');
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  };
+  const r = fold(root);
+  const c = fold(candidate);
+  if (c === r) return true;
+  const prefix = r.endsWith(path.sep) ? r : `${r}${path.sep}`;
+  return c.startsWith(prefix);
 }
 
 function contentTypeForPath(filePath: string): string {

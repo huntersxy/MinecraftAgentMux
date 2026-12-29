@@ -46,6 +46,7 @@ export class AsyncPathPlanner implements NavigationPlannerPort {
     if (
       !this.workerFailed
       && options.config?.isProtected === undefined
+      && options.config?.isPlaceProtected === undefined
       && options.config?.isRisky === undefined
       && options.shouldCancel === undefined
     ) {

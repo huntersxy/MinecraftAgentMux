@@ -87,7 +87,7 @@ export const DEFAULT_MAP_PROJECTION_CONFIG: MapProjectionConfig = {
   maxHotspots: 256,
   nearbyRadius: 16,
   maxNearby: 8,
-  maxTerrainCells: 20_000,
+  maxTerrainCells: 100_000,
   maxCoverageCells: 20_000,
 };
 

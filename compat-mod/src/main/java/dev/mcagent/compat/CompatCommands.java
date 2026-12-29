@@ -41,6 +41,13 @@ public final class CompatCommands {
                                 .executes(ctx -> nearby(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "radius")))))
                 .then(Commands.literal("menu").executes(ctx -> openMenu(ctx.getSource())))
                 .then(Commands.literal("open").executes(ctx -> openMenu(ctx.getSource())))
+                .then(Commands.literal("lua")
+                        .requires(src -> src.hasPermission(2))
+                        .then(Commands.literal("reload").executes(ctx -> runAdminLuaAsync(ctx.getSource(), "reload", null)))
+                        .then(Commands.literal("list").executes(ctx -> runAdminLuaAsync(ctx.getSource(), "list", null)))
+                        .then(Commands.literal("run")
+                                .then(Commands.argument("name", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                        .executes(ctx -> runAdminLuaAsync(ctx.getSource(), "run", ctx.getArgument("name", String.class))))))
                 .then(Commands.literal("reset")
                         .requires(src -> src.hasPermission(2))
                         .executes(ctx -> {
@@ -57,6 +64,20 @@ public final class CompatCommands {
 
     private static Map<String, Object> notPlayer() {
         return jsonMap("ok", false, "error", "requires_player", "adapter", CompatConfig.adapterId());
+    }
+
+    private static int runAdminLuaAsync(CommandSourceStack source, String action, String name) {
+        ServerLuaEngine engine = ServerLuaEngine.forConsole(source.getServer());
+        var input = new com.google.gson.JsonObject();
+        input.addProperty("action", action);
+        if (name != null) input.addProperty("name", name);
+        java.util.concurrent.CompletableFuture
+                .supplyAsync(() -> engine.handle(input, true))
+                .whenComplete((res, err) -> source.getServer().execute(() -> {
+                    Map<String, Object> body = res != null ? res : Map.of("ok", false, "error", String.valueOf(err));
+                    source.sendSuccess(() -> Component.literal(CompatJson.PREFIX + CompatJson.toJson(body)), false);
+                }));
+        return 1;
     }
 
     private static int run(CommandSourceStack source, Map<String, Object> payload) {

@@ -82,6 +82,10 @@ export interface PlanDigToolInput {
   held?: unknown;
   harvest?: boolean;
   preserveRequiredHeldWeapon?: boolean;
+  serverDig?: {
+    readonly preferredTool?: string | null;
+    readonly itemSpeeds?: Record<string, number>;
+  } | null;
 }
 
 function stringifyObject(value: object): string {
@@ -264,6 +268,7 @@ export function planDigTool({
   held = null,
   harvest = false,
   preserveRequiredHeldWeapon = false,
+  serverDig = null,
 }: PlanDigToolInput = {}): DigToolPlan {
   const ctx: ToolSelectionContext = { registry, moddedTools };
   const view = digInventoryView(inventory, held);
@@ -288,7 +293,14 @@ export function planDigTool({
     const meta = lookup(moddedTools, name);
     const canHarvest = required ? hasHarvestTool(required, id) : true;
     let speed = 0;
-    if (materialSpeeds && id !== undefined) {
+    const srvPref = serverDig?.preferredTool ?? null;
+    const serverPreferredMismatch = srvPref !== null
+      && ['pickaxe', 'shovel', 'axe', 'hoe'].includes(srvPref)
+      && kind !== srvPref
+      && !(required && canHarvest);
+    const offPreferredKind = serverPreferredMismatch
+      || (kind !== null && kindsInMaterial.size > 0 && !kindsInMaterial.has(kind) && !(required && canHarvest));
+    if (materialSpeeds && id !== undefined && !offPreferredKind) {
       const raw = Number(lookup(materialSpeeds, id));
       if (Number.isFinite(raw) && raw > 0) speed = raw;
     }
@@ -299,6 +311,10 @@ export function planDigTool({
       speed = metaSpeed;
     }
     if (!speed && required && canHarvest && kind && (DIG_TOOL_KINDS.has(kind) || WEAPON_KINDS.has(kind))) speed = 1;
+    if (!offPreferredKind && serverDig?.itemSpeeds) {
+      const srvSpeed = Number(serverDig.itemSpeeds[name]);
+      if (Number.isFinite(srvSpeed) && srvSpeed > 0) speed = srvSpeed;
+    }
     if (!speed) continue;
 
     const entry: DigToolEntry = {

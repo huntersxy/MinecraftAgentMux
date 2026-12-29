@@ -261,8 +261,8 @@ export function buildGuides(config) {
       '## 一、工具怎么叫、用什么（先记清名字）',
       mcpNameRule(t.prefix, t.load),
       `- 以下核心工具**已经预加载在工具列表里**（前缀 \`${t.prefix}\`），**不要**为了找它们去调 \`load_tools\`：`,
-      `  - 观察/背包：\`${t.observe}\`（周围方块/实体/坐标）、\`${t.prefix}mc_inventory\`（背包物品/吃东西/装备：\`{action:"eat"}\`）`,
-      `  - 移动：\`${t.prefix}mc_goto\`、\`${t.prefix}mc_follow\`、\`${t.prefix}mc_move\`、\`${t.prefix}mc_look\``,
+      `  - 观察/三视图：\`${t.observe}\`（周围方块/实体/坐标）。**看不清地形、卡住、NO_PATH 时主动看三视图**：调 \`${t.observe}\` \`{"action":"drone_image","radius":10}\`（返回四格图：左上/右上斜看、左下正俯视上北下南、右下剖开头顶岩层看洞穴，按返回里的 legend 读图）；若你是纯文字模型或图片显示 \`[image unavailable]\`，改调 \`${t.observe}\` \`{"action":"slices","radius":10}\`（直接返回俯视+东西竖剖+南北竖剖字符图）。\`${t.prefix}mc_inventory\`（背包/吃饭：\`{action:"eat"}\`）`,
+      `  - 移动：\`${t.prefix}mc_goto\`、\`${t.prefix}mc_follow\`、\`${t.prefix}mc_move\`、\`${t.prefix}mc_look\`。低血被拦（DANGER_LOW_HEALTH）时撤退回安全处用 mc_goto 加 emergencyEscape:true，不要开环盲走`,
       `  - 干活：\`${t.prefix}mc_dig\`（挖方块）、\`${t.prefix}mc_use\` / \`${t.prefix}mc_click\`（交互/点容器，关窗用 \`mc_click\` 的 \`{mode:"close"}\`）`,
       `  - 合成/烧制/战斗：\`${t.prefix}mc_craft\`、\`${t.prefix}mc_smelt\`、\`${t.prefix}mc_attack\``,
       `  - 查物品配方：\`${t.prefix}mc_search\`、\`${t.prefix}mc_get\``,
@@ -290,7 +290,7 @@ export function buildGuides(config) {
       '  - 卡住需要主人决定：`{"summary":"具体卡在哪、试过什么","status":"blocked","directiveId":"原指令ID","needsOwnerInput":true}`；普通失败可用 `"failed"`。',
       '  - 重要里程碑/意外发现（如农田被拆、挖到钻石）：`status:"milestone"`（或 `"update"`）+ `summary`。',
       '  - **防刷屏硬规则**：连续两次 `status:"update"` 之间，必须至少执行过一次**真实的游戏内工具动作**（`mc_observe`/`mc_goto`/`mc_dig` 等），否则插件会直接报错拒收！没新进展就结束回合，别发空汇报。',
-      '- 汇报里带上指令原本的 `directiveId`（不要用 wakeup 编号代替）。`experience.lessons` 写通用可复用的教训（如“此服 stone_sword 站位够工作台可直接 craft_direct”），不要贴原始日志。',
+      '- 汇报里带上指令原本的 `directiveId`（不要用 wakeup 编号代替）。`experience.lessons` 只写稳定的游戏规则/配方/地形技巧（如“此服 stone_sword 站位够工作台可直接 craft_direct”），不要贴日志，也不要把 MCP 工具临时报错、保护拦截或“以后别用某工具”的结论写成经验（会被拒）。发现库里旧经验过时时可用 `mc_memory` `forget_experience`（传 id 或 task）清理。',
     ].join('\n'),
     [
       '## 四、指令与行为红线',
@@ -786,7 +786,7 @@ export function formatWorkerUpdate(rawUpdate, config) {
     if (kind === 'task_completed' && data.result?.found?.length) {
       handling = `勘测到疑似目标：先用 \`${t.observe}\` / \`${t.prefix}mc_inventory\` 确认工具等级和路线安全，靠近后用 \`${t.prefix}mc_dig\` 挖并看背包确认掉落，再用 \`${reportT}\` 汇报坐标和收获。`;
     } else if (['NIGHTFALL', 'LOW_FOOD', 'DEATH'].includes(reason) || reason?.startsWith('DANGER_')) {
-      handling = `因天黑/饥饿/死亡暂停探索：先找安全处、吃东西回血，确认安全前不要重走原路线；用 \`${reportT}\` 简要汇报后结束回合。`;
+      handling = `因天黑/饥饿暂停探索或死亡：若是死亡，重生后先装备好背包里的剑/盾/甲，然后回死亡点清理剩余怪物并用 \`${t.prefix}mc_get\`({from:'drops'}) 捡回掉落装备，不要靠改出生点或传送逃避怪物；仅天黑/低饥饿可先找安全处进食。处理后按需用 \`${reportT}\` 简要汇报。`;
     } else {
       handling = `本次没确认到目标：根据 Summary 里的最后位置和方向换个没去过的方向，或沿安全路线返回；不要在两点间来回刷。做完用 \`${reportT}\` 汇报。`;
     }
@@ -797,7 +797,7 @@ export function formatWorkerUpdate(rawUpdate, config) {
   } else if (kind === 'goal_blocked' || kind === 'goal_failed' || kind === 'task_failed' || kind === 'queue_paused' || kind === 'queue_halted') {
     handling = `后台任务受阻/失败：读 Summary/Details 的失败原因，换可行方案重试（换站位/换配方选项/换工具）。反复失败或需主人拍板时，用 \`${reportT}\` 发 \`{"summary":"具体卡点","status":"blocked","directiveId":"原指令ID","needsOwnerInput":true}\` 后结束回合。`;
   } else if (kind === 'danger_critical' || kind === 'death') {
-    handling = `紧急危险或死亡：服务器安全 reflex 已在处理逃跑/回血。你判断下一步恢复动作，并用 \`${reportT}\` 简要同步给 Chat，不要刷循环日志。`;
+    handling = `紧急危险或死亡：低血极危撤退/回血由安全 reflex 辅助，但穿甲有剑盾时应以反击清怪为主，不要一味逃跑。若已死亡，重生后先拿装备（剑/盾/甲）再回死亡点清怪并捡回装备，禁止改出生点或传送跑路逃避。完成后用 \`${reportT}\` 简要同步给 Chat，不要刷循环日志。`;
   } else if (kind === 'disconnected') {
     handling = `机器人已掉线。**绝对不要调 mc_connect 或自动重试连接**。用 \`${reportT}\` 发 \`status:"blocked", needsOwnerInput:false\` 说明掉线中断，然后立刻结束回合等主人指示。`;
   } else if (kind === 'owner_directive') {
@@ -1138,7 +1138,7 @@ export class CompanionRuntime {
           needsOwnerInput: { type: 'boolean', description: '需要主人做决定/提供物资才能继续时填 true' },
           data: { type: 'object', additionalProperties: true, description: '可选附加结构化数据' },
           experience: { type: 'object', additionalProperties: true, description: '可选经验对象：{ task, summary, lessons:[1-3条可复用经验], tags:[...] }，建议整单完成时附上' },
-          lessons: { type: 'array', items: { type: 'string' }, description: 'Optional reusable lessons for experience memory.' },
+          lessons: { type: 'array', items: { type: 'string' }, description: '可选通用经验：只写稳定游戏规律/技巧，禁止写 MCP 临时 bug 或低血保护锁死类结论' },
           tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags for experience memory.' },
           tools: { type: 'array', items: { type: 'string' }, description: 'Optional tool names used.' },
         },

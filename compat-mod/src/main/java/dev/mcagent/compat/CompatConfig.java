@@ -38,6 +38,8 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue REGISTRY_WRITE_FILE;
     private static final ModConfigSpec.ConfigValue<String> LUA_PLAYER;
     private static final ModConfigSpec.BooleanValue LUA_ALLOW_REMOTE;
+    private static final ModConfigSpec.ConfigValue<String> LUA_ADMIN_TOKEN;
+    private static final ModConfigSpec.ConfigValue<String> LUA_SCRIPT_DIR;
     private static final ModConfigSpec.BooleanValue CONTEXT_ENABLED;
     private static final ModConfigSpec.BooleanValue CONTEXT_EXPOSE_INVENTORY;
     private static final ModConfigSpec.ConfigValue<String> CONTEXT_ALLOW_PLAYERS;
@@ -121,11 +123,17 @@ public final class CompatConfig {
                 .comment("Also write mcagent-registry-snapshot.json in the server directory at startup as a zero-network local fallback.")
                 .define("registryWriteFile", true);
         LUA_PLAYER = b
-                .comment("Player name allowed to call the read-only /lua endpoint (must match the bot username). Empty falls back to the MC_AGENT_LUA_PLAYER environment variable.")
+                .comment("Player name that whitelist-sandboxed inline /lua code queries automatically (clients never pass player/serverPort). Empty falls back to MC_AGENT_LUA_PLAYER.")
                 .define("luaPlayer", "");
         LUA_ALLOW_REMOTE = b
-                .comment("Allow /lua requests from non-loopback addresses. The endpoint is protected only by network isolation and the player/serverPort match, so keep the HTTP bridge behind a firewall or trusted network. Set false to restrict /lua to loopback callers.")
+                .comment("Allow /lua requests from non-loopback addresses (auto-discovered via MOTD bridge port, no player/serverPort fields needed). Set false to restrict /lua to loopback callers.")
                 .define("luaAllowRemote", true);
+        LUA_ADMIN_TOKEN = b
+                .comment("Optional Bearer token granting full Lua permissions on the unified /lua endpoint (save/upload/reload server scripts, run privileged inline code). Server scripts in luaScriptDir and client whitelist-sandboxed inline code work via /lua without any token. Falls back to MC_AGENT_LUA_ADMIN_TOKEN.")
+                .define("luaAdminToken", "");
+        LUA_SCRIPT_DIR = b
+                .comment("Server-local directory of unrestricted, hot-reloadable .lua scripts (relative to server directory). Clients call any script here by name via POST /lua.")
+                .define("luaScriptDir", "lua-scripts");
         CONTEXT_ENABLED = b
                 .comment("Expose the read-only player/world context API (/context/v1/capabilities, /context/v1/players/{uuidOrName}/snapshot, /context/v1/events) on the existing registry HTTP bridge. No separate port is opened; disabled returns HTTP 503 context_disabled and stops event collection.")
                 .define("contextEnabled", true);
@@ -376,6 +384,27 @@ public final class CompatConfig {
 
     public static boolean luaAllowRemote() {
         return get(LUA_ALLOW_REMOTE, true);
+    }
+
+    public static String luaAdminToken() {
+        try {
+            String s = LUA_ADMIN_TOKEN.get();
+            if (s != null && !s.isBlank()) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        String env = System.getenv("MC_AGENT_LUA_ADMIN_TOKEN");
+        return env != null ? env.trim() : "";
+    }
+
+    public static String luaScriptDir() {
+        try {
+            String s = LUA_SCRIPT_DIR.get();
+            if (s != null && !s.isBlank() && !s.contains("..")) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return "lua-scripts";
     }
 
     public static boolean contextEnabled() {

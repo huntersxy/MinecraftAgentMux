@@ -1,10 +1,42 @@
 # 兼容模组的 Lua 查询脚本
 
-> compat-mod 的 `/lua` 服务端能力与配置由兼容模组提供；当前 MCP 工具面见 [tools.md](tools.md)。
+> 兼容模组只提供**一个统一入口**：`POST http://<bridge>/lua`（≥0.4.10 起已移除独立的 `/lua-admin` 端点）。
 
-`mc_lua` 让 Agent 在本机 NeoForge 服务器上组合查询、调试和热替换脚本。脚本可以找到没电的机器、筛选背包材料、核对配方和读取模组教程。实际操作继续使用 `mc_inventory`、`mc_container`、`mc_mine` 等已有工具。
+## 统一 `/lua` 规则（≥0.4.10；0.4.11 起移除 serverPort/player 校验）
 
-`mc_lua` 支持本机和远程 NeoForge 服务器，无鉴权自动发现。兼容模组会在 Server List Ping 的 MOTD 附加 `[minecraftagentmux:adapter=minecraftagentmux-compat]` 与 `[minecraftagentmux:bridge=<实际端口>]`；客户端连接探测时自动读取服务器配置的 HTTP 桥端口，并复用它访问 `/registry/*` 与 `/lua`，无需在 `config/servers.json` 里手写端口。`/lua` 只核对配置的玩家名与服务器游戏端口，`/health` 的 `registry.luaEnabled` 应为 `true`。桥未启用或端口未知时返回 `UNSUPPORTED_BY_MODE`，请改用 `mc_script` 或 `mc_world`。
+客户端只需**自动发现**：读 MOTD 里的 `[minecraftagentmux:bridge=<端口>]` → 直接 `POST http://<服务器地址>:<端口>/lua`。除 `action`/`name`/`code`/`params` 本身外，不需要手填 `serverPort`、`player` 或任何令牌（除非要用管理员写文件/全权限内联权限）。受 `luaAllowRemote` 网络开关控制。
+
+| 调用方提交的内容 | 执行环境 | 权限与要求 |
+| --- | --- | --- |
+| **服务器上已有的 `.lua` 文件**（`luaScriptDir`，默认服务端目录下 `lua-scripts/<name>.lua`），用 `{"action":"run","name":"<name>","params":{...}}` 调用 | 游戏 JVM 内 LuaJ（`ServerLuaEngine`） | **无任何白名单限制**（完整 `luajava` Java 互操作、原生服务端对象）。**客户端无需 admin token** 即可随意按名调用拿数据，也可 `list`/`get`/`discover`。文件 mtime 变化自动热加载，不重启服务器 |
+| **客户端自己写的内联代码** `{"action":"run","code":"return mc.player.state()"}` 或 `action:"load"` 加载的脚本 | 独立 LuaJ 子进程沙箱（`LuaRuntime`） | **严格白名单只读**：只能调 `mc.<分类>.<方法>()`（`LuaApi`），无 `luajava`、无文件/网络/反射。自动绑定服务端配置的 `luaPlayer`，**请求无需填 `player` 或 `serverPort`** |
+| **带管理员 token 的请求**（`Authorization: Bearer <token>` / `X-Admin-Token` / JSON `token`，匹配配置 `luaAdminToken` 或环境变量 `MC_AGENT_LUA_ADMIN_TOKEN`） | 同上，由调用内容决定或显式指定 | 额外解锁管理动作：`save`/`upload`（`{name,code,run?}` 写入 `luaScriptDir` 并可立即执行）、`reload`、`unload`（可 `deleteFile:true`），以及**带 token 的内联 `code` 全权限直跑**（测速/管理用） |
+
+- 防提权不变量：普通客户端**不能**通过 HTTP 把代码写进服务器脚本目录；`save`/`reload` 必须带 token（或由管理员直接 SFTP/控制台放文件到 `lua-scripts/`），否则返回 `ok:false`。普通客户端即使同时传 `name` 和 `code`，只要带 `code` 就一律进白名单沙箱。
+
+## 沙箱全量只读数据接口（≥0.4.12）
+
+沙箱内联 Lua 不只是原版状态，可直接深读物品全组件、模组 Data Attachment、方块实体/实体 NBT 和 `dynamicnutrition` 官方营养表（全部纯数据返回，不可写入）：
+
+- `mc.inventory.hands()` / `mc.item.held()`：主副手完整数据（`id,count,damage,maxDamage,components,nbt,tags,food,capabilities,nutrition`）。
+- `mc.item.get({item="ns:id"})`、`{items={"a","b"}}`、`{slot=36}`：任意物品/槽位的全量组件（含 `minecraft:custom_data` 自定义 NBT 标签、附魔、药水、食物等）与 NeoForge 物品能力（能量/流体/内部背包）。模组物品同样支持。
+- `mc.inventory.full({slot?})`：背包全槽富数据（不传 slot 返回所有非空槽）。
+- `mc.registry.foodNutrition({item="minecraft:bread"})`：调用 `dynamicnutrition` 官方 `NutritionTable.resolve` 返回 `{nutrition={carbohydrates,protein,fat,vitamins,minerals}, total, origin, vanillaNutrition, vanillaSaturation}`。也支持 `{items={"a","b",...}}` 批量、`{slot=..}`/`{held=true}` 查手上物品。
+- `mc.registry.nutritionTable({minVitamins=2, sortBy="vitamins", limit=10})`：服务端直接按营养素阈值筛选+排序整张已解析营养表（参数 `minCarbohydrates/minProtein/minFat/minVitamins/minMinerals/minTotal/maxFat`、`sortBy=total|<营养素>|id|vanillaNutrition`、`desc`、`offset`、`limit`≤128、`query`）。不用写循环逐个调 API。
+- `mc.data.attachmentTypes({query="thirst"})`：发现服务端所有已注册的 NeoForge 数据附件 ID。
+- `mc.data.attachments({target="player"})` / `{target="player", attachment="thirst:player_thirst"}`：读玩家当前存在的所有模组附件（也可 `target="block", x,y,z` 或 `target="entity", entityId=id`，默认范围：方块/实体距玩家 ≤32 格）。
+- `mc.blockEntity.inspect({x,y,z,side?})`：方块实体完整 NBT + 附件 + 能量/流体/物品能力（含每槽物品、每罐流体 ID 和数量）。
+- `mc.entity.inspect({id=...})` 或 `{radius=8,query="zombie"}`：附近实体完整 NBT（含装备、CustomName、Tags、药水效果等）与附件。
+- 沙箱限额：API 调用次数无上限（诊断 trace 仅记录前 64 条）、1000 万条 Lua 指令预算、10 秒墙钟、96 MiB 子进程堆、单次输出/桥接响应上限 256 KiB；无额外人为查询间隔。
+- 0.4.13 起：注册表快照按**数字原始 ID 阈值**识别模组内容（物品 >1332、方块 >1059、实体类型 >129），不再漏掉 VanillaBackport 等注册在 `minecraft:` 命名空间下的 304 个物品（`straw_bed`、`pale_oak_*`、`resin_*` 等）及对应方块/配方；快照同时带 `isBed` / `isBedItem` / `blockClass` 字段。`mc.entity.find({query="sheep",radius=128,limit=32})` 可在 Java 侧按距离搜服务端所有**已加载区块**实体（突破客户端 80 格视距限制，但不含未加载区块实体）；`mc.world.findBlocks` 半径放宽到 1..16，`mc.entity.nearby` 到 64，`recipe.*` 快照 limit 到 128，`mc.recipe.get` 找不到配方返回 `nil` 而非报错。
+- 服务器控制台 `/mcagent lua reload|list|run <name>`（权限等级 ≥2）与 HTTP `/lua` 共用同一 `ServerLuaEngine.shared` 实例与缓存。
+- 全权限服务端脚本可用的 Lua 全局：
+  - `args`：调用方 `params` 表；`print(...)`：收集进返回 `logs`。
+  - `mc.server`：原生 `MinecraftServer`；`mc.getPlayer(name)` / `mc.rawPlayer`：原生 `ServerPlayer`（Java 方法用冒号调用，如 `p:getHealth()`）。
+  - `mc.sync(function() ... end)`：把函数放到服务端主线程执行并取回返回值（读写世界/方块/实体状态放这里；`mc.query` 在主线程内会直接同步执行不死锁）。
+  - `mc.query("player.modVitals", {})` 或原生 Lua 表形式的 `mc.player.modVitals()`、`mc.world.block({x=...,y=...,z=...})`：返回**原生 Lua table**（不是 Java 对象代理），可直接 `return`。
+  - 模组复杂 Java 对象序列化推荐 Gson：`luajava.newInstance("com.google.gson.Gson"):toJson(obj)`。
+- 安全注意：NeoForge 关服时会把内存中的配置写回 TOML，改 `luaAdminToken` 等配置项应在停机状态下改 TOML 或用 SFTP 复核；token 不要提交进 git。
 
 ## 首次启用
 

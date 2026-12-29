@@ -269,6 +269,49 @@ function firstTruthy(...values: readonly unknown[]): unknown {
   return null;
 }
 
+const PROJECTILE_ENTITY_NAMES: ReadonlySet<string> = new Set([
+  'arrow',
+  'spectral_arrow',
+  'trident',
+  'fireball',
+  'small_fireball',
+  'dragon_fireball',
+  'wither_skull',
+  'llama_spit',
+  'snowball',
+  'egg',
+  'ender_pearl',
+  'experience_bottle',
+  'potion',
+  'wind_charge',
+  'breeze_wind_charge',
+  'shulker_bullet',
+  'danmaku',
+]);
+
+/** Returns true for flying projectiles (arrows, fireballs, modded danmaku/bullets) that should never be melee-targeted. */
+export function isProjectileEntityName(entityName: unknown): boolean {
+  const name = normalizeItemName(entityName);
+  if (!name) return false;
+  if (PROJECTILE_ENTITY_NAMES.has(name)) return true;
+  const bare = name.includes(':') ? name.slice(name.indexOf(':') + 1) : name;
+  if (PROJECTILE_ENTITY_NAMES.has(bare)) return true;
+  return bare === 'danmaku'
+    || bare.endsWith('_danmaku')
+    || bare.endsWith('_bullet')
+    || bare.endsWith('_projectile')
+    || bare.endsWith('_arrow')
+    || bare.endsWith('_fireball')
+    || bare.endsWith('_bolt');
+}
+
+function isProjectileEntity(entity: CombatEntityLike): boolean {
+  const rawType = (entity as unknown as Record<string, unknown>)['type'];
+  const type = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
+  if (type === 'projectile') return true;
+  return isProjectileEntityName(entity.name);
+}
+
 /**
  * Classify an entity name into a tactical threat profile.
  */
@@ -276,6 +319,9 @@ export function classifyHostile(entityName: unknown): HostileProfile {
   const name = normalizeItemName(entityName);
   if (!name) {
     return { name: '', hostile: false, passiveUntilProvoked: false, archetype: 'neutral', baseThreat: 0 };
+  }
+  if (isProjectileEntityName(name)) {
+    return { name, hostile: false, passiveUntilProvoked: false, archetype: 'neutral', baseThreat: 0 };
   }
   const passiveUntilProvoked = PASSIVE_UNTIL_PROVOKED.has(name);
   const hostile = isHostileEntityName(name);
@@ -484,6 +530,7 @@ export async function filterReachableHostiles<T extends CombatEntityLike>(
   const raw: RawCandidate[] = [];
   for (const entity of entities ?? []) {
     if (!entity || !entity.position) continue;
+    if (isProjectileEntity(entity)) continue;
     const profile = classifyHostile(entity.name);
     const remembered = knownHostile !== null && Boolean(knownHostile(entity.name, entity));
     if (!profile.hostile && !remembered) continue;
@@ -617,7 +664,8 @@ export function decideEncounterAction<T extends CombatEntityLike = CombatEntityL
   const health = typeof rawHealth === 'number' ? rawHealth : 20;
   const isBodyguard = mode === 'guard' || preset === 'bodyguard';
   const isStatue = preset === 'statue_safe';
-  const baseFleeHp = fleeHealth ?? 10;
+  // Armed/shielded bots fight down to 2.5 hearts instead of fleeing at half health.
+  const baseFleeHp = fleeHealth ?? (ready.bestWeapon !== null || ready.shieldEquipped ? 5 : 8);
 
   // Score each threat by urgency (proximity to bot + proximity to protected owner + archetype)
   const ranked: RankedThreat<T>[] = threats
@@ -643,8 +691,9 @@ export function decideEncounterAction<T extends CombatEntityLike = CombatEntityL
   const blockedCloseThreat = ranked.find((threat) => (
     threat.blocked === true && threat.distance <= Math.max(5.5, guardRadius * 0.75)
   ));
-  const outnumbered = closeThreats.length >= 3
-    || (closeThreats.length >= 2 && !isBodyguard && (health <= 13 || ready.readinessScore < 25));
+  // Two mobs do NOT scare an armed/shielded bot away; only genuine swarms or weak HP trigger retreat.
+  const outnumbered = closeThreats.length >= 4
+    || (closeThreats.length >= 3 && (health <= 10 || (!ready.shieldEquipped && ready.readinessScore < 30)));
 
   const fleeOrigin = computeFleeOrigin(state?.position, closeThreats.length ? closeThreats : ranked);
 
@@ -706,8 +755,8 @@ export function decideEncounterAction<T extends CombatEntityLike = CombatEntityL
   if (primary.profile.archetype === 'explosive') strategy = 'kite_creeper';
   else if (primary.profile.archetype === 'ranged') strategy = 'shield_approach';
 
-  const useShield = ready.hasShield
-    && (strategy === 'shield_approach' || strategy === 'kite_creeper' || closeThreats.length >= 2);
+  // Use the shield whenever we own one, including single melee opponents.
+  const useShield = ready.hasShield;
 
   return {
     action: 'engage',

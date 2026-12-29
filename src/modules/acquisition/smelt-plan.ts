@@ -86,7 +86,8 @@ export function selectSmeltInput(args: SelectSmeltInputArgs): string | null {
 /** Build the legacy `smelt` `plan` action result from snapshots. */
 export function buildSmeltPlan(input: BuildSmeltPlanInput): SmeltPlanResult {
   const requestedItem = input.item ? normalizeItemName(input.item) : null;
-  const recipes = input.item ? (input.recipes ?? null) : null;
+  const baseRecipes = input.recipes ?? null;
+  const filtered = input.input ? selectSmeltRecipes(baseRecipes, input.input) : (baseRecipes?.smelting ?? []);
   const furnaces = input.furnaces ?? [];
   const counts = input.inventoryCounts ?? {};
   const fuelsInInventory: SmeltInventoryFuel[] = [];
@@ -100,7 +101,7 @@ export function buildSmeltPlan(input: BuildSmeltPlanInput): SmeltPlanResult {
     item: requestedItem,
     furnacesFound: furnaces.length,
     nearestFurnace: furnaces[0] ?? null,
-    smeltingRecipes: recipes?.smelting ?? [],
+    smeltingRecipes: filtered,
     fuelsInInventory,
   };
 }

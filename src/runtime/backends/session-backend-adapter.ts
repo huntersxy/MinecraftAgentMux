@@ -28,6 +28,10 @@ import type {
   SessionIdentity,
 } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
+import { combatEngage } from '../../modules/combat/service.ts';
+import { evaluateCombatReadiness } from '../../modules/combat/combat-tactics.ts';
+import { defaultCombatDamage } from '../../modules/combat/damage.ts';
+import { defaultCombatKnowledge } from '../../modules/combat/ports.ts';
 import { normalizeChatArgs } from '../../shared/text-encoding.ts';
 import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, foodCandidateNames, inventoryItems, summarizeItems } from '../../modules/inventory/index.ts';
 import {
@@ -238,6 +242,7 @@ export interface AdapterNavigationServiceOptions {
   readonly pathfinder?: NavigationServiceDeps['pathfinder'];
   readonly guard?: NavigationGuardInput;
   readonly protectedBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
+  readonly protectedPlaceBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
   readonly checkEnter?: (position: NavigationPosition) => { readonly allowed: boolean; readonly reason?: string } | null;
   readonly hasForbiddenEnter?: () => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
@@ -294,6 +299,7 @@ export interface CreateNavigationServiceForBackendOptions {
   readonly pathfinder?: NavigationServiceDeps['pathfinder'];
   readonly guard?: NavigationGuardInput;
   readonly protectedBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
+  readonly protectedPlaceBlocks?: (position: NavigationPosition, blockName?: string) => boolean;
   readonly checkEnter?: (position: NavigationPosition) => { readonly allowed: boolean; readonly reason?: string } | null;
   readonly hasForbiddenEnter?: () => boolean;
   readonly onTaskFinished?: (result: NavigationTaskResult) => void;
@@ -1423,6 +1429,7 @@ export function createNavigationServiceForBackend(
     ...(options.pathfinder !== undefined ? { pathfinder: options.pathfinder } : {}),
     ...(options.guard !== undefined ? { guard: options.guard } : {}),
     ...(options.protectedBlocks !== undefined ? { protectedBlocks: options.protectedBlocks } : {}),
+    ...(options.protectedPlaceBlocks !== undefined ? { protectedPlaceBlocks: options.protectedPlaceBlocks } : {}),
     ...(options.checkEnter !== undefined ? { checkEnter: options.checkEnter } : {}),
     ...(options.hasForbiddenEnter !== undefined ? { hasForbiddenEnter: options.hasForbiddenEnter } : {}),
     ...(options.onTaskFinished !== undefined ? { onTaskFinished: options.onTaskFinished } : {}),
@@ -1910,6 +1917,16 @@ export function createSessionBackendAdapter(
         );
       }
       if (target.kind === 'block') {
+        const blockTargetItem = 'item' in target && typeof target.item === 'string' ? target.item : undefined;
+        if (blockTargetItem !== undefined && blockTargetItem.trim() !== '') {
+          const equip = raw.equip;
+          if (equip === undefined) throw unsupportedCapability('use.blockEquip', 'equip');
+          const eq = await runWithContext('use.blockEquip', ctx, clock, () => equip.call(raw, withContext({
+            item: blockTargetItem.trim(),
+            destination: args.offhand === true ? 'offhand' : 'hand',
+          }, ctx)));
+          ensureRawOk('use.blockEquip', eq);
+        }
         const targetPos: Vec3 = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
         let recordedPlacementPos: Vec3 | null = null;
         if (zoneGuard !== null) {
@@ -2030,11 +2047,12 @@ export function createSessionBackendAdapter(
       }
       const holdTicks = args.holdMs !== undefined
         ? Math.min(600, Math.max(0, Math.round(args.holdMs / 50)))
-        : undefined;
+        : 80;
       const value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
         action: 'use_item',
         offhand,
-        ...(holdTicks !== undefined ? { holdTicks } : {}),
+        holdTicks,
+        untilConsumed: true,
       }, derived)));
       return ensureHostResult('use', value);
     },
@@ -2046,40 +2064,147 @@ export function createSessionBackendAdapter(
       if (args.entityId === undefined && args.player === undefined && args.type === undefined) {
         throw invalidArgs('attack requires entityId, player or type');
       }
-      if (args.holdMs !== undefined && args.holdMs > 0) {
-        throw unsupportedCapability(
-          'attack',
-          'interact:attack_entity_hold',
-          'Raw attack_entity is an instantaneous hit and cannot hold the attack button',
-        );
+      if (args.radius !== undefined && (!Number.isFinite(args.radius) || args.radius <= 0)) {
+        throw invalidArgs('attack radius must be a positive finite number');
       }
-      const times = args.times;
+      const times = args.times ?? 20;
       if (!Number.isInteger(times) || times < 1 || times > 64) {
         throw invalidArgs('attack times must be an integer within 1..64');
       }
-      if (args.intervalMs !== undefined && (!Number.isFinite(args.intervalMs) || args.intervalMs < 0)) {
-        throw invalidArgs('attack intervalMs must be a non-negative finite number');
-      }
-      const radius = args.radius;
-      if (radius !== undefined && (!Number.isFinite(radius) || radius <= 0)) {
-        throw invalidArgs('attack radius must be a positive finite number');
-      }
-      let last: unknown;
-      for (let hit = 0; hit < times; hit += 1) {
-        if (hit > 0 && args.intervalMs !== undefined && args.intervalMs > 0) {
-          await pause(args.intervalMs, ctx, 'attack.interval');
+      // Delegate to the combat service: auto-equips best weapon/shield/armor, closes
+      // distance, blocks between swings and fights until the target dies (or low HP retreat).
+      const interactFn = interact;
+      const readInvSnap = async (): Promise<unknown> => {
+        const fn = (raw as unknown as { inventory?: (a?: Record<string, unknown>) => unknown }).inventory;
+        return typeof fn === 'function' ? fn.call(raw, {}) : null;
+      };
+      const findSuffixedItem = async (suffix: string): Promise<string | null> => {
+        const snap = await readInvSnap();
+        const rows = isRecord(snap) && Array.isArray(snap['items']) ? snap['items'] : [];
+        const names: string[] = [];
+        for (const r of rows) {
+          if (!isRecord(r)) continue;
+          const n = normalizeItemName(r['name'] ?? r['item']);
+          if (n.endsWith(suffix)) names.push(n);
         }
-        assertContext('attack', ctx, clock);
-        last = await runTracked('attack', ctx, (derived) => interact.call(raw, withContext({
-          action: 'attack_entity',
+        const order = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wood'];
+        names.sort((a, b) => order.findIndex((m) => a.startsWith(m)) - order.findIndex((m) => b.startsWith(m)));
+        return names[0] ?? null;
+      };
+      const result = await combatEngage(
+        {
+          backend: {
+            state: async () => {
+              const fn = (raw as unknown as { state: () => unknown }).state;
+              return fn.call(raw) as Record<string, unknown>;
+            },
+            observe: async (q) => {
+              const fn = (raw as unknown as { observe: (q: unknown) => unknown }).observe;
+              return fn.call(raw, q) as Record<string, unknown>;
+            },
+            ...((raw as unknown as { blocksAt?: unknown }).blocksAt
+              ? { blocksAt: async (q: unknown) => (raw as unknown as { blocksAt: (q: unknown) => unknown }).blocksAt!.call(raw, q) as never }
+              : {}),
+            ...(typeof (raw as unknown as { listEntities?: unknown }).listEntities === 'function'
+              ? { listEntities: async (radius: number, maxCount: number) => (raw as unknown as { listEntities: (r: number, m: number) => unknown }).listEntities.call(raw, radius, maxCount) as never }
+              : {}),
+            ...(typeof (raw as unknown as { findEntities?: unknown }).findEntities === 'function'
+              ? { findEntities: async (q: unknown) => (raw as unknown as { findEntities: (q: unknown) => unknown }).findEntities.call(raw, q) as never }
+              : {}),
+          },
+          attack: {
+            attackEntity: async (req) =>
+              await runTracked('attack', ctx, (derived) =>
+                interactFn.call(raw, withContext({
+                  action: 'attack_entity',
+                  radius: req.radius,
+                  ...(req.entityId !== undefined && req.entityId !== null ? { entityId: req.entityId } : {}),
+                }, derived))) as { readonly entityStillPresent?: unknown },
+            useOffhandItem: async (req) =>
+              await runWithContext('attack.shield', ctx, clock, () =>
+                interactFn.call(raw, withContext({ action: 'use_item', offhand: true, holdTicks: req.holdTicks }, ctx))),
+            ...((raw as unknown as { look?: unknown }).look !== undefined
+              ? { lookAt: async (p: { x: number; y: number; z: number }) => (raw as unknown as { look: (a: unknown) => unknown }).look.call(raw, p) }
+              : {}),
+            ...((raw as unknown as { move?: unknown }).move !== undefined
+              ? { move: async (m: { forward: number; ticks: number }) => (raw as unknown as { move: (a: unknown) => unknown }).move.call(raw, { forward: m.forward, ticks: m.ticks, allowWater: true }) }
+              : {}),
+          },
+          inventory: {
+            snapshot: readInvSnap,
+            equip: async (req) => {
+              const eqFn = (raw as unknown as { equip?: (a: Record<string, unknown>) => unknown }).equip;
+              if (typeof eqFn !== 'function') return { ok: false };
+              let concrete: string | null = req.item ?? null;
+              if (!concrete) {
+                if (req.selector === 'shield') concrete = 'shield';
+                else if (req.selector === 'best_axe') concrete = (await findSuffixedItem('_axe')) ?? (await findSuffixedItem('_sword'));
+                else if (req.selector === 'best_pickaxe') concrete = await findSuffixedItem('_pickaxe');
+                else concrete = evaluateCombatReadiness(await readInvSnap()).bestWeapon;
+              }
+              if (!concrete) return { ok: false };
+              try {
+                const r = await eqFn.call(raw, { item: concrete, destination: req.destination ?? 'hand' });
+                return { ok: !(isRecord(r) && r['ok'] === false), item: concrete };
+              } catch (e) {
+                return { ok: false, item: concrete, ...(e instanceof Error ? { message: e.message } : {}) };
+              }
+            },
+          },
+          navigation: {
+            goto: async (req) => {
+              const nav = navigationServices.values().next().value ?? null;
+              if (nav === null) return { ok: false, error: { reason: 'NAVIGATION_UNAVAILABLE' } };
+              const r = (await nav.goto({
+                target: { kind: 'position', x: req.x, y: req.y, z: req.z },
+                range: req.range,
+                timeoutMs: req.timeoutMs,
+                allowBreak: req.allowBreak === true,
+                allowPlace: req.allowPlace === true,
+                emergencyEscape: true,
+              }, ctx)) as unknown as Record<string, unknown>;
+              const ok = r['ok'] !== false;
+              return {
+                ok,
+                ...(!ok ? { error: { reason: String(r['reason'] ?? 'NO_PATH'), message: String(r['message'] ?? '') } } : {}),
+              };
+            },
+            flee: async (req) => {
+              const nav = navigationServices.values().next().value ?? null;
+              if (nav === null) return { ok: false };
+              const r = await nav.goto({
+                target: { kind: 'position', x: req.x, y: req.y, z: req.z },
+                range: 2,
+                timeoutMs: Math.min(6000, req.timeoutMs || 5000),
+                allowBreak: false,
+                allowPlace: false,
+                emergencyEscape: true,
+              }, ctx);
+              return { ok: r.ok };
+            },
+          },
+          knowledge: defaultCombatKnowledge,
+          damage: defaultCombatDamage,
+          clock,
+          sleep: (ms: number) => pause(ms, ctx, 'attack.cooldown'),
+        },
+        {
           ...(args.entityId !== undefined ? { entityId: args.entityId } : {}),
           ...(args.type !== undefined ? { type: args.type } : {}),
           ...(args.player !== undefined ? { name: args.player } : {}),
-          ...(radius !== undefined ? { radius } : {}),
-        }, derived)));
-        if (isRecord(last) && last['ok'] === false) return last;
-      }
-      return ensureHostResult('attack', last);
+          ...(args.radius !== undefined ? { radius: args.radius } : {}),
+          kill: true,
+          maxHits: times,
+          timeoutMs: 25000,
+          autoEquip: true,
+          useShield: true,
+          // Explicit mc_attack commands must fight instead of refusing/fleeing at low HP.
+          dangerHealth: 0,
+          autoFlee: false,
+        },
+        ctx,
+      );
+      return ensureHostResult('attack', result);
     },
 
     async dig(args: HostDigArgs, ctx: ActionContext): Promise<unknown> {
@@ -2557,12 +2682,13 @@ export function createSessionBackendAdapter(
         if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0)) {
           throw invalidArgs('inventory eat holdMs must be a non-negative finite number');
         }
-        const holdTicks = holdMs === undefined ? 44 : Math.min(600, Math.max(0, Math.round(holdMs / 50)));
-        const rawArgs = withContext({ action: 'use_item', holdTicks, offhand: false }, ctx);
+        const holdTicks = holdMs === undefined ? 100 : Math.min(600, Math.max(0, Math.round(holdMs / 50)));
+        const rawArgs = withContext({ action: 'use_item', holdTicks, offhand: false, untilConsumed: true }, ctx);
         const value = ensureHostResult('inventory.eat', await runWithContext('inventory.eat', ctx, clock, () => interact.call(raw, rawArgs)));
         const heldAfter = await readHeld();
         const vitalsAfter = await readVitals();
-        const consumed = (heldBefore.count !== null && heldAfter.count !== null && heldAfter.count < heldBefore.count)
+        const consumed = (isRecord(value) && value['consumed'] === true)
+          || (heldBefore.count !== null && heldAfter.count !== null && heldAfter.count < heldBefore.count)
           || (heldBefore.name !== null && heldAfter.name !== heldBefore.name)
           || (vitalsBefore.food !== null && vitalsAfter.food !== null && vitalsAfter.food > vitalsBefore.food);
         return {
@@ -2573,7 +2699,10 @@ export function createSessionBackendAdapter(
           consumedItem: heldBefore.name ?? targetItem ?? null,
           ...(vitalsBefore.food !== null ? { foodBefore: vitalsBefore.food } : {}),
           ...(vitalsAfter.food !== null ? { foodAfter: vitalsAfter.food } : {}),
-          ...(!consumed ? { reason: 'EAT_NOT_CONSUMED', message: `Item ${heldBefore.name ?? 'in hand'} was not consumed (hunger may be full)` } : {}),
+          ...(!consumed ? {
+            reason: 'EAT_NOT_CONSUMED',
+            message: `物品 ${heldBefore.name ?? '当前主手'} 在 ${holdTicks} tick 内未消耗。带饱食属性的食物/饮料在饱食满(20)时会被服务器拒吃（除非 alwaysEat 属性）；纯水瓶/净化水碗不受饱食限制可直接饮用补水，或先消耗饱食再试。`,
+          } : {}),
         };
       }
       if (args.item === undefined && args.slot === undefined) {
@@ -2772,9 +2901,10 @@ export function createSessionBackendAdapter(
       ...(request.center !== undefined ? { center: request.center } : {}),
     }, ctx);
 
-    const skippedDrops: { readonly entityId: number; readonly item: string; readonly position: Vec3; readonly reason: string }[] = [];
+    const skippedDrops: { readonly entityId: number; readonly item: string; readonly position: Vec3; readonly reason: string; readonly navError?: string | null }[] = [];
     const skippedIds = new Set<number>();
     const attemptCount = new Map<number, number>();
+    const lastNavErrorByDrop = new Map<number, string>();
     const navService = navigationServices.values().next().value ?? null;
 
     const filterCollectible = (list: readonly NormalizedDrop[]): NormalizedDrop[] => {
@@ -2853,18 +2983,31 @@ export function createSessionBackendAdapter(
       const nextDrop = candidates[0];
       if (nextDrop === undefined) break;
 
+      const maxTriesFor = (d: NormalizedDrop): number => (d.inWater ? 3 : 1);
       const prevTries = attemptCount.get(nextDrop.entityId) ?? 0;
-      if (prevTries >= 1) {
+      if (prevTries >= maxTriesFor(nextDrop)) {
         skippedIds.add(nextDrop.entityId);
         skippedDrops.push({
           entityId: nextDrop.entityId,
           item: nextDrop.item,
           position: nextDrop.position,
           reason: 'UNCOLLECTED_AFTER_APPROACH',
+          navError: lastNavErrorByDrop.get(nextDrop.entityId) ?? null,
         });
         continue;
       }
       attemptCount.set(nextDrop.entityId, prevTries + 1);
+
+      // Water currents drift floating drops; re-resolve the live entity position by id.
+      const readLiveDrop = async (): Promise<NormalizedDrop | null> => {
+        const live = await listDropsImpl({
+          ...(wanted !== null ? { item: wanted } : {}),
+          radius,
+          limit: 32,
+          ...(request.center !== undefined ? { center: request.center } : {}),
+        }, ctx);
+        return live.drops.find((d) => d.entityId === nextDrop.entityId) ?? null;
+      };
 
       const readSelfPos = async (): Promise<Vec3 | null> => {
         const stateFn = raw.state;
@@ -2875,30 +3018,35 @@ export function createSessionBackendAdapter(
         );
         return st?.position ?? null;
       };
-      const distFrom = (selfPos: Vec3 | null): number => selfPos
-        ? Math.hypot(
-            nextDrop.position.x - selfPos.x,
-            nextDrop.position.y - selfPos.y,
-            nextDrop.position.z - selfPos.z,
-          )
-        : nextDrop.distance;
+      const distTo = (from: Vec3 | null, to: Vec3): number => from
+        ? Math.hypot(to.x - from.x, to.y - from.y, to.z - to.z)
+        : Infinity;
 
+      let target = await readLiveDrop();
+      if (target === null) continue; // Despawned or picked up already.
       let selfPos = await readSelfPos();
-      let playerDist = distFrom(selfPos);
-      let movedOk = playerDist <= 1.6;
-      if (navService !== null && playerDist > 1.2) {
-        const approaches: readonly { readonly range: number; readonly allowBreak: boolean; readonly timeoutMs: number }[] = [
-          { range: 1.4, allowBreak: false, timeoutMs: 4500 },
-          { range: 1.8, allowBreak: true, timeoutMs: 5000 },
-        ];
+      let movedOk = distTo(selfPos, target.position) <= 1.6;
+      if (navService !== null && distTo(selfPos, target.position) > 1.2) {
+        const isWet = target.inWater;
+        const approaches: readonly { readonly range: number; readonly allowBreak: boolean; readonly timeoutMs: number }[] = isWet
+          ? [
+              { range: 1.4, allowBreak: false, timeoutMs: 4000 },
+              { range: 1.8, allowBreak: true, timeoutMs: 4500 },
+              { range: 2.2, allowBreak: false, timeoutMs: 3500 },
+            ]
+          : [
+              { range: 1.4, allowBreak: false, timeoutMs: 4500 },
+              { range: 1.8, allowBreak: true, timeoutMs: 5000 },
+            ];
         for (const approach of approaches) {
+          target = (await readLiveDrop()) ?? target;
           try {
             const goRes = await navService.goto({
               target: {
                 kind: 'position',
-                x: nextDrop.position.x,
-                y: nextDrop.position.y,
-                z: nextDrop.position.z,
+                x: target.position.x,
+                y: target.position.y,
+                z: target.position.z,
               },
               range: approach.range,
               allowBreak: approach.allowBreak,
@@ -2909,52 +3057,58 @@ export function createSessionBackendAdapter(
               movedOk = true;
               break;
             }
-          } catch {
-            // Try looser approach range or tunnel breaking for blocked tunnel drops.
+            const code = (goRes as { error?: { code?: string; reason?: string } }).error;
+            lastNavErrorByDrop.set(nextDrop.entityId, String(goRes.reason ?? code?.reason ?? code?.code ?? goRes.message ?? 'GOTO_FAILED'));
+          } catch (e) {
+            lastNavErrorByDrop.set(nextDrop.entityId, e instanceof Error ? e.message : String(e));
           }
         }
       }
 
-      // Close-range magnet nudge if still within ~3.4 blocks horizontally or slightly above/below.
-      selfPos = await readSelfPos();
-      playerDist = distFrom(selfPos);
-      if (raw.look !== undefined && raw.move !== undefined && selfPos !== null) {
-        const hDist = Math.hypot(nextDrop.position.x - selfPos.x, nextDrop.position.z - selfPos.z);
-        const vDiff = nextDrop.position.y - selfPos.y;
-        if (hDist > 0.2 && hDist <= 3.4 && Math.abs(vDiff) <= 3.0) {
-          const lookFn = raw.look;
-          const moveFn = raw.move;
-          try {
-            await runWithContext('drops.look', ctx, clock, () => lookFn.call(raw, withContext({
-              x: nextDrop.position.x,
-              y: nextDrop.position.y,
-              z: nextDrop.position.z,
-            }, ctx)));
-            const ticks = Math.max(4, Math.min(14, Math.round((Math.max(hDist, 0.8) / 4.2) * 20)));
-            await runWithContext('drops.nudge', ctx, clock, () => moveFn.call(raw, withContext({
-              forward: 1,
-              jump: vDiff > 0.5 || nextDrop.inWater,
-              allowWater: true,
-              ticks,
-            }, ctx)));
-            movedOk = true;
-          } catch {
-            // Best-effort nudge; safety aborts (lava) are respected automatically.
-          }
+      // Live-tracking magnet nudges (wider reach and repeated bursts for drops floating in water).
+      for (let nudgeStep = 0; nudgeStep < (target.inWater ? 4 : 1); nudgeStep += 1) {
+        const fresh = await readLiveDrop();
+        if (fresh === null) { movedOk = true; break; } // Gone from world: picked up or despawned.
+        const curTarget = fresh;
+        target = curTarget;
+        selfPos = await readSelfPos();
+        if (raw.look === undefined || raw.move === undefined || selfPos === null) break;
+        const hDist = Math.hypot(curTarget.position.x - selfPos.x, curTarget.position.z - selfPos.z);
+        const vDiff = curTarget.position.y - selfPos.y;
+        const maxNudgeH = curTarget.inWater ? 7.5 : 3.4;
+        if (hDist <= 0.2 || hDist > maxNudgeH || Math.abs(vDiff) > 4.0) break;
+        try {
+          await runWithContext('drops.look', ctx, clock, () => (raw.look as (...a: unknown[]) => unknown).call(raw, withContext({
+            x: curTarget.position.x,
+            y: curTarget.position.y,
+            z: curTarget.position.z,
+          }, ctx)));
+          const ticks = Math.max(6, Math.min(14, Math.round((Math.max(hDist, 1) / 4.2) * 20)));
+          await runWithContext('drops.nudge', ctx, clock, () => (raw.move as (...a: unknown[]) => unknown).call(raw, withContext({
+            forward: 1,
+            jump: vDiff > 0.3 || curTarget.inWater,
+            allowWater: true,
+            ticks,
+          }, ctx)));
+          movedOk = true;
+        } catch {
+          break;
         }
+        await pause(200, ctx, 'collect_drops.waterTrack');
       }
 
-      await pause(280, ctx, 'collect_drops.magnet');
+      await pause(300, ctx, 'collect_drops.magnet');
       collectedSteps += 1;
 
       selfPos = await readSelfPos();
-      playerDist = distFrom(selfPos);
+      target = (await readLiveDrop()) ?? target;
+      const playerDist = distTo(selfPos, target.position);
       if (!movedOk && playerDist > 3.2) {
         skippedIds.add(nextDrop.entityId);
         skippedDrops.push({
           entityId: nextDrop.entityId,
           item: nextDrop.item,
-          position: nextDrop.position,
+          position: target.position,
           reason: 'UNREACHABLE',
         });
       }
@@ -2962,7 +3116,6 @@ export function createSessionBackendAdapter(
       const midInv = await readInventoryCounts(ctx);
       if (targetCount !== null && countMatchedDelta(midInv.counts) >= targetCount) break;
       if (midInv.emptySlots !== null && midInv.emptySlots <= 0 && wanted === null) {
-        // Check if inventory is completely full (can still stack into existing slots, so only stop if no progress).
         if (prevTries >= 1) break;
       }
     }
@@ -3057,6 +3210,7 @@ export function createSessionBackendAdapter(
         ...(overrides.pathfinder !== undefined ? { pathfinder: overrides.pathfinder } : {}),
         ...(overrides.guard !== undefined ? { guard: overrides.guard } : {}),
         ...(overrides.protectedBlocks !== undefined ? { protectedBlocks: overrides.protectedBlocks } : {}),
+        ...(overrides.protectedPlaceBlocks !== undefined ? { protectedPlaceBlocks: overrides.protectedPlaceBlocks } : {}),
         ...(overrides.checkEnter !== undefined ? { checkEnter: overrides.checkEnter } : {}),
         ...(overrides.hasForbiddenEnter !== undefined ? { hasForbiddenEnter: overrides.hasForbiddenEnter } : {}),
         ...(overrides.onTaskFinished !== undefined ? { onTaskFinished: overrides.onTaskFinished } : {}),

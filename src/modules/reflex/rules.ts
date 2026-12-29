@@ -121,7 +121,7 @@ export const DEFENSE_MAX_DURATION_MS = 45000;
 export const DEFENSE_SAFE_CONFIRM_MS = 1400;
 export const UNREACHABLE_TARGET_TTL_MS = 12000;
 export const UNREACHABLE_TARGET_MIN_TTL_MS = 1000;
-export const FLEE_COOLDOWN_MS = 900;
+export const FLEE_COOLDOWN_MS = 3500;
 export const FLEE_MIN_DISTANCE = 14;
 export const FLEE_MAX_DISTANCE = 32;
 export const FLEE_DEFAULT_DISTANCE = 16;
@@ -176,13 +176,9 @@ export const LOW_HEALTH_ALLOWED_ACTIONS: readonly string[] = Object.freeze([
   'drop_item',
 ]);
 
-export const LOW_HEALTH_BLOCKED_ACTIONS: readonly string[] = Object.freeze([
-  'use_block',
-  'dig_block',
-  'break_block',
-  'place_block',
-  'attack_entity',
-]);
+// Low health never locks self-defense, digging out, pillaring up, or eating/travel:
+// locking those actions at low HP traps the bot and prevents healing/escape.
+export const LOW_HEALTH_BLOCKED_ACTIONS: readonly string[] = Object.freeze([]);
 
 export const UNREACHABLE_ABORT_REASONS: ReadonlySet<string> = new Set<string>([
   'TARGET_UNREACHABLE',

@@ -75,6 +75,13 @@ public final class CompatRegistryExporter {
     private static final Logger LOG = LoggerFactory.getLogger("minecraftagentmux-compat");
     private static final int SCHEMA_VERSION = 3;
     private static final int MAX_RECIPE_CHOICES = 128;
+    // Vanilla 1.21.1 registry max raw IDs (verified against vanilla minecraft-data 1.21.1:
+    // items max 1332 (count 1333), blocks max 1059, entity types max 129). Mod-added entries
+    // (including VanillaBackport entries in the minecraft: namespace like straw_bed) get raw
+    // IDs strictly above these thresholds while vanilla IDs stay unchanged.
+    private static final int VANILLA_MAX_ITEM_ID = 1332;
+    private static final int VANILLA_MAX_BLOCK_ID = 1059;
+    private static final int VANILLA_MAX_ENTITY_ID = 129;
 
     private record LangBundle(Map<String, String> zh, Map<String, String> en) {}
 
@@ -213,10 +220,11 @@ public final class CompatRegistryExporter {
             LangBundle lang) {
         for (Block block : BuiltInRegistries.BLOCK) {
             ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
-            if (key == null || "minecraft".equals(key.getNamespace())) continue;
-            modNamespaces.add(key.getNamespace());
+            if (key == null) continue;
+            int numericId = BuiltInRegistries.BLOCK.getId(block);
+            if ("minecraft".equals(key.getNamespace()) && numericId <= VANILLA_MAX_BLOCK_ID) continue;
+            if (!"minecraft".equals(key.getNamespace())) modNamespaces.add(key.getNamespace());
             try {
-                int numericId = BuiltInRegistries.BLOCK.getId(block);
                 BlockState defState = block.defaultBlockState();
                 int defaultStateId = Block.BLOCK_STATE_REGISTRY.getId(defState);
 
@@ -301,6 +309,7 @@ public final class CompatRegistryExporter {
                 entry.put("diggable", diggable);
                 entry.put("boundingBox", (isAir || emptyCollision) ? "empty" : "block");
                 entry.put("transparent", transparent);
+                entry.put("isBed", block instanceof net.minecraft.world.level.block.BedBlock);
                 if (material != null) entry.put("material", material);
                 if (harvestTier != null) entry.put("harvestTier", harvestTier);
                 if (dropItemId != null && dropItemId > 0) entry.put("dropItemId", dropItemId);
@@ -323,10 +332,11 @@ public final class CompatRegistryExporter {
             LangBundle lang) {
         for (Item item : BuiltInRegistries.ITEM) {
             ResourceLocation key = BuiltInRegistries.ITEM.getKey(item);
-            if (key == null || "minecraft".equals(key.getNamespace())) continue;
-            modNamespaces.add(key.getNamespace());
+            if (key == null) continue;
+            int numericId = BuiltInRegistries.ITEM.getId(item);
+            if ("minecraft".equals(key.getNamespace()) && numericId <= VANILLA_MAX_ITEM_ID) continue;
+            if (!"minecraft".equals(key.getNamespace())) modNamespaces.add(key.getNamespace());
             try {
-                int numericId = BuiltInRegistries.ITEM.getId(item);
                 ItemStack stack = new ItemStack(item);
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", numericId);
@@ -337,6 +347,12 @@ public final class CompatRegistryExporter {
                 entry.put("displayName", enName);
                 if (zhName != null) entry.put("zhName", zhName);
                 entry.put("stackSize", item.getDefaultMaxStackSize());
+                boolean bedItem = item instanceof net.minecraft.world.item.BlockItem bi
+                        && bi.getBlock() instanceof net.minecraft.world.level.block.BedBlock;
+                entry.put("isBedItem", bedItem);
+                if (item instanceof net.minecraft.world.item.BlockItem bi2) {
+                    entry.put("blockClass", bi2.getBlock().getClass().getSimpleName());
+                }
                 int maxDamage = stack.getMaxDamage();
                 if (maxDamage > 0) entry.put("maxDurability", maxDamage);
 
@@ -401,10 +417,11 @@ public final class CompatRegistryExporter {
     private static void exportEntities(List<Map<String, Object>> out, Set<String> modNamespaces, LangBundle lang) {
         for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
             ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(type);
-            if (key == null || "minecraft".equals(key.getNamespace())) continue;
-            modNamespaces.add(key.getNamespace());
+            if (key == null) continue;
+            int numericId = BuiltInRegistries.ENTITY_TYPE.getId(type);
+            if ("minecraft".equals(key.getNamespace()) && numericId <= VANILLA_MAX_ENTITY_ID) continue;
+            if (!"minecraft".equals(key.getNamespace())) modNamespaces.add(key.getNamespace());
             try {
-                int numericId = BuiltInRegistries.ENTITY_TYPE.getId(type);
                 MobCategory cat = type.getCategory();
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", numericId);
@@ -443,7 +460,7 @@ public final class CompatRegistryExporter {
                 ResourceLocation resKey = BuiltInRegistries.ITEM.getKey(res.getItem());
                 if (resKey == null) continue;
                 int resId = BuiltInRegistries.ITEM.getId(res.getItem());
-                boolean resultModded = !"minecraft".equals(resKey.getNamespace());
+                boolean resultModded = !"minecraft".equals(resKey.getNamespace()) || resId > VANILLA_MAX_ITEM_ID;
 
                 if (recipe instanceof ShapedRecipe shaped) {
                     int w = shaped.getWidth();
@@ -594,6 +611,7 @@ public final class CompatRegistryExporter {
         for (int id : itemIds) {
             Item it = BuiltInRegistries.ITEM.byId(id);
             ResourceLocation k = BuiltInRegistries.ITEM.getKey(it);
+            if (id > VANILLA_MAX_ITEM_ID) return true;
             if (k != null && !"minecraft".equals(k.getNamespace())) return true;
         }
         return false;

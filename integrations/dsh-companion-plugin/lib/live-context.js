@@ -124,6 +124,13 @@ export function formatLiveContextBody(snapshot, {
       }
     }
     bodyLines.push(heldLine);
+    const heldName = String(snapshot.held?.name || '');
+    if (/bottle|bucket|瓶|桶/.test(heldName) && isRecord(snapshot.nearbyWater)) {
+      const nw = snapshot.nearbyWater.nearest;
+      bodyLines.push(isRecord(nw)
+        ? `附近水源：(${nw.x},${nw.y},${nw.z}) 距 ${nw.distance}m（装水须对水源方块右键，勿对石头/隔墙）`
+        : '附近10格内无水源（不要原地右键装水，先找水/看三视图）');
+    }
   }
 
   const worker = isRecord(snapshot.worker) ? snapshot.worker : null;

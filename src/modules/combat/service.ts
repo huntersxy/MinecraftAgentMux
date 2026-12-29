@@ -8,6 +8,7 @@
 import type { ClockPort } from '../../ports/platform.ts';
 import type { ActionContext } from '../../ports/session.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
+import { scoreEquipmentItem } from '../knowledge/index.ts';
 import {
   AERIAL_MELEE_RANGE,
   AERIAL_MELEE_VERTICAL,
@@ -182,6 +183,57 @@ function isAborted(ctx: ActionContext): boolean {
   return ctx.signal?.aborted === true;
 }
 
+const ARMOR_SLOTS: readonly { kind: string; destination: 'head' | 'torso' | 'legs' | 'feet' }[] = [
+  { kind: 'helmet', destination: 'head' },
+  { kind: 'chestplate', destination: 'torso' },
+  { kind: 'leggings', destination: 'legs' },
+  { kind: 'boots', destination: 'feet' },
+];
+
+function armorRowName(row: unknown): string {
+  if (!row || typeof row !== 'object') return '';
+  const r = row as Record<string, unknown>;
+  const raw = r['name'] ?? r['item'] ?? r['type'];
+  return typeof raw === 'string' ? raw.replace(/^[^:]+:/, '') : '';
+}
+
+async function equipBetterArmor(inventory: CombatInventoryPort): Promise<void> {
+  try {
+    const snap = await inventory.snapshot();
+    if (!snap || typeof snap !== 'object') return;
+    const s = snap as Record<string, unknown>;
+    const items = Array.isArray(s['items']) ? s['items'] : [];
+    const worn = Array.isArray(s['armor']) ? s['armor'] : [];
+    for (const slot of ARMOR_SLOTS) {
+      let bestName: string | null = null;
+      let bestScore = 0;
+      for (const it of items) {
+        const nm = armorRowName(it);
+        const sc = scoreEquipmentItem(nm, slot.kind);
+        if (sc > bestScore) { bestScore = sc; bestName = nm; }
+      }
+      if (!bestName) continue;
+      let wornScore = 0;
+      for (const w of worn) {
+        const sc = scoreEquipmentItem(armorRowName(w), slot.kind);
+        if (sc > wornScore) wornScore = sc;
+      }
+      if (bestScore > wornScore) {
+        await inventory.equip({ selector: 'best_armor', item: bestName, destination: slot.destination }).catch(() => null);
+      }
+    }
+  } catch {
+    /* armor auto-equip is best-effort */
+  }
+}
+
+let activeCombatEngageCount = 0;
+
+/** Returns true while an explicit `combatEngage` (`mc_attack`) call is actively executing. */
+export function isCombatEngageActive(): boolean {
+  return activeCombatEngageCount > 0;
+}
+
 /**
  * Run one bounded melee engagement (`combat_engage`).
  */
@@ -190,7 +242,20 @@ export async function combatEngage(
   args: CombatEngageArgs,
   ctx: ActionContext,
 ): Promise<CombatEngageResult> {
-  const { backend, attack, inventory, navigation, knowledge, damage, clock, sleep } = deps;
+  activeCombatEngageCount += 1;
+  try {
+    return await combatEngageInner(deps, args, ctx);
+  } finally {
+    activeCombatEngageCount = Math.max(0, activeCombatEngageCount - 1);
+  }
+}
+
+async function combatEngageInner(
+  deps: CombatServiceDeps,
+  args: CombatEngageArgs,
+  ctx: ActionContext,
+): Promise<CombatEngageResult> {
+  const { backend, attack, inventory, navigation, knowledge, clock, sleep } = deps;
   const targetName = pickTargetName(args.type, args.name);
   let entityId: unknown = args.entityId;
   const autoPickHostile = args.hostile === true && !targetName && entityId === undefined;
@@ -202,8 +267,12 @@ export async function combatEngage(
   // by the shared world search at the maximum supported radius, so narrowing
   // this value here would make a visible target look missing.
   const radius = clampInt(args.radius, 2, 64, 20);
-  const maxHits = args.kill ? clampInt(args.maxHits, 1, 40, 15) : clampInt(args.maxHits, 1, 20, 1);
-  const dangerHealth = clampInt(args.dangerHealth, 1, 18, damage.dangerHealth);
+  const maxHits = args.kill ? clampInt(args.maxHits, 1, 64, 25) : clampInt(args.maxHits, 1, 64, 1);
+  const readinessForHp = knowledge.evaluateCombatReadiness(await inventory.snapshot().catch(() => null));
+  const equipmentFleeHp = readinessForHp.bestWeapon || readinessForHp.shieldEquipped ? 5 : 8;
+  const dangerHealth = args.dangerHealth !== undefined
+    ? clampInt(args.dangerHealth, 0, 18, equipmentFleeHp)
+    : equipmentFleeHp;
   const autoFlee = args.autoFlee !== false;
   const timeoutDeadline = clock.nowMs() + clampInt(args.timeoutMs, 2000, 120000, 25000);
   const deadline = ctx.deadlineMs !== undefined
@@ -244,6 +313,7 @@ export async function combatEngage(
         shieldReady = readiness.shieldEquipped;
       }
     }
+    await equipBetterArmor(inventory);
   }
 
   let hits = 0;
@@ -309,7 +379,7 @@ export async function combatEngage(
       entities.splice(0, entities.length, ...byId.values());
     }
 
-    if (typeof state.health === 'number' && state.health <= dangerHealth) {
+    if (dangerHealth > 0 && typeof state.health === 'number' && state.health <= dangerHealth) {
       abortReason = 'DANGER_LOW_HEALTH';
       if (autoFlee && navigation.flee) {
         const nearbyThreats = await knowledge.filterReachableHostiles(entities, state.position, {
@@ -415,7 +485,7 @@ export async function combatEngage(
         y: match.position.y,
         z: match.position.z,
         range: strategy === 'kite_creeper' ? 2.6 : 2,
-        timeoutMs: Math.min(20000, Math.max(6500, Math.round(matchDistance * 300))),
+        timeoutMs: Math.min(9000, Math.max(4000, Math.round(matchDistance * 350))),
         ...(args.allowTerrainModification === false
           ? {
               allowBreak: false,
@@ -460,6 +530,14 @@ export async function combatEngage(
       navigationResult = navSummary;
       if (!go?.ok || go.running) {
         const navigationReason = go?.error?.reason;
+        if (navigationReason === 'BUSY' && attack.move && match.position) {
+          if (attack.lookAt) {
+            await attack.lookAt({ x: match.position.x, y: match.position.y + 1.0, z: match.position.z }).catch(ignoreError);
+          }
+          await attack.move({ forward: 1, ticks: 8 }).catch(ignoreError);
+          consecutiveMisses += 1;
+          if (consecutiveMisses < 6) continue;
+        }
         if (navigationReason) {
           abortReason = navigationReason;
         } else {
@@ -500,7 +578,12 @@ export async function combatEngage(
       }
     } catch {
       consecutiveMisses++;
-      if (consecutiveMisses >= 3) {
+      // Try to close gap on a whiff instead of giving up on the fight.
+      if (match.position && attack.lookAt) {
+        await attack.lookAt({ x: match.position.x, y: match.position.y + 1.0, z: match.position.z }).catch(ignoreError);
+      }
+      if (attack.move) await attack.move({ forward: 1, ticks: 5 }).catch(ignoreError);
+      if (consecutiveMisses >= 6) {
         abortReason = 'TARGET_UNREACHABLE';
         break;
       }
@@ -508,7 +591,15 @@ export async function combatEngage(
 
     const cooldown = knowledge.weaponCooldownMs(weaponName);
     if (hits < maxHits && clock.nowMs() < deadline) {
-      await sleep(Math.min(cooldown, Math.max(100, deadline - clock.nowMs())));
+      // Hold offhand shield during the weapon cooldown window to block counter-hits,
+      // then lower it in time for the next swing.
+      if (shieldReady && args.useShield !== false) {
+        const holdTicks = Math.max(6, Math.min(10, Math.round(cooldown / 60)));
+        await attack.useOffhandItem({ holdTicks }).catch(ignoreError);
+      }
+      const remainCooldown = Math.max(60, cooldown - 400);
+      const sleepMs = Math.min(remainCooldown, Math.max(0, deadline - clock.nowMs()));
+      if (sleepMs > 0) await sleep(sleepMs);
     }
   }
 

@@ -90,8 +90,10 @@ export interface CombatBackendPort {
 }
 
 export interface CombatEquipRequest {
-  readonly selector: 'best_sword' | 'best_axe' | 'best_pickaxe' | 'shield';
-  readonly destination?: 'hand' | 'offhand';
+  readonly selector: 'best_sword' | 'best_axe' | 'best_pickaxe' | 'shield' | 'best_armor';
+  readonly destination?: 'hand' | 'offhand' | 'head' | 'torso' | 'legs' | 'feet';
+  /** Explicit item name to equip (used for auto-armor pieces). */
+  readonly item?: string;
 }
 
 export interface CombatEquipResponse {

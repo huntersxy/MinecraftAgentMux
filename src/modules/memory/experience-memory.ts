@@ -329,6 +329,23 @@ export class ExperienceMemory {
     const at = this.clock.nowIso();
     const cleanOutcome = (truthyText(input.outcome) || truthyText(input.status) || 'completed').trim().toLowerCase();
     const lessonList = normalizeList(input.lessons);
+    const claimText = `${cleanTask} ${cleanSummary} ${lessonList.join(' ')}`;
+    const transientBugClaim = [
+      /(已弃用|废弃|停止使用|禁用)\s*(mc_|预设|该预设)/,
+      /(mc_\w+|预设).{0,16}(有\s*bug|是坏的|工具\s*bug|MCP\s*bug|MCP\s*缺陷|被锁死)/i,
+      /DANGER_LOW_HEALTH.{0,24}(只能|锁死|不能寻路|拒绝寻路)/i,
+      /MCP\s*(的)?\s*bug/i,
+      /mc_survival_iron.{0,14}(连续失败|不要用|别用|失败率高)/i,
+      /mc_dig.{0,14}(不捡掉落|不自动捡|必须.{0,6}mc_get)/i,
+      /装水.{0,16}(不被识别|只认 bucket|只支持水桶)/i,
+    ].some((re) => re.test(claimText));
+    if (transientBugClaim) {
+      throw new AgentError(
+        CODES.INVALID_ARGS,
+        '拒绝把 MCP/工具的临时 bug、保护拦截或弃用某工具的结论写入长期经验（修复后会误导后续模型）',
+        { hint: '请改写为稳定的游戏规则/配方/地形结论；已过时的旧经验用 action:"forget_experience" 按 id 或 task 删除。' },
+      );
+    }
     const tagList = normalizeList(input.tags);
     const toolList = normalizeList(input.tools);
     const sourceStr = input.source === undefined ? 'worker_report' : toText(input.source);
@@ -579,7 +596,8 @@ export class ExperienceMemory {
     const allScopes = options.allScopes === true;
     const scopeMode = options.scopeMode ?? 'server';
     const queryTokens = [...tokenize(q)];
-    const entries = await this.listEntries(allScopes ? null : normalizedScope, allScopes ? 'exact' : scopeMode);
+    const entries = (await this.listEntries(allScopes ? null : normalizedScope, allScopes ? 'exact' : scopeMode))
+      .filter((e) => !e.performance && e.source !== 'execution');
     if (!entries.length) {
       return {
         ok: true,

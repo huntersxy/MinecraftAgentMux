@@ -56,6 +56,8 @@ public final class CompatRegistryHttpServer {
         m.put("enabled", CompatConfig.registryHttpEnabled());
         m.put("running", isRunning());
         m.put("luaEnabled", scripts != null);
+        String adminToken = CompatConfig.luaAdminToken();
+        m.put("luaAdminTokenConfigured", adminToken != null && !adminToken.isBlank());
         m.put("port", boundPort > 0 ? boundPort : CompatConfig.registryHttpPort());
         if (snap != null) {
             m.put("hash", snap.hash());
@@ -109,14 +111,15 @@ public final class CompatRegistryHttpServer {
             http.createContext("/registry/snapshot", CompatRegistryHttpServer::handleSnapshot);
             http.createContext("/registry/lookup", CompatRegistryHttpServer::handleLookup);
             String player = CompatConfig.luaPlayer();
-            if (player != null && !player.isBlank()) {
-                try {
-                    LuaApi api = new LuaApi(mcServer, player);
+            try {
+                LuaApi api = new LuaApi(mcServer, player != null ? player : "");
+                if (player != null && !player.isBlank()) {
                     scripts = new LuaRuntime(api.docs, api);
-                    http.createContext("/lua", new LuaEndpoint(scripts, player, mcServer.getPort(), CompatConfig.luaAllowRemote())::handle);
-                } catch (Exception e) {
-                    LOG.warn("Lua bridge unavailable", e);
                 }
+                ServerLuaEngine engine = ServerLuaEngine.shared(mcServer, scripts, api);
+                http.createContext("/lua", new LuaEndpoint(engine, CompatConfig.luaAllowRemote())::handle);
+            } catch (Exception e) {
+                LOG.warn("Lua bridge unavailable", e);
             }
             http.createContext("/context/v1/capabilities", CompatContextService::handleCapabilities);
             http.createContext("/context/v1/players", CompatContextService::handleSnapshot);
@@ -148,6 +151,7 @@ public final class CompatRegistryHttpServer {
         serverInstance = null;
         boundPort = -1;
         CompatContextService.stop();
+        ServerLuaEngine.shutdownShared();
         if (scripts != null) {
             try { scripts.close(); } catch (IOException e) { LOG.warn("Lua cleanup failed", e); }
             scripts = null;

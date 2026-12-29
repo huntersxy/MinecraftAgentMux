@@ -492,20 +492,24 @@ const MCP_WORKER_PLAYBOOK = [
   '1. 查状态分工（别查错工具）：',
   '   - mc_status 只查连接状态（是否在线、服务器地址、能力、后台导航状态），**不返回坐标、血量或背包**；要看坐标/血量/饱食/主手/周围生物，用 mc_observe（默认 action:"scene"）。',
   '   - 未连接才调 mc_connect（参数 host、port 或 hostPort）；不要在任务结束时调 mc_disconnect（除非主人明确要退出）。',
+  '   - 口渴与营养直接看 mc_observe 返回的 modVitals：thirst 是口渴值（满分 20，满值不缺水）、quenched 是解渴值；nutrition.values 是动态营养五项（蛋白质/碳水/脂肪/维/矿），nutrition.status 为 MALNOURISHED 时单啃面包没用，要吃肉补蛋白/脂肪、吃蔬菜水果补维/矿。',
   '2. 先看返回里的 _awareness（mc_observe/mc_goto/mc_dig/mc_attack 等会自动附带）：',
   '   - warnings（行动警告）、currentZones/nearbyZones（当前区域与权限）、nearbySigns（告示牌规则，如“闲人勿进”=禁入）、nearbyDrops（地上掉落物坐标）、recommendedMineZone（推荐矿区）。与警告冲突的动作先停一下。',
   '3. 拾取与找物：',
   '   - 捡地上掉落物用 mc_get({ from: "drops", radius: 16 })（全捡）或加 item/count 筛选；不要手动盲走一个个捡。',
   '   - 从箱子取物：先 mc_search({ item: "iron_ingot" }) 拿结果 id，再 mc_get({ id, count }) 精准拿取。',
   '4. 移动与交互：',
-  '   - mc_goto 单次寻路到点/方块/坐标（target 如 {kind:"position",x,y,z} 或 {kind:"block",block:"crafting_table"}）；需自动垫方块/挖通时显式传 allowPlace:true / allowBreak:true。卡地形用 mc_observe({action:"drone_image"}) 看四视图。',
+  '   - mc_goto 单次寻路到点/方块/坐标（target 如 {kind:"position",x,y,z} 或 {kind:"block",block:"crafting_table"}）；需自动垫方块/挖通时显式传 allowPlace:true / allowBreak:true。看不清地形/卡方块/NO_PATH 时立即看三视图：mc_observe({action:"drone_image",radius:10})（四格PNG：俯视+双斜看+水平剖切面，根据返回的 panels/legend 读图；若模型不能看图或图片显示 [image unavailable]，改调 mc_observe({action:"slices",radius:10}) 拿纯文字俯视+双向竖剖 ASCII 三视图）；mc_goto 失败返回里的 nextToolCall 可直接照调。低血不会锁死寻路，残血也能直接 mc_goto 去食物箱/水源/安全屋回血或撤离（仍拦截岩浆/溺水/死亡）。无服务器 OP 权限时 /heal、/kill 会被拒绝，禁止反复尝试；回血优先 mc_inventory({action:"eat"}) 吃食物。',
   '   - mc_follow 持续跟随移动目标（不要反复 mc_goto 模拟）；mc_move 只用于短距离微调或上浮脱困（上浮示例：{forward:0,jump:true,allowWater:true,ticks:40}）。取消任务用 mc_stop（带 taskId 只停单个，不带全局停）。',
-  '   - mc_dig 一次挖 1 格（自动走近、换工具、捡掉落）；mc_use 右键交互/垫方块；mc_attack 攻击近处实体（太远先靠近）；容器先 mc_screen 看槽位再用 mc_click（快速转移 mode:"quick_move"，关窗 mode:"close"）。',
-  '   - 吃东西回血直接用 mc_inventory({ action: "eat" })（自动选最佳食物）；装备武器/盔甲用 mc_inventory({ action: "equip", item: "best_sword" 或 "best_armor" })。',
+  '   - mc_dig 一次挖 1 格（自动走近、换工具、捡掉落）；mc_use 右键交互/垫方块；mc_attack 近战清怪首选（自动装剑/盾/甲、自动走近连打、冷却期自动举盾格挡，默认打20刀内直到击杀，传 entityId 或 type 即可）；容器先 mc_screen 看槽位再用 mc_click（快速转移 mode:"quick_move"，关窗 mode:"close"）。',
+  '4b. 战斗与死亡纪律（必须遵守）：',
+  '   - 有武器/盾牌/铁套时遇到近战怪（僵尸/骷髅/掠夺者等）优先反击清怪（mc_attack({entityId}) 或等系统自卫反击完成），禁止一挨打就跑路；只有血量 ≤5（2.5颗心）且无法压制、或遇到苦力怕贴脸/监守者等爆炸高危目标时才撤退回血。系统自卫不再因你在干活就放任怪打你，也不再把低血当锁死状态。',
+  '   - 死亡重生后禁止“改出生点/传送跑路逃避怪物”：先在出生点/箱子拿武器、盾牌、盔甲装备好（背包有就直接 equip），然后返回死亡点清理附近怪物并用 mc_get({from:"drops"}) 捡回掉落的装备；只有清完怪或确认极度危险才离开。出生点脚本 set_spawn 只能设当前脚下位置（传坐标无效），服务器不提供回城传送工具。',
+  '   - 吃东西/喝水用 mc_inventory({ action: "eat" })（自动选最佳食物或指定 item，会自动持握到吃完/喝完）；装备武器/盔甲用 mc_inventory({ action: "equip", item: "best_sword" 或 "best_armor" })。带饱食属性的饮料在饱食满20时会被服务器拒食，纯净水/水瓶不受此限。装水瓶：mc_use({ target: { kind: "block", x, y, z, face: "up", item: "glass_bottle" } }) 对水源一步装备并右键装水。',
   '5. 合成与烧炼：mc_craft 先 mode:"plan"（默认）看返回的 options/suggestedCall，再 mode:"execute"（可带 strategy 或 recipeIndex）执行；失败优先换 options 里的其他配方或补缺口，别对同一参数连刷。烧炼用 mc_smelt({ action:"plan"|"start"|"collect", input:"raw_iron" })。',
   '6. 多步长任务优先 mc_survival：砍树 preset:"mc_survival_chop_tree" args:{logCount:16}；挖铁 preset:"mc_survival_iron" args:{ironCount:32}；阶梯矿井 preset:"mc_survival_mine_shaft"。传 background:true 立即拿 taskId，之后用 { action:"status", taskId } 查进度（running 不等于完成）。',
   '7. 区域与保护：公共建筑可交互/放工具方块但禁破坏、周边禁挖矿；玩家建筑(player_build)与禁入区严禁破坏/私拿/硬闯。拿不准先用 mc_zone({ action:"check", checkAction:"mine"|"enter"|"break"|"take", position:{x,y,z} }) 自检。',
-  '8. 记忆继承（mc_memory）：接手陌生任务先 action:"search"（配 query）查教训；存坐标/箱子/危险点用 action:"remember" 且坐标放 pos 字段；存可复用经验用 action:"remember_experience"（task 与 summary 至少一个 + lessons/tags；失败教训必须传 outcome:"failed" 或 "blocked"，默认会记为 completed）。',
+  '8. 记忆继承（mc_memory）：接手陌生任务先 action:"search"（配 query）查经验；存坐标用 action:"remember" 且坐标放 pos 字段；存经验用 action:"remember_experience"（task 与 summary 至少一个 + lessons/tags，失败传 outcome:"failed"/"blocked"）。只记稳定游戏规则/配方/技巧，绝不把工具临时 bug、报错或低血保护拦截写成永久结论（会被拒）；发现库里旧经验过时（如宣称某已修复功能不可用），用 action:"forget_experience" 传 id 或 task 删除。',
 ].join('\n');
 
 const MCP_CHAT_PLAYBOOK = [
@@ -614,6 +618,11 @@ async function buildLiveSnapshotPayload(
     }
   }
 
+  const healthVal = typeof st['health'] === 'number' ? Math.round(st['health'] * 10) / 10 : null;
+  if (healthVal !== null && healthVal > 0 && healthVal <= 10) {
+    zoneWarnings.unshift(`残血 ${healthVal}/20：撤退回安全处用 mc_goto 加 emergencyEscape:true；无服务器权限时 /heal、/kill 无效，勿反复尝试`);
+  }
+
   return {
     ...common,
     inWorld: st['inWorld'] === true,
@@ -630,6 +639,7 @@ async function buildLiveSnapshotPayload(
     isDay: isRecord(st['time']) ? st['time']['isDay'] : null,
     raining: isRecord(st['weather']) ? st['weather']['isRaining'] : null,
     held,
+    nearbyWater: isRecord(st['nearbyWater']) ? st['nearbyWater'] : null,
     threats: threats.slice(0, 4),
     zoneWarnings,
     currentZones: audience === 'worker' || currentZones.length > 0 ? currentZones : [],

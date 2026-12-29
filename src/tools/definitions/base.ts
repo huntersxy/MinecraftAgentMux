@@ -243,6 +243,7 @@ const useTargetSchema = z.discriminatedUnion('kind', [
     y: z.number().int(),
     z: z.number().int(),
     face: blockFaceSchema.optional().describe('Clicked block face (default backend choice)'),
+    item: z.string().min(1).optional().describe('右键方块前先自动从背包装备该物品到主手（如拿玻璃瓶/桶右键水源装水）'),
   }).describe('Use/place against a block face'),
   z.object({
     kind: z.literal('entity'),
@@ -262,10 +263,10 @@ export const useTool = defineTool({
   category: 'base',
   title: 'Use (right-click primitive)',
   description:
-    '右键使用/交互（开工作台/熔炉/门/箱子、右键方块某面太远会自动走近、使用物品或空手右键）。target 可选 kind:block / entity / item / held，不传默认右键主手物品。脚下垫高：主手拿方块后右键脚下格子的顶面 face:"up"。',
+    '右键使用/交互：kind:block 右键方块（可传 item 字段自动装备指定物品再右键，如 {kind:"block",x,y,z,face:"up",item:"glass_bottle"} 对水源装水；对石头右键装水会报 USE_FLUID_TARGET_NOT_FLUID 并直接告诉你最近水源坐标）；kind:item 拿背包指定物品右键使用；kind:held 用当前主手物品（拿玻璃瓶/桶时会自动在 4 格内找水源装水，找不到会报附近水源位置）。注意带饱食属性的食物/饮料在饱食满20时会被服务器拒吃，纯水瓶/水碗不受此限。',
   inputSchema: z.object({
     target: useTargetSchema.optional().describe('What to use; omit to use with the currently held item (same as kind="held")'),
-    holdMs: z.number().int().min(0).max(30000).optional().describe('How long to hold the use button in ms (0 = single tap)'),
+    holdMs: z.number().int().min(0).max(30000).optional().describe('最大持握右键时间 ms（吃喝会自动在喝完瞬间松开，不必给很短时间；默认上限约 4000ms）'),
     button: z.enum(['left', 'right']).optional().default('right').describe('Mouse button (default right)'),
     offhand: z.boolean().optional().describe('Use the offhand item instead of the main hand'),
     slot: z.number().int().min(0).max(45).optional().describe('Inventory/hotbar slot to use as the item source'),
@@ -282,14 +283,14 @@ export const attackTool = defineTool({
   category: 'base',
   title: 'Attack an entity (left-click)',
   description:
-    '近战攻击实体（entityId / player / type 至少传一个；近战距离有限，太远先用 mc_goto/mc_follow 靠近）。times 控制连击次数（默认 1）。示例：{"type":"zombie","times":3,"intervalMs":600}。',
+    '近战攻击实体（entityId / player / type 至少传一个）。自动装备最佳武器、副手盾和缺失护甲，自动走近到近战距离并持续攻击直到目标死亡（或低血极危撤退），冷却期自动举盾格挡。times 是最大出刀上限（默认 20，击杀即提前停）。示例：{"type":"zombie"} 或 {"entityId":123}。',
   inputSchema: z.object({
     entityId: z.number().int().optional().describe('Entity id from mc_observe'),
     player: z.string().min(1).optional().describe('Player name to attack'),
     type: z.string().min(1).optional().describe('Entity type/name to attack (e.g. "zombie"); the nearest match is used'),
     radius: z.number().min(1).max(64).optional().describe('Search radius when selecting by player/type'),
-    holdMs: z.number().int().min(0).max(30000).optional().describe('How long to hold the attack button per hit in ms (0 = instant hit)'),
-    times: z.number().int().min(1).max(64).optional().default(1).describe('Number of hits (default 1)'),
+    holdMs: z.number().int().min(0).max(30000).optional().describe('Deprecated: attack cadence is now cooldown-aware'),
+    times: z.number().int().min(1).max(64).optional().default(20).describe('Maximum swing count cap (default 20, stops early when target dies)'),
     intervalMs: z.number().int().min(0).max(5000).optional().describe('Pause between hits in ms'),
   }).superRefine((value, ctx) => {
     if (value.entityId === undefined && value.player === undefined && value.type === undefined) {
@@ -323,7 +324,7 @@ export const digTool = defineTool({
   category: 'base',
   title: 'Dig / break a block (left-click)',
   description:
-    '挖掉 1 个方块（自动走近、自动换合适采集工具、自动捡掉落物；传 allowDrop:true 才不捡）。target 三选一：{kind:"block",x,y,z} 精确坐标、{kind:"nearest",block:"oak_log",radius:16} 最近方块、{kind:"look"} 准星方块（不传 target 默认准星）。批量砍树/挖矿用 mc_survival 预设。',
+    '挖掉 1 个方块（自动走近、自动换对应工具：泥土/沙子/沙砾/草方块→铲子，木头→斧，石头/矿石→镐；自动捡掉落物）。背包没有铲子时会自动切换空手/非耐久物品挖土，不会拿镐子硬挖耗镐耐久。target 三选一：{kind:"block",x,y,z}、{kind:"nearest",block:"dirt",radius:16}、{kind:"look"}（默认）。批量用 mc_survival 预设。',
   inputSchema: z.object({
     target: digTargetSchema.optional().describe('Block to dig; omit for the block under the crosshair'),
     holdMs: z.number().int().min(0).max(300000).optional().describe('Maximum hold time per block in ms'),
@@ -386,14 +387,14 @@ export const screenTool = defineTool({
 export const observeTool = defineTool({
   name: 'observe',
   category: 'base',
-  title: 'Observe the world, perception atlas and map',
+  title: 'Observe the world, terrain views and map',
   description:
-    '只读环境感知工具（查坐标/血量/周围怪/方块位置用它）。action：scene（默认，概览+玩家状态）、entities（附近生物与敌对怪，含坐标/血量/isHostile）、blocks（按 blockTypes 找方块坐标，radius≤32）、drops（地上掉落物）、state（详细状态）、drone_image（四视图看地形剖面，卡住时用）、map_image（2D地图）。'
-    + '示例：{"action":"blocks","blockTypes":["iron_ore","deepslate_iron_ore"],"radius":16}。',
+    '只读环境感知与三视图工具。看图识路：卡住/找不到路/看不清矿道洞穴时调 {"action":"drone_image","radius":10}（四格三视图 PNG：俯视+双斜视角+看穿地表的剖切面）；不支持看图的模型改调 {"action":"slices","radius":10}（纯文字三视图：俯视层+东西竖剖+南北竖剖 ASCII）。'
+    + '其他常用 action：scene（默认概览+状态）、entities（附近生物/敌对怪）、blocks（按 blockTypes 找方块坐标，radius≤32）、drops（地上掉落物）、state（详细状态）、map_image（2D地图）。装兼容服时 modVitals 带服务端真实口渴 thirst(满分20)/quenched 和动态营养 nutrition（查口渴/缺水优先看它，不用猜 HUD）。',
   inputSchema: z.object({
-    action: z.enum(['state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image', 'entities']).optional().default('scene')
-      .describe('scene(默认概览) | entities(附近生物/怪) | blocks(找方块坐标，配blockTypes) | drops(地上掉落) | state(玩家状态) | drone_image(四视图判地形) | map_image(2D地图)'),
-    radius: z.number().min(1).max(256).optional().describe('Query radius in blocks (clamped to 32 for action="blocks", 16 for scene/drops default scans)'),
+    action: z.enum(['state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image', 'slices', 'three_view', 'entities']).optional().default('scene')
+      .describe('drone_image(四格三视图PNG，识路首选) | slices/three_view(纯文字ASCII三视图，无需看图能力) | scene(默认概览) | entities(附近生物) | blocks(找方块配blockTypes) | drops(掉落物) | state(状态) | map_image(2D地图)'),
+    radius: z.number().min(1).max(256).optional().describe('观察半径（格）：drone_image 建议 8~14（默认14），slices 建议 6~12（默认10），blocks 上限 32'),
     center: positionSchema.optional().describe('Query center; defaults to the player position'),
     bounds: z.object({
       min: positionSchema,
@@ -424,7 +425,7 @@ export const inventoryTool = defineTool({
   category: 'base',
   title: 'Inspect and manage the inventory',
   description:
-    '背包管理与吃饭装备：summary（默认，物品计数/最佳工具/食物）、list（逐槽位）、equip（装备或拿手上，支持 item:"best_sword"/"best_pickaxe"/"best_armor" 智能选择）、eat（吃饭：直接 {"action":"eat"} 自动选最佳食物）、drop（丢弃，需 item 或 slot）。equip 需 item 或 slot。',
+    '背包管理与吃饭装备：summary（默认，物品计数/最佳工具/食物）、list（逐槽位）、equip（装备或拿手上，支持 item:"best_shovel"(铲子)/"best_axe"(斧)/"best_pickaxe"(镐)/"best_sword"/"best_armor" 智能选择）、eat（吃饭：直接 {"action":"eat"} 自动选最佳食物）、drop（丢弃，需 item 或 slot）。挖泥土沙子直接用 mc_dig 即可（自动选铲或空手，不必先手动 equip）。equip 需 item 或 slot。喝水/饮品也可用 action:eat（会自动持握到喝完再松手）；若返回 EAT_NOT_CONSUMED 且饱食满20，说明该饮品带饱食属性被服务器拒食，改喝纯水/净化水碗。',
   inputSchema: z.object({
     action: z.enum(['summary', 'list', 'equip', 'eat', 'drop']).optional().default('summary')
       .describe('summary (default: counts, tools, food/foods, bestTools) | list | equip | eat (auto-selects best food when item omitted; verifies consumption) | drop'),

@@ -42,6 +42,7 @@ import {
   normalizeZoneBounds,
   planMineShaftSteps,
   resolveZonePolicy,
+  sanitizePolicyOverrides,
   zoneFromAtlasHotspot,
   zoneToAtlasHotspot,
   zoneToPerceivedPlace,
@@ -387,8 +388,13 @@ export class ZoneManager {
         : createZoneId(input.kind, 'active', bounds, label));
     const bufferRadius = input.bufferRadius !== undefined && Number.isFinite(input.bufferRadius) && input.bufferRadius >= 0
       ? Math.floor(input.bufferRadius)
-      : defaultBufferRadiusForKind(input.kind);
-    const policyOverrides = input.policy;
+      : existingTarget !== undefined
+        ? existingTarget.bufferRadius
+        : defaultBufferRadiusForKind(input.kind);
+    const policyOverrides = sanitizePolicyOverrides(
+      input.kind,
+      input.policy ?? existingTarget?.policyOverrides,
+    );
     const policy = resolveZonePolicy(input.kind, policyOverrides);
     const centroid = boundsCentroid(bounds);
     const affiliation = defaultAffiliationForKind(input.kind);
@@ -451,6 +457,8 @@ export class ZoneManager {
     for (const candidate of [...this.#zones.values()]) {
       if (candidate.id === zone.id) continue;
       if (candidate.origin !== 'passive') continue;
+      // Never erase discovered player_build protections when an AI marks its own base nearby.
+      if (candidate.kind === 'player_build') continue;
       if (zonesOverlap(candidate.bounds, zone.bounds, 2)) {
         supersededPassiveIds.push(candidate.id);
         this.#zones.delete(candidate.id);
@@ -481,11 +489,12 @@ export class ZoneManager {
         ? defaultBufferRadiusForKind(kind)
         : existing.bufferRadius;
     const kindChanged = patch.kind !== undefined && patch.kind !== existing.kind;
-    const policyOverrides: ZonePolicyOverrides | undefined = patch.policy !== undefined
+    const rawOverrides: ZonePolicyOverrides | undefined = patch.policy !== undefined
       ? { ...(kindChanged ? {} : existing.policyOverrides ?? {}), ...patch.policy }
       : kindChanged
         ? undefined
         : existing.policyOverrides;
+    const policyOverrides = sanitizePolicyOverrides(kind, rawOverrides);
     const policy = resolveZonePolicy(kind, policyOverrides);
     const ownerRef = patch.ownerRef !== undefined
       ? (patch.ownerRef.trim() === '' ? undefined : patch.ownerRef.trim())

@@ -67,7 +67,7 @@ const source = `async (mc, params) => {
   const scan = async (blockTypes, center, radius = 16) => {
     const view = check(await mc.observe({action:'blocks', blockTypes, center, radius}));
     if (!view.nearbyBlocks) throw Error('Live block observations unavailable');
-    if (view.state?.dead || view.state?.health <= 6) throw Error('Unsafe health');
+    if (view.state?.dead) throw Error('Bot is dead');
     const seen = new Set();
     const points = [];
     for (const entry of Array.isArray(view.nearbyBlocks.positions) ? view.nearbyBlocks.positions : []) {
@@ -164,7 +164,7 @@ const source = `async (mc, params) => {
       else {
         blocked.add(key(p));
         mc.log({skipped:key(p),reason});
-        if (++misses >= 10) throw Error('Mining stalled after 10 candidates; last: ' + reason);
+        if (++misses >= 18) throw Error('Mining stalled after 18 candidates; last: ' + reason);
       }
       if (names === ores && !picks.some(count) && progress() < goal) throw Error('Pickaxe depleted');
     }

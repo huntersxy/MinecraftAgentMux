@@ -1747,7 +1747,7 @@ export function createMapViewer(rootEl, options = {}) {
     if (isRecord(terrain) && Array.isArray(terrain.cells)) {
       const cellSize = finiteNumber(terrain.cellSize) ?? 1;
       if (cellSize > 0) {
-        const limit = Math.min(terrain.cells.length, 40000);
+        const limit = Math.min(terrain.cells.length, 120000);
         for (let index = 0; index < limit; index += 1) {
           const cell = terrain.cells[index];
           if (!isRecord(cell)) continue;
@@ -1982,17 +1982,23 @@ export function createMapViewer(rootEl, options = {}) {
 
   /* ------------------------------ 底图加载 ------------------------------ */
 
-  function loadBaseImage(url) {
-    invalidateBaseImage();
+  function loadBaseImage(url, { silent = false } = {}) {
+    if (!silent) {
+      invalidateBaseImage();
+      state.pngStatus = 'loading';
+      updateFallbackChip();
+    } else {
+      imageToken += 1;
+    }
     const token = imageToken;
-    state.pngStatus = 'loading';
-    updateFallbackChip();
     let image;
     try {
       image = new win.Image();
     } catch {
-      state.pngStatus = 'error';
-      updatePngDependentUi();
+      if (!silent) {
+        state.pngStatus = 'error';
+        updatePngDependentUi();
+      }
       return;
     }
     image.decoding = 'async';
@@ -2004,11 +2010,14 @@ export function createMapViewer(rootEl, options = {}) {
     };
     image.onerror = () => {
       if (destroyed || token !== imageToken) return;
-      state.pngImage = null;
-      state.pngStatus = 'error';
-      updatePngDependentUi();
+      if (!silent) {
+        state.pngImage = null;
+        state.pngStatus = 'error';
+        updatePngDependentUi();
+      }
     };
-    image.src = url;
+    const sep = url.includes('?') ? '&' : '?';
+    image.src = silent ? `${url}${sep}_t=${Date.now()}` : url;
   }
 
   /* ------------------------------ 视图操作 ------------------------------ */
@@ -2280,31 +2289,37 @@ export function createMapViewer(rootEl, options = {}) {
     renderAll();
   }
 
-  async function reload({ withScopes = true, clearScene = false, resetView: resetViewState = false, keepNotice = false } = {}) {
+  let silentInFlight = false;
+  async function reload({ withScopes = true, clearScene = false, resetView: resetViewState = false, keepNotice = false, silent = false } = {}) {
     if (destroyed) return { ok: false, error: 'destroyed' };
+    if (silent && (state.loading || silentInFlight)) return { ok: false, error: 'busy' };
     const seq = ++sceneSeq;
-    abortSceneRequest();
-    if (!keepNotice) setNotice(null);
-    state.loading = true;
-    state.error = null;
-    if (clearScene) {
-      invalidateBaseImage();
-      state.scene = null;
-      state.sceneScopeKey = null;
-      state.hotspotsById = new Map();
-      state.hotspotIndex = [];
-      state.markerButtons.clear();
-      state.allLayersHidden = false;
-      clearSelectionState();
-      if (resetViewState) {
-        state.view = { zoom: 1, panX: 0, panY: 0 };
-        state.viewSignature = '';
+    if (!silent) {
+      abortSceneRequest();
+      if (!keepNotice) setNotice(null);
+      state.loading = true;
+      state.error = null;
+      if (clearScene) {
+        invalidateBaseImage();
+        state.scene = null;
+        state.sceneScopeKey = null;
+        state.hotspotsById = new Map();
+        state.hotspotIndex = [];
+        state.markerButtons.clear();
+        state.allLayersHidden = false;
+        clearSelectionState();
+        if (resetViewState) {
+          state.view = { zoom: 1, panX: 0, panY: 0 };
+          state.viewSignature = '';
+        }
+        state.status = 'loading';
+        renderAll();
+      } else {
+        renderStatusUi();
+        renderSummary();
       }
-      state.status = 'loading';
-      renderAll();
     } else {
-      renderStatusUi();
-      renderSummary();
+      silentInFlight = true;
     }
 
     if (withScopes) {
@@ -2348,13 +2363,14 @@ export function createMapViewer(rootEl, options = {}) {
       );
       if (seq !== sceneSeq || destroyed) return { ok: false, error: 'superseded' };
       applyScenePayload(payload);
-      loadBaseImage(api.imageUrl(request));
+      loadBaseImage(api.imageUrl(request), { silent });
       if (state.selectedId !== null) void loadDetail(state.selectedId, { silent: true });
       renderAll();
       syncUrlScope();
       return { ok: true, scopeKey: state.sceneScopeKey };
     } catch (error) {
       if (isAbortError(error) || seq !== sceneSeq || destroyed) return { ok: false, error: 'aborted' };
+      if (silent && state.scene !== null) return { ok: false, error: describeError(error) };
       if (state.scopeKey === null && state.scopes.length === 0
         && error instanceof MapApiError && error.status === 400) {
         // 没有作用域（作用域列表为空且服务端无会话作用域）：按空态处理，不显示错误。
@@ -2382,6 +2398,7 @@ export function createMapViewer(rootEl, options = {}) {
       renderAll();
       return { ok: false, error: state.error };
     } finally {
+      if (silent) silentInFlight = false;
       if (sceneAbort === controller) sceneAbort = null;
     }
   }
@@ -2639,11 +2656,30 @@ export function createMapViewer(rootEl, options = {}) {
   renderAll();
   void reload({ withScopes: true, clearScene: true, resetView: true });
 
+  const autoRefreshMs = (() => {
+    const raw = Number(options?.autoRefreshMs);
+    if (Number.isFinite(raw) && raw >= 0) return raw;
+    return 5000;
+  })();
+  let autoRefreshTimer = null;
+  if (autoRefreshMs > 0) {
+    autoRefreshTimer = setInterval(() => {
+      if (destroyed) return;
+      if (doc.hidden) return;
+      if (els.viewport?.classList?.contains('is-dragging')) return;
+      void reload({ withScopes: true, clearScene: false, keepNotice: true, silent: true });
+    }, autoRefreshMs);
+  }
+
   /* ------------------------------ 句柄与销毁 ------------------------------ */
 
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    if (autoRefreshTimer !== null) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
     sceneSeq += 1;
     detailSeq += 1;
     imageToken += 1;
