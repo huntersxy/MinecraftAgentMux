@@ -245,10 +245,25 @@ const NON_MOD_NAMESPACES: ReadonlySet<string> = new Set([
   'common',
   'conventional',
   'patchouli',
+  'modded',
+  'mechanic',
+  'resource',
+  'ns',
 ]);
 
-// Require path starting with [a-z] so host:port (e.g. "localhost:25565") and times ("12:30") never match.
-const NAMESPACE_ID_RE = /\b([a-z][a-z0-9_]{1,40}):([a-z][a-z0-9_/.-]{1,64})\b/g;
+// Strictly lowercase Minecraft ResourceLocation shape; run against original-case text
+// so camelCase/UPPERCASE identifiers (e.g. "allowWater:true", "ERROR:code") never match.
+// Path must start with [a-z] so host:port ("localhost:25565") and times ("12:30") never match.
+const NAMESPACE_ID_RE = /([a-z][a-z0-9_]{1,40}):([a-z][a-z0-9_/.-]{1,64})/g;
+const IDENT_CHAR_RE = /[A-Za-z0-9_.-]/;
+const JS_LITERAL_PATHS: ReadonlySet<string> = new Set([
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'nan',
+  'infinity',
+]);
 const EXPLICIT_MOD_TAG_RE = /^mod:([a-z][a-z0-9_.-]{1,64})$/i;
 const COORD_MARKER_RE = /(?:@\s*\(?\s*-?\d{1,7}\s*,\s*-?\d{1,4}\s*,\s*-?\d{1,7}\s*\)?|坐标[:：\s]*\(?\s*-?\d{1,7}\s*,\s*-?\d{1,4}\s*,\s*-?\d{1,7}|\(\s*-?\d{2,7}\s*,\s*-?\d{1,4}\s*,\s*-?\d{2,7}\s*\)|本存档|当前存档|world-only|this world)/i;
 const SERVER_MARKER_RE = /(?:本服|这服|这个服|当前服|server-only|this server|领地|经济|商店|权限|插件|sethome|spawn|claim|warp|tpa)/i;
@@ -335,27 +350,51 @@ export function computeModpackFingerprint(mods: Iterable<string>): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
-/** Extract mod IDs referenced as `namespace:id` or explicit `mod:<id>` tokens. */
+/**
+ * Extract real mod IDs referenced as `namespace:id` tokens.
+ *
+ * Requires a non-empty `loadedMods` allowlist so arbitrary prose/code tokens
+ * (`key:value`, `jump:true`, `mode:plan`, `kind:mine`, `face:up`, error codes,
+ * protocol strings, timestamps, etc.) are never misclassified as missing mods.
+ * Explicit mod dependencies are still supported via `relatedMods` or `mod:<id>` tags.
+ */
 export function extractRelatedModsFromText(
   text: string,
   loadedMods?: ReadonlySet<string> | null,
 ): string[] {
-  if (!text) return [];
-  const lower = text.toLowerCase();
+  if (!text || !loadedMods || loadedMods.size === 0) return [];
   const out = new Set<string>();
   NAMESPACE_ID_RE.lastIndex = 0;
-  for (const match of lower.matchAll(NAMESPACE_ID_RE)) {
+  let match: RegExpExecArray | null;
+  while ((match = NAMESPACE_ID_RE.exec(text)) !== null) {
     const ns = match[1];
-    if (!ns) continue;
-    if (ns === 'minecraft') continue;
-    if (loadedMods && loadedMods.size > 0 && loadedMods.has(ns)) {
-      out.add(ns);
+    const pathPart = match[2];
+    if (!ns || !pathPart) continue;
+    const matchStart = match.index;
+    const matchEnd = matchStart + match[0].length;
+    // Do not match inside a larger camelCase/PascalCase/UPPERCASE/dotted identifier
+    // (e.g. "allowWater:true", "obj.mode:plan", "Foo:bar").
+    if (matchStart > 0 && IDENT_CHAR_RE.test(text[matchStart - 1] ?? '')) {
+      continue;
+    }
+    const normalizedPath = pathPart.replace(/[.-]+$/, '');
+    // Handle chained colon tokens such as "modded:create:crafting/appliances/dough":
+    // advance right after the first colon so the inner `namespace:path` is also scanned.
+    if (text[matchEnd] === ':' && /[a-z]/.test(text[matchEnd + 1] ?? '')) {
+      NAMESPACE_ID_RE.lastIndex = matchStart + ns.length + 1;
+      if (!NON_MOD_NAMESPACES.has(ns) && !JS_LITERAL_PATHS.has(normalizedPath) && loadedMods.has(ns)) {
+        out.add(ns);
+      }
+      continue;
+    }
+    // Ignore trailing uppercase characters indicating camelCase/mixed-case values
+    // (e.g. "key:myValue" where the regex stopped before "V").
+    if (/[A-Z]/.test(text[matchEnd] ?? '')) {
       continue;
     }
     if (NON_MOD_NAMESPACES.has(ns)) continue;
-    // Require either presence in loadedMods or a realistic registry-style id (>= 3 chars path).
-    const pathPart = match[2] ?? '';
-    if (pathPart.length >= 2 && (pathPart.includes('_') || pathPart.includes('/') || ns.length >= 3)) {
+    if (JS_LITERAL_PATHS.has(normalizedPath)) continue;
+    if (loadedMods.has(ns)) {
       out.add(ns);
     }
   }
