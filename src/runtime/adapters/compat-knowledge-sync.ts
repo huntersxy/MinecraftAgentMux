@@ -469,6 +469,46 @@ export class CompatKnowledgeSyncClient {
     return `${this.deps.serverKey}|${dim}`;
   }
 
+  private matchesCurrentServer(server: string | undefined, caps: KnowledgeServerCapabilities): boolean {
+    if (!server) return true;
+    if (server === caps.serverId) return true;
+    const keyLower = this.deps.serverKey.trim().toLowerCase();
+    return keyLower !== '' && server.trim().toLowerCase() === keyLower;
+  }
+
+  private matchesCurrentWorld(worldId: string | undefined, caps: KnowledgeServerCapabilities): boolean {
+    if (!worldId) return true;
+    if (caps.worldId && worldId === caps.worldId) return true;
+    if (this.deps.worldId && worldId === this.deps.worldId) return true;
+    return !caps.worldId;
+  }
+
+  private canonicalSourceServer(
+    sourceServer: string | undefined,
+    caps: KnowledgeServerCapabilities,
+  ): string {
+    if (!sourceServer || this.matchesCurrentServer(sourceServer, caps)) {
+      return caps.serverId;
+    }
+    return sourceServer;
+  }
+
+  private canonicalSourceWorldId(
+    sourceWorldId: string | undefined,
+    portability: KnowledgePortability,
+    caps: KnowledgeServerCapabilities,
+  ): string | undefined {
+    if (caps.worldId) {
+      if (!sourceWorldId) {
+        return portability === 'world' ? caps.worldId : undefined;
+      }
+      if (this.matchesCurrentWorld(sourceWorldId, caps)) {
+        return caps.worldId;
+      }
+    }
+    return sourceWorldId !== undefined && sourceWorldId !== '' ? sourceWorldId : undefined;
+  }
+
   /** Probes `/knowledge/v1/capabilities`. Returns null on old/unsupported servers (graceful degradation). */
   async probe(): Promise<{ caps: KnowledgeServerCapabilities | null; status: 'ok' | 'unsupported' | 'unreachable' }> {
     const baseUrl = await this.resolveBaseUrl();
@@ -707,18 +747,24 @@ export class CompatKnowledgeSyncClient {
       const body = await res.json();
       if (!isRecord(body) || body['ok'] !== true) break;
 
-      pushedItems += itemChunk.length;
-      pushedTombstones += tombChunk.length;
+      const pushCompSeq = Math.max(0, Math.trunc(readNumber(body, 'compactedBeforeSeq', compactedBeforeSeq)));
+      const pushCompAtRaw = readString(body, 'compactedBeforeAt');
+      if (pushCompSeq > compactedBeforeSeq) compactedBeforeSeq = pushCompSeq;
+      if (pushCompAtRaw) compactedBeforeAt = pushCompAtRaw;
 
       const results = Array.isArray(body['results']) ? body['results'] : [];
       const itemByKey = new Map(itemChunk.map((it) => [it.key, it]));
       const tombByKey = new Map(tombChunk.map((t) => [t.key, t]));
+      let chunkAccepted = 0;
+      let chunkTombAccepted = 0;
+      let chunkRejected = 0;
       for (const rawRes of results) {
         if (!isRecord(rawRes)) continue;
         const k = readString(rawRes, 'key');
         const st = readString(rawRes, 'status');
         if (!k) continue;
         if (st === 'accepted' || st === 'skipped' || st === 'merged') {
+          chunkAccepted += 1;
           const sent = itemByKey.get(k);
           if (sent) {
             pushedWatermarks[k] = { revision: sent.revision, updatedAt: sent.updatedAt };
@@ -732,11 +778,30 @@ export class CompatKnowledgeSyncClient {
             }
           }
         } else if (st === 'tombstone_applied' || st === 'tombstone_skipped') {
+          chunkTombAccepted += 1;
           const sentTomb = tombByKey.get(k);
           if (sentTomb) {
             pushedWatermarks[k] = { revision: sentTomb.revision, updatedAt: sentTomb.deletedAt, tombstone: true };
           }
+        } else if (st === 'rejected_wrong_scope') {
+          skippedWrongScope += 1;
+          chunkRejected += 1;
+        } else if (st === 'rejected_incompatible_mod') {
+          skippedIncompatible += 1;
+          chunkRejected += 1;
+        } else if (st === 'rejected_pre_compaction') {
+          chunkRejected += 1;
         }
+      }
+      pushedItems += results.length > 0 ? chunkAccepted : itemChunk.length;
+      pushedTombstones += results.length > 0 ? chunkTombAccepted : tombChunk.length;
+      if (chunkRejected > 0) {
+        this.deps.logger?.warn(`knowledge-sync: server rejected ${chunkRejected} "${collection}" item(s)`, {
+          collection,
+          serverId: caps.serverId,
+          skippedWrongScope,
+          skippedIncompatible,
+        });
       }
 
       // Apply authoritative conflicts returned by server (e.g. server tombstone blocked our stale live item).
@@ -887,10 +952,10 @@ export class CompatKnowledgeSyncClient {
       if (env.sourceServer && env.sourceServer !== caps.serverId) return 'wrong_scope';
       if (env.sourceWorldId && caps.worldId && env.sourceWorldId !== caps.worldId) return 'wrong_scope';
     } else if (env.portability === 'world') {
-      if (env.sourceServer && env.sourceServer !== caps.serverId) return 'wrong_scope';
-      if (env.sourceWorldId && caps.worldId && env.sourceWorldId !== caps.worldId) return 'wrong_scope';
+      if (!this.matchesCurrentServer(env.sourceServer, caps)) return 'wrong_scope';
+      if (!this.matchesCurrentWorld(env.sourceWorldId, caps)) return 'wrong_scope';
     } else if (env.portability === 'server') {
-      if (env.sourceServer && env.sourceServer !== caps.serverId) return 'wrong_scope';
+      if (!this.matchesCurrentServer(env.sourceServer, caps)) return 'wrong_scope';
     }
 
     // Check mod compatibility on pull (don't silently activate mod-dependent knowledge missing required mods)
@@ -1100,7 +1165,9 @@ export class CompatKnowledgeSyncClient {
       if (!isDirtyTomb(t)) continue;
       tombsToPush.push({
         ...t,
-        sourceServer: WORLD_LOCAL_COLLECTIONS.has(collection) ? caps.serverId : (t.sourceServer ?? caps.serverId),
+        sourceServer: WORLD_LOCAL_COLLECTIONS.has(collection)
+          ? caps.serverId
+          : this.canonicalSourceServer(t.sourceServer, caps),
         ...(WORLD_LOCAL_COLLECTIONS.has(collection) && caps.worldId ? { sourceWorldId: caps.worldId } : {}),
       });
     }
@@ -1117,12 +1184,14 @@ export class CompatKnowledgeSyncClient {
           continue;
         }
         // Do not blindly upload mod-dependent entries to a server whose mod list is unknown.
-        if (meta.portability === 'mod' && modCtx.loadedMods === null && meta.sourceServer !== caps.serverId) {
+        if (meta.portability === 'mod' && modCtx.loadedMods === null && !this.matchesCurrentServer(meta.sourceServer, caps)) {
           skippedIncompatLocal += 1;
           continue;
         }
         const updatedAt = meta.updatedAt || this.deps.clock.nowIso();
         if (!isDirtyItem(entry.id, meta.revision, updatedAt, meta.recreatedAfter)) continue;
+        const sourceServer = this.canonicalSourceServer(meta.sourceServer, caps);
+        const sourceWorldId = this.canonicalSourceWorldId(meta.sourceWorldId, meta.portability, caps);
         const cleanData: JsonRecord = { ...entry };
         delete cleanData['embedding'];
         delete cleanData['embeddingModel'];
@@ -1135,8 +1204,8 @@ export class CompatKnowledgeSyncClient {
           portability: meta.portability,
           explicitPortability: meta.explicitPortability,
           relatedMods: meta.relatedMods,
-          sourceServer: meta.sourceServer ?? caps.serverId,
-          ...(meta.sourceWorldId ? { sourceWorldId: meta.sourceWorldId } : {}),
+          sourceServer,
+          ...(sourceWorldId ? { sourceWorldId } : {}),
           mcVersion: meta.mcVersion ?? caps.mcVersion,
           modpackFingerprint: meta.modpackFingerprint ?? caps.modpackFingerprint,
           ...(meta.recreatedAfter ? { recreatedAfter: meta.recreatedAfter } : {}),
@@ -1230,6 +1299,8 @@ export class CompatKnowledgeSyncClient {
           continue;
         }
         if (!isDirtyItem(preset.name, meta.revision, preset.updatedAt, meta.recreatedAfter)) continue;
+        const sourceServer = this.canonicalSourceServer(meta.sourceServer, caps);
+        const sourceWorldId = this.canonicalSourceWorldId(meta.sourceWorldId, portability, caps);
         itemsToPush.push({
           collection,
           key: preset.name,
@@ -1239,8 +1310,8 @@ export class CompatKnowledgeSyncClient {
           portability,
           explicitPortability: meta.explicitPortability,
           relatedMods,
-          sourceServer: meta.sourceServer ?? caps.serverId,
-          ...(meta.sourceWorldId ? { sourceWorldId: meta.sourceWorldId } : {}),
+          sourceServer,
+          ...(sourceWorldId ? { sourceWorldId } : {}),
           mcVersion: meta.mcVersion ?? caps.mcVersion,
           modpackFingerprint: meta.modpackFingerprint ?? caps.modpackFingerprint,
           ...(meta.recreatedAfter ? { recreatedAfter: meta.recreatedAfter } : {}),
