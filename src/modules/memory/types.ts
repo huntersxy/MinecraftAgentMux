@@ -30,6 +30,16 @@ export type WorldEntryRecord = {
   expiresAt?: string;
   createdAt: string;
   updatedAt: string;
+  portability?: 'vanilla' | 'mod' | 'server' | 'world';
+  relatedMods?: string[];
+  explicitPortability?: boolean;
+  sourceServer?: string;
+  sourceWorldId?: string;
+  mcVersion?: string;
+  modpackFingerprint?: string;
+  revision?: number;
+  updatedBy?: string;
+  recreatedAfter?: string;
 } & JsonRecord;
 
 export type EpisodeRecord = {
@@ -103,6 +113,16 @@ export type ExperienceRecord = {
   reuseCount?: number;
   createdAt?: string;
   updatedAt?: string;
+  portability?: 'vanilla' | 'mod' | 'server' | 'world';
+  relatedMods?: string[];
+  explicitPortability?: boolean;
+  sourceServer?: string;
+  sourceWorldId?: string;
+  mcVersion?: string;
+  modpackFingerprint?: string;
+  revision?: number;
+  updatedBy?: string;
+  recreatedAfter?: string;
 } & JsonRecord;
 
 export type IncidentRecord = {

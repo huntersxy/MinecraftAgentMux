@@ -247,7 +247,10 @@ public final class CompatContextService {
         m.put("protocolVersion", PROTOCOL_VERSION);
         m.put("modVersion", McAgentCompatMod.VERSION);
         m.put("adapter", CompatConfig.adapterId());
-        m.put("capabilities", CAPABILITIES);
+        List<String> caps = new ArrayList<>(CAPABILITIES);
+        boolean knowledgeActive = CompatKnowledgeService.enabled();
+        if (knowledgeActive) caps.add("knowledge.sync");
+        m.put("capabilities", caps);
         m.put("eventEpoch", CompatContextEvents.epoch());
 
         Map<String, Object> cursor = new LinkedHashMap<>();
@@ -262,6 +265,7 @@ public final class CompatContextService {
         supports.put("snapshot", true);
         supports.put("events", true);
         supports.put("worldAttribution", true);
+        supports.put("knowledgeSync", knowledgeActive);
         supports.put("inventory", exposeInventory);
         supports.put("exposeInventory", exposeInventory);
         supports.put("allowlistConfigured", allowlistConfigured());

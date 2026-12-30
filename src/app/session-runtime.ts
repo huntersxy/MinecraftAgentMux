@@ -32,10 +32,23 @@ import { AsyncPathPlanner } from '../runtime/navigation/async-path-planner.ts';
 import type {
   PresetExecutionDeps,
   PresetRegistry,
+  PresetRepository,
   PresetSandboxPort,
   PresetToolInvoker,
 } from '../modules/automation/index.ts';
-import type { MemoryModule } from '../modules/memory/index.ts';
+import {
+  nextRevision,
+  nextTimestampIso,
+  worldLocalSyncKey,
+  type KnowledgeSyncRepository,
+  type MemoryModule,
+  type MemoryRepository,
+  type ServerModContext,
+} from '../modules/memory/index.ts';
+import {
+  CompatKnowledgeSyncClient,
+  type KnowledgeSyncResult,
+} from '../runtime/adapters/compat-knowledge-sync.ts';
 import {
   createContextBroker,
   createMapService,
@@ -151,7 +164,10 @@ import type {
 export interface SessionCoreDeps {
   readonly platform: PlatformPorts;
   readonly memory?: MemoryModule | null;
+  readonly memoryRepository?: MemoryRepository | null;
+  readonly knowledgeSyncRepository?: KnowledgeSyncRepository | null;
   readonly atlasRepository?: AtlasRepository | null;
+  readonly presetRepository?: PresetRepository | null;
   readonly presetRegistry?: PresetRegistry | null;
   readonly presetSandbox?: PresetSandboxPort;
   readonly adapterContext?: AdapterContextPort | null;
@@ -584,6 +600,144 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   /* 0. Session world model + zone manager (hydrated before backend/nav/tools). */
   const atlasRepository: AtlasRepository | null = core.atlasRepository ?? null;
   const memory: MemoryModule | null = core.memory ?? null;
+  const memoryRepository: MemoryRepository | null = core.memoryRepository ?? null;
+  const knowledgeSyncRepository: KnowledgeSyncRepository | null = core.knowledgeSyncRepository ?? null;
+  const presetRepository = core.presetRepository ?? null;
+
+  /* 0b. Cross-bot incremental knowledge sync client (gracefully degrades on old/non-compat servers). */
+  let knowledgeSyncTimer: ReturnType<typeof setInterval> | null = null;
+  let lastSyncResult: KnowledgeSyncResult | null = null;
+  let knowledgeSyncClient: CompatKnowledgeSyncClient | null = null;
+  let syncBaseUrlHint: string | undefined;
+  const readBackendModContext = (): Partial<ServerModContext> => {
+    const raw = options.backend as {
+      moddedRegistry?: {
+        loadedMods?: unknown[];
+        summary?: { loadedMods?: unknown[]; modListComplete?: boolean; mods?: unknown[]; hash?: string | null };
+      } | null;
+      bot?: {
+        _moddedRegistry?: {
+          loadedMods?: unknown[];
+          summary?: { loadedMods?: unknown[]; modListComplete?: boolean; mods?: unknown[]; hash?: string | null };
+        } | null;
+      };
+    } | null | undefined;
+    const reg = raw?.moddedRegistry ?? raw?.bot?._moddedRegistry ?? null;
+    const loadedRaw = reg?.loadedMods ?? reg?.summary?.loadedMods;
+    const nsRaw = reg?.summary?.mods;
+    let loadedMods: ReadonlySet<string> | null = null;
+    let modListComplete = false;
+    if (Array.isArray(loadedRaw) && loadedRaw.length > 0) {
+      const ids = new Set<string>();
+      for (const item of loadedRaw) {
+        if (typeof item === 'string') {
+          const id = item.split('@')[0]?.trim().toLowerCase();
+          if (id) ids.add(id);
+        } else if (typeof item === 'object' && item !== null) {
+          const rec = item as { id?: unknown; modId?: unknown };
+          const id = typeof rec.id === 'string' ? rec.id : typeof rec.modId === 'string' ? rec.modId : '';
+          if (id.trim()) ids.add(id.trim().toLowerCase());
+        }
+      }
+      if (ids.size > 0) {
+        loadedMods = ids;
+        modListComplete = reg?.summary?.modListComplete === true;
+      }
+    } else if (Array.isArray(nsRaw) && nsRaw.length > 0) {
+      const ids = new Set<string>();
+      for (const item of nsRaw) {
+        if (typeof item === 'string' && item.trim()) ids.add(item.trim().toLowerCase());
+      }
+      if (ids.size > 0) {
+        loadedMods = ids;
+        modListComplete = false;
+      }
+    }
+    const caps = knowledgeSyncClient?.capabilities;
+    return {
+      serverKey: identity.serverKey,
+      ...(caps?.serverId ? { serverId: caps.serverId } : {}),
+      ...(caps?.worldId ?? identity.worldId ? { worldId: caps?.worldId ?? identity.worldId } : {}),
+      dimension: identity.dimension,
+      ...(caps?.mcVersion ? { mcVersion: caps.mcVersion } : {}),
+      ...(caps?.modpackFingerprint ? { modpackFingerprint: caps.modpackFingerprint } : {}),
+      loadedMods,
+      modListComplete: modListComplete || caps?.modListComplete === true,
+    };
+  };
+  const resolveKnowledgeBridgeUrl = async (): Promise<string | null> => {
+    if (syncBaseUrlHint) return syncBaseUrlHint;
+    const raw = options.backend as { registryOptions?: { url?: unknown; port?: unknown } | null } | null | undefined;
+    const regUrl = raw?.registryOptions?.url;
+    if (typeof regUrl === 'string' && regUrl.trim() !== '') {
+      syncBaseUrlHint = regUrl.trim();
+      return syncBaseUrlHint;
+    }
+    const regPort = raw?.registryOptions?.port;
+    if (typeof regPort === 'number' && Number.isInteger(regPort) && regPort >= 1 && regPort <= 65_535) {
+      syncBaseUrlHint = `http://${identity.host}:${regPort}`;
+      return syncBaseUrlHint;
+    }
+    if (core.adapterContext) {
+      const status = await core.adapterContext.availability().catch(() => null);
+      if (status?.endpoint) {
+        syncBaseUrlHint = status.endpoint;
+        return syncBaseUrlHint;
+      }
+    }
+    return null;
+  };
+  if (memoryRepository !== null && knowledgeSyncRepository !== null) {
+    knowledgeSyncClient = new CompatKnowledgeSyncClient({
+      http: platform.http,
+      clock,
+      env: platform.env,
+      ...(logger !== undefined ? { logger } : {}),
+      discover: resolveKnowledgeBridgeUrl,
+      clientId: options.username ?? 'AgentBot',
+      serverKey: identity.serverKey,
+      dimension: identity.dimension,
+      ...(identity.worldId !== undefined ? { worldId: identity.worldId } : {}),
+      memoryRepository,
+      syncRepository: knowledgeSyncRepository,
+      atlasRepository,
+      presetRepository,
+      getModContext: readBackendModContext,
+      onApplied: (collection, count) => {
+        if (collection === 'atlas_hotspots' && count > 0) {
+          void zoneManager.hydrateFromAtlas().catch(() => undefined);
+        }
+      },
+    });
+  }
+  const runKnowledgeSync = async (): Promise<Record<string, unknown>> => {
+    if (!knowledgeSyncClient) {
+      return { ok: true, status: 'disabled', reason: 'knowledge_sync_unavailable', collections: [] };
+    }
+    const res = await knowledgeSyncClient.syncOnce();
+    lastSyncResult = res;
+    if (res.status === 'synced') {
+      const totalApplied = res.collections.reduce((s, c) => s + c.appliedItems + c.mergedItems + c.appliedTombstones, 0);
+      const totalPushed = res.collections.reduce((s, c) => s + c.pushedItems + c.pushedTombstones, 0);
+      if (totalApplied > 0 || totalPushed > 0) {
+        logDebug(logger, 'session-runtime: knowledge sync completed', {
+          serverId: res.serverId,
+          worldId: res.worldId,
+          pushed: totalPushed,
+          applied: totalApplied,
+        });
+      }
+    }
+    return res as unknown as Record<string, unknown>;
+  };
+  const getKnowledgeSyncStatus = (): Record<string, unknown> => ({
+    enabled: knowledgeSyncClient !== null,
+    unsupported: knowledgeSyncClient?.isUnsupported ?? false,
+    serverId: knowledgeSyncClient?.capabilities?.serverId ?? null,
+    worldId: knowledgeSyncClient?.capabilities?.worldId ?? null,
+    modpackFingerprint: knowledgeSyncClient?.capabilities?.modpackFingerprint ?? null,
+    lastResult: lastSyncResult,
+  });
   const worldModel = new WorldModel({ clock });
   const zoneManager = createZoneManager({
     clock,
@@ -1346,12 +1500,36 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     zone: {
       zoneManager,
       ...(rawBackend !== null ? { scanBlocks: scanLiveBlockSamples, scanSigns: scanLiveSigns } : {}),
+      ...(knowledgeSyncRepository !== null
+        ? {
+          onZoneDeleted: async (zoneId: string): Promise<void> => {
+            const syncKey = worldLocalSyncKey(identity.dimension, zoneId);
+            const existingTomb = await knowledgeSyncRepository.getTombstone('atlas_hotspots', syncKey);
+            const caps = knowledgeSyncClient?.capabilities;
+            await knowledgeSyncRepository.upsertTombstone({
+              collection: 'atlas_hotspots',
+              key: syncKey,
+              scopeKey,
+              sourceServer: caps?.serverId ?? identity.serverKey,
+              ...(caps?.worldId ?? identity.worldId ? { sourceWorldId: caps?.worldId ?? identity.worldId } : {}),
+              portability: 'world',
+              revision: nextRevision(1, existingTomb?.revision),
+              deletedAt: nextTimestampIso(clock.nowMs(), existingTomb?.deletedAt),
+              deletedBy: options.username ?? 'AgentBot',
+              reason: 'zone_delete',
+            });
+          },
+        }
+        : {}),
     },
     ...(memory !== null
       ? {
         memory,
         getIdentity: () => identity,
         zoneManager,
+        syncNow: runKnowledgeSync,
+        getSyncStatus: getKnowledgeSyncStatus,
+        getModContext: readBackendModContext,
         readPosition: async () => {
           const stateFn = (rawBackend as { state?: unknown } | null)?.state;
           if (typeof stateFn !== 'function') return null;
@@ -1483,6 +1661,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clearInterval(surfaceMapTimer);
       surfaceMapTimer = null;
     }
+    if (knowledgeSyncTimer !== null) {
+      clearInterval(knowledgeSyncTimer);
+      knowledgeSyncTimer = null;
+    }
     if (stopPromise !== null && (keepBackend || stopIncludesBackend)) return stopPromise;
     const previousStop = stopPromise;
     if (!keepBackend) stopIncludesBackend = true;
@@ -1581,6 +1763,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     if (surfaceMapTimer !== null) {
       clearInterval(surfaceMapTimer);
       surfaceMapTimer = null;
+    }
+    if (knowledgeSyncTimer !== null) {
+      clearInterval(knowledgeSyncTimer);
+      knowledgeSyncTimer = null;
     }
     disposePromise ??= (async (): Promise<void> => {
       await stop(keepBackend);
@@ -1683,6 +1869,24 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           refreshSurfaceMap();
         }, 5_000);
         surfaceMapTimer.unref();
+      }
+    }
+    if (knowledgeSyncClient !== null) {
+      setTimeout(() => {
+        if (!disposed) {
+          void runKnowledgeSync().catch((error: unknown) => {
+            logDebug(logger, 'session-runtime: initial knowledge sync failed', { error: errorMessage(error) });
+          });
+        }
+      }, 2_500).unref();
+      if (knowledgeSyncTimer === null) {
+        knowledgeSyncTimer = setInterval(() => {
+          if (disposed) return;
+          void runKnowledgeSync().catch((error: unknown) => {
+            logDebug(logger, 'session-runtime: periodic knowledge sync failed', { error: errorMessage(error) });
+          });
+        }, 60_000);
+        knowledgeSyncTimer.unref();
       }
     }
     if (reflexRuntime !== null) {

@@ -10,6 +10,14 @@ import type { ClockPort, IdPort } from '../../ports/platform.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
 import { stripMinecraftNamespace } from '../knowledge/index.ts';
 import type { MemoryRepository } from './repository.ts';
+import {
+  extractRelatedModsFromValues,
+  nextRevision,
+  nextTimestampIso,
+  worldLocalSyncKey,
+  type KnowledgeSyncRepository,
+  type ServerModContext,
+} from './knowledge-scope.ts';
 import { matchesScopeFamily, normalizeScope, sameScope, scopeKey } from './scope.ts';
 import type { JsonRecord, MemoryScope, Vec3, WorldEntryRecord } from './types.ts';
 import {
@@ -27,6 +35,8 @@ export interface WorldMemoryOptions {
   clock: ClockPort;
   ids: IdPort;
   maxEntries?: number;
+  syncRepository?: KnowledgeSyncRepository;
+  getModContext?: () => Partial<ServerModContext>;
 }
 
 export interface RememberOptions {
@@ -267,11 +277,15 @@ export class WorldMemory {
   private readonly repository: MemoryRepository;
   private readonly clock: ClockPort;
   private readonly ids: IdPort;
+  private readonly syncRepository: KnowledgeSyncRepository | null;
+  private readonly getModContext: (() => Partial<ServerModContext>) | null;
 
   constructor(repository: MemoryRepository, options: WorldMemoryOptions) {
     this.repository = repository;
     this.clock = options.clock;
     this.ids = options.ids;
+    this.syncRepository = options.syncRepository ?? null;
+    this.getModContext = options.getModContext ?? null;
     this.maxEntries = Math.max(32, Number(options.maxEntries) || 500);
   }
 
@@ -293,6 +307,16 @@ export class WorldMemory {
     const category = truthyText(options.category, 'general');
     const note = truthyText(options.note);
     const value = cloneValue(options.value === undefined ? null : options.value);
+    const modCtx = this.getModContext?.() ?? {};
+    const syncKey = worldLocalSyncKey(scope.dimension, key);
+    const existingTomb = this.syncRepository
+      ? await this.syncRepository.getTombstone('world_entries', syncKey)
+      : null;
+    const relatedMods = extractRelatedModsFromValues([key, note, value], undefined, modCtx.loadedMods);
+    const revision = nextRevision(old?.revision, existingTomb?.revision);
+    const updatedAt = nextTimestampIso(this.clock.nowMs(), old?.updatedAt, existingTomb?.deletedAt);
+    const sourceServer = modCtx.serverId ?? (scope.serverKey !== 'global' ? scope.serverKey : undefined);
+    const sourceWorldId = modCtx.worldId ?? scope.worldId;
     const entry: WorldEntryRecord = {
       id: old?.id ?? `mem-${this.ids.uuid().slice(0, 10)}`,
       key,
@@ -301,12 +325,23 @@ export class WorldMemory {
       value,
       ...(note ? { note } : {}),
       ...(pos ? { pos } : {}),
-      createdAt: old?.createdAt ?? at,
-      updatedAt: at,
+      portability: 'world',
+      relatedMods,
+      ...(sourceServer ? { sourceServer } : {}),
+      ...(sourceWorldId ? { sourceWorldId } : {}),
+      ...(modCtx.mcVersion ? { mcVersion: modCtx.mcVersion } : {}),
+      ...(modCtx.modpackFingerprint ? { modpackFingerprint: modCtx.modpackFingerprint } : {}),
+      revision,
+      ...(existingTomb ? { recreatedAfter: existingTomb.deletedAt } : {}),
+      createdAt: old?.createdAt ?? updatedAt,
+      updatedAt,
       ...(Number.isFinite(ttlMs) && ttlMs > 0
         ? { expiresAt: new Date(this.clock.nowMs() + ttlMs).toISOString() }
         : old?.expiresAt ? { expiresAt: old.expiresAt } : {}),
     };
+    if (this.syncRepository && existingTomb) {
+      await this.syncRepository.deleteTombstone('world_entries', syncKey);
+    }
     await this.repository.upsertWorldEntry(entry);
     await this.repository.trimWorldEntries(this.maxEntries);
     return { ok: true, action: 'remember', scope, entry: cloneValue(entry) };
@@ -362,7 +397,28 @@ export class WorldMemory {
   ): Promise<RemoveResult> {
     const sk = scopeKey(scope);
     const entries = await this.repository.listWorldEntries(sk);
-    const keys = entries.filter(matches).map((entry) => entry.key);
+    const matched = entries.filter(matches);
+    const keys = matched.map((entry) => entry.key);
+    if (this.syncRepository && matched.length > 0) {
+      const modCtx = this.getModContext?.() ?? {};
+      for (const entry of matched) {
+        const syncKey = worldLocalSyncKey(entry.scope.dimension, entry.key);
+        const existingTomb = await this.syncRepository.getTombstone('world_entries', syncKey);
+        const sourceServer = entry.sourceServer ?? modCtx.serverId ?? entry.scope.serverKey;
+        const sourceWorldId = entry.sourceWorldId ?? modCtx.worldId ?? entry.scope.worldId;
+        await this.syncRepository.upsertTombstone({
+          collection: 'world_entries',
+          key: syncKey,
+          scopeKey: sk,
+          ...(sourceServer ? { sourceServer } : {}),
+          ...(sourceWorldId ? { sourceWorldId } : {}),
+          portability: 'world',
+          revision: nextRevision(entry.revision, existingTomb?.revision),
+          deletedAt: nextTimestampIso(this.clock.nowMs(), entry.updatedAt, existingTomb?.deletedAt),
+          reason: action,
+        });
+      }
+    }
     const removed = keys.length ? await this.repository.deleteWorldEntries(sk, keys) : 0;
     return { ok: removed > 0, action, removed };
   }
@@ -621,7 +677,31 @@ export class WorldMemory {
   async forgetRoute(options: ForgetRouteOptions = {}): Promise<ForgetRouteResult> {
     const id = options.id;
     if (!id) return { ok: false, removed: false };
-    const removed = await this.repository.deleteWorldEntries(scopeKey(options.scope), [`route:${toText(id)}`]);
+    const sk = scopeKey(options.scope);
+    const key = `route:${toText(id)}`;
+    if (this.syncRepository) {
+      const entries = await this.repository.listWorldEntries(sk);
+      const existing = entries.find((e) => e.key === key);
+      if (existing) {
+        const modCtx = this.getModContext?.() ?? {};
+        const syncKey = worldLocalSyncKey(existing.scope.dimension, key);
+        const existingTomb = await this.syncRepository.getTombstone('world_entries', syncKey);
+        const sourceServer = existing.sourceServer ?? modCtx.serverId ?? existing.scope.serverKey;
+        const sourceWorldId = existing.sourceWorldId ?? modCtx.worldId ?? existing.scope.worldId;
+        await this.syncRepository.upsertTombstone({
+          collection: 'world_entries',
+          key: syncKey,
+          scopeKey: sk,
+          ...(sourceServer ? { sourceServer } : {}),
+          ...(sourceWorldId ? { sourceWorldId } : {}),
+          portability: 'world',
+          revision: nextRevision(existing.revision, existingTomb?.revision),
+          deletedAt: nextTimestampIso(this.clock.nowMs(), existing.updatedAt, existingTomb?.deletedAt),
+          reason: 'forget_route',
+        });
+      }
+    }
+    const removed = await this.repository.deleteWorldEntries(sk, [key]);
     const existed = removed > 0;
     return { ok: existed, removed: existed, id };
   }

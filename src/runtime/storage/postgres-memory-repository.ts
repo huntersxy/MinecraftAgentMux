@@ -302,6 +302,16 @@ interface WorldEntryRow {
   expires_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
+  portability: string | null;
+  related_mods: unknown;
+  explicit_portability: boolean | null;
+  source_server: string | null;
+  source_world_id: string | null;
+  mc_version: string | null;
+  modpack_fingerprint: string | null;
+  revision: number | null;
+  updated_by: string | null;
+  recreated_after: Date | string | null;
 }
 
 interface EpisodeRow {
@@ -354,6 +364,16 @@ interface ExperienceRow {
   reuse_count: number;
   created_at: Date | string | null;
   updated_at: Date | string | null;
+  portability: string | null;
+  related_mods: unknown;
+  explicit_portability: boolean | null;
+  source_server: string | null;
+  source_world_id: string | null;
+  mc_version: string | null;
+  modpack_fingerprint: string | null;
+  revision: number | null;
+  updated_by: string | null;
+  recreated_after: Date | string | null;
   payload: unknown;
 }
 
@@ -461,6 +481,17 @@ function mapWorldEntry(row: WorldEntryRow): WorldEntryRecord {
   setOptionalTimestamp(merged, 'expiresAt', row.expires_at);
   merged['createdAt'] = isoOrNull(row.created_at) ?? '';
   merged['updatedAt'] = isoOrNull(row.updated_at) ?? '';
+  setOptionalText(merged, 'portability', row.portability);
+  const relatedMods = toStringList(row.related_mods);
+  if (relatedMods !== null && relatedMods.length > 0) merged['relatedMods'] = relatedMods;
+  if (typeof row.explicit_portability === 'boolean') merged['explicitPortability'] = row.explicit_portability;
+  setOptionalText(merged, 'sourceServer', row.source_server);
+  setOptionalText(merged, 'sourceWorldId', row.source_world_id);
+  setOptionalText(merged, 'mcVersion', row.mc_version);
+  setOptionalText(merged, 'modpackFingerprint', row.modpack_fingerprint);
+  merged['revision'] = Math.max(1, numberOf(row.revision, 1));
+  setOptionalText(merged, 'updatedBy', row.updated_by);
+  setOptionalTimestamp(merged, 'recreatedAfter', row.recreated_after);
   return merged as WorldEntryRecord;
 }
 
@@ -513,6 +544,17 @@ function mapExperience(row: ExperienceRow): ExperienceRecord {
   merged['reuseCount'] = numberOf(row.reuse_count, 0);
   setOptionalTimestamp(merged, 'createdAt', row.created_at);
   setOptionalTimestamp(merged, 'updatedAt', row.updated_at);
+  setOptionalText(merged, 'portability', row.portability ?? merged['portability']);
+  const relatedMods = toStringList(row.related_mods);
+  if (relatedMods !== null) merged['relatedMods'] = relatedMods;
+  if (typeof row.explicit_portability === 'boolean') merged['explicitPortability'] = row.explicit_portability;
+  setOptionalText(merged, 'sourceServer', row.source_server ?? merged['sourceServer']);
+  setOptionalText(merged, 'sourceWorldId', row.source_world_id ?? merged['sourceWorldId']);
+  setOptionalText(merged, 'mcVersion', row.mc_version ?? merged['mcVersion']);
+  setOptionalText(merged, 'modpackFingerprint', row.modpack_fingerprint ?? merged['modpackFingerprint']);
+  merged['revision'] = Math.max(1, numberOf(row.revision, numberOf(merged['revision'], 1)));
+  setOptionalText(merged, 'updatedBy', row.updated_by ?? merged['updatedBy']);
+  setOptionalTimestamp(merged, 'recreatedAfter', row.recreated_after ?? merged['recreatedAfter']);
   return merged as ExperienceRecord;
 }
 
@@ -610,13 +652,17 @@ export class PostgresMemoryRepository implements MemoryRepository {
     const result = scopeKey === null
       ? await this.pool.query<WorldEntryRow>(
         `SELECT scope_key, entry_key, id, server_key, dimension, world_id, category, value, note,
-                pos_x, pos_y, pos_z, expires_at, created_at, updated_at
+                pos_x, pos_y, pos_z, expires_at, created_at, updated_at,
+                portability, related_mods, explicit_portability, source_server, source_world_id,
+                mc_version, modpack_fingerprint, revision, updated_by, recreated_after
          FROM memory_world_entries
          ORDER BY updated_at DESC, id DESC`,
       )
       : await this.pool.query<WorldEntryRow>(
         `SELECT scope_key, entry_key, id, server_key, dimension, world_id, category, value, note,
-                pos_x, pos_y, pos_z, expires_at, created_at, updated_at
+                pos_x, pos_y, pos_z, expires_at, created_at, updated_at,
+                portability, related_mods, explicit_portability, source_server, source_world_id,
+                mc_version, modpack_fingerprint, revision, updated_by, recreated_after
          FROM memory_world_entries
          WHERE scope_key = $1
          ORDER BY updated_at DESC, id DESC`,
@@ -631,10 +677,14 @@ export class PostgresMemoryRepository implements MemoryRepository {
     await this.pool.query(
       `INSERT INTO memory_world_entries (
          scope_key, entry_key, id, server_key, dimension, world_id, category, value, note,
-         pos_x, pos_y, pos_z, expires_at, created_at, updated_at
+         pos_x, pos_y, pos_z, expires_at, created_at, updated_at,
+         portability, related_mods, explicit_portability, source_server, source_world_id,
+         mc_version, modpack_fingerprint, revision, updated_by, recreated_after
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
-         $10, $11, $12, $13::timestamptz, $14::timestamptz, $15::timestamptz
+         $10, $11, $12, $13::timestamptz, $14::timestamptz, $15::timestamptz,
+         $16, $17::jsonb, $18, $19, $20,
+         $21, $22, $23, $24, $25::timestamptz
        )
        ON CONFLICT (scope_key, entry_key) DO UPDATE SET
          id = EXCLUDED.id,
@@ -649,7 +699,17 @@ export class PostgresMemoryRepository implements MemoryRepository {
          pos_z = EXCLUDED.pos_z,
          expires_at = EXCLUDED.expires_at,
          created_at = EXCLUDED.created_at,
-         updated_at = EXCLUDED.updated_at`,
+         updated_at = EXCLUDED.updated_at,
+         portability = EXCLUDED.portability,
+         related_mods = EXCLUDED.related_mods,
+         explicit_portability = EXCLUDED.explicit_portability,
+         source_server = EXCLUDED.source_server,
+         source_world_id = EXCLUDED.source_world_id,
+         mc_version = EXCLUDED.mc_version,
+         modpack_fingerprint = EXCLUDED.modpack_fingerprint,
+         revision = EXCLUDED.revision,
+         updated_by = EXCLUDED.updated_by,
+         recreated_after = EXCLUDED.recreated_after`,
       [
         scope.scopeKey,
         entry.key,
@@ -666,6 +726,16 @@ export class PostgresMemoryRepository implements MemoryRepository {
         entry.expiresAt ?? null,
         entry.createdAt,
         entry.updatedAt,
+        entry.portability ?? null,
+        toJsonParam(entry.relatedMods ?? []),
+        typeof entry.explicitPortability === 'boolean' ? entry.explicitPortability : null,
+        entry.sourceServer ?? null,
+        entry.sourceWorldId ?? null,
+        entry.mcVersion ?? null,
+        entry.modpackFingerprint ?? null,
+        Math.max(1, Math.trunc(Number(entry.revision) || 1)),
+        entry.updatedBy ?? null,
+        entry.recreatedAfter ?? null,
       ],
     );
   }
@@ -821,14 +891,18 @@ export class PostgresMemoryRepository implements MemoryRepository {
       ? await this.pool.query<ExperienceRow>(
         `SELECT id, scope_key, server_key, dimension, world_id, dedupe_key, task, summary, outcome,
                 status, source, directive_id, lessons, tags, tools, performance, embedding,
-                embedding_model, attempts, reuse_count, created_at, updated_at, payload
+                embedding_model, attempts, reuse_count, created_at, updated_at,
+                portability, related_mods, explicit_portability, source_server, source_world_id,
+                mc_version, modpack_fingerprint, revision, updated_by, recreated_after, payload
          FROM memory_experiences
          ORDER BY updated_at DESC NULLS LAST, id DESC`,
       )
       : await this.pool.query<ExperienceRow>(
         `SELECT id, scope_key, server_key, dimension, world_id, dedupe_key, task, summary, outcome,
                 status, source, directive_id, lessons, tags, tools, performance, embedding,
-                embedding_model, attempts, reuse_count, created_at, updated_at, payload
+                embedding_model, attempts, reuse_count, created_at, updated_at,
+                portability, related_mods, explicit_portability, source_server, source_world_id,
+                mc_version, modpack_fingerprint, revision, updated_by, recreated_after, payload
          FROM memory_experiences
          WHERE scope_key = $1
          ORDER BY updated_at DESC NULLS LAST, id DESC`,
@@ -841,7 +915,9 @@ export class PostgresMemoryRepository implements MemoryRepository {
     const result = await this.pool.query<ExperienceRow>(
       `SELECT id, scope_key, server_key, dimension, world_id, dedupe_key, task, summary, outcome,
               status, source, directive_id, lessons, tags, tools, performance, embedding,
-              embedding_model, attempts, reuse_count, created_at, updated_at, payload
+              embedding_model, attempts, reuse_count, created_at, updated_at,
+              portability, related_mods, explicit_portability, source_server, source_world_id,
+              mc_version, modpack_fingerprint, revision, updated_by, recreated_after, payload
        FROM memory_experiences
        WHERE id = $1`,
       [id],
@@ -856,11 +932,15 @@ export class PostgresMemoryRepository implements MemoryRepository {
       `INSERT INTO memory_experiences (
          id, scope_key, server_key, dimension, world_id, dedupe_key, task, summary, outcome, status,
          source, directive_id, lessons, tags, tools, performance, embedding, embedding_model,
-         attempts, reuse_count, created_at, updated_at, payload
+         attempts, reuse_count, created_at, updated_at,
+         portability, related_mods, explicit_portability, source_server, source_world_id,
+         mc_version, modpack_fingerprint, revision, updated_by, recreated_after, payload
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
          $11, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::double precision[], $18,
-         $19, $20, $21::timestamptz, $22::timestamptz, $23::jsonb
+         $19, $20, $21::timestamptz, $22::timestamptz,
+         $23, $24::jsonb, $25, $26, $27,
+         $28, $29, $30, $31, $32::timestamptz, $33::jsonb
        )
        ON CONFLICT (id) DO UPDATE SET
          scope_key = EXCLUDED.scope_key,
@@ -884,6 +964,16 @@ export class PostgresMemoryRepository implements MemoryRepository {
          reuse_count = EXCLUDED.reuse_count,
          created_at = EXCLUDED.created_at,
          updated_at = EXCLUDED.updated_at,
+         portability = EXCLUDED.portability,
+         related_mods = EXCLUDED.related_mods,
+         explicit_portability = EXCLUDED.explicit_portability,
+         source_server = EXCLUDED.source_server,
+         source_world_id = EXCLUDED.source_world_id,
+         mc_version = EXCLUDED.mc_version,
+         modpack_fingerprint = EXCLUDED.modpack_fingerprint,
+         revision = EXCLUDED.revision,
+         updated_by = EXCLUDED.updated_by,
+         recreated_after = EXCLUDED.recreated_after,
          payload = EXCLUDED.payload`,
       [
         entry.id,
@@ -908,6 +998,16 @@ export class PostgresMemoryRepository implements MemoryRepository {
         entry.reuseCount ?? 0,
         entry.createdAt ?? null,
         entry.updatedAt ?? null,
+        entry.portability ?? null,
+        toJsonParam(entry.relatedMods ?? []),
+        typeof entry.explicitPortability === 'boolean' ? entry.explicitPortability : null,
+        entry.sourceServer ?? null,
+        entry.sourceWorldId ?? null,
+        entry.mcVersion ?? null,
+        entry.modpackFingerprint ?? null,
+        Math.max(1, Math.trunc(Number(entry.revision) || 1)),
+        entry.updatedBy ?? null,
+        entry.recreatedAfter ?? null,
         toJsonParam(entry),
       ],
     );

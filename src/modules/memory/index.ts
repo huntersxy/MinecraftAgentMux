@@ -7,6 +7,7 @@
 export type * from './types.ts';
 export type * from './repository.ts';
 export * from './scope.ts';
+export * from './knowledge-scope.ts';
 export * from './deps.ts';
 export * from './embedding-config.ts';
 export * from './episodes.ts';

@@ -32,6 +32,7 @@ import {
 import {
   createMemoryDeps,
   createMemoryModule,
+  type KnowledgeSyncRepository,
   type MemoryModule,
   type MemoryModuleOptions,
   type MemoryRepository,
@@ -50,6 +51,11 @@ import {
   createInMemoryMemoryRepository,
   createInMemoryPresetRepository,
 } from '../runtime/storage/memory-repositories.ts';
+import {
+  createInMemoryKnowledgeSyncRepository,
+  createPostgresKnowledgeSyncRepository,
+  createSqliteKnowledgeSyncRepository,
+} from '../runtime/storage/knowledge-sync-repository.ts';
 import { createPostgresAtlasRepository } from '../runtime/storage/postgres-atlas-repository.ts';
 import { createPostgresMemoryRepository } from '../runtime/storage/postgres-memory-repository.ts';
 import { createPostgresPresetRepository } from '../runtime/storage/postgres-preset-repository.ts';
@@ -134,6 +140,8 @@ export type ProcessCoreOptions = ProcessCoreMemoryOptions & {
   readonly atlasRepository?: AtlasRepository;
   /** Override the PostgreSQL preset repository (or supply one without a pool). */
   readonly presetRepository?: PresetRepository;
+  /** Override the knowledge sync tombstone/watermark repository. */
+  readonly knowledgeSyncRepository?: KnowledgeSyncRepository;
   /** Pre-built preset registry; when set, no registry is constructed. */
   readonly presetRegistry?: PresetRegistry;
   /** Sandbox port used by the preset registry; defaults to `createPresetSandbox({})`. */
@@ -176,6 +184,8 @@ export interface ProcessCore {
   readonly atlasRepository: AtlasRepository | null;
   /** Null only for injected-memory setups without a database or repository override. */
   readonly presetRepository: PresetRepository | null;
+  /** Null only for injected-memory setups without a database or repository override. */
+  readonly knowledgeSyncRepository: KnowledgeSyncRepository | null;
   /** Null only when no preset repository/registry was injected or opened. */
   readonly presetRegistry: PresetRegistry | null;
   readonly presetSandbox: PresetSandboxPort;
@@ -323,6 +333,7 @@ function createDatabaseHandle(
 async function buildMemory(
   options: ProcessCoreOptions,
   repository: MemoryRepository,
+  knowledgeSyncRepository: KnowledgeSyncRepository | null,
   platform: PlatformPorts,
   logger: LoggerPort | undefined,
 ): Promise<MemoryModule> {
@@ -330,6 +341,7 @@ async function buildMemory(
   return createMemoryModule({
     repository: deps.repository,
     platform: deps.platform,
+    ...(knowledgeSyncRepository !== null ? { syncRepository: knowledgeSyncRepository } : {}),
     ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     ...(options.embedding !== undefined ? { embedding: options.embedding } : {}),
     ...(options.maxEntries !== undefined ? { maxEntries: options.maxEntries } : {}),
@@ -466,6 +478,12 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
         : sqlite !== null
           ? createSqlitePresetRepository(sqlite)
           : (memoryFallback ? createInMemoryPresetRepository() : null));
+    const knowledgeSyncRepository = options.knowledgeSyncRepository
+      ?? (pool !== null
+        ? createPostgresKnowledgeSyncRepository(pool)
+        : sqlite !== null
+          ? createSqliteKnowledgeSyncRepository(sqlite)
+          : (memoryFallback ? createInMemoryKnowledgeSyncRepository() : null));
 
     let memory = options.memory ?? null;
     if (memory === null) {
@@ -475,7 +493,7 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
           'A MemoryModule or an open database is required to create the process core.',
         );
       }
-      memory = await buildMemory(options, memoryRepository, platform, logger);
+      memory = await buildMemory(options, memoryRepository, knowledgeSyncRepository, platform, logger);
       createdMemory = memory;
     }
     const memoryForCore: MemoryModule = memory;
@@ -507,6 +525,7 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
       memoryRepository,
       atlasRepository,
       presetRepository,
+      knowledgeSyncRepository,
       presetRegistry,
       presetSandbox,
       adapterContext,

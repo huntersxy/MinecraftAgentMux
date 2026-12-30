@@ -48,6 +48,12 @@ import {
   type RagHit,
   type RagStatsResult,
 } from './rag-engine.ts';
+import {
+  evaluateApplicability,
+  inferExperienceMeta,
+  type KnowledgeSyncRepository,
+  type ServerModContext,
+} from './knowledge-scope.ts';
 import type { MemoryRepository } from './repository.ts';
 import { matchesScopeFamily, normalizeScope, sameScope, scopeKey, type MemoryScopeMatchMode } from './scope.ts';
 import type { JsonRecord, MemoryScope, Vec3 } from './types.ts';
@@ -66,6 +72,8 @@ export interface MemoryHubOptions {
   maxExperiences?: number;
   maxEpisodes?: number;
   maxVectors?: number;
+  syncRepository?: KnowledgeSyncRepository;
+  getModContext?: () => Partial<ServerModContext>;
   damage?: DamageClassifierPort;
   mods?: ModHintsPort;
   currentScope?: () => Partial<MemoryScope> | null;
@@ -90,8 +98,9 @@ export interface MemoryHubServices {
   incidents: IncidentMemory;
   chests: ChestMemory;
   rag: RagEngine;
-  hash: HashTextFn;
-  mods?: ModHintsPort;
+  readonly hash: HashTextFn;
+  readonly mods?: ModHintsPort;
+  readonly getModContext?: () => Partial<ServerModContext>;
 }
 
 export interface HubSearchOptions {
@@ -104,6 +113,8 @@ export interface HubSearchOptions {
   minScore?: number | undefined;
   useRemote?: boolean | undefined;
   scopeMode?: MemoryScopeMatchMode;
+  modContext?: Partial<ServerModContext> | null;
+  includeIncompatible?: boolean;
 }
 
 export interface HubSearchResult extends JsonRecord {
@@ -315,6 +326,7 @@ export class MemoryHub {
   private readonly repository: MemoryRepository;
   private readonly hash: HashTextFn;
   private readonly mods: ModHintsPort | null;
+  private readonly getModContext: (() => Partial<ServerModContext>) | null;
 
   constructor(services: MemoryHubServices) {
     this.repository = services.repository;
@@ -327,6 +339,7 @@ export class MemoryHub {
     this.rag = services.rag;
     this.hash = services.hash;
     this.mods = services.mods ?? null;
+    this.getModContext = services.getModContext ?? null;
   }
 
   async _collectWorldDocs(scope: Partial<MemoryScope> | null = null): Promise<MemoryDocument[]> {
@@ -386,6 +399,7 @@ export class MemoryHub {
       const embedding = entry.embeddingModel === this.rag.embeddingModel
         && Array.isArray(entry.embedding) && entry.embedding.length > 0
         ? entry.embedding : null;
+      const meta = inferExperienceMeta(entry, this.getModContext?.() ?? null);
       docs.push({
         docId: `experience:${entry.id}`,
         domain: 'experience',
@@ -406,6 +420,10 @@ export class MemoryHub {
           outcome: entry.outcome,
           attempts: Number(entry.attempts) || 1,
           source: entry.source,
+          portability: meta.portability,
+          relatedMods: [...meta.relatedMods],
+          ...(meta.sourceServer !== undefined ? { sourceServer: meta.sourceServer } : {}),
+          ...(meta.sourceWorldId !== undefined ? { sourceWorldId: meta.sourceWorldId } : {}),
         },
       });
     }
@@ -556,7 +574,42 @@ export class MemoryHub {
       scope: allScopes || familyPool ? null : scope,
     });
     const searchDocs = familyPool
-      ? docs.filter((doc) => matchesScopeFamily(doc.scope, scope, 'server'))
+      ? docs.filter((doc) => {
+        if (doc.domain === 'experience') {
+          const dataRec = isRecord(doc.data) ? doc.data : {};
+          const dynamicCtx = this.getModContext?.() ?? {};
+          const resolvedServerKey = options.modContext?.serverKey ?? dynamicCtx.serverKey ?? scope.serverKey;
+          const resolvedServerId = options.modContext?.serverId ?? dynamicCtx.serverId;
+          const resolvedWorldId = options.modContext?.worldId ?? dynamicCtx.worldId ?? scope.worldId;
+          const resolvedDimension = options.modContext?.dimension ?? dynamicCtx.dimension ?? scope.dimension;
+          const modCtx: ServerModContext = {
+            ...(resolvedServerKey !== undefined ? { serverKey: resolvedServerKey } : {}),
+            ...(resolvedServerId !== undefined ? { serverId: resolvedServerId } : {}),
+            ...(resolvedWorldId !== undefined ? { worldId: resolvedWorldId } : {}),
+            ...(resolvedDimension !== undefined ? { dimension: resolvedDimension } : {}),
+            loadedMods: options.modContext?.loadedMods !== undefined ? options.modContext.loadedMods : (dynamicCtx.loadedMods ?? null),
+            modListComplete: options.modContext?.modListComplete ?? dynamicCtx.modListComplete ?? false,
+          };
+          const app = evaluateApplicability(
+            {
+              portability: (dataRec['portability'] as 'vanilla' | 'mod' | 'server' | 'world' | undefined) ?? 'server',
+              relatedMods: Array.isArray(dataRec['relatedMods']) ? (dataRec['relatedMods'] as string[]) : [],
+              explicitPortability: false,
+              ...(typeof dataRec['sourceServer'] === 'string' ? { sourceServer: dataRec['sourceServer'] } : {}),
+              ...(typeof dataRec['sourceWorldId'] === 'string' ? { sourceWorldId: dataRec['sourceWorldId'] } : {}),
+              revision: 1,
+              updatedAt: doc.updatedAt ?? '',
+              inferred: true,
+            },
+            doc.scope,
+            modCtx,
+          );
+          if (app.status === 'isolated_server' || app.status === 'isolated_world') return false;
+          if (!app.applicable && options.includeIncompatible !== true) return false;
+          if (app.portability === 'vanilla' || app.portability === 'mod') return true;
+        }
+        return matchesScopeFamily(doc.scope, scope, 'server');
+      })
       : docs;
     const res = await this.rag.search(searchDocs, {
       query: options.query ?? '',
@@ -878,6 +931,8 @@ export async function createMemoryHub(options: MemoryHubOptions): Promise<Memory
     ids: platform.ids,
     ...loggerOption,
     maxEntries: options.maxExperiences ?? 500,
+    ...(options.syncRepository !== undefined ? { syncRepository: options.syncRepository } : {}),
+    ...(options.getModContext !== undefined ? { getModContext: options.getModContext } : {}),
   });
   const learning = options.learning ?? new TaskLearning(experience, episodes, {
     context: platform.createAsyncContext<JsonRecord>(),
@@ -898,6 +953,8 @@ export async function createMemoryHub(options: MemoryHubOptions): Promise<Memory
     clock: platform.clock,
     ids: platform.ids,
     maxEntries: options.maxEntries ?? 500,
+    ...(options.syncRepository !== undefined ? { syncRepository: options.syncRepository } : {}),
+    ...(options.getModContext !== undefined ? { getModContext: options.getModContext } : {}),
   });
   const chests = options.chests ?? new ChestMemory(options.repository, { clock: platform.clock });
   const rag = options.rag ?? new RagEngine(options.repository, {
@@ -922,6 +979,7 @@ export async function createMemoryHub(options: MemoryHubOptions): Promise<Memory
     rag,
     hash: createHashText(platform.hashes),
     ...(options.mods !== undefined ? { mods: options.mods } : {}),
+    ...(options.getModContext !== undefined ? { getModContext: options.getModContext } : {}),
   });
 }
 

@@ -341,7 +341,7 @@ export const memoryTool = defineTool({
     + '注意：chat/plugin 视角为只读，remember 等写入动作会被拒绝。',
   inputSchema: z.looseObject({
     action: z.string().min(1).max(40).optional()
-      .describe('briefing(默认) | search | remember | recall | forget | remember_experience | search_experiences | experiences | forget_experience | strategy_stats | stats'),
+      .describe('briefing(默认) | search | remember | recall | forget | remember_experience | search_experiences | experiences | forget_experience | strategy_stats | sync_now | sync_status | stats'),
     query: z.string().max(500).optional().describe('search 的自然语言关键词（中英文、工具名如 mc_dig / NO_PATH 均可）'),
     task: z.string().max(500).optional().describe('remember_experience 的任务/主题名（task 与 summary 至少传一个）'),
     summary: z.string().max(2000).optional().describe('remember_experience 的经验摘要（task 与 summary 至少传一个）'),
@@ -359,6 +359,9 @@ export const memoryTool = defineTool({
     limit: z.number().int().min(1).max(50).optional().describe('Maximum results to return'),
     minScore: z.number().min(0).max(1).optional().describe('Minimum RAG score threshold'),
     global: z.boolean().optional().describe('Save lesson under cross-server global scope (same dimension) so all servers inherit it'),
+    portability: z.enum(['vanilla', 'mod', 'server', 'world']).optional().describe('Explicit portability scope for remember_experience: vanilla (all servers), mod (requires relatedMods), server (this server only), world (this save only)'),
+    relatedMods: z.array(z.string().min(1).max(64)).max(32).optional().describe('Explicit mod IDs required by this experience (auto-extracted from namespace:id if omitted)'),
+    includeIncompatible: z.boolean().optional().describe('Include mod-incompatible experiences in search/list marked with missingMods (default false)'),
     allScopes: z.boolean().optional().describe('Search/list across all scopes (default false: current server family + global lessons)'),
     id: z.string().optional().describe('Entry id for forget_experience'),
     tool: z.string().optional().describe('Tool filter for strategy_stats or episodes'),

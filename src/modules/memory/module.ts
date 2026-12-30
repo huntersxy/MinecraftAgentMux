@@ -15,6 +15,7 @@ import type { ExperienceMemory } from './experience-memory.ts';
 import { createMemoryHub, type MemoryHub } from './hub.ts';
 import type { IncidentMemory } from './incident-memory.ts';
 import type { TaskLearning } from './learning.ts';
+import type { KnowledgeSyncRepository, ServerModContext } from './knowledge-scope.ts';
 import type { RagEngine } from './rag-engine.ts';
 import type { MemoryRepository } from './repository.ts';
 import type { MemoryScope } from './types.ts';
@@ -29,6 +30,8 @@ export interface MemoryModuleOptions {
   maxExperiences?: number;
   maxEpisodes?: number;
   maxVectors?: number;
+  syncRepository?: KnowledgeSyncRepository;
+  getModContext?: () => Partial<ServerModContext>;
   damage?: DamageClassifierPort;
   mods?: ModHintsPort;
   currentScope?: () => Partial<MemoryScope> | null;
