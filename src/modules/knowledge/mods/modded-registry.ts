@@ -773,6 +773,45 @@ export function applyModdedRegistry(
     blocksInjected++;
   }
 
+  // 2b) Realign vanilla block stateId mappings when server mods shift Block.BLOCK_STATE_REGISTRY
+  // (e.g. hopper drifting into quartz_stairs' unshifted stateId range).
+  const rawVanillaStates = snapshot['vanillaBlockStates'];
+  if (isUnknownArray(rawVanillaStates) && rawVanillaStates.length > 0) {
+    for (const rawValue of rawVanillaStates) {
+      if (!isRecord(rawValue)) continue;
+      const name = normalizeItemName(rawValue['name']);
+      const short = shortNameOf(name);
+      const minStateId = Number(rawValue['minStateId']);
+      const maxStateId = Number(rawValue['maxStateId']);
+      const defaultState = Number(rawValue['defaultState']);
+      if (!name || !Number.isInteger(minStateId) || !Number.isInteger(maxStateId) || maxStateId < minStateId) continue;
+      const existing = blocksByName[name] ?? (short ? blocksByName[short] : undefined);
+      if (!isRecord(existing)) continue;
+      const updated = {
+        ...existing,
+        minStateId,
+        maxStateId,
+        defaultState: Number.isInteger(defaultState) ? defaultState : minStateId,
+      };
+      if (blocksByName[name]) blocksByName[name] = updated;
+      if (short && blocksByName[short] === existing) blocksByName[short] = updated;
+      const rawId = Number(existing['id']);
+      if (Number.isInteger(rawId) && blocks[rawId] === existing) blocks[rawId] = updated;
+      const stateIds = rawValue['stateIds'];
+      if (isUnknownArray(stateIds) && stateIds.length > 0) {
+        for (const stateId of stateIds) {
+          if (typeof stateId === 'number' && Number.isInteger(stateId) && stateId >= 0) {
+            blocksByStateId[stateId] = updated;
+          }
+        }
+      } else {
+        for (let stateId = minStateId; stateId <= maxStateId; stateId++) {
+          blocksByStateId[stateId] = updated;
+        }
+      }
+    }
+  }
+
   // 3) Inject modded entities
   let entitiesInjected = 0;
   const rawEntities = snapshot['entities'];

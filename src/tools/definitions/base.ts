@@ -263,13 +263,15 @@ export const useTool = defineTool({
   category: 'base',
   title: 'Use (right-click primitive)',
   description:
-    '右键使用/交互：kind:block 右键方块（可传 item 字段自动装备指定物品再右键，如 {kind:"block",x,y,z,face:"up",item:"glass_bottle"} 对水源装水；对石头右键装水会报 USE_FLUID_TARGET_NOT_FLUID 并直接告诉你最近水源坐标）；kind:item 拿背包指定物品右键使用；kind:held 用当前主手物品（拿玻璃瓶/桶时会自动在 4 格内找水源装水，找不到会报附近水源位置）。注意带饱食属性的食物/饮料在饱食满20时会被服务器拒吃，纯水瓶/水碗不受此限。',
+    '右键使用/交互：kind:block 右键方块（可传 item 字段自动装备指定物品再右键，如 {kind:"block",x,y,z,face:"up",item:"glass_bottle"} 对水源装水；对漏斗/箱子/熔炉/工作台等带 GUI 容器贴面放方块时加 sneak:true 潜行放置避免打开界面；对石头右键装水会报 USE_FLUID_TARGET_NOT_FLUID 并直接告诉你最近水源坐标）；kind:item 拿背包指定物品右键使用（钓鱼传 item:"fishing_rod", waitForBite:true, holdMs:30000 自动瞄准水面抛竿并检测浮漂咬钩收竿）；kind:held 用当前主手物品（拿玻璃瓶/桶时会自动在 4 格内找水源装水，找不到会报附近水源位置）。注意带饱食属性的食物/饮料在饱食满20时会被服务器拒吃，纯水瓶/水碗不受此限。',
   inputSchema: z.object({
     target: useTargetSchema.optional().describe('What to use; omit to use with the currently held item (same as kind="held")'),
-    holdMs: z.number().int().min(0).max(30000).optional().describe('最大持握右键时间 ms（吃喝会自动在喝完瞬间松开，不必给很短时间；默认上限约 4000ms）'),
+    holdMs: z.number().int().min(0).max(60000).optional().describe('最大持握右键时间 ms（吃喝会自动在喝完瞬间松开；钓鱼 waitForBite:true 时为单次等咬超时，默认 30000ms）'),
     button: z.enum(['left', 'right']).optional().default('right').describe('Mouse button (default right)'),
     offhand: z.boolean().optional().describe('Use the offhand item instead of the main hand'),
     slot: z.number().int().min(0).max(45).optional().describe('Inventory/hotbar slot to use as the item source'),
+    sneak: z.boolean().optional().describe('右键方块时按住潜行（Shift），用于对漏斗/箱子/工作台/熔炉等带 GUI 的方块贴面放置方块而不是打开界面'),
+    waitForBite: z.boolean().optional().describe('钓鱼模式：手持鱼竿时自动瞄准附近水面抛竿、通过粒子+浮漂下沉双检测咬钩并自动收竿返回渔获'),
   }),
   annotations: { ...ACTION_ANNOTATIONS, openWorldHint: true },
   requirements: { scope: 'in-world', backendCapabilities: ['use'] },

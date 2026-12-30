@@ -226,10 +226,10 @@ const FISHING_DEFAULT: PresetManifest = {
     properties: {
       waitMs: {
         type: 'integer',
-        default: 8000,
-        minimum: 1000,
-        maximum: 30000,
-        description: 'How long to wait for a bite on each cast (milliseconds).',
+        default: 30000,
+        minimum: 3000,
+        maximum: 60000,
+        description: 'Maximum time to wait for a bite on each cast (milliseconds).',
       },
     },
     additionalProperties: false,
@@ -265,21 +265,13 @@ const FISHING_DEFAULT: PresetManifest = {
         repeat: 3,
         steps: [
           {
-            id: 'cast',
+            id: 'cast_and_reel',
             tool: 'mc_use',
             args: {
               target: { kind: 'item', item: '$config.rod' },
+              waitForBite: true,
+              holdMs: '$params.waitMs',
             },
-          },
-          {
-            id: 'wait_for_bite',
-            tool: 'mc_wait',
-            args: { ms: '$params.waitMs' },
-          },
-          {
-            id: 'reel_in',
-            tool: 'mc_use',
-            args: { target: { kind: 'item', item: '$config.rod' } },
           },
         ],
       },
@@ -319,10 +311,10 @@ const FISHING_PATIENCE: PresetManifest = {
     properties: {
       waitMs: {
         type: 'integer',
-        default: 12000,
-        minimum: 1000,
+        default: 45000,
+        minimum: 3000,
         maximum: 60000,
-        description: 'How long to wait for a bite on each cast (milliseconds).',
+        description: 'Maximum time to wait for a bite on each cast (milliseconds).',
       },
     },
     additionalProperties: false,
@@ -358,21 +350,13 @@ const FISHING_PATIENCE: PresetManifest = {
         repeat: 5,
         steps: [
           {
-            id: 'cast',
+            id: 'cast_and_reel',
             tool: 'mc_use',
             args: {
               target: { kind: 'item', item: '$config.rod' },
+              waitForBite: true,
+              holdMs: '$params.waitMs',
             },
-          },
-          {
-            id: 'wait_for_bite',
-            tool: 'mc_wait',
-            args: { ms: '$params.waitMs' },
-          },
-          {
-            id: 'reel_in',
-            tool: 'mc_use',
-            args: { target: { kind: 'item', item: '$config.rod' } },
           },
         ],
       },

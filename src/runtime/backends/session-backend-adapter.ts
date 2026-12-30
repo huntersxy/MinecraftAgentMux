@@ -37,6 +37,7 @@ import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, foodCandidateNames
 import {
   isContainerWithLid,
   isOpenableBlock,
+  isSneakPlaceTargetBlock,
   isStructureBlockName,
   isWorkstationBlockName,
   normalizeItemName,
@@ -1102,7 +1103,7 @@ function offsetByBlockFace(position: Vec3, face: string | undefined): Vec3 {
 
 function isInteractiveBlock(block: unknown): boolean {
   if (block === null || block === undefined) return false;
-  if (isWorkstationBlockName(block) || isContainerWithLid(block) || isOpenableBlock(block)) return true;
+  if (isSneakPlaceTargetBlock(block) || isWorkstationBlockName(block) || isContainerWithLid(block) || isOpenableBlock(block)) return true;
   const name = normalizeBlockName(isRecord(block) ? block['name'] : block);
   return /(?:_button|^lever|repeater|comparator|note_block|jukebox|bell|beacon|respawn_anchor|lodestone|campfire|soul_campfire|cauldron)$/.test(name);
 }
@@ -1944,7 +1945,7 @@ export function createSessionBackendAdapter(
               targetBlockRow = undefined;
             }
           }
-          const targetInteractive = isInteractiveBlock(targetBlockRow);
+          const targetInteractive = isInteractiveBlock(targetBlockRow) && args.sneak !== true;
           let heldItemName: string | undefined;
           const rawInventoryFn = raw.inventory;
           if (!targetInteractive && rawInventoryFn !== undefined) {
@@ -2018,6 +2019,7 @@ export function createSessionBackendAdapter(
           y: target.y,
           z: target.z,
           ...(target.face !== undefined ? { face: target.face } : {}),
+          ...(args.sneak === true ? { sneak: true } : {}),
         }, derived)));
         const hostResult = ensureHostResult('use', value);
         if (recordedPlacementPos !== null && !(isRecord(hostResult) && hostResult['ok'] === false)) {
@@ -2044,6 +2046,15 @@ export function createSessionBackendAdapter(
         }, ctx);
         const equipResult = await runWithContext('use.equip', ctx, clock, () => equip.call(raw, equipArgs));
         ensureRawOk('use.equip', equipResult);
+      }
+      if (args.waitForBite === true) {
+        const timeoutMs = args.holdMs !== undefined ? Math.min(60000, Math.max(3000, args.holdMs)) : 30000;
+        const fishValue = await runTracked('use.fish', ctx, (derived) => interact.call(raw, withContext({
+          action: 'fish',
+          timeoutMs,
+          offhand,
+        }, derived)));
+        return ensureHostResult('use', fishValue);
       }
       const holdTicks = args.holdMs !== undefined
         ? Math.min(600, Math.max(0, Math.round(args.holdMs / 50)))
@@ -2701,7 +2712,9 @@ export function createSessionBackendAdapter(
           ...(vitalsAfter.food !== null ? { foodAfter: vitalsAfter.food } : {}),
           ...(!consumed ? {
             reason: 'EAT_NOT_CONSUMED',
-            message: `物品 ${heldBefore.name ?? '当前主手'} 在 ${holdTicks} tick 内未消耗。带饱食属性的食物/饮料在饱食满(20)时会被服务器拒吃（除非 alwaysEat 属性）；纯水瓶/净化水碗不受饱食限制可直接饮用补水，或先消耗饱食再试。`,
+            message: vitalsBefore.food !== null && vitalsBefore.food < 20
+              ? `物品 ${heldBefore.name ?? '当前主手'} 在 ${holdTicks} tick 内未消耗（当前饱食 ${vitalsBefore.food}/20，并非满饱食）。该物品很可能是不可直接食用的合成原料或名字像食物的装饰品（无 minecraft:food 组件）；请用 Lua mc.item.get({item:"${heldBefore.name ?? ''}"}) 核查 food.nutrition，或改用真正可食用物品。`
+              : `物品 ${heldBefore.name ?? '当前主手'} 在 ${holdTicks} tick 内未消耗。带饱食属性的食物/饮料在饱食满(20)时会被服务器拒吃（除非 alwaysEat 属性）；纯水瓶/净化水碗不受饱食限制可直接饮用补水，或先消耗饱食再试。`,
           } : {}),
         };
       }

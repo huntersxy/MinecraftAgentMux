@@ -30,7 +30,7 @@ async function healthy() {
   }
 }
 
-const existing = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, 'utf8')) : null;
+const existing = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, 'utf8').replace(/^\uFEFF/, '')) : null;
 if (existing?.pid) {
   try {
     process.kill(existing.pid, 0);

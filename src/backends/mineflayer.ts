@@ -37,15 +37,13 @@ import {
   describeItem,
   fetchModdedRegistry,
   isAirBlockName,
-  isBedBlockName,
-  isContainerWithLid,
   isDurabilityItem,
   isLavaBlockName,
   isLiquidBlockName,
   isOpenableBlock,
   isReplaceableBlock,
+  isSneakPlaceTargetBlock,
   isStructureBlockName,
-  isWorkstationBlockName,
   normalizeItemName,
   planDigTool,
   setDynamicModdedMetadata,
@@ -2082,10 +2080,15 @@ export class MineflayerBackend extends EventEmitter {
     };
   }
 
-  inventory(): Promise<UnknownRecord> {
+  async inventory(): Promise<UnknownRecord> {
     const bot = this._requireBot();
     this._assertWindowSynchronized(bot.currentWindow?.id ?? 0);
-    return Promise.resolve({ ok: true, backend: 'mineflayer', ...this._inventorySnapshot() });
+    // Force an authoritative server resync when no container is open so stale
+    // client caches (e.g. glass_bottle after server filled potion) self-heal immediately.
+    if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
+      await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+    }
+    return { ok: true, backend: 'mineflayer', ...this._inventorySnapshot() };
   }
 
   private _assertWindowSynchronized(windowId: number): void {
@@ -3205,10 +3208,45 @@ export class MineflayerBackend extends EventEmitter {
         await sync();
       }
     };
+    const clearCursor = async (): Promise<void> => {
+      if (!invWin?.selectedItem) return;
+      for (let attempt = 0; attempt < 2 && invWin.selectedItem; attempt += 1) {
+        const cursor = invWin.selectedItem;
+        const maxStack = cursor.stackSize ?? 64;
+        // Prefer an empty main-inventory/hotbar slot (9..44), then a matching stackable slot.
+        let dest: number | undefined = invWin.firstEmptySlotRange?.(invWin.inventoryStart ?? 9, invWin.inventoryEnd ?? 45) ?? undefined;
+        if (dest === undefined) {
+          for (let s = 9; s <= 44; s += 1) {
+            if (!invWin.slots?.[s]) {
+              dest = s;
+              break;
+            }
+          }
+        }
+        if (dest === undefined) {
+          dest = invWin.items?.().find(
+            (it): boolean => it.type === cursor.type && it.count + cursor.count <= maxStack && typeof it.slot === 'number' && it.slot >= 9 && it.slot <= 44,
+          )?.slot;
+        }
+        if (dest === undefined) break;
+        try {
+          await bot.clickWindow(dest, 0, 0);
+          await this._waitTicks(2).catch((): void => undefined);
+          await sync();
+        } catch {
+          break;
+        }
+      }
+    };
     await sync();
     await clearInvCraftGrid();
+    await clearCursor();
     if (invWin?.selectedItem) {
-      throw new AgentError(CODES.ACTION_FAILED, 'Empty the inventory cursor before crafting');
+      throw new AgentError(
+        CODES.ACTION_FAILED,
+        `Empty the inventory cursor before crafting (cursor holds ${invWin.selectedItem.name ?? 'item'} x${String(invWin.selectedItem.count ?? 1)}; free 1 inventory slot or drop an item first)`,
+        { reason: 'INVENTORY_CURSOR_NOT_EMPTY', carried: itemObj(invWin.selectedItem) },
+      );
     }
 
     const beforeCount = this._inventorySnapshot().counts[wanted] ?? 0;
@@ -3959,6 +3997,213 @@ export class MineflayerBackend extends EventEmitter {
         await this._waitTicks(2).catch((): void => undefined);
         return { backend: 'mineflayer', action, ok: true, closed: hadWindow, state: this.state() };
       }
+      case 'fish': {
+        const offhand = Boolean(args['offhand']);
+        const timeoutMs = clampInt(args['timeoutMs'], 3000, 60000, 30000);
+        const heldSlot = offhand ? bot.inventory?.slots?.[45] : bot.heldItem;
+        const heldName = normalizeItemName(heldSlot?.name ?? '');
+        if (heldName !== 'fishing_rod') {
+          throw new AgentError(CODES.ACTION_FAILED, `Fishing requires holding a fishing_rod (currently holding ${heldName || 'air'})`, {
+            reason: 'FISHING_ROD_REQUIRED',
+          });
+        }
+        const rawDurBefore = heldSlot ? asRecord(heldSlot)['durabilityUsed'] : undefined;
+        const durabilityBefore = typeof rawDurBefore === 'number' && Number.isFinite(rawDurBefore) ? rawDurBefore : null;
+        const xpBefore = typeof bot.experience?.points === 'number' && Number.isFinite(bot.experience.points)
+          ? bot.experience.points
+          : null;
+        const invBefore = this._inventoryItemCounts(bot);
+
+        // Aim at nearest visible open-air water surface so the bobber actually lands in water.
+        const waterCandidates = this._nearbyWaterSources(bot, 10, 8);
+        const targetWater = waterCandidates.find((w) => w.openAbove && w.visibleNow)
+          ?? waterCandidates.find((w) => w.openAbove)
+          ?? waterCandidates[0]
+          ?? null;
+        if (targetWater !== null) {
+          await bot.lookAt(new Vec3(targetWater.x + 0.5, targetWater.y + 0.85, targetWater.z + 0.5), true).catch((): void => undefined);
+          await this._waitTicks(2).catch((): void => undefined);
+        }
+
+        const regEntitiesByName = bot.registry ? asRecord(asRecord(bot.registry)['entitiesByName']) : {};
+        const bobberTypeDef = isRecord(regEntitiesByName['fishing_bobber']) ? regEntitiesByName['fishing_bobber'] : null;
+        const bobberTypeId = typeof bobberTypeDef?.['id'] === 'number' ? bobberTypeDef['id'] : 90;
+        const isBobberEntity = (ent: MineflayerEntityLike | undefined): ent is MineflayerEntityLike => {
+          if (!ent?.position) return false;
+          const n = normalizeItemName(ent.name ?? '');
+          return n === 'fishing_bobber' || n.endsWith(':fishing_bobber') || ent.type === 'fishing_bobber';
+        };
+
+        const startedAt = Date.now();
+        let bobber: MineflayerEntityLike | null = null;
+        let biteBy: 'metadata' | 'particle' | 'dip' | 'timeout' | 'destroyed' | null = null;
+        const readBiteBy = (): 'metadata' | 'particle' | 'dip' | 'timeout' | 'destroyed' | null => biteBy;
+        const isBobberBitingMeta = (ent: MineflayerEntityLike | null): boolean => {
+          if (!ent) return false;
+          const meta = asRecord(ent)['metadata'];
+          return Array.isArray(meta) && meta[9] === true;
+        };
+        let reeled = false;
+        const seenEntityIds = new Set<number>(
+          Object.values(bot.entities ?? {})
+            .map((e) => Number(e?.id))
+            .filter((id) => Number.isFinite(id)),
+        );
+
+        const onSpawnEntity = (packet: unknown): void => {
+          if (bobber !== null || !isRecord(packet)) return;
+          const pType = Number(packet['type']);
+          const eid = Number(packet['entityId']);
+          if (pType === bobberTypeId && Number.isFinite(eid) && !seenEntityIds.has(eid)) {
+            const spawned = bot.entities?.[eid];
+            if (spawned) bobber = spawned;
+          }
+        };
+        const onWorldParticles = (packet: unknown): void => {
+          if (biteBy !== null || bobber === null || !bobber.position || !isRecord(packet)) return;
+          const particleObj = isRecord(packet['particle']) ? packet['particle'] : null;
+          const rawPType = particleObj?.['type'] ?? packet['particleId'] ?? packet['particleName'];
+          const pType = typeof rawPType === 'string' ? rawPType.toLowerCase() : '';
+          const pId = typeof rawPType === 'number' ? rawPType : Number.NaN;
+          const isFishParticle = pType === 'fishing'
+            || pType === 'bubble'
+            || pType.endsWith(':fishing')
+            || pType.endsWith(':bubble')
+            || pId === 30
+            || pId === 3;
+          if (!isFishParticle) return;
+          const amount = Number(packet['amount'] ?? packet['particles'] ?? 0);
+          if (!Number.isFinite(amount) || amount < 4) return;
+          const px = Number(packet['x']);
+          const py = Number(packet['y']);
+          const pz = Number(packet['z']);
+          if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
+          const dx = px - bobber.position.x;
+          const dy = py - bobber.position.y;
+          const dz = pz - bobber.position.z;
+          if (dx * dx + dy * dy + dz * dz <= 1.6 * 1.6) {
+            biteBy = 'particle';
+          }
+        };
+        const onEntityDestroy = (packet: unknown): void => {
+          if (bobber === null || biteBy !== null || !isRecord(packet)) return;
+          const ids = packet['entityIds'];
+          if (Array.isArray(ids) && ids.some((id) => Number(id) === Number(bobber?.id))) {
+            biteBy = 'destroyed';
+          }
+        };
+
+        bot._client.on('spawn_entity', onSpawnEntity);
+        bot._client.on('world_particles', onWorldParticles);
+        bot._client.on('entity_destroy', onEntityDestroy);
+
+        try {
+          // Cast fishing line.
+          bot.activateItem(offhand);
+          let baseY: number | null = null;
+          let settleSamples = 0;
+
+          while (biteBy === null && Date.now() - startedAt < timeoutMs) {
+            if (this.taskRuntime) await this.taskRuntime.checkpoint();
+            await this._waitTicks(2);
+            if (bobber === null) {
+              for (const ent of Object.values(bot.entities ?? {})) {
+                const eid = Number(ent?.id);
+                if (!Number.isFinite(eid) || seenEntityIds.has(eid)) continue;
+                if (isBobberEntity(ent)) {
+                  bobber = ent;
+                  break;
+                }
+              }
+            }
+            if (bobber !== null && isBobberBitingMeta(bobber)) {
+              biteBy = 'metadata';
+              break;
+            }
+            if (bobber?.position && Date.now() - startedAt >= 1200) {
+              const vy = bobber.velocity?.y ?? 0;
+              if (baseY === null) {
+                if (Math.abs(vy) < 0.04) {
+                  baseY = bobber.position.y;
+                  settleSamples = 1;
+                }
+              } else {
+                if (bobber.position.y <= baseY - 0.16 || vy < -0.075) {
+                  biteBy = 'dip';
+                  break;
+                }
+                if (settleSamples < 5 && Math.abs(vy) < 0.04) {
+                  baseY = (baseY * settleSamples + bobber.position.y) / (settleSamples + 1);
+                  settleSamples += 1;
+                }
+              }
+            }
+          }
+          const resolvedBite = readBiteBy() ?? 'timeout';
+          biteBy = resolvedBite;
+          // Reel in unless bobber was already destroyed by the server.
+          if (resolvedBite !== 'destroyed') {
+            bot.activateItem(offhand);
+            reeled = true;
+          }
+        } finally {
+          bot._client.off?.('spawn_entity', onSpawnEntity);
+          bot._client.off?.('world_particles', onWorldParticles);
+          bot._client.off?.('entity_destroy', onEntityDestroy);
+          if (!reeled && readBiteBy() !== 'destroyed') {
+            try {
+              bot.activateItem(offhand);
+            } catch {
+              /* ignore cleanup reel error */
+            }
+          }
+        }
+
+        const finalBiteBy = readBiteBy();
+        const didBite = finalBiteBy === 'metadata' || finalBiteBy === 'particle' || finalBiteBy === 'dip';
+        // Caught fish/items fly in a parabolic arc from bobberPos to the player (typically 12-35 ticks).
+        // Poll up to 40 ticks (2s) on a real bite and stop as soon as the inventory diff shows the catch.
+        const maxWaitTicks = didBite ? 40 : 10;
+        let diff = this._diffInventoryCounts(invBefore, this._inventoryItemCounts(bot));
+        for (let waited = 0; waited < maxWaitTicks; waited += 4) {
+          await this._waitTicks(4).catch((): void => undefined);
+          if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
+            await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+          }
+          diff = this._diffInventoryCounts(invBefore, this._inventoryItemCounts(bot));
+          if (diff.added.length > 0) break;
+        }
+        const afterSlot = offhand ? bot.inventory?.slots?.[45] : bot.heldItem;
+        const rawDurAfter = afterSlot ? asRecord(afterSlot)['durabilityUsed'] : undefined;
+        const durabilityAfter = typeof rawDurAfter === 'number' && Number.isFinite(rawDurAfter) ? rawDurAfter : null;
+        const durabilityDelta = durabilityBefore !== null && durabilityAfter !== null ? durabilityAfter - durabilityBefore : null;
+        const xpAfter = typeof bot.experience?.points === 'number' && Number.isFinite(bot.experience.points)
+          ? bot.experience.points
+          : null;
+        const xpDelta = xpBefore !== null && xpAfter !== null ? xpAfter - xpBefore : null;
+        const caught = diff.added.length > 0;
+        const bobberPos = bobber?.position ? posObj(bobber.position) : null;
+        return {
+          backend: 'mineflayer',
+          action: 'fish',
+          ok: true,
+          caught,
+          bite: didBite,
+          biteBy: finalBiteBy,
+          caughtItems: diff.added,
+          removedItems: diff.removed,
+          elapsedMs: Date.now() - startedAt,
+          targetWater: targetWater ? { x: targetWater.x, y: targetWater.y, z: targetWater.z, distance: targetWater.distance } : null,
+          bobberPos,
+          durabilityBefore,
+          durabilityAfter,
+          durabilityDelta,
+          xpBefore,
+          xpAfter,
+          xpDelta,
+          state: this.state(),
+        };
+      }
       case 'use_item': {
         const offhand = Boolean(args['offhand']);
         const holdTicks = clampInt(args['holdTicks'], 0, 600, 0);
@@ -4124,12 +4369,10 @@ export class MineflayerBackend extends EventEmitter {
           || (heldBefore === 'bucket'
             && (isLavaBlockName(block.name) || normalizeItemName(block.name) === 'powder_snow'));
         const fillingContainer = isFluidContainer && isCollectibleFluid;
+        const wantSneak = args['sneak'] === true;
         const adjacentForPillar = faceVec ? target.offset(faceVec.x, faceVec.y, faceVec.z) : null;
         const adjacentBlockBefore = adjacentForPillar ? bot.blockAt(adjacentForPillar) : null;
-        const interactiveTarget = isContainerWithLid(block)
-          || isOpenableBlock(block)
-          || isWorkstationBlockName(block)
-          || isBedBlockName(block);
+        const interactiveTarget = !wantSneak && isSneakPlaceTargetBlock(block);
         if (isFluidContainer && !interactiveTarget && !isCollectibleFluid) {
           const waterSources = this._nearbyWaterSources(bot, 10, 5);
           const nearest = waterSources[0] ?? null;
@@ -4167,7 +4410,8 @@ export class MineflayerBackend extends EventEmitter {
             },
           );
         }
-        const shouldPillarInUseBlock = args['allowPillar'] !== false
+        const shouldPillarInUseBlock = !wantSneak
+          && args['allowPillar'] !== false
           && !interactiveTarget
           && !fillingContainer
           && heldBefore !== ''
@@ -4175,7 +4419,6 @@ export class MineflayerBackend extends EventEmitter {
           && adjacentForPillar !== null
           && (!adjacentBlockBefore || isReplaceableBlock(adjacentBlockBefore))
           && this._canPillarJumpPlace(bot, entity, adjacentForPillar, faceVec);
-        const wantSneak = args['sneak'] === true;
         const prevSneak = wantSneak ? bot.getControlState('sneak') : false;
         // Minecraft 1.21.1 AxeItem.playerHasShieldUseIntent blocks right-click stripping/scraping
         // whenever a shield is in the offhand (slot 45). Temporarily stash the shield into an empty
@@ -4222,6 +4465,9 @@ export class MineflayerBackend extends EventEmitter {
               await this._waitTicks(1).catch((): void => undefined);
             }
             await bot.activateBlock(block, faceVec);
+            if (wantSneak && !prevSneak) {
+              await this._waitTicks(1).catch((): void => undefined);
+            }
           }
         } catch (error: unknown) {
           throw new AgentError(
@@ -4247,7 +4493,20 @@ export class MineflayerBackend extends EventEmitter {
             }
           }
         }
+        const isFilledBucket = heldBefore === 'water_bucket'
+          || heldBefore === 'lava_bucket'
+          || heldBefore === 'powder_snow_bucket';
+        const expectedFluid = heldBefore === 'water_bucket'
+          ? 'water'
+          : heldBefore === 'lava_bucket'
+            ? 'lava'
+            : heldBefore === 'powder_snow_bucket'
+              ? 'powder_snow'
+              : null;
         if (!pillared) await this._waitTicks(4);
+        if ((fillingContainer || isFilledBucket) && !bot.currentWindow && bot._syncWindow && bot.inventory) {
+          await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+        }
         const checkFillDelta = (): { added: { name: string; count: number }[]; removed: { name: string; count: number }[] } => invBeforeFill !== null
           ? this._diffInventoryCounts(invBeforeFill, this._inventoryItemCounts(bot))
           : { added: [], removed: [] };
@@ -4266,6 +4525,80 @@ export class MineflayerBackend extends EventEmitter {
           }
           await this._waitTicks(2).catch((): void => undefined);
           fillDiff = checkFillDelta();
+        }
+        // In Minecraft 1.21.1, emptying a water/lava/powder_snow bucket uses BucketItem.use()
+        // (activateItem raycast), NOT block_place (useItemOn). Fall back to lookAt + activateItem
+        // ONLY when the player's eye is on the front side of the requested face so we never flood
+        // the wrong side or floor.
+        const isBucketAtTarget = (): boolean => {
+          if (!isFilledBucket || !adjacentForPillar || expectedFluid === null) return false;
+          const adjNow = normalizeItemName(bot.blockAt(adjacentForPillar)?.name ?? '');
+          return adjNow === expectedFluid;
+        };
+        const isBucketConsumed = (): boolean => isFilledBucket && normalizeItemName(bot.heldItem?.name ?? '') !== heldBefore;
+        if (isFilledBucket && !interactiveTarget && !isBucketAtTarget() && !isBucketConsumed()) {
+          const eyePos = new Vec3(entity.position.x, entity.position.y + 1.62, entity.position.z);
+          if (faceVec) {
+            const dot = (eyePos.x - hitPoint.x) * faceVec.x
+              + (eyePos.y - hitPoint.y) * faceVec.y
+              + (eyePos.z - hitPoint.z) * faceVec.z;
+            if (dot <= 0.05) {
+              throw new AgentError(
+                CODES.ACTION_FAILED,
+                `倒出 ${heldBefore} 失败：当前站位在目标面背面（视线与 face 朝向相反），直接倒水会落到错误方块上`,
+                {
+                  reason: 'BUCKET_FACE_NOT_VISIBLE',
+                  block: block.name,
+                  target: posObj(target),
+                  ...(adjacentForPillar ? { adjacentTarget: posObj(adjacentForPillar) } : {}),
+                  heldItem: heldBefore,
+                  suggestion: '先移动到 target 方块对应 face 的正面一侧（如 face:"east" 就站到 x+1 侧），确保视线直击该面后再倒水',
+                },
+              );
+            }
+          }
+          await bot.lookAt(hitPoint, true).catch((): void => undefined);
+          await this._waitTicks(2).catch((): void => undefined);
+          bot.activateItem();
+          await this._waitTicks(4);
+          try {
+            bot.deactivateItem();
+          } catch {
+            /* ignore */
+          }
+          await this._waitTicks(2).catch((): void => undefined);
+          if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
+            await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+          }
+        }
+        if (isFilledBucket && !interactiveTarget && !isBucketAtTarget()) {
+          if (isBucketConsumed()) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              `倒出 ${heldBefore} 后桶已变空，但目标相邻格 ${adjacentForPillar ? adjacentForPillar.toString() : ''} 不是 ${expectedFluid ?? '流体'}（流体可能落到了视线上的其他方块）`,
+              {
+                reason: 'BUCKET_PLACED_WRONG_POS',
+                block: block.name,
+                target: posObj(target),
+                ...(adjacentForPillar ? { adjacentTarget: posObj(adjacentForPillar) } : {}),
+                adjacentBlockAfter: adjacentForPillar ? (bot.blockAt(adjacentForPillar)?.name ?? null) : null,
+                heldItem: normalizeItemName(bot.heldItem?.name ?? ''),
+                suggestion: '先检查并收回周围误放的水源，再站到目标面正对面无遮挡位置倒水',
+              },
+            );
+          }
+          throw new AgentError(
+            CODES.ACTION_FAILED,
+            `倒出 ${heldBefore} 失败：服务端既未消耗桶也未在目标面旁生成 ${expectedFluid ?? '流体'}`,
+            {
+              reason: 'BUCKET_EMPTY_NOT_CONFIRMED',
+              block: block.name,
+              target: posObj(target),
+              ...(adjacentForPillar ? { adjacentTarget: posObj(adjacentForPillar) } : {}),
+              heldItem: heldBefore,
+              suggestion: '确认站位能直视目标方块的可点面且相邻格为空气/可替换方块；若对水轮等带水方块附近倒水，先检查面朝方向和视线是否被遮挡',
+            },
+          );
         }
         const heldAfterInteraction = normalizeItemName(bot.heldItem?.name ?? '');
         const containerFilled = fillingContainer && (
@@ -4572,12 +4905,9 @@ export class MineflayerBackend extends EventEmitter {
           await bot.look(yawRad, pitchRad, true).catch((): void => undefined);
           await this._waitTicks(1).catch((): void => undefined);
         }
-        // Sneak when placing against interactive blocks (chests, furnaces, doors, tables, beds)
+        // Sneak when placing against interactive blocks (chests, hoppers, furnaces, doors, tables, beds, block entities)
         // so the server places the held block instead of opening/toggling the reference block.
-        const needsSneak = !usePillarJump && (isContainerWithLid(reference)
-          || isOpenableBlock(reference)
-          || isWorkstationBlockName(reference)
-          || isBedBlockName(reference));
+        const needsSneak = !usePillarJump && isSneakPlaceTargetBlock(reference);
         const prevSneak = needsSneak ? bot.getControlState('sneak') : false;
         try {
           if (usePillarJump) {
@@ -4819,7 +5149,7 @@ export class MineflayerBackend extends EventEmitter {
       default:
         throw new AgentError(
           CODES.INVALID_ARGS,
-          `Unknown interact action "${typeof rawAction === 'string' ? rawAction : ''}". Supported: use_item, use_block, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item, equip`,
+          `Unknown interact action "${typeof rawAction === 'string' ? rawAction : ''}". Supported: use_item, use_block, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item, equip, fish`,
           { backend: 'mineflayer', action },
         );
     }

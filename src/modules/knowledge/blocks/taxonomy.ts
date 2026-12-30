@@ -50,6 +50,7 @@ const FALLING_BLOCK_RE = /(?:^|:)(?:sand|red_sand|gravel|suspicious_sand|suspici
 const OPENABLE_NAME_RE = /(?:_door|_trapdoor|_fence_gate)$/;
 const STRUCTURE_NAME_RE = /(?:_planks|_door|_trapdoor|_fence|_fence_gate|_stairs|_slab|_wall|_button|_pressure_plate|_sign|_hanging_sign|_bed|_wool|_carpet|_banner|_stained_glass|_stained_glass_pane|_terracotta|_concrete|_bricks|_tiles|_lantern|_chest|_shulker_box)$|^(?:glass|glass_pane|tinted_glass|chest|trapped_chest|ender_chest|barrel|furnace|blast_furnace|smoker|crafting_table|cartography_table|fletching_table|smithing_table|loom|stonecutter|grindstone|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|cauldron|water_cauldron|lava_cauldron|powder_snow_cauldron|composter|lectern|bookshelf|chiseled_bookshelf|jukebox|note_block|beacon|bell|torch|wall_torch|soul_torch|soul_wall_torch|lantern|soul_lantern|ladder|scaffolding|iron_bars|chain|flower_pot|painting|item_frame|glow_item_frame|armor_stand|hopper|dropper|dispenser|observer|piston|sticky_piston|redstone_lamp|repeater|comparator)$/;
 const CONTAINER_WITH_LID_RE = /(?:^|:)(?:(?:trapped_|ender_)?chest|(?:.+_)?shulker_box)$/;
+const INTERACTIVE_BLOCK_EXTRA_RE = /(?:^|:)(?:hopper|dispenser|dropper|crafter|chiseled_bookshelf|decorated_pot|jukebox|note_block|repeater|comparator|lever|.+_button|daylight_detector|bell|respawn_anchor|flower_pot|cauldron|.+_cauldron)$/;
 const WORKSTATION_NAME_RE = /(?:^|:)(?:crafting_table|.+_crafting_table|.+_workbench|furnace|blast_furnace|smoker|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|loom|stonecutter|grindstone|cartography_table|fletching_table|smithing_table|composter|lectern|beacon|chest|trapped_chest|ender_chest|barrel|.+_shulker_box|.+_bed)$/;
 const BED_NAME_RE = /(?:^|:)(?:.+_)?bed$/;
 const LIGHT_SOURCE_NAME_RE = /(?:^|:)(?:torch|wall_torch|soul_torch|soul_wall_torch|lantern|soul_lantern|glowstone|sea_lantern|shroomlight|jack_o_lantern|redstone_lamp|ochre_froglight|verdant_froglight|pearlescent_froglight|end_rod|campfire|soul_campfire|beacon|.+_lantern|.+_torch)$/;
@@ -361,6 +362,29 @@ export function isSolidSupportBlock(blockOrName: unknown, { allowHazards = false
 export function isContainerWithLid(blockOrName: unknown): boolean {
   const name = blockNameOf(blockOrName);
   return Boolean(name) && CONTAINER_WITH_LID_RE.test(name);
+}
+
+/**
+ * Whether placing a block against this target block requires holding sneak
+ * (Shift) so the server places the held block instead of opening a GUI or
+ * triggering the target block's right-click interaction.
+ */
+export function isSneakPlaceTargetBlock(blockOrName: unknown): boolean {
+  if (!blockOrName) return false;
+  if (
+    isContainerWithLid(blockOrName)
+    || isOpenableBlock(blockOrName)
+    || isWorkstationBlockName(blockOrName)
+    || isBedBlockName(blockOrName)
+  ) {
+    return true;
+  }
+  const name = blockNameOf(blockOrName);
+  if (name && INTERACTIVE_BLOCK_EXTRA_RE.test(name)) return true;
+  if (typeof blockOrName === 'object') {
+    if (readField(blockOrName, 'isBlockEntity') || readField(blockOrName, 'blockEntity')) return true;
+  }
+  return false;
 }
 
 export function isWorkstationBlockName(blockOrName: unknown): boolean {

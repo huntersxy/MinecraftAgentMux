@@ -107,6 +107,7 @@ public final class CompatRegistryExporter {
         long t0 = System.currentTimeMillis();
         Set<String> modNamespaces = new TreeSet<>();
         List<Map<String, Object>> blocks = new ArrayList<>();
+        List<Map<String, Object>> vanillaBlockStates = new ArrayList<>();
         List<Map<String, Object>> items = new ArrayList<>();
         List<Map<String, Object>> entities = new ArrayList<>();
         List<Map<String, Object>> craftingRecipes = new ArrayList<>();
@@ -130,7 +131,7 @@ public final class CompatRegistryExporter {
         }
         CompatGuides guides = new CompatGuides();
         LangBundle lang = loadModLangMaps(server, guides);
-        exportBlocks(blocks, blockByStateId, modNamespaces, lang);
+        exportBlocks(blocks, vanillaBlockStates, blockByStateId, modNamespaces, lang);
         exportItems(items, itemById, modNamespaces, lang);
         exportEntities(entities, modNamespaces, lang);
         exportCommonItemTags(tags);
@@ -166,6 +167,7 @@ public final class CompatRegistryExporter {
         payload.put("counts", counts);
         payload.put("tags", tags);
         payload.put("blocks", blocks);
+        payload.put("vanillaBlockStates", vanillaBlockStates);
         payload.put("items", items);
         payload.put("entities", entities);
         payload.put("craftingRecipes", craftingRecipes);
@@ -215,6 +217,7 @@ public final class CompatRegistryExporter {
 
     private static void exportBlocks(
             List<Map<String, Object>> out,
+            List<Map<String, Object>> vanillaStateOut,
             Map<Integer, Map<String, Object>> byStateId,
             Set<String> modNamespaces,
             LangBundle lang) {
@@ -222,7 +225,42 @@ public final class CompatRegistryExporter {
             ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
             if (key == null) continue;
             int numericId = BuiltInRegistries.BLOCK.getId(block);
-            if ("minecraft".equals(key.getNamespace()) && numericId <= VANILLA_MAX_BLOCK_ID) continue;
+            if ("minecraft".equals(key.getNamespace()) && numericId <= VANILLA_MAX_BLOCK_ID) {
+                try {
+                    BlockState defState = block.defaultBlockState();
+                    int defaultStateId = Block.BLOCK_STATE_REGISTRY.getId(defState);
+                    int minState = Integer.MAX_VALUE;
+                    int maxState = -1;
+                    List<Integer> allStateIds = new ArrayList<>();
+                    for (BlockState st : block.getStateDefinition().getPossibleStates()) {
+                        int sid = Block.BLOCK_STATE_REGISTRY.getId(st);
+                        if (sid >= 0) {
+                            allStateIds.add(sid);
+                            if (sid < minState) minState = sid;
+                            if (sid > maxState) maxState = sid;
+                        }
+                    }
+                    if (allStateIds.isEmpty() && defaultStateId >= 0) {
+                        minState = defaultStateId;
+                        maxState = defaultStateId;
+                        allStateIds.add(defaultStateId);
+                    }
+                    if (minState != Integer.MAX_VALUE) {
+                        Map<String, Object> vEntry = new LinkedHashMap<>();
+                        vEntry.put("name", key.toString());
+                        vEntry.put("minStateId", minState);
+                        vEntry.put("maxStateId", maxState);
+                        vEntry.put("defaultState", defaultStateId >= 0 ? defaultStateId : minState);
+                        if (maxState - minState + 1 != allStateIds.size()) {
+                            vEntry.put("stateIds", allStateIds);
+                        }
+                        vanillaStateOut.add(vEntry);
+                    }
+                } catch (Throwable ignored) {
+                    // skip unqueryable vanilla block
+                }
+                continue;
+            }
             if (!"minecraft".equals(key.getNamespace())) modNamespaces.add(key.getNamespace());
             try {
                 BlockState defState = block.defaultBlockState();
