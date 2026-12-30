@@ -1,9 +1,9 @@
 /**
  * Persistence port required by the memory module.
  *
- * The PostgreSQL implementation lives in
- * `src/runtime/storage/postgres-memory-repository.ts`; the module itself never
- * imports `pg`, SQL or Node built-ins. All methods are asynchronous and
+ * The SQLite implementation lives in
+ * `src/runtime/storage/sqlite-repositories.ts`; the module itself never
+ * imports SQL or Node built-ins. All methods are asynchronous and
  * operate on already-normalized records. `scopeKey` arguments are the
  * canonical scope key produced by `scopeKey(scope)`.
  */

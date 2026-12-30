@@ -108,7 +108,7 @@ export class EpisodeMemory {
   }
 
   /**
-   * Deterministic keys make an interrupted legacy JSON -> PostgreSQL import
+   * Deterministic keys make an interrupted legacy JSON -> SQLite import
    * safe to retry.
    */
   async importHistory(entries: readonly HistoryEntry[]): Promise<void> {

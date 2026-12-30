@@ -1,7 +1,7 @@
 /**
  * Domain types for the memory module.
  *
- * Records are persisted through `MemoryRepository` (PostgreSQL adapter in
+ * Records are persisted through `MemoryRepository` (SQLite adapter in
  * `src/runtime/storage/`). Index signatures keep forward-compatible fields
  * round-trippable while the well-known columns remain explicitly typed.
  */
@@ -30,6 +30,16 @@ export type WorldEntryRecord = {
   expiresAt?: string;
   createdAt: string;
   updatedAt: string;
+  portability?: 'vanilla' | 'mod' | 'server' | 'world';
+  relatedMods?: string[];
+  explicitPortability?: boolean;
+  sourceServer?: string;
+  sourceWorldId?: string;
+  mcVersion?: string;
+  modpackFingerprint?: string;
+  revision?: number;
+  updatedBy?: string;
+  recreatedAfter?: string;
 } & JsonRecord;
 
 export type EpisodeRecord = {
@@ -103,6 +113,16 @@ export type ExperienceRecord = {
   reuseCount?: number;
   createdAt?: string;
   updatedAt?: string;
+  portability?: 'vanilla' | 'mod' | 'server' | 'world';
+  relatedMods?: string[];
+  explicitPortability?: boolean;
+  sourceServer?: string;
+  sourceWorldId?: string;
+  mcVersion?: string;
+  modpackFingerprint?: string;
+  revision?: number;
+  updatedBy?: string;
+  recreatedAfter?: string;
 } & JsonRecord;
 
 export type IncidentRecord = {

@@ -2,7 +2,7 @@
 
 > 面向 AI Agent 的 Minecraft Java 版控制中枢：一个本地 HTTP 服务同时提供 **MCP Streamable HTTP、REST API、2D 地图控制台**，并为 DeepSeek Harness（DSH）提供 **Chat + Worker 双层陪伴** 插件。
 
-当前入口为 `src/index.ts`（`serve` 子命令）；架构由严格 TypeScript 领域模块、注入端口、会话级运行时、严格 TS 后端（`src/backends/`）与当前工具面组成，持久化落在本地 PostgreSQL。连接编排位于 `src/runtime/session/`（配置、探测、路由、适配器、缓存、后端注册表与默认 connector）。
+当前入口为 `src/index.ts`（`serve` 子命令）；架构由严格 TypeScript 领域模块、注入端口、会话级运行时、严格 TS 后端（`src/backends/`）与当前工具面组成，持久化落在本地 SQLite（`node:sqlite`，默认 `run/mcagent.sqlite`）。连接编排位于 `src/runtime/session/`（配置、探测、路由、适配器、缓存、后端注册表与默认 connector）。
 
 主要验证环境：Windows + Node.js ≥ 22.18 + Minecraft 1.21.1。连接服务器前请确认对方允许自动化客户端接入。
 
@@ -10,19 +10,15 @@
 
 ## 快速开始
 
-要求：**Node.js ≥ 22.18**、npm。下面的命令使用 Windows 便携版 PostgreSQL（位于 `.local/pg/`，已被 git 忽略）。首次初始化建议选用纯英文路径。已有 PostgreSQL 的用户可配置数据库地址并跳过下载和 `db:*` 步骤。
+要求：**Node.js ≥ 22.18**、npm。持久化使用 Node 内置的 `node:sqlite`，零外部数据库进程依赖。
 
 ```sh
 npm ci
-node scripts/local-postgres.mjs download  # Windows 首次使用便携版 PostgreSQL 时执行
-npm run db:start        # 启动本地 PostgreSQL（127.0.0.1:55432 / 库 mcagent）
-npm run db:status       # 查看状态；db:migrate / db:stop / db:url 同样可用
 npm start               # 新入口：node src/index.ts serve，默认 127.0.0.1:8767
 npm run start:watch     # 开发热更新监督器（进程内重载，不断开游戏会话）
 ```
 
-- 启动时会连接数据库并自动执行 `migrations/postgres/*.sql`。如果连接或迁移失败，服务会输出 `using in-memory repositories` 警告并改用内存仓库，**重启后数据会丢失**。需要保存地图或记忆时，请先确认数据库启动成功，再启动服务。
-- 数据库地址默认为 `postgresql://postgres@127.0.0.1:55432/mcagent`，可用 `MC_AGENT_DATABASE_URL`（或 `DATABASE_URL`）覆盖，示例见 [`.env.example`](.env.example)。
+- 启动时自动打开本地 SQLite 文件并幂等建表（WAL 模式），默认路径为 `run/mcagent.sqlite`，可用 `MC_AGENT_SQLITE_PATH` 覆盖，示例见 [`.env.example`](.env.example)。仅当 SQLite 无法打开时才会输出 `using in-memory repositories` 警告并改用内存仓库。
 - `npm start`、`npm run dev` 和 `npm run mcp:http` 共用 `node src/index.ts serve`。命令行参数优先于环境变量 `MC_AGENT_HOST`、`MC_AGENT_PORT`，未指定时使用下方默认地址。
 - `mc_goto` uses the sampled voxel planner and checks each movement against the live world before interacting. If the current standing cell is blocked, it can clear a safe obstruction or place a support block when `allowBreak` or `allowPlace` is enabled. For long routes, it executes safe partial paths and replans from the reached position.
 
@@ -71,10 +67,10 @@ npm run start:watch     # 开发热更新监督器（进程内重载，不断开
 
 ## 数据库、记忆与上下文
 
-- **PostgreSQL 迁移**：`001_memory_schema`（世界/经历/经验/事故/箱子/RAG 向量）、`002_atlas_schema`（地图缓存与容器索引）、`003_preset_schema`（自定义预设）、`004_map_cache_no_expiry`（移除地图缓存的时间过期列）。`npm run db:migrate` 可重复执行。
-- **记忆**：`modules/memory` 提供统一 `MemoryHub` 与 `RagEngine`——BM25 + 中英文分词 + 可选远程 embedding + RRF + 空间/时效加权；向量以 `double precision[]` 存于 `memory_rag_vectors`（pgvector 暂缓）。领域模块只依赖仓库端口，SQL 与 `pg` 驱动位于 `src/runtime/storage/`。
-- **感知与上下文**：`perception` 含 LOD 语义聚类、`WorldModel`、`ContextBroker`、`PassivePerceptionRuntime`、`MapService` 与 PNG 渲染、PostgreSQL atlas 仓库；`compat-mod` 的 `/context/v1/*` 通过 `AdapterContextPort` 提供玩家快照/事件/方块归属（未安装 mod 或未开启时不轮询、不猜测）。协议事件与状态迁入 WorldModel/reflex 仍在进行中，详见下文限制。
-- **自定义预设**：声明式流程或受限沙箱脚本双形态；校验通过即生效，按会话作用域持久化到 PostgreSQL。
+- **SQLite 持久化（`node:sqlite`）**：启动时由 `src/runtime/storage/sqlite-repositories.ts` 与 `knowledge-sync-repository.ts` 自动幂等创建世界/经历/经验/事故/危险点/箱子/RAG 向量、地图缓存与容器索引、自定义预设、知识同步墓碑与水位线表（WAL 模式）。
+- **记忆**：`modules/memory` 提供统一 `MemoryHub` 与 `RagEngine`——BM25 + 中英文分词 + 可选远程 embedding + RRF + 空间/时效加权；向量存于 SQLite `rag_vectors` 表。领域模块只依赖仓库端口，SQL 位于 `src/runtime/storage/`。
+- **感知与上下文**：`perception` 含 LOD 语义聚类、`WorldModel`、`ContextBroker`、`PassivePerceptionRuntime`、`MapService` 与 PNG 渲染、SQLite atlas 仓库；`compat-mod` 的 `/context/v1/*` 通过 `AdapterContextPort` 提供玩家快照/事件/方块归属（未安装 mod 或未开启时不轮询、不猜测）。协议事件与状态迁入 WorldModel/reflex 仍在进行中，详见下文限制。
+- **自定义预设**：声明式流程或受限沙箱脚本双形态；校验通过即生效，按会话作用域持久化到 SQLite。
 
 ---
 
@@ -86,7 +82,7 @@ npm run start:watch     # 开发热更新监督器（进程内重载，不断开
 | --- | --- |
 | 基础原语（15） | `mc_status`, `mc_connect`, `mc_disconnect`, `mc_chat`, `mc_wait`, `mc_stop`, `mc_look`, `mc_move`, `mc_use`, `mc_attack`, `mc_dig`, `mc_click`, `mc_screen`, `mc_observe`, `mc_inventory` |
 | 进阶语义捷径（6） | `mc_search`, `mc_get`, `mc_craft`, `mc_smelt`, `mc_goto`, `mc_follow` |
-| 动态领域入口 | `mc_<category>`，内置 `mc_fishing`（随仓库预设 `mc_fishing_default`、`mc_fishing_patience`）；自定义预设如 `mc_fishing_1` 保存在 PostgreSQL |
+| 动态领域入口 | `mc_<category>`，内置 `mc_fishing`（随仓库预设 `mc_fishing_default`、`mc_fishing_patience`）；自定义预设如 `mc_fishing_1` 保存在 SQLite |
 
 - `mc_observe` 的 `views` 动作列出可用视图。用 `map_image` 取 2D 地图 PNG，用 `drone` 取实时 3D 体素，导航受阻时用 `drone_image` 直接取带切面的四视图 PNG。
 - 领域入口调用：`mc_fishing({})` 或 `action:"skill"` 读取 skill 手册；`{ preset, args?, config? }` 执行预设；`list/get/validate/save/delete/enable/disable/export/import` 管理自定义预设。Chat/plugin 调用为只读，写动作返回 `PRESET_READ_ONLY`。

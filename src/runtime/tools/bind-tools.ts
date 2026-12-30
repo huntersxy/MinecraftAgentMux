@@ -10,7 +10,7 @@
  * unchanged as structured results.
  */
 import type { ActionContext, LoggerPort, SessionIdentity } from '../../ports/index.ts';
-import type { MemoryModule, Vec3 as MemoryVec3 } from '../../modules/memory/index.ts';
+import type { MemoryModule, ServerModContext, Vec3 as MemoryVec3 } from '../../modules/memory/index.ts';
 import type { ZoneManager } from '../../modules/perception/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
 import type {
@@ -98,6 +98,9 @@ export interface BindToolRuntimeOptions {
   readonly getIdentity?: () => SessionIdentity | null;
   readonly readPosition?: () => Promise<MemoryVec3 | null>;
   readonly zoneManager?: ZoneManager | null;
+  readonly syncNow?: () => Promise<Record<string, unknown>>;
+  readonly getSyncStatus?: () => Record<string, unknown>;
+  readonly getModContext?: () => Partial<ServerModContext>;
   /** Preset registry backing dynamic domain entries (`mc_fishing`, ...). */
   readonly presetRegistry?: PresetRegistry | null;
   /** Explicit domain categories; defaults to `presetRegistry.listCategories()`. */
@@ -166,6 +169,9 @@ export function bindToolRuntime(options: BindToolRuntimeOptions = {}): BoundTool
       ...(options.readPosition !== undefined ? { readPosition: options.readPosition } : {}),
       presetRegistry,
       zoneManager: options.zoneManager ?? null,
+      ...(options.syncNow !== undefined ? { syncNow: options.syncNow } : {}),
+      ...(options.getSyncStatus !== undefined ? { getSyncStatus: options.getSyncStatus } : {}),
+      ...(options.getModContext !== undefined ? { getModContext: options.getModContext } : {}),
       ...(options.logger !== undefined ? { logger: options.logger } : {}),
     })
     : null;

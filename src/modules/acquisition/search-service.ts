@@ -3,7 +3,7 @@
  *
  * `search` merges three layers into one deduplicated, ranked result list:
  *   1. the persistent container item index (`ContainerIndexPort`, usually the
- *      PostgreSQL atlas repository),
+ *      SQLite atlas repository),
  *   2. an optional legacy chest-memory supplement (`MemoryChestPort`),
  *   3. a live scan of nearby loaded containers (`LiveContainerScannerPort`).
  * Hits are tagged `live` (confirmed by the live scan in this call) or

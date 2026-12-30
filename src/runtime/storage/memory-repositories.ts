@@ -2,7 +2,7 @@
  * In-memory implementations of the storage repository ports (`MemoryRepository`,
  * `AtlasRepository`, `PresetRepository`).
  *
- * Used automatically when no PostgreSQL instance is reachable so the entire
+ * Used automatically if SQLite cannot be opened so the entire
  * runtime (2D atlas, hotspots, memory, chests, episodes, experiences, custom
  * presets) works normally during a process lifetime without persisting across
  * restarts.

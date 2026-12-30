@@ -23,13 +23,13 @@ MinecraftAgentMux 将大语言模型决策与确定性游戏执行拆开：模�
 
 - 工具面只有 **基础 15 + 进阶 6 + 动态领域入口 `mc_<category>` + 预设资源**。基础工具是通用原语（`mc_move` 局部开环、`mc_use` 右键语义、`mc_dig` 持挖、`mc_attack` 持击、`mc_click` GUI 槽位/元素、`mc_observe` 只读感知/地图入口、`mc_inventory` 背包原语等）；进阶工具是确定性语义捷径（`mc_search` 搜索物品/容器、`mc_get` 按结果取物、`mc_craft` 规划/合成、`mc_smelt` 熔炼流程、`mc_goto` 一次性到达、`mc_follow` 持续跟随）。
 - **移动语义拆分**：`mc_move` 开环短时输入；`mc_goto` 自动规划并校验到达（位置/方块/实体/感知 place/路点，默认不破不放方块）；`mc_follow` 持续关系直至停止/超时/丢失；`mc_stop` 取消移动与后台任务。
-- **领域入口与预设**：`mc_fishing` 等由 `automation` 模块的 `PresetRegistry` 动态生成；`PresetManifest` 支持声明式步骤与受限沙箱两种实现，带参数 schema、配置默认值、版本、启用状态与归属；内置随仓库只读，自定义校验通过即生效并按作用域持久化 PostgreSQL。AI 先读 `mc_<domain>({})` 的 skill 手册，再执行/编写预设。
+- **领域入口与预设**：`mc_fishing` 等由 `automation` 模块的 `PresetRegistry` 动态生成；`PresetManifest` 支持声明式步骤与受限沙箱两种实现，带参数 schema、配置默认值、版本、启用状态与归属；内置随仓库只读，自定义校验通过即生效并按作用域持久化 SQLite。AI 先读 `mc_<domain>({})` 的 skill 手册，再执行/编写预设。
 - 工具声明（`src/tools/definitions/`）与绑定（`src/runtime/tools/`）分离；audience profiles 从元数据导出（chat 只读/沟通、worker 执行但禁 `mc_chat`/连接、plugin 只读检查、admin 全量）。
 - 领域模块继续承载原确定性算法（`navigation` 的 A*/路线规划/守卫与路点、`building` 的蓝图/预检/放置/保护区、`acquisition` 的 search/craft/smelt 规划与执行、`combat` 战术与伤害、`memory` 检索与学习）。**注意**：新工具面目前只把这些能力中的一部分接到真实入口；`mc_get` 的取物执行器、live 容器读取与 craft/smelt 的真实后端适配器尚未默认接通，详见架构文档与工具文档的“已知限制”。
 
 ## 4. 记忆、学习与目标监督
 
-- **`MemoryHub` + `RagEngine`**（`src/modules/memory/`）：统一世界记忆（基地/工作站/保护区/路线）、经验记忆、事故/危险记忆、箱子记忆与单次经历。检索为 BM25 + 中英文分词 + 可选远程 embedding + RRF + 作用域/空间/时效加权；向量存 `memory_rag_vectors.vector double precision[]`，pgvector 暂缓。
+- **`MemoryHub` + `RagEngine`**（`src/modules/memory/`）：统一世界记忆（基地/工作站/保护区/路线）、经验记忆、事故/危险记忆、箱子记忆与单次经历。检索为 BM25 + 中英文分词 + 可选远程 embedding + RRF + 作用域/空间/时效加权；向量存 SQLite `rag_vectors` 表。
 - **学习**：`episodes`/`learning`/`skill-outcomes` 仍然以真实执行结果（背包净增量、任务终态、实际采集/移动结果）计分，自报成功不改变策略分数；`ExperienceMemory` 保存策略摘要。新工具面下 `mc_search`/`mc_get` 等真实执行链路尚未全部接通，因此这些学习通路的线上覆盖也有限（以模块单测为准）。
 - **目标与监督**：`automation` 模块提供预设注册/执行与沙箱编排，`reflex` 已通过 `reflex-runtime-adapter` 默认挂载到 `SessionRuntime`（周期 1s + 协议威胁订阅），`idle` 默认挂载到有 raw backend 的会话。
 - **记忆与感知联动**：`perception-memory-sink` 把显著感知变化写入记忆，`memory-context-provider` 把记忆先验注入 `ContextBroker`；上线依赖适配器 mod 输入。

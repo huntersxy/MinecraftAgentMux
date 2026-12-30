@@ -3,7 +3,7 @@
  *
  * Preset system: manifests/validators, built-in presets + category manifests,
  * registry/domain entry, declarative runner and sandbox contracts.
- * Runtime adapters (PostgreSQL repository, node:vm sandbox) live under
+ * Runtime adapters (SQLite repository, node:vm sandbox) live under
  * `src/runtime/**` and are wired by the composition root / tool runtime.
  */
 export * from './preset-types.ts';

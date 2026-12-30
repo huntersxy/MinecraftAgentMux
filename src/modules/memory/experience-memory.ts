@@ -16,6 +16,19 @@ import {
 import { embeddingConfig, type EmbeddingOptions } from './embedding-config.ts';
 import type { EpisodeMemory } from './episodes.ts';
 import type { MemoryRepository } from './repository.ts';
+import {
+  evaluateApplicability,
+  extractRelatedModsFromValues,
+  inferExperienceMeta,
+  nextRevision,
+  nextTimestampIso,
+  normalizeModIdList,
+  normalizePortability,
+  type ApplicabilityResult,
+  type KnowledgePortability,
+  type KnowledgeSyncRepository,
+  type ServerModContext,
+} from './knowledge-scope.ts';
 import { matchesScopeFamily, normalizeScope, sameScope, scopeKey, type MemoryScopeMatchMode } from './scope.ts';
 import type {
   EpisodeRecord,
@@ -68,6 +81,8 @@ export interface ExperienceMemoryOptions {
   ids: IdPort;
   logger?: LoggerPort;
   maxEntries?: number;
+  syncRepository?: KnowledgeSyncRepository;
+  getModContext?: () => Partial<ServerModContext>;
 }
 
 export interface ExperienceRecordInput {
@@ -81,6 +96,13 @@ export interface ExperienceRecordInput {
   status?: unknown;
   directiveId?: unknown;
   source?: unknown;
+  portability?: unknown;
+  relatedMods?: unknown;
+  sourceServer?: unknown;
+  sourceWorldId?: unknown;
+  mcVersion?: unknown;
+  modpackFingerprint?: unknown;
+  updatedBy?: unknown;
 }
 
 export interface ExperienceRecordResult extends JsonRecord {
@@ -104,12 +126,15 @@ export interface ExperienceSearchOptions {
   limit?: unknown;
   allScopes?: boolean;
   scopeMode?: MemoryScopeMatchMode;
+  modContext?: Partial<ServerModContext> | null;
+  includeIncompatible?: boolean;
 }
 
 export interface ExperienceSearchItem extends PublicExperienceRecord {
   score: number;
   lexicalScore: number;
   semanticScore: number;
+  applicability?: ApplicabilityResult;
 }
 
 export interface ExperienceSearchResult extends JsonRecord {
@@ -128,6 +153,8 @@ export interface ExperienceListOptions {
   allScopes?: boolean;
   scopeMode?: MemoryScopeMatchMode;
   includeHistory?: boolean;
+  modContext?: Partial<ServerModContext> | null;
+  includeIncompatible?: boolean;
 }
 
 export interface ExperienceListResult extends JsonRecord {
@@ -173,7 +200,7 @@ export interface ExperienceSearchResultOutput extends JsonRecord {
 }
 
 export interface ExperienceSummary extends JsonRecord {
-  source: 'postgres';
+  source: 'sqlite';
   version: number;
   entries: number;
   embedded: number;
@@ -275,6 +302,8 @@ export class ExperienceMemory {
   private readonly clock: ClockPort;
   private readonly ids: IdPort;
   private readonly logger: LoggerPort | null;
+  private readonly syncRepository: KnowledgeSyncRepository | null;
+  private readonly getModContext: (() => Partial<ServerModContext>) | null;
   private readonly _pendingEmbeddings = new Set<Promise<void>>();
   private readonly _queryEmbeddingCache = new Map<string, number[]>();
 
@@ -285,6 +314,8 @@ export class ExperienceMemory {
     this.clock = options.clock;
     this.ids = options.ids;
     this.logger = options.logger ?? null;
+    this.syncRepository = options.syncRepository ?? null;
+    this.getModContext = options.getModContext ?? null;
     this.maxEntries = Math.max(32, Number(options.maxEntries) || 500);
     const settings = embeddingConfig(options.embedding ?? {}, options.env);
     this.embeddingMode = settings.mode;
@@ -294,15 +325,56 @@ export class ExperienceMemory {
     this.embeddingTimeoutMs = settings.timeoutMs;
   }
 
+  private resolveModContext(
+    scope: Partial<MemoryScope> | null | undefined,
+    override?: Partial<ServerModContext> | null,
+  ): ServerModContext {
+    const dynamic = this.getModContext?.() ?? {};
+    const normScope = scope ? normalizeScope(scope) : null;
+    const serverKey = override?.serverKey ?? dynamic.serverKey ?? normScope?.serverKey;
+    const serverId = override?.serverId ?? dynamic.serverId;
+    const worldId = override?.worldId ?? dynamic.worldId ?? normScope?.worldId;
+    const dimension = override?.dimension ?? dynamic.dimension ?? normScope?.dimension;
+    const mcVersion = override?.mcVersion ?? dynamic.mcVersion;
+    const modpackFingerprint = override?.modpackFingerprint ?? dynamic.modpackFingerprint;
+    return {
+      ...(serverKey !== undefined ? { serverKey } : {}),
+      ...(serverId !== undefined ? { serverId } : {}),
+      ...(worldId !== undefined ? { worldId } : {}),
+      ...(dimension !== undefined ? { dimension } : {}),
+      ...(mcVersion !== undefined ? { mcVersion } : {}),
+      ...(modpackFingerprint !== undefined ? { modpackFingerprint } : {}),
+      loadedMods: override?.loadedMods !== undefined ? override.loadedMods : (dynamic.loadedMods ?? null),
+      modListComplete: override?.modListComplete ?? dynamic.modListComplete ?? false,
+    };
+  }
+
   async listEntries(
     scope: Partial<MemoryScope> | null = null,
     scopeMode: MemoryScopeMatchMode = 'exact',
+    filterOptions?: { modContext?: Partial<ServerModContext> | null; includeIncompatible?: boolean },
   ): Promise<ExperienceRecord[]> {
     if (!scope) return this.repository.listExperiences(null);
     const normalized = normalizeScope(scope);
     if (scopeMode === 'server') {
       const rows = await this.repository.listExperiences(null);
-      return rows.filter((entry) => matchesScopeFamily(entry.scope, normalized, 'server'));
+      const ctx = this.resolveModContext(normalized, filterOptions?.modContext);
+      const includeIncompatible = filterOptions?.includeIncompatible === true;
+      return rows.filter((entry) => {
+        const meta = inferExperienceMeta(entry, ctx);
+        const app = evaluateApplicability(meta, entry.scope, ctx);
+        // Server/world scoped records must match server/world family strictly.
+        if (meta.portability === 'world' || meta.portability === 'server') {
+          return app.applicable && matchesScopeFamily(entry.scope, normalized, 'server');
+        }
+        // Portable vanilla/mod records: honor dimension match when recorded on a specific dimension.
+        const entryDim = normalizeScope(entry.scope).dimension;
+        if (entryDim !== normalized.dimension && entry.scope.serverKey !== 'global') {
+          // Cross-server portable experiences may still be reused across dimensions if marked explicit.
+          if (!meta.explicitPortability) return false;
+        }
+        return app.applicable || (includeIncompatible && app.status === 'incompatible_missing_mods');
+      });
     }
     const rows = await this.repository.listExperiences(scopeKey(normalized));
     return rows.filter((entry) => sameScope(entry.scope, normalized));
@@ -351,6 +423,27 @@ export class ExperienceMemory {
     const sourceStr = input.source === undefined ? 'worker_report' : toText(input.source);
     const directive = input.directiveId === null || input.directiveId === undefined
       ? null : toText(input.directiveId);
+    const modCtx = this.resolveModContext(normalizedScope);
+    const explicitPort = normalizePortability(input.portability);
+    const explicitMods = normalizeModIdList(input.relatedMods);
+    const extractedMods = extractRelatedModsFromValues(
+      [cleanTask, cleanSummary, lessonList, toolList],
+      tagList,
+      modCtx.loadedMods,
+    );
+    const combinedMods = normalizeModIdList([...explicitMods, ...extractedMods]);
+    const hasExplicitPort = explicitPort !== undefined;
+    const derivedPortability: KnowledgePortability = explicitPort
+      ?? (combinedMods.length > 0 ? 'mod' : normalizedScope.serverKey === 'global' ? 'vanilla' : 'server');
+    const sourceServer = truthyText(input.sourceServer)
+      || (modCtx.serverId ?? '')
+      || (normalizedScope.serverKey !== 'global' ? normalizedScope.serverKey : '');
+    const sourceWorldId = truthyText(input.sourceWorldId)
+      || (modCtx.worldId ?? '')
+      || (normalizedScope.worldId ?? '');
+    const mcVersion = truthyText(input.mcVersion) || (modCtx.mcVersion ?? '');
+    const modpackFingerprint = truthyText(input.modpackFingerprint) || (modCtx.modpackFingerprint ?? '');
+    const updatedBy = truthyText(input.updatedBy) || sourceStr;
 
     const entries = await this.listEntries(normalizedScope);
     let entry: ExperienceRecord | undefined = entries.find((item) => (
@@ -383,7 +476,22 @@ export class ExperienceMemory {
       entry.tools = mergeUnique(entry.tools, toolList);
       entry.outcome = cleanOutcome;
       entry.status = truthyText(input.status) || cleanOutcome;
-      entry.updatedAt = at;
+      const existingMeta = inferExperienceMeta(entry, modCtx);
+      const nextMods = normalizeModIdList([...existingMeta.relatedMods, ...combinedMods]);
+      entry.relatedMods = nextMods;
+      entry.portability = hasExplicitPort
+        ? derivedPortability
+        : (nextMods.length > 0 && existingMeta.portability === 'vanilla' && !existingMeta.explicitPortability
+          ? 'mod'
+          : existingMeta.portability);
+      entry.explicitPortability = hasExplicitPort || existingMeta.explicitPortability;
+      if (sourceServer) entry.sourceServer = sourceServer;
+      if (sourceWorldId) entry.sourceWorldId = sourceWorldId;
+      if (mcVersion) entry.mcVersion = mcVersion;
+      if (modpackFingerprint) entry.modpackFingerprint = modpackFingerprint;
+      entry.revision = nextRevision(entry.revision);
+      entry.updatedBy = updatedBy;
+      entry.updatedAt = nextTimestampIso(this.clock.nowMs(), entry.updatedAt);
       entry.attempts = (Number(entry.attempts) || 1) + 1;
       if (directive !== null) entry.directiveId = directive;
       else delete entry.directiveId;
@@ -402,6 +510,15 @@ export class ExperienceMemory {
         status: truthyText(input.status) || cleanOutcome,
         ...(directive !== null ? { directiveId: directive } : {}),
         source: sourceStr,
+        portability: derivedPortability,
+        relatedMods: combinedMods,
+        explicitPortability: hasExplicitPort,
+        ...(sourceServer ? { sourceServer } : {}),
+        ...(sourceWorldId ? { sourceWorldId } : {}),
+        ...(mcVersion ? { mcVersion } : {}),
+        ...(modpackFingerprint ? { modpackFingerprint } : {}),
+        revision: 1,
+        updatedBy,
         createdAt: at,
         updatedAt: at,
         attempts: 1,
@@ -595,9 +712,14 @@ export class ExperienceMemory {
       ? '' : toText(options.query).trim();
     const allScopes = options.allScopes === true;
     const scopeMode = options.scopeMode ?? 'server';
+    const includeIncompatible = options.includeIncompatible === true;
+    const modCtx = this.resolveModContext(normalizedScope, options.modContext);
     const queryTokens = [...tokenize(q)];
-    const entries = (await this.listEntries(allScopes ? null : normalizedScope, allScopes ? 'exact' : scopeMode))
-      .filter((e) => !e.performance && e.source !== 'execution');
+    const entries = (await this.listEntries(
+      allScopes ? null : normalizedScope,
+      allScopes ? 'exact' : scopeMode,
+      { modContext: modCtx, includeIncompatible },
+    )).filter((e) => !e.performance && e.source !== 'execution');
     if (!entries.length) {
       return {
         ok: true,
@@ -652,9 +774,14 @@ export class ExperienceMemory {
         semantic = Math.max(0, cosineSimilarity(queryVector, entry.embedding));
       }
       let score = semanticUsed && semantic > 0 ? lexical * 0.65 + semantic * 0.35 : lexical;
+      const meta = inferExperienceMeta(entry, modCtx);
+      const applicability = evaluateApplicability(meta, entry.scope, modCtx);
+      if (applicability.weight < 1) {
+        score *= applicability.weight > 0 ? applicability.weight : 0.25;
+      }
       if (!sameScope(entry.scope, normalizedScope) && (allScopes || scopeMode === 'server')) score *= 0.9;
-      return { entry, score, lexical, semantic };
-    }).filter((item) => item.score > 0)
+      return { entry, score, lexical, semantic, meta, applicability };
+    }).filter((item) => item.score > 0 && (includeIncompatible || item.applicability.applicable || allScopes))
       .sort((a, b) => b.score - a.score
         || (b.entry.updatedAt ?? '').localeCompare(a.entry.updatedAt ?? ''));
 
@@ -675,6 +802,9 @@ export class ExperienceMemory {
       retrieval: semanticUsed ? 'hybrid_local_lexical+remote_embedding' : 'local_lexical',
       experiences: top.map((item) => ({
         ...publicEntry(item.entry),
+        portability: item.meta.portability,
+        relatedMods: [...item.meta.relatedMods],
+        applicability: item.applicability,
         score: round3(item.score),
         lexicalScore: round3(item.lexical),
         semanticScore: round3(item.semantic),
@@ -686,7 +816,12 @@ export class ExperienceMemory {
     const normalizedScope = options.scope ? normalizeScope(options.scope) : null;
     const allScopes = options.allScopes === true;
     const scopeMode = options.scopeMode ?? 'exact';
-    let entries = await this.listEntries(allScopes || !normalizedScope ? null : normalizedScope, scopeMode);
+    const modCtx = this.resolveModContext(normalizedScope, options.modContext);
+    let entries = await this.listEntries(
+      allScopes || !normalizedScope ? null : normalizedScope,
+      scopeMode,
+      { modContext: modCtx, includeIncompatible: options.includeIncompatible === true },
+    );
     if (!allScopes && normalizedScope && scopeMode === 'exact') {
       entries = entries.filter((entry) => sameScope(entry.scope, normalizedScope));
     }
@@ -695,8 +830,13 @@ export class ExperienceMemory {
     const experiences: JsonRecord[] = [];
     const includeHistory = options.includeHistory !== false;
     for (const entry of entries.slice(0, max)) {
+      const meta = inferExperienceMeta(entry, modCtx);
+      const applicability = evaluateApplicability(meta, entry.scope, modCtx);
       experiences.push({
         ...publicEntry(entry),
+        portability: meta.portability,
+        relatedMods: [...meta.relatedMods],
+        applicability,
         ...(includeHistory ? { history: await this.episodes.history(entry.id) } : {}),
       });
     }
@@ -719,6 +859,23 @@ export class ExperienceMemory {
     const entry = await this.repository.getExperience(id);
     if (!entry || (scope && !matchesScopeFamily(entry.scope, scope, 'server'))) {
       return { ok: false, action: 'forget_experience', removed: 0 };
+    }
+    if (this.syncRepository) {
+      const existingTomb = await this.syncRepository.getTombstone('experiences', id);
+      const meta = inferExperienceMeta(entry, this.resolveModContext(entry.scope));
+      const deleteRev = nextRevision(entry.revision, existingTomb?.revision);
+      const deletedAt = nextTimestampIso(this.clock.nowMs(), entry.updatedAt, existingTomb?.deletedAt);
+      await this.syncRepository.upsertTombstone({
+        collection: 'experiences',
+        key: id,
+        scopeKey: scopeKey(entry.scope),
+        ...(meta.sourceServer !== undefined ? { sourceServer: meta.sourceServer } : {}),
+        ...(meta.sourceWorldId !== undefined ? { sourceWorldId: meta.sourceWorldId } : {}),
+        portability: meta.portability,
+        revision: deleteRev,
+        deletedAt,
+        reason: 'forget_experience',
+      });
     }
     const removed = await this.repository.deleteExperiences([id]);
     return { ok: removed > 0, action: 'forget_experience', removed };
@@ -760,7 +917,7 @@ export class ExperienceMemory {
       Array.isArray(entry.embedding) && entry.embedding.length > 0
     )).length;
     return {
-      source: 'postgres',
+      source: 'sqlite',
       version: 2,
       entries: entries.length,
       embedded,
@@ -789,6 +946,8 @@ export class ExperienceMemory {
         status: pickValue(args['status'], args['outcome'], 'completed'),
         directiveId: args['directiveId'] ?? null,
         source: 'manual',
+        portability: args['portability'],
+        relatedMods: args['relatedMods'],
       });
       if (!recorded) throw new Error('remember_experience requires task or summary');
       return recorded;
@@ -800,10 +959,16 @@ export class ExperienceMemory {
         limit: args['limit'] ?? 5,
         allScopes: args['allScopes'] === true,
         scopeMode: args['strictScope'] === true ? 'exact' : 'server',
+        includeIncompatible: args['includeIncompatible'] === true,
       });
     }
     if (['experiences', 'experience_list', 'list_experiences', 'recent_experiences'].includes(action)) {
-      return this.list({ scope, limit: args['limit'] ?? 20, allScopes: args['allScopes'] === true });
+      return this.list({
+        scope,
+        limit: args['limit'] ?? 20,
+        allScopes: args['allScopes'] === true,
+        includeIncompatible: args['includeIncompatible'] === true,
+      });
     }
     if (['forget_experience', 'experience_forget', 'delete_experience'].includes(action)) {
       return this.forget({ id: args['id'], scope });
@@ -814,6 +979,24 @@ export class ExperienceMemory {
       }
       const normalized = normalizeScope(scope);
       const entries = (await this.listEntries(normalized)).filter((entry) => sameScope(entry.scope, normalized));
+      if (this.syncRepository) {
+        const modCtx = this.resolveModContext(normalized);
+        for (const entry of entries) {
+          const existingTomb = await this.syncRepository.getTombstone('experiences', entry.id);
+          const meta = inferExperienceMeta(entry, modCtx);
+          await this.syncRepository.upsertTombstone({
+            collection: 'experiences',
+            key: entry.id,
+            scopeKey: scopeKey(entry.scope),
+            ...(meta.sourceServer !== undefined ? { sourceServer: meta.sourceServer } : {}),
+            ...(meta.sourceWorldId !== undefined ? { sourceWorldId: meta.sourceWorldId } : {}),
+            portability: meta.portability,
+            revision: nextRevision(entry.revision, existingTomb?.revision),
+            deletedAt: nextTimestampIso(this.clock.nowMs(), entry.updatedAt, existingTomb?.deletedAt),
+            reason: 'clear_experiences',
+          });
+        }
+      }
       const ids = entries.map((entry) => entry.id);
       const removed = ids.length ? await this.repository.deleteExperiences(ids) : 0;
       return { ok: removed > 0, action, removed, scope: normalized };

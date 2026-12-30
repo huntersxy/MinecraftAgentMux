@@ -2,7 +2,7 @@
  * Process-level composition root core for the redesigned runtime.
  *
  * A `ProcessCore` owns everything that lives for the whole process:
- *  - the PostgreSQL pool and repositories (memory, atlas, presets);
+ *  - the SQLite database handle and repositories (memory, atlas, presets, sync);
  *  - the memory module (world/experience/incidents/chests/episodes/rag/hub);
  *  - the preset registry + sandbox (session layers bind the real tool invoker
  *    per call, e.g. via `bindToolRuntime({ presetRegistry, presetExecution })`);
@@ -12,7 +12,7 @@
  * Sessions, HTTP/SSE servers, backends and tool runtimes are NOT created here.
  * The process core only wires process-wide singletons and can be shared by the
  * MCP, HTTP and DSH entry points. `close()` is idempotent: it flushes pending
- * memory work and closes the adapter context (if closable) and an owned pool.
+ * memory work and closes the adapter context (if closable) and an owned DB.
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { AdapterContextPort } from '../ports/context.ts';
@@ -32,6 +32,7 @@ import {
 import {
   createMemoryDeps,
   createMemoryModule,
+  type KnowledgeSyncRepository,
   type MemoryModule,
   type MemoryModuleOptions,
   type MemoryRepository,
@@ -50,37 +51,26 @@ import {
   createInMemoryMemoryRepository,
   createInMemoryPresetRepository,
 } from '../runtime/storage/memory-repositories.ts';
-import { createPostgresAtlasRepository } from '../runtime/storage/postgres-atlas-repository.ts';
-import { createPostgresMemoryRepository } from '../runtime/storage/postgres-memory-repository.ts';
-import { createPostgresPresetRepository } from '../runtime/storage/postgres-preset-repository.ts';
+import {
+  createInMemoryKnowledgeSyncRepository,
+  createSqliteKnowledgeSyncRepository,
+} from '../runtime/storage/knowledge-sync-repository.ts';
 import {
   createSqliteAtlasRepository,
   createSqliteMemoryRepository,
   createSqlitePresetRepository,
 } from '../runtime/storage/sqlite-repositories.ts';
-import {
-  applyPostgresMigrations,
-  DEFAULT_MIGRATIONS_DIR,
-  type SqlQueryable,
-} from '../runtime/storage/postgres.ts';
 import { openDatabase, type DatabaseKind, type OpenDatabaseOptions } from './database.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Public option and result types                                             */
 /* -------------------------------------------------------------------------- */
 
-/** Narrow SQL pool accepted by the process core; `end` is optional for test doubles. */
-export interface SqlPoolLike extends SqlQueryable {
-  end?(): Promise<void>;
-}
-
 /** Result of the injectable database opener; the default `openDatabase` satisfies it. */
 export interface ProcessOpenDatabaseResult {
-  readonly pool: SqlPoolLike | null;
-  readonly sqlite?: DatabaseSync | null;
+  readonly sqlite: DatabaseSync | null;
   readonly kind?: DatabaseKind;
   readonly connectionString: string;
-  readonly appliedMigrations: readonly string[];
 }
 
 export type ProcessOpenDatabase = (options: OpenDatabaseOptions) => Promise<ProcessOpenDatabaseResult>;
@@ -108,32 +98,31 @@ export type ProcessCoreOptions = ProcessCoreMemoryOptions & {
   readonly logger?: LoggerPort;
   /** Optional structured logger; takes precedence over `logger`. */
   readonly loggerPort?: LoggerPort;
-  /** Directory of `*.sql` migrations; defaults to the repository's PostgreSQL migrations. */
-  readonly migrationsDir?: string;
-  /** Explicit database URL; otherwise `openDatabase` resolves it from `env`. */
-  readonly connectionString?: string;
-  /** Injectable database opener (tests/fakes); defaults to `openDatabase`. */
+  /** Explicit SQLite file path; otherwise `openDatabase` resolves it from `env`. */
+  readonly sqlitePath?: string;
+  /** Injectable database opener (fakes/custom wiring); defaults to `openDatabase`. */
   readonly openDatabase?: ProcessOpenDatabase;
   /**
-   * Already-open SQL pool. When set, `openDatabase` is not called, migrations are
-   * still applied to this pool and `ownsPool` (default `false`) controls whether
-   * `close()` ends it.
+   * Already-open SQLite handle. When set, `openDatabase` is not called and
+   * `ownsDatabase` (default `false`) controls whether `close()` closes it.
    */
-  readonly pool?: SqlPoolLike;
-  /** Whether `close()` may end an injected `pool`; opened databases are always owned. */
-  readonly ownsPool?: boolean;
+  readonly sqlite?: DatabaseSync;
+  /** Whether `close()` may close an injected `sqlite` handle; opened databases are always owned. */
+  readonly ownsDatabase?: boolean;
   /**
-   * Pre-built memory module (tests or custom wiring). When present and no
-   * pool/database option is given, the database bootstrap is skipped entirely
-   * and DB-backed repositories/registry stay `null` unless injected.
+   * Pre-built memory module (custom wiring). When present and no database
+   * option is given, the database bootstrap is skipped entirely and DB-backed
+   * repositories/registry stay `null` unless injected.
    */
   readonly memory?: MemoryModule;
-  /** Override the PostgreSQL memory repository (or supply one without a pool). */
+  /** Override the SQLite memory repository (or supply one without a database). */
   readonly memoryRepository?: MemoryRepository;
-  /** Override the PostgreSQL atlas repository (or supply one without a pool). */
+  /** Override the SQLite atlas repository (or supply one without a database). */
   readonly atlasRepository?: AtlasRepository;
-  /** Override the PostgreSQL preset repository (or supply one without a pool). */
+  /** Override the SQLite preset repository (or supply one without a database). */
   readonly presetRepository?: PresetRepository;
+  /** Override the knowledge sync tombstone/watermark repository. */
+  readonly knowledgeSyncRepository?: KnowledgeSyncRepository;
   /** Pre-built preset registry; when set, no registry is constructed. */
   readonly presetRegistry?: PresetRegistry;
   /** Sandbox port used by the preset registry; defaults to `createPresetSandbox({})`. */
@@ -152,16 +141,14 @@ export type ProcessCoreOptions = ProcessCoreMemoryOptions & {
   readonly adapterContext?: AdapterContextPort | AdapterContextOptions;
 };
 
-/** Process-wide PostgreSQL handle exposed by the core. */
+/** Process-wide SQLite handle exposed by the core. */
 export interface ProcessDatabase {
-  readonly pool: SqlPoolLike | null;
-  readonly sqlite?: DatabaseSync | null;
+  readonly sqlite: DatabaseSync | null;
   readonly kind?: DatabaseKind;
   readonly connectionString?: string;
-  readonly appliedMigrations: readonly string[];
-  /** True when `close()` ends the pool (opened databases are always owned). */
+  /** True when `close()` closes the SQLite handle (opened databases are always owned). */
   readonly owned: boolean;
-  /** Idempotent; ends the pool only when owned and never rejects. */
+  /** Idempotent; closes the SQLite handle only when owned and never rejects. */
   close(): Promise<void>;
 }
 
@@ -176,6 +163,8 @@ export interface ProcessCore {
   readonly atlasRepository: AtlasRepository | null;
   /** Null only for injected-memory setups without a database or repository override. */
   readonly presetRepository: PresetRepository | null;
+  /** Null only for injected-memory setups without a database or repository override. */
+  readonly knowledgeSyncRepository: KnowledgeSyncRepository | null;
   /** Null only when no preset repository/registry was injected or opened. */
   readonly presetRegistry: PresetRegistry | null;
   readonly presetSandbox: PresetSandboxPort;
@@ -189,11 +178,9 @@ export interface ProcessCore {
 /* -------------------------------------------------------------------------- */
 
 interface BootstrappedDatabase {
-  readonly pool: SqlPoolLike | null;
-  readonly sqlite?: DatabaseSync | null;
+  readonly sqlite: DatabaseSync | null;
   readonly kind?: DatabaseKind;
   readonly connectionString?: string;
-  readonly appliedMigrations: readonly string[];
   readonly owned: boolean;
 }
 
@@ -226,68 +213,50 @@ async function safely(
   }
 }
 
-async function endPool(pool: SqlPoolLike): Promise<void> {
-  if (pool.end !== undefined) await pool.end();
-}
-
 async function bootstrapDatabase(
   options: ProcessCoreOptions,
   env: EnvPort,
-  logger: LoggerPort | undefined,
 ): Promise<BootstrappedDatabase> {
   // An injected memory module is the explicit "no database needed" signal unless
-  // the caller also supplied a pool/database option.
+  // the caller also supplied a database option.
   const shouldOpen = options.memory === undefined
-    || options.pool !== undefined
+    || options.sqlite !== undefined
     || options.openDatabase !== undefined
-    || options.connectionString !== undefined;
+    || options.sqlitePath !== undefined;
 
   if (!shouldOpen) {
-    if (options.ownsPool === true) {
+    if (options.ownsDatabase === true) {
       throw new AgentError(
         CODES.INVALID_ARGS,
-        'ProcessCoreOptions.ownsPool requires ProcessCoreOptions.pool when no database is opened.',
+        'ProcessCoreOptions.ownsDatabase requires ProcessCoreOptions.sqlite when no database is opened.',
       );
     }
-    return { pool: null, appliedMigrations: [], owned: false };
+    return { sqlite: null, owned: false };
   }
 
-  if (options.pool !== undefined) {
-    const pool = options.pool;
-    const owned = options.ownsPool ?? false;
-    try {
-      const appliedMigrations = await applyPostgresMigrations(
-        pool,
-        options.migrationsDir ?? DEFAULT_MIGRATIONS_DIR,
-      );
-      return {
-        pool,
-        ...(options.connectionString !== undefined ? { connectionString: options.connectionString } : {}),
-        appliedMigrations,
-        owned,
-      };
-    } catch (error: unknown) {
-      if (owned) await safely('database pool', () => endPool(pool), logger);
-      throw error;
-    }
+  if (options.sqlite !== undefined) {
+    const owned = options.ownsDatabase ?? false;
+    return {
+      sqlite: options.sqlite,
+      kind: 'sqlite',
+      ...(options.sqlitePath !== undefined ? { connectionString: `sqlite:${options.sqlitePath}` } : {}),
+      owned,
+    };
   }
 
   const open = options.openDatabase ?? openDatabase;
   const openOptions: OpenDatabaseOptions = {
     env,
-    ...(options.migrationsDir !== undefined ? { migrationsDir: options.migrationsDir } : {}),
-    ...(options.connectionString !== undefined ? { connectionString: options.connectionString } : {}),
+    ...(options.sqlitePath !== undefined ? { sqlitePath: options.sqlitePath } : {}),
   };
   const opened = await open(openOptions);
-  const sqlite = opened.sqlite ?? null;
-  const kind: DatabaseKind = opened.kind ?? (opened.pool !== null ? 'postgres' : (sqlite !== null ? 'sqlite' : 'memory'));
+  const sqlite = opened.sqlite;
+  const kind: DatabaseKind = opened.kind ?? (sqlite !== null ? 'sqlite' : 'memory');
   return {
-    pool: opened.pool,
     sqlite,
     kind,
     connectionString: opened.connectionString,
-    appliedMigrations: opened.appliedMigrations,
-    owned: opened.pool !== null || sqlite !== null,
+    owned: sqlite !== null,
   };
 }
 
@@ -298,11 +267,7 @@ function createDatabaseHandle(
   let closePromise: Promise<void> | null = null;
   const close = (): Promise<void> => {
     closePromise ??= (async (): Promise<void> => {
-      const pool = boot.pool;
-      if (pool !== null && boot.owned && pool.end !== undefined) {
-        await safely('database pool', () => endPool(pool), logger);
-      }
-      const sqlite = boot.sqlite ?? null;
+      const sqlite = boot.sqlite;
       if (sqlite !== null && boot.owned) {
         await safely('sqlite database', () => { sqlite.close(); }, logger);
       }
@@ -310,11 +275,9 @@ function createDatabaseHandle(
     return closePromise;
   };
   return {
-    pool: boot.pool,
-    ...(boot.sqlite !== undefined ? { sqlite: boot.sqlite } : {}),
+    sqlite: boot.sqlite,
     ...(boot.kind !== undefined ? { kind: boot.kind } : {}),
     ...(boot.connectionString !== undefined ? { connectionString: boot.connectionString } : {}),
-    appliedMigrations: boot.appliedMigrations,
     owned: boot.owned,
     close,
   };
@@ -323,6 +286,7 @@ function createDatabaseHandle(
 async function buildMemory(
   options: ProcessCoreOptions,
   repository: MemoryRepository,
+  knowledgeSyncRepository: KnowledgeSyncRepository | null,
   platform: PlatformPorts,
   logger: LoggerPort | undefined,
 ): Promise<MemoryModule> {
@@ -330,6 +294,7 @@ async function buildMemory(
   return createMemoryModule({
     repository: deps.repository,
     platform: deps.platform,
+    ...(knowledgeSyncRepository !== null ? { syncRepository: knowledgeSyncRepository } : {}),
     ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     ...(options.embedding !== undefined ? { embedding: options.embedding } : {}),
     ...(options.maxEntries !== undefined ? { maxEntries: options.maxEntries } : {}),
@@ -419,13 +384,13 @@ async function closeAdapterContext(
 /* -------------------------------------------------------------------------- */
 
 /**
- * Creates the process-wide runtime core: applies PostgreSQL migrations (or
- * uses an injected pool/database/memory module), builds the PostgreSQL
- * repositories, the memory module, the preset registry + sandbox and the
- * optional adapter context. Does not start any session, HTTP or SSE server.
+ * Creates the process-wide runtime core: opens SQLite (or uses an injected
+ * database/memory module), builds the repositories, the memory module, the
+ * preset registry + sandbox and the optional adapter context. Does not start
+ * any session, HTTP or SSE server.
  *
  * On failure, anything created during this call is rolled back (injected
- * collaborators are left untouched, except an owned injected pool).
+ * collaborators are left untouched, except an owned injected SQLite handle).
  */
 export async function createProcessCore(options: ProcessCoreOptions = {}): Promise<ProcessCore> {
   const basePlatform = options.platform ?? nodePlatform;
@@ -438,34 +403,31 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
   const env = resolvedEnv;
   const logger = options.loggerPort ?? options.logger;
 
-  const boot = await bootstrapDatabase(options, env, logger);
+  const boot = await bootstrapDatabase(options, env);
   const db = createDatabaseHandle(boot, logger);
 
   let createdMemory: MemoryModule | null = null;
   let activeAdapter: AdapterContextPort | null = null;
 
   try {
-    const pool = boot.pool;
-    const sqlite = boot.sqlite ?? null;
-    const memoryFallback = pool === null && sqlite === null && options.memory === undefined;
+    const sqlite = boot.sqlite;
+    const memoryFallback = sqlite === null && options.memory === undefined;
     const memoryRepository = options.memoryRepository
-      ?? (pool !== null
-        ? createPostgresMemoryRepository(pool)
-        : sqlite !== null
-          ? createSqliteMemoryRepository(sqlite)
-          : (memoryFallback ? createInMemoryMemoryRepository() : null));
+      ?? (sqlite !== null
+        ? createSqliteMemoryRepository(sqlite)
+        : (memoryFallback ? createInMemoryMemoryRepository() : null));
     const atlasRepository = options.atlasRepository
-      ?? (pool !== null
-        ? createPostgresAtlasRepository(pool)
-        : sqlite !== null
-          ? createSqliteAtlasRepository(sqlite)
-          : (memoryFallback ? createInMemoryAtlasRepository() : null));
+      ?? (sqlite !== null
+        ? createSqliteAtlasRepository(sqlite)
+        : (memoryFallback ? createInMemoryAtlasRepository() : null));
     const presetRepository = options.presetRepository
-      ?? (pool !== null
-        ? createPostgresPresetRepository(pool)
-        : sqlite !== null
-          ? createSqlitePresetRepository(sqlite)
-          : (memoryFallback ? createInMemoryPresetRepository() : null));
+      ?? (sqlite !== null
+        ? createSqlitePresetRepository(sqlite)
+        : (memoryFallback ? createInMemoryPresetRepository() : null));
+    const knowledgeSyncRepository = options.knowledgeSyncRepository
+      ?? (sqlite !== null
+        ? createSqliteKnowledgeSyncRepository(sqlite)
+        : (memoryFallback ? createInMemoryKnowledgeSyncRepository() : null));
 
     let memory = options.memory ?? null;
     if (memory === null) {
@@ -475,7 +437,7 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
           'A MemoryModule or an open database is required to create the process core.',
         );
       }
-      memory = await buildMemory(options, memoryRepository, platform, logger);
+      memory = await buildMemory(options, memoryRepository, knowledgeSyncRepository, platform, logger);
       createdMemory = memory;
     }
     const memoryForCore: MemoryModule = memory;
@@ -507,6 +469,7 @@ export async function createProcessCore(options: ProcessCoreOptions = {}): Promi
       memoryRepository,
       atlasRepository,
       presetRepository,
+      knowledgeSyncRepository,
       presetRegistry,
       presetSandbox,
       adapterContext,

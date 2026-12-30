@@ -34,7 +34,7 @@ flowchart TB
         direction LR
         PERC["PassivePerceptionRuntime<br/>WorldModel · ContextBroker · MapService"]
         MEM["MemoryHub<br/>BM25 + 可选 Embedding · RRF"]
-        PG[("PostgreSQL<br/>memory · atlas · presets")]
+        DB[("SQLite (node:sqlite)<br/>memory · atlas · presets · sync")]
         ROUTE["探测与自动路由<br/>src/runtime/session/"]
     end
 
@@ -179,4 +179,4 @@ flowchart TD
 | 入口端点、MCP 注册、工具 profile | 第 1、3 节与 [docs/tools.md](tools.md) |
 | 探测、适配器、回退或缓存策略 | 第 2 节与 [docs/architecture.md](architecture.md) |
 | 双层事件路由、指令邮箱或插件契约 | 第 4 节与 [docs/dsh-layered-integration.md](dsh-layered-integration.md) |
-| 感知、地图缓存或 PostgreSQL 迁移 | [docs/perception-context-atlas-design.md](perception-context-atlas-design.md) |
+| 感知、地图缓存或 SQLite 存储 | [docs/perception-context-atlas-design.md](perception-context-atlas-design.md) |

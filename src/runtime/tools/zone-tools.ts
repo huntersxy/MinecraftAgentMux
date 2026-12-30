@@ -74,6 +74,7 @@ export interface ZoneHandlerDependencies {
   readonly scanBlocks?: (options: { readonly center?: Vec3; readonly radius?: number }, ctx: ActionContext) => Promise<readonly BlockSample[]>;
   /** Optional scanner that reads nearby signs (front & back lines) from loaded chunks. */
   readonly scanSigns?: (options: { readonly center?: Vec3; readonly radius?: number }, ctx: ActionContext) => Promise<readonly RawSignObservation[]>;
+  readonly onZoneDeleted?: (zoneId: string) => Promise<void>;
   readonly logger?: LoggerPort;
   readonly fallbackIdentity?: SessionIdentity;
 }
@@ -234,6 +235,9 @@ export function createZoneHandler(deps: ZoneHandlerDependencies = {}): ZoneHandl
           throw new AgentError(CODES.INVALID_ARGS, `mc_zone action="${action}" requires zoneId`);
         }
         const removed = await manager.deleteZone(args.zoneId);
+        if (removed && deps.onZoneDeleted) {
+          await deps.onZoneDeleted(args.zoneId).catch(() => undefined);
+        }
         return {
           ok: removed,
           action,

@@ -15,6 +15,7 @@ import {
   type JsonRecord,
   type MemoryModule,
   type MemoryScope,
+  type ServerModContext,
   type Vec3,
 } from '../../modules/memory/index.ts';
 import { presetScopeKey, type PresetRegistry } from '../../modules/automation/index.ts';
@@ -29,6 +30,9 @@ export interface MemoryToolDependencies {
   readonly readPosition?: () => Promise<Vec3 | null>;
   readonly presetRegistry?: PresetRegistry | null;
   readonly zoneManager?: ZoneManager | null;
+  readonly syncNow?: () => Promise<JsonRecord>;
+  readonly getSyncStatus?: () => JsonRecord;
+  readonly getModContext?: () => Partial<ServerModContext>;
   readonly logger?: LoggerPort;
 }
 
@@ -39,12 +43,15 @@ export interface MemoryToolSystem {
 }
 
 interface BriefLesson {
-  task?: string;
-  summary?: string;
-  lessons?: string[];
-  tags?: string[];
-  tools?: string[];
-  outcome?: string;
+  task?: string | undefined;
+  summary?: string | undefined;
+  lessons?: readonly string[] | undefined;
+  tags?: readonly string[] | undefined;
+  tools?: readonly string[] | undefined;
+  outcome?: string | undefined;
+  portability?: string | undefined;
+  relatedMods?: readonly string[] | undefined;
+  applicability?: { readonly status?: string; readonly missingMods?: readonly string[] } | undefined;
 }
 
 const READ_ONLY_AUDIENCES = new Set(['chat', 'plugin']);
@@ -245,6 +252,11 @@ function compactExperience(entry: BriefLesson): Record<string, unknown> {
     lessons: (entry.lessons ?? []).slice(0, 4),
     ...(entry.tags?.length ? { tags: entry.tags.slice(0, 6) } : {}),
     ...(entry.tools?.length ? { tools: entry.tools.slice(0, 6) } : {}),
+    ...(entry.portability ? { portability: entry.portability } : {}),
+    ...(entry.relatedMods?.length ? { relatedMods: entry.relatedMods.slice(0, 8) } : {}),
+    ...(entry.applicability?.status && entry.applicability.status !== 'compatible'
+      ? { applicabilityStatus: entry.applicability.status, ...(entry.applicability.missingMods?.length ? { missingMods: entry.applicability.missingMods } : {}) }
+      : {}),
     outcome: entry.outcome ?? 'completed',
   };
 }
@@ -353,7 +365,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
 
     const [worldRes, expEntries, hazards, customPresets] = await Promise.all([
       safe(memory.world.recall({ scope, family: true, limit: 200 }), null),
-      safe(memory.experience.listEntries(scope, 'server'), [] as ExperienceRecord[]),
+      safe(memory.experience.listEntries(scope, 'server', { modContext: deps.getModContext?.() ?? null }), [] as ExperienceRecord[]),
       safe(memory.incidents.activeHazards({ scope, limit: 8 }), []),
       safe(
         (async () => {
@@ -377,7 +389,13 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
 
     let curated: BriefLesson[] = [];
     if (query) {
-      const found = await safe(memory.experience.search({ scope, query, scopeMode: 'server', limit: 8 }), null);
+      const found = await safe(memory.experience.search({
+        scope,
+        query,
+        scopeMode: 'server',
+        limit: 8,
+        modContext: deps.getModContext?.() ?? null,
+      }), null);
       curated = found?.experiences ?? [];
     } else {
       curated = expEntries
@@ -500,6 +518,8 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             limit: clampLimit(args['limit'], 8, 30),
             minScore: typeof args['minScore'] === 'number' ? args['minScore'] : 0.05,
             scopeMode: args['strictScope'] === true ? 'exact' : 'server',
+            includeIncompatible: args['includeIncompatible'] === true,
+            modContext: deps.getModContext?.() ?? null,
           });
           if (action === 'context_pack') return { ok: true, action, count: res.count, contextBlock: res.contextBlock, hits: res.hits.map(slimHit) };
           return { ok: true, action: 'search', mode: res.mode, count: res.count, totalCandidates: res.totalCandidates, contextBlock: res.contextBlock, hits: res.hits.map(slimHit), note: '历史经验仅供参考，与当前工具实测冲突时以实测为准；过期经验可用 forget_experience(id) 删除' };
@@ -513,6 +533,8 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             limit: clampLimit(args['limit'], 6, 25),
             allScopes: args['allScopes'] === true,
             scopeMode: args['strictScope'] === true ? 'exact' : 'server',
+            includeIncompatible: args['includeIncompatible'] === true,
+            modContext: deps.getModContext?.() ?? null,
           });
           return { ...res, experiences: res.experiences.map((e) => ({ ...compactExperience(e), id: e.id, score: e.score })) };
         }
@@ -566,6 +588,7 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
         case 'remember_experience':
         case 'experience_remember':
         case 'record': {
+          const modCtx = deps.getModContext?.();
           const recorded = await memory.experience.record({
             scope: writeScope,
             task: args['task'] ?? args['query'],
@@ -576,11 +599,25 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             outcome: args['outcome'] ?? 'completed',
             status: args['status'],
             source: 'mc_memory',
+            portability: args['portability'],
+            relatedMods: args['relatedMods'],
+            ...(modCtx?.serverId ? { sourceServer: modCtx.serverId } : {}),
+            ...(modCtx?.worldId ? { sourceWorldId: modCtx.worldId } : {}),
+            ...(modCtx?.mcVersion ? { mcVersion: modCtx.mcVersion } : {}),
+            ...(modCtx?.modpackFingerprint ? { modpackFingerprint: modCtx.modpackFingerprint } : {}),
           });
           if (!recorded) throw new AgentError(CODES.INVALID_ARGS, 'remember_experience requires task or summary');
           invalidate();
           void ensureLessonCache();
-          return { ok: true, id: recorded.entry.id, duplicate: recorded.duplicate === true, scope: recorded.entry.scope };
+          return {
+            ok: true,
+            id: recorded.entry.id,
+            duplicate: recorded.duplicate === true,
+            scope: recorded.entry.scope,
+            portability: recorded.entry['portability'],
+            relatedMods: recorded.entry['relatedMods'] ?? [],
+            revision: recorded.entry['revision'] ?? 1,
+          };
         }
 
         case 'experiences':
@@ -592,6 +629,8 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             allScopes: args['allScopes'] === true,
             scopeMode: args['allScopes'] === true ? 'exact' : 'server',
             includeHistory: args['includeHistory'] === true,
+            includeIncompatible: args['includeIncompatible'] === true,
+            modContext: deps.getModContext?.() ?? null,
           });
           const slim = res.experiences.map((e) => {
             const rec = e as unknown as ExperienceRecord & { id: string; history?: unknown };
@@ -663,6 +702,24 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
 
         case 'stats':
           return await memory.hub.stats({ scope: args['strictScope'] === true ? scope : null });
+
+        case 'sync_now':
+        case 'sync': {
+          if (!deps.syncNow) {
+            return { ok: true, action: 'sync_now', status: 'unsupported', reason: 'knowledge_sync_not_wired' };
+          }
+          const result = await deps.syncNow();
+          invalidate();
+          void ensureLessonCache();
+          return { action: 'sync_now', ...result };
+        }
+
+        case 'sync_status': {
+          if (!deps.getSyncStatus) {
+            return { ok: true, action: 'sync_status', enabled: false, reason: 'knowledge_sync_not_wired' };
+          }
+          return { ok: true, action: 'sync_status', ...deps.getSyncStatus() };
+        }
 
         case 'reindex':
           invalidate();

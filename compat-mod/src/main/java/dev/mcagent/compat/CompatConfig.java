@@ -44,6 +44,14 @@ public final class CompatConfig {
     private static final ModConfigSpec.BooleanValue CONTEXT_EXPOSE_INVENTORY;
     private static final ModConfigSpec.ConfigValue<String> CONTEXT_ALLOW_PLAYERS;
     private static final ModConfigSpec.IntValue CONTEXT_EVENT_BUFFER_SIZE;
+    private static final ModConfigSpec.BooleanValue KNOWLEDGE_SYNC_ENABLED;
+    private static final ModConfigSpec.BooleanValue KNOWLEDGE_SYNC_ALLOW_REMOTE;
+    private static final ModConfigSpec.ConfigValue<String> KNOWLEDGE_SYNC_TOKEN;
+    private static final ModConfigSpec.ConfigValue<String> KNOWLEDGE_SYNC_DIR;
+    private static final ModConfigSpec.ConfigValue<String> KNOWLEDGE_SYNC_SERVER_ID;
+    private static final ModConfigSpec.IntValue KNOWLEDGE_SYNC_TOMBSTONE_RETENTION_DAYS;
+    private static final ModConfigSpec.IntValue KNOWLEDGE_SYNC_MAX_BATCH_SIZE;
+    private static final ModConfigSpec.IntValue KNOWLEDGE_SYNC_MAX_ENTRIES;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -146,6 +154,30 @@ public final class CompatConfig {
         CONTEXT_EVENT_BUFFER_SIZE = b
                 .comment("In-memory ring buffer capacity (number of most recent events kept) for /context/v1/events. Changes require a server restart.")
                 .defineInRange("contextEventBufferSize", 2048, 64, 65536);
+        KNOWLEDGE_SYNC_ENABLED = b
+                .comment("Expose the incremental cross-bot knowledge sync API (/knowledge/v1/capabilities, /knowledge/v1/status, /knowledge/v1/changes, /knowledge/v1/push) on the existing registry HTTP bridge. Supports experiences/presets (cross-server portable) and world_entries/atlas_hotspots (world-local; excludes atlas_cells).")
+                .define("knowledgeSyncEnabled", true);
+        KNOWLEDGE_SYNC_ALLOW_REMOTE = b
+                .comment("Allow /knowledge/v1/* requests from non-loopback addresses. Set false to restrict knowledge sync to loopback callers.")
+                .define("knowledgeSyncAllowRemote", true);
+        KNOWLEDGE_SYNC_TOKEN = b
+                .comment("Optional Bearer token required for /knowledge/v1/push and /knowledge/v1/changes. Empty allows unauthenticated access on the bridge. Falls back to MC_AGENT_KNOWLEDGE_TOKEN.")
+                .define("knowledgeSyncToken", "");
+        KNOWLEDGE_SYNC_DIR = b
+                .comment("Server-local directory for persisted knowledge sync collections and tombstones (relative to server directory).")
+                .define("knowledgeSyncDir", "mcagent-knowledge");
+        KNOWLEDGE_SYNC_SERVER_ID = b
+                .comment("Optional stable server identifier announced by /knowledge/v1/capabilities. Empty generates and persists a UUID-based serverId in <knowledgeSyncDir>/meta.json.")
+                .define("knowledgeSyncServerId", "");
+        KNOWLEDGE_SYNC_TOMBSTONE_RETENTION_DAYS = b
+                .comment("Days to retain deletion tombstones before compaction. Older tombstones advance compactedBeforeAt/compactedBeforeSeq to block ancient clients from resurrecting deleted keys.")
+                .defineInRange("knowledgeSyncTombstoneRetentionDays", 90, 7, 3650);
+        KNOWLEDGE_SYNC_MAX_BATCH_SIZE = b
+                .comment("Maximum number of records returned per /knowledge/v1/changes page and accepted per push batch.")
+                .defineInRange("knowledgeSyncMaxBatchSize", 200, 16, 1000);
+        KNOWLEDGE_SYNC_MAX_ENTRIES = b
+                .comment("Maximum number of live items kept per knowledge collection before oldest-entry eviction.")
+                .defineInRange("knowledgeSyncMaxEntriesPerCollection", 5000, 100, 50000);
         b.pop();
         SPEC = b.build();
     }
@@ -433,6 +465,75 @@ public final class CompatConfig {
             /* fallback */
         }
         return 2048;
+    }
+
+    public static boolean knowledgeSyncEnabled() {
+        return get(KNOWLEDGE_SYNC_ENABLED, true);
+    }
+
+    public static boolean knowledgeSyncAllowRemote() {
+        return get(KNOWLEDGE_SYNC_ALLOW_REMOTE, true);
+    }
+
+    public static String knowledgeSyncToken() {
+        try {
+            String s = KNOWLEDGE_SYNC_TOKEN.get();
+            if (s != null && !s.isBlank()) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        String env = System.getenv("MC_AGENT_KNOWLEDGE_TOKEN");
+        return env != null ? env.trim() : "";
+    }
+
+    public static String knowledgeSyncDir() {
+        try {
+            String s = KNOWLEDGE_SYNC_DIR.get();
+            if (s != null && !s.isBlank() && !s.contains("..")) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return "mcagent-knowledge";
+    }
+
+    public static String knowledgeSyncServerId() {
+        try {
+            String s = KNOWLEDGE_SYNC_SERVER_ID.get();
+            if (s != null && !s.isBlank()) return s.trim();
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return "";
+    }
+
+    public static int knowledgeSyncTombstoneRetentionDays() {
+        try {
+            Integer v = KNOWLEDGE_SYNC_TOMBSTONE_RETENTION_DAYS.get();
+            if (v != null && v >= 7 && v <= 3650) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 90;
+    }
+
+    public static int knowledgeSyncMaxBatchSize() {
+        try {
+            Integer v = KNOWLEDGE_SYNC_MAX_BATCH_SIZE.get();
+            if (v != null && v >= 16 && v <= 1000) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 200;
+    }
+
+    public static int knowledgeSyncMaxEntriesPerCollection() {
+        try {
+            Integer v = KNOWLEDGE_SYNC_MAX_ENTRIES.get();
+            if (v != null && v >= 100 && v <= 50000) return v;
+        } catch (Throwable ignored) {
+            /* fallback */
+        }
+        return 5000;
     }
 
     public static String adapterId() {

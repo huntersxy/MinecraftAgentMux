@@ -57,9 +57,11 @@ public final class CompatJson {
                 "dataMapObservability", true,
                 "moddedRegistryBridge", CompatRegistryHttpServer.isRunning(),
                 "playerContext", CompatConfig.contextEnabled() && CompatRegistryHttpServer.isRunning(),
+                "knowledgeSync", CompatKnowledgeService.enabled(),
                 "slpMarker", CompatConfig.marker()));
         m.put("registryBridge", CompatRegistryHttpServer.statusInfo());
         m.put("context", CompatContextService.statusInfo());
+        m.put("knowledge", CompatKnowledgeService.statusInfo());
         return m;
     }
 

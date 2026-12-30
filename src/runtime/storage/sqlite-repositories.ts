@@ -1,11 +1,11 @@
 /**
- * SQLite fallback implementations of the storage repository ports
+ * SQLite implementations of the storage repository ports
  * (`MemoryRepository`, `AtlasRepository`, `PresetRepository`).
  *
- * Uses Node's built-in `node:sqlite` (`DatabaseSync` in WAL mode) so when
- * PostgreSQL is unavailable all memories, atlas cells/hotspots, container
- * indexes and custom presets still persist across process restarts without any
- * external dependency or daemon.
+ * Uses Node's built-in `node:sqlite` (`DatabaseSync` in WAL mode) so all
+ * memories, atlas cells/hotspots, container indexes, knowledge sync state and
+ * custom presets persist across process restarts without any external
+ * dependency or daemon.
  */
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -134,6 +134,21 @@ CREATE TABLE IF NOT EXISTS preset_versions (
   version INTEGER NOT NULL,
   data TEXT NOT NULL,
   PRIMARY KEY (scope_key, name, version)
+);
+CREATE TABLE IF NOT EXISTS knowledge_tombstones (
+  collection TEXT NOT NULL,
+  item_key TEXT NOT NULL,
+  deleted_at TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (collection, item_key)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_tombstones_deleted_at ON knowledge_tombstones (deleted_at);
+CREATE TABLE IF NOT EXISTS knowledge_sync_state (
+  server_id TEXT NOT NULL,
+  world_id TEXT NOT NULL,
+  collection TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (server_id, world_id, collection)
 );
 `;
 

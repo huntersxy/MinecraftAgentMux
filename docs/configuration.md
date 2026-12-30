@@ -2,18 +2,17 @@
 
 [返回首页](../README.md) · [MCP 工具参考](tools.md) · [系统架构与路由](architecture.md) · [HeadlessMC 客户端](headlessmc.md)
 
-当前入口为 `node src/index.ts serve`（默认监听 `http://127.0.0.1:8767`），持久化数据库由 `MC_AGENT_DATABASE_URL` 配置（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`）。工具契约见 [tools.md](tools.md)。
+当前入口为 `node src/index.ts serve`（默认监听 `http://127.0.0.1:8767`），持久化数据库为内置 `node:sqlite`（默认 `run/mcagent.sqlite`，可通过 `MC_AGENT_SQLITE_PATH` 覆盖）。工具契约见 [tools.md](tools.md)。
 
 ## 1. 服务启动与 MCP 接入
 
-在仓库根目录启动本地 PostgreSQL 与 HTTP/MCP 服务：
+在仓库根目录启动 HTTP/MCP 服务（内置 SQLite 自动建表，无需外部数据库）：
 
 ```sh
-npm run db:start
 npm start
 ```
 
-开发热更新（进程内重载 `src/`、`config/`、`migrations/`，不重启服务）：
+开发热更新（进程内重载 `src/`、`config/`，不重启服务）：
 
 ```sh
 npm run start:watch
@@ -133,7 +132,7 @@ MCP 客户端通过 Streamable HTTP 连接同一服务：
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MC_AGENT_DATABASE_URL` | `postgresql://postgres@127.0.0.1:55432/mcagent` | PostgreSQL 连接地址（也兼容 `DATABASE_URL`） |
+| `MC_AGENT_SQLITE_PATH` | `run/mcagent.sqlite` | SQLite 数据库文件路径（使用 Node 内置 `node:sqlite`） |
 | `MC_AGENT_SERVERS_FILE` | `config/servers.json` | 服务器配置文件路径（推荐绝对路径） |
 | `MC_AGENT_HOST` / `MC_AGENT_PORT` | `127.0.0.1` / `8767` | HTTP / MCP / WebUI 监听地址与端口 |
 | `MC_AGENT_MODE` / `MC_AGENT_USERNAME` | `auto` / `AgentBot` | 默认连接模式与用户名 |
@@ -176,4 +175,4 @@ MCP 客户端通过 Streamable HTTP 连接同一服务：
 | `UNSUPPORTED_BY_MODE` | 查看 `mc_status.capabilities` 与 [MCP 工具参考](tools.md)，确认当前后端是否支持该动作 |
 | `NO_SAFE_ROUTE` | 查看返回中的逐方向拒绝原因（如流体、保护区、下落方块或未加载区块），调整路线参数或位置后重试 |
 | `CONNECT_FAILED` 或超时 | 检查 `decision.evidence`、`error.details` 与 `run/logs/`；首次启动真实客户端需下载游戏资源，注意调大客户端超时 |
-| 地图/记忆重启后丢失 | 检查启动日志是否有 `using in-memory repositories` 警告，确认 PostgreSQL 已通过 `npm run db:start` 正常启动 |
+| 地图/记忆重启后丢失 | 检查启动日志是否有 `using in-memory repositories` 警告，确认 `MC_AGENT_SQLITE_PATH`（默认 `run/mcagent.sqlite`）目录可写 |
