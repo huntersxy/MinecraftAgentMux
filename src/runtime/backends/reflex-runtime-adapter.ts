@@ -186,6 +186,8 @@ export interface ReflexRuntimeServices {
   runCycleNow(options?: ReflexCycleOptions): Promise<ReflexDecision>;
   /** Refresh cached state/inventory (false when the state is unavailable). */
   refreshState(): Promise<boolean>;
+  /** Cancel any background navigation task started by the reflex runtime. */
+  cancelActiveTask(reason?: string): Promise<boolean>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1360,7 +1362,9 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
 
   /* ------------------------- interrupts / events -------------------------- */
 
-  function preempt(request: ReflexPreemptionRequest): void {
+  let activeReflexTaskId: string | null = null;
+
+  async function preempt(request: ReflexPreemptionRequest): Promise<void> {
     safeDebug('reflex-runtime: preempt requested', {
       reason: request.reason,
       priority: request.priority,
@@ -1380,12 +1384,26 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
         }
       }
       try {
-        void Promise.resolve(navigationService.stop(undefined, request.reason)).catch((error: unknown) => {
-          safeDebug('reflex-runtime: preempt navigation stop failed', { error: reasonOf(error) });
-        });
+        await Promise.resolve(navigationService.stop(undefined, request.reason));
+        activeReflexTaskId = null;
       } catch (error: unknown) {
         safeDebug('reflex-runtime: preempt navigation stop failed', { error: reasonOf(error) });
       }
+    }
+  }
+
+  async function cancelActiveTask(reason = 'Preempted by explicit work'): Promise<boolean> {
+    const taskId = activeReflexTaskId;
+    if (taskId === null || navigationService === null || typeof navigationService.stop !== 'function') {
+      return false;
+    }
+    activeReflexTaskId = null;
+    try {
+      const result: unknown = await navigationService.stop(taskId, reason);
+      return isRecord(result) && result['stopped'] === true;
+    } catch (error: unknown) {
+      safeDebug('reflex-runtime: cancel active reflex task failed', { taskId, error: reasonOf(error) });
+      return false;
     }
   }
 
@@ -1393,6 +1411,9 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     preempt,
     adoptTask(adoption): void {
       adoptedTaskCount += 1;
+      if (typeof adoption.taskId === 'string' && adoption.taskId !== '') {
+        activeReflexTaskId = adoption.taskId;
+      }
       safeDebug('reflex-runtime: adopted task', { kind: adoption.kind, taskId: adoption.taskId });
     },
   };
@@ -1655,5 +1676,6 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     snapshot,
     runCycleNow: runCycleInternal,
     refreshState: refreshStateCache,
+    cancelActiveTask,
   };
 }

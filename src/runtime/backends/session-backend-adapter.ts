@@ -120,6 +120,14 @@ export interface SessionZoneGuardDecision {
   readonly code?: string;
   readonly reason?: string;
   readonly blockingZone?: { readonly id: string; readonly kind: string; readonly label: string };
+  readonly matchedZones?: readonly {
+    readonly relation: 'core' | 'buffer';
+    readonly zone: {
+      readonly origin: string;
+      readonly affiliation: string;
+      readonly policy: { readonly allowBreak: boolean };
+    };
+  }[];
   readonly nearestMineZone?: { readonly id: string; readonly label: string; readonly centroid: Vec3 };
   readonly safeAwayDistance?: number;
 }
@@ -132,6 +140,7 @@ export interface SessionZoneGuard {
   ): SessionZoneGuardDecision;
   hasNoEntryZones?(): boolean;
   recordSelfPlacement?(position: Vec3): void;
+  isSelfPlaced?(position: Vec3): boolean;
 }
 
 export interface CreateSessionBackendAdapterOptions {
@@ -152,6 +161,8 @@ export interface CreateSessionBackendAdapterOptions {
   readonly sleep?: BackendSleep;
   /** Optional zone policy guard enforcing active/passive area protection. */
   readonly zoneGuard?: SessionZoneGuard | null;
+  /** Optional hook invoked when `mc_stop` runs globally (without `taskId`). */
+  readonly onStopAll?: (reason: string) => Promise<void> | void;
 }
 
 /** Normalized single-point state captured from `raw.state()`. */
@@ -1753,6 +1764,15 @@ export function createSessionBackendAdapter(
           });
         }
       }
+      if (args.taskId === undefined && options.onStopAll !== undefined) {
+        try {
+          await options.onStopAll(cancelReason);
+        } catch (error) {
+          logger?.warn('onStopAll callback failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       const rawStop = raw.stop;
       const rawRelease = raw.releaseNavigationControls;
       let rawResult: unknown;
@@ -2020,8 +2040,16 @@ export function createSessionBackendAdapter(
           ...(target.face !== undefined ? { face: target.face } : {}),
         }, derived)));
         const hostResult = ensureHostResult('use', value);
-        if (recordedPlacementPos !== null && !(isRecord(hostResult) && hostResult['ok'] === false)) {
-          zoneGuard?.recordSelfPlacement?.(recordedPlacementPos);
+        if (isRecord(hostResult) && hostResult['ok'] !== false) {
+          const explicitPlaced = normalizeVec3(hostResult['placedPosition'])
+            ?? (hostResult['placed'] === true ? normalizeVec3(hostResult['position']) : null);
+          if (explicitPlaced !== null) {
+            zoneGuard?.recordSelfPlacement?.(explicitPlaced);
+          } else if (recordedPlacementPos !== null) {
+            zoneGuard?.recordSelfPlacement?.(recordedPlacementPos);
+          } else if (hostResult['placed'] === true) {
+            zoneGuard?.recordSelfPlacement?.(offsetByBlockFace(targetPos, target.face));
+          }
         }
         return hostResult;
       }
@@ -2313,7 +2341,17 @@ export function createSessionBackendAdapter(
           position,
         });
       }
-      if (isStructureBlockName(row)) {
+      const selfPlaced = zoneGuard?.isSelfPlaced?.(position) === true;
+      const breakDecision = zoneGuard !== null
+        ? zoneGuard.checkAction(position, 'break', { blockName: block.name })
+        : null;
+      const inSelfBreakableCore = breakDecision !== null && breakDecision.allowed && (
+        selfPlaced
+        || (breakDecision.matchedZones ?? []).some(
+          (m) => m.relation === 'core' && m.zone.origin === 'active' && m.zone.affiliation === 'self' && m.zone.policy.allowBreak,
+        )
+      );
+      if (isStructureBlockName(row) && !inSelfBreakableCore) {
         throw new AgentError(CODES.ACTION_FAILED, `Refusing to break protected block ${block.name} at ${x},${y},${z}`, {
           reason: 'PROTECTED_BLOCK',
           block: block.name,
@@ -2321,8 +2359,12 @@ export function createSessionBackendAdapter(
         });
       }
       if (zoneGuard !== null) {
-        const digCheckAction = isNaturalMiningTarget(block.name) ? 'mine' : 'break';
-        const decision = zoneGuard.checkAction(position, digCheckAction, { blockName: block.name });
+        const digCheckAction = inSelfBreakableCore
+          ? 'break'
+          : (isNaturalMiningTarget(block.name) ? 'mine' : 'break');
+        const decision = digCheckAction === 'break' && breakDecision !== null
+          ? breakDecision
+          : zoneGuard.checkAction(position, digCheckAction, { blockName: block.name });
         if (!decision.allowed) {
           throw zoneBlockedError('dig', position, decision, { block: block.name });
         }
