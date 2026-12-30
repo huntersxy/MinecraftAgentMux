@@ -876,6 +876,7 @@ export class NavigationService {
   private readonly tasks = new Map<string, TaskRecord>();
   private activeTaskId: string | null = null;
   private admissionPending = false;
+  private admissionGeneration = 0;
   private sequence = 0;
   private lastManualStopAt = 0;
   private releasePromise: Promise<void> = Promise.resolve();
@@ -900,8 +901,10 @@ export class NavigationService {
       return this.immediateFailure('goto', 'failed', 'INVALID_ARGS', validated.message, CODES.INVALID_ARGS, validated.details);
     }
     const options = validated.value;
-    if (ctx.signal?.aborted === true) {
-      return this.immediateFailure('goto', 'cancelled', NAV_REASONS.CANCELLED, signalReason(ctx.signal), CODES.CANCELLED, undefined, 'cancelled');
+    const signal = ctx.signal;
+    const isSignalAborted = (): boolean => signal?.aborted === true;
+    if (isSignalAborted()) {
+      return this.immediateFailure('goto', 'cancelled', NAV_REASONS.CANCELLED, signal !== undefined ? signalReason(signal) : 'Navigation cancelled', CODES.CANCELLED, undefined, 'cancelled');
     }
     const busy = this.activeTask();
     if (this.admissionPending) {
@@ -914,39 +917,66 @@ export class NavigationService {
         'BUSY',
         'Navigation task already running',
         CODES.ACTION_FAILED,
-        { activeTaskId: busy.taskId },
+        {
+          activeTaskId: busy.taskId,
+          activeAction: busy.action,
+          ...(busy.targetLabel !== null ? { activeTarget: busy.targetLabel } : {}),
+        },
       );
     }
+    const admissionGen = this.admissionGeneration;
     this.admissionPending = true;
-    const initial = await this.initialState('goto');
-    if (!initial.ok) {
-      this.admissionPending = false;
-      return initial.failure;
+    let task: TaskRecord;
+    let state: NavigationWorldState;
+    let currentDimension: string;
+    try {
+      const initial = await this.initialState('goto');
+      if (this.admissionGeneration !== admissionGen || isSignalAborted()) {
+        return this.immediateFailure('goto', 'cancelled', NAV_REASONS.CANCELLED, 'Navigation cancelled during admission', CODES.CANCELLED, undefined, 'cancelled');
+      }
+      if (!initial.ok) {
+        return initial.failure;
+      }
+      state = initial.state;
+      currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
+      if (options.dimension !== undefined && options.dimension !== currentDimension) {
+        return this.immediateFailure(
+          'goto',
+          'failed',
+          'DIMENSION_MISMATCH',
+          `Target dimension ${options.dimension} does not match current dimension ${currentDimension}`,
+          CODES.INVALID_ARGS,
+          { requestedDimension: options.dimension, currentDimension },
+        );
+      }
+      const timeoutMs = options.timeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS;
+      task = this.createTask('goto', ctx, timeoutMs);
+      task.emergencyEscape = options.emergencyEscape;
+    } finally {
+      if (this.admissionGeneration === admissionGen) {
+        this.admissionPending = false;
+      }
     }
-    const state = initial.state;
-    const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
-    if (options.dimension !== undefined && options.dimension !== currentDimension) {
-      this.admissionPending = false;
-      return this.immediateFailure(
-        'goto',
-        'failed',
-        'DIMENSION_MISMATCH',
-        `Target dimension ${options.dimension} does not match current dimension ${currentDimension}`,
-        CODES.INVALID_ARGS,
-        { requestedDimension: options.dimension, currentDimension },
-      );
-    }
-    const timeoutMs = options.timeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS;
-    const task = this.createTask('goto', ctx, timeoutMs);
-    task.emergencyEscape = options.emergencyEscape;
-    this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
-    const resolved = await this.resolveTarget(options.target, {
-      state,
-      dimension: currentDimension,
-      identity: ctx.identity,
-      range: options.range,
-    });
+    let resolved: ResolveTargetResult;
+    try {
+      resolved = await this.resolveTarget(options.target, {
+        state,
+        dimension: currentDimension,
+        identity: ctx.identity,
+        range: options.range,
+      });
+    } catch (error: unknown) {
+      this.finalize(task, 'failed', {
+        state: 'failed',
+        reason: errorReasonOf(error) ?? 'TARGET_LOOKUP_FAILED',
+        message: messageOf(error),
+        errorCode: errorCodeOf(error, CODES.ACTION_FAILED),
+        endedBy: 'resolve_failed',
+      });
+      await this.releasePromise;
+      return this.snapshot(task);
+    }
     if (task.state !== 'running') return this.snapshot(task);
     if (!resolved.ok) {
       this.finalize(task, 'failed', {
@@ -979,8 +1009,10 @@ export class NavigationService {
       return this.immediateFailure('follow', 'failed', 'INVALID_ARGS', validated.message, CODES.INVALID_ARGS, validated.details);
     }
     const options = validated.value;
-    if (ctx.signal?.aborted === true) {
-      return this.immediateFailure('follow', 'cancelled', NAV_REASONS.CANCELLED, signalReason(ctx.signal), CODES.CANCELLED, undefined, 'cancelled');
+    const signal = ctx.signal;
+    const isSignalAborted = (): boolean => signal?.aborted === true;
+    if (isSignalAborted()) {
+      return this.immediateFailure('follow', 'cancelled', NAV_REASONS.CANCELLED, signal !== undefined ? signalReason(signal) : 'Navigation cancelled', CODES.CANCELLED, undefined, 'cancelled');
     }
     const busy = this.activeTask();
     if (this.admissionPending) {
@@ -993,33 +1025,60 @@ export class NavigationService {
         'BUSY',
         'Navigation task already running',
         CODES.ACTION_FAILED,
-        { activeTaskId: busy.taskId },
+        {
+          activeTaskId: busy.taskId,
+          activeAction: busy.action,
+          ...(busy.targetLabel !== null ? { activeTarget: busy.targetLabel } : {}),
+        },
       );
     }
+    const admissionGen = this.admissionGeneration;
     this.admissionPending = true;
-    const initial = await this.initialState('follow');
-    if (!initial.ok) {
-      this.admissionPending = false;
-      return initial.failure;
+    let task: TaskRecord;
+    let state: NavigationWorldState;
+    try {
+      const initial = await this.initialState('follow');
+      if (this.admissionGeneration !== admissionGen || isSignalAborted()) {
+        return this.immediateFailure('follow', 'cancelled', NAV_REASONS.CANCELLED, 'Navigation cancelled during admission', CODES.CANCELLED, undefined, 'cancelled');
+      }
+      if (!initial.ok) {
+        return initial.failure;
+      }
+      state = initial.state;
+      const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
+      if (options.dimension !== undefined && options.dimension !== currentDimension) {
+        return this.immediateFailure(
+          'follow',
+          'failed',
+          'DIMENSION_MISMATCH',
+          `Target dimension ${options.dimension} does not match current dimension ${currentDimension}`,
+          CODES.INVALID_ARGS,
+          { requestedDimension: options.dimension, currentDimension },
+        );
+      }
+      const timeoutMs = options.timeoutMs ?? DEFAULT_FOLLOW_TIMEOUT_MS;
+      task = this.createTask('follow', ctx, timeoutMs);
+    } finally {
+      if (this.admissionGeneration === admissionGen) {
+        this.admissionPending = false;
+      }
     }
-    const state = initial.state;
-    const currentDimension = normalizeDimensionName(state.dimension ?? ctx.identity.dimension);
-    if (options.dimension !== undefined && options.dimension !== currentDimension) {
-      this.admissionPending = false;
-      return this.immediateFailure(
-        'follow',
-        'failed',
-        'DIMENSION_MISMATCH',
-        `Target dimension ${options.dimension} does not match current dimension ${currentDimension}`,
-        CODES.INVALID_ARGS,
-        { requestedDimension: options.dimension, currentDimension },
-      );
-    }
-    const timeoutMs = options.timeoutMs ?? DEFAULT_FOLLOW_TIMEOUT_MS;
-    const task = this.createTask('follow', ctx, timeoutMs);
-    this.admissionPending = false;
     if (!this.checkpoint(task)) return this.snapshot(task);
-    const found = await this.findEntityTarget(options.target, state);
+    let found: FindEntityResult;
+    try {
+      found = await this.findEntityTarget(options.target, state);
+    } catch (error: unknown) {
+      this.finalize(task, 'failed', {
+        state: 'failed',
+        reason: errorReasonOf(error) ?? 'TARGET_LOOKUP_FAILED',
+        message: messageOf(error),
+        errorCode: errorCodeOf(error, CODES.ACTION_FAILED),
+        endedBy: 'target_not_found',
+        following: false,
+      });
+      await this.releasePromise;
+      return this.snapshot(task);
+    }
     if (task.state !== 'running') return this.snapshot(task);
     if (!found.ok) {
       this.finalize(task, 'failed', {
@@ -1090,16 +1149,20 @@ export class NavigationService {
         reason: NAV_REASONS.CANCELLED,
       };
     }
+    const wasAdmitting = this.admissionPending;
+    this.admissionGeneration += 1;
+    this.admissionPending = false;
     const active = this.activeTask();
     if (!active) {
       await this.releasePromise;
       return {
         ok: true,
         action: 'stop',
-        stopped: false,
+        stopped: wasAdmitting,
         taskId: null,
-        state: 'idle',
+        state: wasAdmitting ? 'cancelled' : 'idle',
         cancelReason,
+        ...(wasAdmitting ? { reason: NAV_REASONS.CANCELLED } : {}),
       };
     }
     this.cancelTask(active, cancelReason);

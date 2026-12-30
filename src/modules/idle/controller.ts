@@ -480,6 +480,7 @@ export class IdleController {
   }
 
   async #enable(autoBindHome: boolean): Promise<{ restoredSavedConfig: boolean; usedDefaultPreset: boolean }> {
+    const epoch = this.#epoch;
     let usedDefaultPreset = false;
     let restoredSavedConfig = false;
     if (!this.#hasBehaviorConfigured(this.#config)) {
@@ -499,6 +500,12 @@ export class IdleController {
     }
     if (autoBindHome && !this.#config.homeWaypoint && this.#config.mode === 'free') {
       await this.#tryAutoBindHomeWaypoint();
+      if (epoch !== this.#epoch) {
+        return { restoredSavedConfig, usedDefaultPreset };
+      }
+    }
+    if (epoch !== this.#epoch) {
+      return { restoredSavedConfig, usedDefaultPreset };
     }
     const wasActive = this.#isActive();
     this.#config.enabled = true;

@@ -62,6 +62,9 @@ import {
 } from './zones.ts';
 
 export const ZONE_CONTEXT_PROVIDER_ID = 'builtin.zones';
+const SELF_PLACEMENTS_HOTSPOT_ID = 'zone:meta:self_placements';
+const DISMISSED_BOUNDS_HOTSPOT_ID = 'zone:meta:dismissed_bounds';
+const MAX_SELF_PLACED_KEYS = 8192;
 
 export interface ZoneManagerOptions {
   readonly clock: ClockPort;
@@ -269,6 +272,8 @@ export class ZoneManager {
   readonly #signs = new Map<string, ObservedSign>();
   readonly #selfPlacedKeys = new Set<string>();
   readonly #dismissedBounds: Bounds3D[] = [];
+  #selfPlaceDirty = false;
+  #selfPlaceFlushPromise: Promise<void> | null = null;
 
   constructor(options: ZoneManagerOptions) {
     this.#clock = options.clock;
@@ -290,6 +295,43 @@ export class ZoneManager {
       let loaded = 0;
       for (const record of records) {
         if (record.scopeKey !== this.#scopeKey) continue;
+        if (record.id === SELF_PLACEMENTS_HOTSPOT_ID) {
+          const rawKeys = record.metadata['keys'];
+          if (Array.isArray(rawKeys)) {
+            for (const entry of rawKeys) {
+              if (typeof entry === 'string' && entry !== '') {
+                this.#selfPlacedKeys.add(entry);
+              }
+            }
+            this.#trimSelfPlacedKeys();
+          }
+          continue;
+        }
+        if (record.id === DISMISSED_BOUNDS_HOTSPOT_ID) {
+          const rawBounds = record.metadata['bounds'];
+          if (Array.isArray(rawBounds)) {
+            for (const entry of rawBounds) {
+              if (!isRecord(entry)) continue;
+              const min = isRecord(entry['min']) ? entry['min'] : null;
+              const max = isRecord(entry['max']) ? entry['max'] : null;
+              if (min === null || max === null) continue;
+              const minX = Number(min['x']);
+              const minY = Number(min['y']);
+              const minZ = Number(min['z']);
+              const maxX = Number(max['x']);
+              const maxY = Number(max['y']);
+              const maxZ = Number(max['z']);
+              if ([minX, minY, minZ, maxX, maxY, maxZ].every(Number.isFinite)) {
+                this.#dismissedBounds.push(normalizeZoneBounds({
+                  min: { x: minX, y: minY, z: minZ },
+                  max: { x: maxX, y: maxY, z: maxZ },
+                }));
+              }
+            }
+            while (this.#dismissedBounds.length > 160) this.#dismissedBounds.shift();
+          }
+          continue;
+        }
         if (record.type === 'marker' && record.subtype === 'sign') {
           const sign = signFromAtlasHotspot(record);
           if (sign !== null) this.#signs.set(sign.id, sign);
@@ -313,16 +355,50 @@ export class ZoneManager {
 
   /** Records a block coordinate placed by the AI so passive scans do not treat it as another player's build. */
   recordSelfPlacement(pos: Vec3): void {
-    this.#selfPlacedKeys.add(positionKey({
+    const key = positionKey({
+      x: Math.floor(pos.x),
+      y: Math.floor(pos.y),
+      z: Math.floor(pos.z),
+    });
+    if (this.#selfPlacedKeys.has(key)) return;
+    this.#selfPlacedKeys.add(key);
+    this.#trimSelfPlacedKeys();
+    this.#schedulePersistSelfPlacements();
+  }
+
+  /** Bulk-registers self-placed coordinates (e.g. hydrated from WorldMemory). */
+  recordSelfPlacements(positions: readonly Vec3[]): void {
+    let added = false;
+    for (const pos of positions) {
+      const key = positionKey({
+        x: Math.floor(pos.x),
+        y: Math.floor(pos.y),
+        z: Math.floor(pos.z),
+      });
+      if (!this.#selfPlacedKeys.has(key)) {
+        this.#selfPlacedKeys.add(key);
+        added = true;
+      }
+    }
+    if (added) {
+      this.#trimSelfPlacedKeys();
+      this.#schedulePersistSelfPlacements();
+    }
+  }
+
+  /** True when the block coordinate was recorded as placed by the AI itself. */
+  isSelfPlaced(pos: Vec3): boolean {
+    return this.#selfPlacedKeys.has(positionKey({
       x: Math.floor(pos.x),
       y: Math.floor(pos.y),
       z: Math.floor(pos.z),
     }));
   }
 
-  /** Bulk-registers self-placed coordinates (e.g. hydrated from WorldMemory). */
-  recordSelfPlacements(positions: readonly Vec3[]): void {
-    for (const pos of positions) this.recordSelfPlacement(pos);
+  async flushPersistence(): Promise<void> {
+    if (this.#selfPlaceFlushPromise !== null) {
+      await this.#selfPlaceFlushPromise;
+    }
   }
 
   getZone(id: string): MarkedZone | undefined {
@@ -552,14 +628,19 @@ export class ZoneManager {
 
   async deleteZone(id: string): Promise<boolean> {
     const existing = this.#zones.get(id);
+    let dismissedChanged = false;
     if (existing && (existing.origin === 'passive' || existing.id.startsWith('zone:passive:'))) {
       this.#dismissedBounds.push(copyBounds(existing.bounds));
       if (this.#dismissedBounds.length > 160) this.#dismissedBounds.shift();
+      dismissedChanged = true;
     }
     const existed = this.#zones.delete(id);
     this.#world?.removePlace(id);
     if (existed) {
       await this.#persistDelete([id]);
+    }
+    if (dismissedChanged) {
+      await this.#persistDismissedBounds();
     }
     return existed;
   }
@@ -640,6 +721,15 @@ export class ZoneManager {
       const isPassiveOrigin = (z: MarkedZone): boolean =>
         z.origin === 'passive' || z.id.startsWith('zone:passive:');
 
+      // Explicit active markings supersede passive discovery in overlapping area.
+      const overlapsActive = existingList.some(
+        (z) => !isPassiveOrigin(z) && z.origin === 'active' && zonesOverlap(z.bounds, candidate.bounds, 2),
+      );
+      if (overlapsActive) {
+        skippedByActive += 1;
+        continue;
+      }
+
       // Merge into an existing nearby passive player_build zone (including ones with edited policies) to avoid fragmenting one house.
       const mergeTarget = existingList.find(
         (z) => isPassiveOrigin(z) && z.kind === 'player_build' && zonesOverlap(z.bounds, candidate.bounds, 6),
@@ -649,8 +739,11 @@ export class ZoneManager {
         const unionSpanX = union.max.x - union.min.x + 1;
         const unionSpanZ = union.max.z - union.min.z + 1;
         const unionSpanY = union.max.y - union.min.y + 1;
-        // Cap passive union boxes so chain-merging cannot grow a house marker over a whole cave.
-        const mergedBounds = unionSpanX <= 24 && unionSpanZ <= 24 && unionSpanY <= 14
+        const unionOverlapsActive = existingList.some(
+          (z) => !isPassiveOrigin(z) && z.origin === 'active' && zonesOverlap(z.bounds, union, 2),
+        );
+        // Cap passive union boxes so chain-merging cannot grow a house marker over a whole cave or into an active zone.
+        const mergedBounds = !unionOverlapsActive && unionSpanX <= 24 && unionSpanZ <= 24 && unionSpanY <= 14
           ? union
           : mergeTarget.bounds;
         const boundsChanged = mergedBounds.min.x !== mergeTarget.bounds.min.x
@@ -674,15 +767,6 @@ export class ZoneManager {
           updated.push(nextZone);
           await this.#persistUpsert(nextZone);
         }
-        continue;
-      }
-
-      // Explicit active markings supersede passive discovery in overlapping area.
-      const overlapsActive = existingList.some(
-        (z) => !isPassiveOrigin(z) && z.origin === 'active' && zonesOverlap(z.bounds, candidate.bounds, 2),
-      );
-      if (overlapsActive) {
-        skippedByActive += 1;
         continue;
       }
 
@@ -1127,6 +1211,93 @@ export class ZoneManager {
         return [...zoneItems, ...signItems];
       },
     };
+  }
+
+  #trimSelfPlacedKeys(): void {
+    while (this.#selfPlacedKeys.size > MAX_SELF_PLACED_KEYS) {
+      const oldest = this.#selfPlacedKeys.values().next().value;
+      if (oldest === undefined) break;
+      this.#selfPlacedKeys.delete(oldest);
+    }
+  }
+
+  #schedulePersistSelfPlacements(): void {
+    if (this.#atlas === null) return;
+    this.#selfPlaceDirty = true;
+    if (this.#selfPlaceFlushPromise !== null) return;
+    this.#selfPlaceFlushPromise = Promise.resolve().then(async () => {
+      try {
+        while (this.#selfPlaceDirty) {
+          this.#selfPlaceDirty = false;
+          await this.#persistSelfPlacementsNow();
+        }
+      } finally {
+        this.#selfPlaceFlushPromise = null;
+        if (this.#selfPlaceDirty) this.#schedulePersistSelfPlacements();
+      }
+    });
+  }
+
+  async #persistSelfPlacementsNow(): Promise<void> {
+    if (this.#atlas === null) return;
+    const nowIso = atlasIsoFromEpochMs(this.#clock.nowMs());
+    try {
+      await this.#atlas.upsertHotspot({
+        scopeKey: this.#scopeKey,
+        id: SELF_PLACEMENTS_HOTSPOT_ID,
+        type: 'other',
+        subtype: 'zone:meta',
+        label: 'AI self-placed blocks',
+        affiliation: 'self',
+        confidence: 1,
+        source: 'zone-meta',
+        status: 'active',
+        evidence: [],
+        metadata: {
+          version: 1,
+          keys: [...this.#selfPlacedKeys],
+        },
+        firstSeen: nowIso,
+        lastSeen: nowIso,
+        updatedAt: nowIso,
+      });
+    } catch (error: unknown) {
+      this.#logger?.warn('zone-manager: failed to persist self placements', {
+        scopeKey: this.#scopeKey,
+        error: errorMessage(error),
+      });
+    }
+  }
+
+  async #persistDismissedBounds(): Promise<void> {
+    if (this.#atlas === null) return;
+    const nowIso = atlasIsoFromEpochMs(this.#clock.nowMs());
+    try {
+      await this.#atlas.upsertHotspot({
+        scopeKey: this.#scopeKey,
+        id: DISMISSED_BOUNDS_HOTSPOT_ID,
+        type: 'other',
+        subtype: 'zone:meta',
+        label: 'Dismissed passive zone bounds',
+        affiliation: 'self',
+        confidence: 1,
+        source: 'zone-meta',
+        status: 'active',
+        evidence: [],
+        metadata: {
+          version: 1,
+          bounds: this.#dismissedBounds.map(copyBounds),
+        },
+        firstSeen: nowIso,
+        lastSeen: nowIso,
+        updatedAt: nowIso,
+      });
+    } catch (error: unknown) {
+      this.#logger?.warn('zone-manager: failed to persist dismissed bounds', {
+        scopeKey: this.#scopeKey,
+        error: errorMessage(error),
+      });
+    }
   }
 
   async #persistSign(sign: ObservedSign): Promise<void> {

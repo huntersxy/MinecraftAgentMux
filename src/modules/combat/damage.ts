@@ -85,6 +85,12 @@ const NON_ENTITY_DAMAGE_TYPES: ReadonlySet<string> = new Set([
   'outside_border',
   'out_of_world',
   'generic_kill',
+  'dehydrate',
+  'dehydration',
+  'thirst',
+  'hypothermia',
+  'hyperthermia',
+  'lightning_bolt',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -153,7 +159,8 @@ export function classifyDamageSource(data: unknown): DamageSourceInfo {
   }
 
   if (damageType !== null) {
-    const category: DamageSourceCategory = NON_ENTITY_DAMAGE_TYPES.has(damageType)
+    const damagePath = damageType.includes(':') ? damageType.slice(damageType.indexOf(':') + 1) : damageType;
+    const category: DamageSourceCategory = (NON_ENTITY_DAMAGE_TYPES.has(damageType) || NON_ENTITY_DAMAGE_TYPES.has(damagePath))
       ? 'environmental'
       : 'unknown';
     return {

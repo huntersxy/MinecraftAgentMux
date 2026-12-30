@@ -595,15 +595,19 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   await zoneManager.hydrateFromAtlas();
   if (memory !== null) {
     try {
-      const placements = await memory.world.findPlacements({
-        scope: {
-          serverKey: identity.serverKey,
-          dimension: identity.dimension,
-          ...(identity.worldId !== undefined ? { worldId: identity.worldId } : {}),
-        },
-        limit: 512,
-      });
-      zoneManager.recordSelfPlacements(placements.map((entry) => entry.pos));
+      const scope = {
+        serverKey: identity.serverKey,
+        dimension: identity.dimension,
+        ...(identity.worldId !== undefined ? { worldId: identity.worldId } : {}),
+      };
+      const [stationPlacements, placedPlacements] = await Promise.all([
+        memory.world.findPlacements({ scope, category: 'station', limit: 512 }),
+        memory.world.findPlacements({ scope, category: 'placed', limit: 512 }),
+      ]);
+      zoneManager.recordSelfPlacements([
+        ...stationPlacements.map((entry) => entry.pos),
+        ...placedPlacements.map((entry) => entry.pos),
+      ]);
     } catch (error: unknown) {
       logDebug(logger, 'session-runtime: self placement hydration failed', { error: errorMessage(error) });
     }
@@ -612,6 +616,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   /* 1. Raw backend guard + adapter (never imports legacy, never owns lifecycle). */
   let rawBackend: RawGameBackend | null = null;
   let backendAdapter: SessionBackendAdapter | null = null;
+  let stopAmbientAutonomy: ((reason: string) => Promise<void>) | null = null;
   if (options.backend !== undefined && options.backend !== null) {
     rawBackend = resolveBackend(options.backend);
     backendAdapter = createSessionBackendAdapter({
@@ -620,6 +625,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       ids: platform.ids,
       identity,
       zoneGuard: zoneManager,
+      onStopAll: async (reason: string): Promise<void> => {
+        await stopAmbientAutonomy?.(reason);
+      },
       ...(logger !== undefined ? { logger } : {}),
       ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
     });
@@ -1115,7 +1123,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     : options.inventory ?? null;
 
   /* 8b. Explicit-work busy tracker shared across tool gate, building and reflex. */
-  const EXPLICIT_WORK_BUSY_GRACE_MS = 5_000;
+  const EXPLICIT_WORK_BUSY_GRACE_MS = 45_000;
   const survivalTask = new SurvivalTask(() => platform.ids.uuid());
   let explicitWorkCount = 0;
   let lastExplicitWorkAt = -Infinity;
@@ -1128,11 +1136,16 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   /* 8c. Idle ambient runtime handle (wired below once ToolRuntime is bound). */
   const idleOptions = typeof options.idle === 'object' ? options.idle : undefined;
   let idleRuntime: IdleRuntimeServices | null = null;
+  let reflexRuntime: ReflexRuntimeServices | null = null;
 
   const beginExplicitWork = async (busyOptions?: { readonly preempt?: boolean }): Promise<void> => {
     if (retiring) throw new AgentError(CODES.CANCELLED, 'Session runtime is switching to a new revision');
     explicitWorkCount += 1;
     lastExplicitWorkAt = clock.nowMs();
+    const isOuterPreempt = explicitWorkCount === 1 && !survivalTask.running && busyOptions?.preempt !== false;
+    if (isOuterPreempt) {
+      await reflexRuntime?.cancelActiveTask('Preempted by explicit work');
+    }
     const controller = idleRuntime?.controller ?? null;
     if (controller !== null) {
       // Explicit work owns the session until the caller explicitly enables idle
@@ -1155,7 +1168,6 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   const reflexOptions = typeof options.reflex === 'object' ? options.reflex : undefined;
   const externalReflexBusy = reflexOptions?.isBusy;
   const isReflexAmbientBusy = (): boolean => isExplicitWorkBusy() || externalReflexBusy?.() === true;
-  let reflexRuntime: ReflexRuntimeServices | null = null;
   if (rawBackend !== null && options.reflex !== false && reflexOptions?.enabled !== false) {
     const threatSource = reflexOptions?.threatSource ?? protocolPerceptionBridge;
     const reflexWait = reflexOptions?.wait ?? options.sleep;
@@ -1415,6 +1427,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       });
     }
   }
+  stopAmbientAutonomy = async (reason: string): Promise<void> => {
+    lastExplicitWorkAt = clock.nowMs();
+    await reflexRuntime?.cancelActiveTask(reason);
+    if (idleRuntime !== null) {
+      await idleRuntime.controller.disable({ reason });
+    }
+  };
   const buildingService: BuildingService | null = rawBackend === null
     ? null
     : createBuildingRuntimeService({
@@ -1619,6 +1638,13 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
           });
         }
       }
+      try {
+        await zoneManager.flushPersistence();
+      } catch (error: unknown) {
+        logWarning(logger, 'session-runtime: zone persistence flush failed', {
+          error: errorMessage(error),
+        });
+      }
     })();
     return disposePromise;
   };
@@ -1757,6 +1783,9 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       );
     }
     if (retiring) throw new AgentError(CODES.CANCELLED, 'Session runtime is switching to a new revision');
+    if (name !== 'status') {
+      lastExplicitWorkAt = clock.nowMs();
+    }
     const audience: ToolAudience = callCtx.audience ?? callCtx.caller?.audience ?? 'worker';
     const callContext: ToolCallContext = {
       audience,

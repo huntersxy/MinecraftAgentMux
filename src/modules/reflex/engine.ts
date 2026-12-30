@@ -1570,6 +1570,7 @@ export class ReflexEngine {
 
   async #runRespawnSafetyOnState(state: unknown): Promise<boolean> {
     if (!this.#config.enabled || !this.#config.respawnSafety) return false;
+    if (this.#navigation?.isRecentlyStopped?.(6000) === true) return false;
     const normalized = normalizeReflexState(state);
     if (!normalized.inWorld || normalized.dead) return false;
     const base = normalized.blockPosition ?? (normalized.position ? floorVec3(normalized.position) : null);
@@ -1635,6 +1636,7 @@ export class ReflexEngine {
 
   async #runNightSafetyInternal(stateOverride: unknown, options: ReflexNightSafetyOptions): Promise<ReflexDecision> {
     if (!this.#config.enabled) return noneDecision('disabled');
+    if (this.#navigation?.isRecentlyStopped?.(6000) === true) return noneDecision('nav_recently_stopped');
     const state = stateOverride !== undefined ? stateOverride : await this.#readState();
     const normalized = normalizeReflexState(state);
     if (normalized.nonSurvival) return noneDecision('non_survival_mode');

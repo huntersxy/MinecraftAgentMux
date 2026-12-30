@@ -203,7 +203,7 @@ export const DEFAULT_ZONE_SPECS: Readonly<Record<ZoneKind, ZoneDefaultSpec>> = O
   base: Object.freeze({
     policy: Object.freeze({
       allowEnter: true,
-      allowBreak: false,
+      allowBreak: true,
       allowMine: false,
       allowPlace: true,
       allowPlaceUtility: true,
@@ -310,7 +310,7 @@ export function sanitizePolicyOverrides(
   overrides?: ZonePolicyOverrides,
 ): ZonePolicyOverrides | undefined {
   if (overrides === undefined) return undefined;
-  if (kind !== 'base' && kind !== 'player_build') return { ...overrides };
+  if (kind !== 'player_build' && kind !== 'protected') return { ...overrides };
   return { ...overrides, allowBreak: false, allowMine: false };
 }
 
@@ -796,7 +796,8 @@ interface NormalizedSample {
 }
 
 const WEATHERED_COPPER_SHELL_RE = /(?:oxidized|weathered)_cut_copper/;
-const HABITATION_FIXTURE_RE = /(?:^|:)(?:trapped_chest|chest|barrel|.+_shulker_box|furnace|blast_furnace|smoker|crafting_table|.+_bed|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|smithing_table|stonecutter|loom|grindstone|cartography_table|fletching_table|lectern|.+_door|.+_sign|.+_hanging_sign|beacon|bell|bookshelf|chiseled_bookshelf|hopper|respawn_anchor)$/;
+const HABITATION_FIXTURE_RE = /(?:^|:)(?:trapped_chest|chest|barrel|.+_shulker_box|furnace|blast_furnace|smoker|crafting_table|.+_bed|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand|smithing_table|stonecutter|loom|grindstone|cartography_table|fletching_table|lectern|.+_door|.+_sign|.+_hanging_sign|beacon|bell|bookshelf|chiseled_bookshelf|respawn_anchor)$/;
+const BED_OR_DOOR_FIXTURE_RE = /(?:^|:)(?:.+_bed|.+_door)$/;
 const SECONDARY_TRIM_RE = /(?:button|pressure_plate|slab|stairs|trapdoor|lantern|carpet|banner)$/;
 
 function isManMadeShellOrFixture(sample: NormalizedSample): { readonly manMade: boolean; readonly fixture: boolean } {
@@ -936,9 +937,10 @@ export function detectPassiveBuildings(
 
   for (const group of clusters) {
     let fixtureCount = 0;
+    let habitationFixtureCount = 0;
     let strongShellCount = 0;
     let selfPlacedCount = 0;
-    let hasHabitationFixture = false;
+    let hasBedOrDoor = false;
     const positions: Vec3[] = [];
     const names: string[] = [];
 
@@ -949,7 +951,10 @@ export function detectPassiveBuildings(
       names.push(sample.name);
       if (fixtureFlags[idx] === true) {
         fixtureCount += 1;
-        if (HABITATION_FIXTURE_RE.test(sample.name)) hasHabitationFixture = true;
+        if (HABITATION_FIXTURE_RE.test(sample.name)) {
+          habitationFixtureCount += 1;
+          if (BED_OR_DOOR_FIXTURE_RE.test(sample.name)) hasBedOrDoor = true;
+        }
       } else if (!LOG_BLOCK_RE.test(sample.path) && !SECONDARY_TRIM_RE.test(sample.path)) {
         strongShellCount += 1;
       }
@@ -957,11 +962,13 @@ export function detectPassiveBuildings(
     }
 
     // Skip if mostly placed by the AI itself.
-    if (selfPlacedCount > 0 && selfPlacedCount / group.length >= 0.55) continue;
+    if (selfPlacedCount > 0 && selfPlacedCount / group.length >= 0.5) continue;
 
-    // Require a substantial wall/floor shell (not bare stairs/buttons/torches) or habitation fixtures.
+    // Require a substantial wall/floor shell (not bare stairs/buttons/torches) or genuine habitation fixtures
+    // (torches/hoppers alone must not turn a small machine setup into a protected house).
     const meetsShell = group.length >= minShellBlocks && strongShellCount >= Math.min(8, minShellBlocks);
-    const meetsFixtureCamp = fixtureCount >= minFixtureBlocks && hasHabitationFixture;
+    const meetsFixtureCamp = fixtureCount >= minFixtureBlocks
+      && (habitationFixtureCount >= minFixtureBlocks || (hasBedOrDoor && habitationFixtureCount >= 2));
     if (!meetsShell && !meetsFixtureCamp) continue;
 
     const bounds = boundsOfPositions(positions);
