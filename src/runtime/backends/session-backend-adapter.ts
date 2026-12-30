@@ -2166,7 +2166,16 @@ export function createSessionBackendAdapter(
               ? { lookAt: async (p: { x: number; y: number; z: number }) => (raw as unknown as { look: (a: unknown) => unknown }).look.call(raw, p) }
               : {}),
             ...((raw as unknown as { move?: unknown }).move !== undefined
-              ? { move: async (m: { forward: number; ticks: number }) => (raw as unknown as { move: (a: unknown) => unknown }).move.call(raw, { forward: m.forward, ticks: m.ticks, allowWater: true }) }
+              ? {
+                  move: async (m: { forward: number; ticks: number; strafe?: number; jump?: boolean; allowWater?: boolean }) =>
+                    await (raw as unknown as { move: (a: unknown) => unknown }).move.call(raw, {
+                      forward: m.forward,
+                      ticks: m.ticks,
+                      ...(m.strafe !== undefined ? { strafe: m.strafe } : {}),
+                      ...(m.jump !== undefined ? { jump: m.jump } : {}),
+                      allowWater: m.allowWater ?? true,
+                    }),
+                }
               : {}),
           },
           inventory: {
@@ -2200,13 +2209,26 @@ export function createSessionBackendAdapter(
                 timeoutMs: req.timeoutMs,
                 allowBreak: req.allowBreak === true,
                 allowPlace: req.allowPlace === true,
+                allowWater: req.allowWater ?? true,
+                ...(req.avoidHostileMobs !== undefined ? { avoidHostileMobs: req.avoidHostileMobs } : {}),
                 emergencyEscape: true,
               }, ctx)) as unknown as Record<string, unknown>;
               const ok = r['ok'] !== false;
+              const running = Boolean(r['running']);
               return {
                 ok,
+                running,
+                ...(r['taskId'] !== undefined ? { taskId: r['taskId'] } : {}),
+                ...(r['state'] !== undefined ? { state: r['state'] } : {}),
+                ...(r['elapsedMs'] !== undefined ? { elapsedMs: r['elapsedMs'] } : {}),
+                ...(r['position'] !== undefined ? { position: r['position'] } : {}),
                 ...(!ok ? { error: { reason: String(r['reason'] ?? 'NO_PATH'), message: String(r['message'] ?? '') } } : {}),
               };
+            },
+            stop: async (req) => {
+              const nav = navigationServices.values().next().value ?? null;
+              if (nav === null) return { ok: false };
+              return await nav.stop(typeof req.taskId === 'string' ? req.taskId : undefined, req.cancelReason);
             },
             flee: async (req) => {
               const nav = navigationServices.values().next().value ?? null;

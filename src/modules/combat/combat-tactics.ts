@@ -72,7 +72,10 @@ export const HEAVY_MELEE_THREATS: ReadonlySet<string> = new Set([
   'wither_skeleton',
 ]);
 
-const NON_BLOCKING_BARRIER_RE = /(air|grass|fern|flower|poppy|dandelion|tulip|sapling|torch|lantern|sign|carpet|snow$|vine|water|lava|rail|button|lever|pressure_plate|wire|repeater|comparator|sugar_cane|bamboo|wheat|carrots|potatoes|beetroots|cobweb|fire|leaves|fence|bars|chain|glass_pane)/i;
+export const MELEE_DIRECT_REACH = 3.5;
+export const MELEE_LOS_MAX_VERTICAL = 2.6;
+
+const NON_BLOCKING_BARRIER_RE = /(air|grass|fern|flower|poppy|dandelion|tulip|sapling|torch|lantern|sign|carpet|snow$|vine|water|lava|rail|button|lever|pressure_plate|wire|repeater|comparator|sugar_cane|bamboo|wheat|carrots|potatoes|beetroots|cobweb|fire|leaves|fence|bars|chain|glass_pane|(?:^|[:_])(?:shaft|cogwheel|large_cogwheel|water_wheel|large_water_wheel|chute|smart_chute|millstone|hand_crank|depot|belt|fluid_pipe|funnel|andesite_funnel|brass_funnel))/i;
 
 export type HostileArchetype =
   | 'neutral'
@@ -499,6 +502,70 @@ export function isSolidBarrierBlock(block: unknown): boolean {
   if (!name || NON_BLOCKING_BARRIER_RE.test(name)) return false;
   if (block['solid'] === false || block['boundingBox'] === 'empty') return false;
   return block['solid'] === true || block['boundingBox'] === 'block';
+}
+
+/**
+ * Verify there is no solid full-block wall separating bot eye and target chest.
+ * Non-blocking foliage, water, fences, panes, crops and known partial Create
+ * mechanical parts do not count as sight-blocking walls.
+ */
+export async function hasAttackLineOfSight(
+  botPos: unknown,
+  targetPos: unknown,
+  blocksAt?: ((query: { readonly positions: readonly BarrierPosition[] }) => unknown) | null,
+): Promise<boolean> {
+  if (!blocksAt) return true;
+  const bot = readVec3(botPos);
+  const target = readVec3(targetPos);
+  if (!bot || !target) return true;
+  if (Math.abs(target.y - bot.y) > MELEE_LOS_MAX_VERTICAL) return false;
+  const probes = sampleBarrierPositions(bot, target);
+  if (!probes.length) return true;
+  const res: unknown = await Promise.resolve()
+    .then(() => blocksAt({ positions: probes }))
+    .catch(() => null);
+  if (!isRecord(res) || !isUnknownArray(res['blocks'])) return true;
+  return !res['blocks'].some((block) => isSolidBarrierBlock(block));
+}
+
+const APPROACH_ANGLE_OFFSETS_DEG: readonly number[] = [0, 35, -35, 70, -70, 110, -110, 150, -150, 180];
+const DEFAULT_APPROACH_RADII: readonly number[] = [2.6, 2.9, 2.3];
+
+/**
+ * Generate relaxed engagement landing cells within melee reach around a target,
+ * ordered from the bot's approach side outward so pathfinding never forces the
+ * bot to step into the target's exact block (water wheel / cogwheel / water / mob).
+ */
+export function buildCombatApproachCandidates(
+  botPos: BarrierPosition,
+  targetPos: BarrierPosition,
+  radii: readonly number[] = DEFAULT_APPROACH_RADII,
+): BarrierPosition[] {
+  const dx = botPos.x - targetPos.x;
+  const dz = botPos.z - targetPos.z;
+  const baseAngle = Math.hypot(dx, dz) >= 0.05 ? Math.atan2(dz, dx) : 0;
+  const targetY = Math.floor(targetPos.y);
+  const botY = Math.floor(botPos.y);
+  const yCandidates = Math.abs(botY - targetY) <= 1 ? [targetY, botY] : [targetY];
+  const seen = new Set<string>();
+  const out: BarrierPosition[] = [];
+
+  for (const radius of radii) {
+    if (!Number.isFinite(radius) || radius < 1.2) continue;
+    for (const offsetDeg of APPROACH_ANGLE_OFFSETS_DEG) {
+      const angle = baseAngle + (offsetDeg * Math.PI) / 180;
+      const cx = Math.floor(targetPos.x + Math.cos(angle) * radius);
+      const cz = Math.floor(targetPos.z + Math.sin(angle) * radius);
+      for (const cy of yCandidates) {
+        const key = `${cx},${cy},${cz}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ x: cx, y: cy, z: cz });
+      }
+    }
+  }
+
+  return out.slice(0, 16);
 }
 
 /**

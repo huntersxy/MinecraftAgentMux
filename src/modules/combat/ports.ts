@@ -125,6 +125,9 @@ export interface CombatLookRequest {
 export interface CombatMoveRequest {
   readonly forward: number;
   readonly ticks: number;
+  readonly strafe?: number;
+  readonly jump?: boolean;
+  readonly allowWater?: boolean;
 }
 
 export interface CombatAttackPort {
@@ -142,6 +145,8 @@ export interface CombatGotoRequest {
   readonly timeoutMs: number;
   readonly allowBreak?: boolean;
   readonly allowPlace?: boolean;
+  readonly allowWater?: boolean;
+  readonly avoidHostileMobs?: boolean;
   readonly scaffoldMin?: number;
   readonly scaffoldBudgetMs?: number;
 }

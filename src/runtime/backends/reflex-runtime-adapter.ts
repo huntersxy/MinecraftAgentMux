@@ -715,6 +715,8 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
     readonly timeoutMs: number;
     readonly allowBreak: boolean;
     readonly allowPlace: boolean;
+    readonly allowWater?: boolean;
+    readonly avoidHostileMobs?: boolean;
     readonly background: boolean;
     readonly emergencyEscape?: boolean;
     readonly progressive?: boolean;
@@ -732,6 +734,8 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
       timeoutMs: input.timeoutMs,
       allowBreak: input.allowBreak,
       allowPlace: input.allowPlace,
+      ...(input.allowWater !== undefined ? { allowWater: input.allowWater } : {}),
+      ...(input.avoidHostileMobs !== undefined ? { avoidHostileMobs: input.avoidHostileMobs } : {}),
       background: input.background,
       ...(input.emergencyEscape !== undefined ? { emergencyEscape: input.emergencyEscape } : {}),
       ...(input.progressive !== undefined ? { progressive: input.progressive } : {}),
@@ -1227,7 +1231,15 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
             ? { lookAt: async (req) => await lookFn.call(raw, req) }
             : {}),
           ...(moveFn !== null
-            ? { move: async (req) => await moveFn.call(raw, { forward: req.forward, ticks: req.ticks }) }
+            ? {
+                move: async (req) => await moveFn.call(raw, {
+                  forward: req.forward,
+                  ticks: req.ticks,
+                  ...(req.strafe !== undefined ? { strafe: req.strafe } : {}),
+                  ...(req.jump !== undefined ? { jump: req.jump } : {}),
+                  allowWater: req.allowWater ?? true,
+                }),
+              }
             : {}),
         },
         inventory: {
@@ -1266,6 +1278,8 @@ export function createReflexRuntimeServices(options: CreateReflexRuntimeOptions)
               timeoutMs: req.timeoutMs,
               allowBreak: req.allowBreak === true,
               allowPlace: req.allowPlace === true,
+              allowWater: req.allowWater ?? true,
+              ...(req.avoidHostileMobs !== undefined ? { avoidHostileMobs: req.avoidHostileMobs } : {}),
               background: false,
               emergencyEscape: true,
             });

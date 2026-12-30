@@ -132,6 +132,8 @@ export interface GotoArgs {
   readonly allowPlace?: boolean;
   /** Allow swimming/wading through water pools instead of detouring or failing. */
   readonly allowWater?: boolean;
+  /** Override configured hostile-mob avoidance for this call (e.g. false when engaging a mob in combat). */
+  readonly avoidHostileMobs?: boolean;
   readonly background?: boolean;
   /** Lift low-health and damage-spike aborts so critically injured bots can path to safety. */
   readonly emergencyEscape?: boolean;
@@ -367,6 +369,7 @@ interface NormalizedGotoOptions {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
   readonly allowWater: boolean;
+  readonly avoidHostileMobs: boolean | undefined;
   readonly background: boolean;
   readonly emergencyEscape: boolean;
   readonly stepMs: number | undefined;
@@ -435,6 +438,7 @@ interface RunToGoalOptions {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
   readonly allowWater?: boolean | undefined;
+  readonly avoidHostileMobs?: boolean | undefined;
   readonly stepMs?: number | undefined;
   readonly nodesPerPlan?: number | undefined;
   readonly progressive?: boolean | undefined;
@@ -736,6 +740,8 @@ function validateGotoArgs(args: GotoArgs): Parsed<NormalizedGotoOptions> {
   if (!progressiveStep.ok) return invalid(progressiveStep.message);
   const progressiveThreshold = parseOptionalNumber(args.progressiveThreshold, 'progressiveThreshold', 1, 64, true);
   if (!progressiveThreshold.ok) return invalid(progressiveThreshold.message);
+  const avoidHostileMobs = parseOptionalBoolean(args.avoidHostileMobs, 'avoidHostileMobs');
+  if (!avoidHostileMobs.ok) return invalid(avoidHostileMobs.message);
   return {
     ok: true,
     value: {
@@ -746,6 +752,7 @@ function validateGotoArgs(args: GotoArgs): Parsed<NormalizedGotoOptions> {
       allowBreak: args.allowBreak === true,
       allowPlace: args.allowPlace === true,
       allowWater: args.allowWater === true,
+      avoidHostileMobs: avoidHostileMobs.value,
       background: args.background === true,
       emergencyEscape: args.emergencyEscape === true,
       stepMs: stepMs.value,
@@ -2081,6 +2088,7 @@ export class NavigationService {
       allowBreak,
       allowPlace,
       allowWater: options.allowWater,
+      avoidHostileMobs: options.avoidHostileMobs,
       stepMs: options.stepMs,
       nodesPerPlan: options.nodesPerPlan,
       progressive: options.progressive,
@@ -2443,7 +2451,7 @@ export class NavigationService {
       canOpenDoors: this.config.canOpenDoors && typeof this.deps.blockOps?.useBlock === 'function',
       maxFallHeight: this.config.maxFallHeight,
       avoidHazards: this.config.avoidHazards,
-      avoidHostileMobs: this.config.avoidHostileMobs,
+      avoidHostileMobs: options.avoidHostileMobs ?? this.config.avoidHostileMobs,
       hostileAvoidRadius: this.config.hostileAvoidRadius,
       protectBuilds: this.config.protectBuilds,
       autoTool: this.config.autoTool,

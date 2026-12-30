@@ -12,8 +12,12 @@ import { scoreEquipmentItem } from '../knowledge/index.ts';
 import {
   AERIAL_MELEE_RANGE,
   AERIAL_MELEE_VERTICAL,
+  MELEE_DIRECT_REACH,
+  buildCombatApproachCandidates,
   computeFleeOrigin,
+  hasAttackLineOfSight,
 } from './combat-tactics.ts';
+import type { BarrierPosition } from './combat-tactics.ts';
 import type { CombatDamagePolicy } from './damage.ts';
 import type {
   CombatAttackOutcome,
@@ -227,6 +231,182 @@ async function equipBetterArmor(inventory: CombatInventoryPort): Promise<void> {
   }
 }
 
+const NON_RECOVERABLE_NAV_REASONS: ReadonlySet<string> = new Set([
+  'ZONE_NO_ENTRY',
+  'CANCELLED',
+  'DEATH',
+  'DANGER_LAVA',
+  'DANGER_LOW_HEALTH',
+  'DISCONNECTED',
+]);
+
+const MAX_FALLBACK_STEPS = 12;
+const MAX_STALLED_FALLBACK_STEPS = 8;
+
+const DEFAULT_FLANK_PATTERN: { readonly strafe: number; readonly jump: boolean; readonly ticks: number } = {
+  strafe: 0,
+  jump: false,
+  ticks: 8,
+};
+
+const FLANK_PATTERNS: readonly { readonly strafe: number; readonly jump: boolean; readonly ticks: number }[] = [
+  DEFAULT_FLANK_PATTERN,
+  { strafe: 1, jump: false, ticks: 9 },
+  { strafe: -1, jump: false, ticks: 9 },
+  { strafe: 0, jump: true, ticks: 9 },
+  { strafe: 1, jump: true, ticks: 10 },
+  { strafe: -1, jump: true, ticks: 10 },
+];
+
+function calcDistance3D(
+  a: { readonly x: number; readonly y: number; readonly z: number } | null | undefined,
+  b: { readonly x: number; readonly y: number; readonly z: number } | null | undefined,
+): number {
+  if (!a || !b) return Number.POSITIVE_INFINITY;
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function normalizeBlockShortName(block: unknown): string {
+  if (!isRecord(block)) return '';
+  const raw = block['name'];
+  return typeof raw === 'string' ? raw.trim().toLowerCase().replace(/^minecraft:/, '') : '';
+}
+
+function isWaterBlock(block: unknown): boolean {
+  const n = normalizeBlockShortName(block);
+  return n === 'water' || n === 'flowing_water' || n === 'bubble_column';
+}
+
+function isHazardBlock(block: unknown): boolean {
+  const n = normalizeBlockShortName(block);
+  return n === 'lava'
+    || n === 'flowing_lava'
+    || n === 'fire'
+    || n === 'soul_fire'
+    || n === 'campfire'
+    || n === 'soul_campfire'
+    || n === 'cactus'
+    || n === 'magma_block'
+    || n === 'sweet_berry_bush'
+    || n === 'powder_snow'
+    || n === 'wither_rose';
+}
+
+function isFreeBodyBlock(block: unknown): boolean {
+  if (!isRecord(block)) return false;
+  if (block['isAir'] === true) return true;
+  if (isHazardBlock(block) || isWaterBlock(block)) return false;
+  if (block['solid'] === false || block['boundingBox'] === 'empty') return true;
+  return false;
+}
+
+function isStandableSupportBlock(block: unknown): boolean {
+  if (!isRecord(block)) return false;
+  if (block['isAir'] === true) return false;
+  if (isHazardBlock(block) || isWaterBlock(block)) return false;
+  return block['solid'] === true || block['boundingBox'] === 'block';
+}
+
+async function selectApproachGoals(
+  botPos: BarrierPosition,
+  targetPos: BarrierPosition,
+  blocksAt: ((query: CombatBlocksQuery) => unknown) | null,
+): Promise<{ readonly x: number; readonly y: number; readonly z: number; readonly range: number }[]> {
+  const candidates = buildCombatApproachCandidates(botPos, targetPos);
+  if (!candidates.length || !blocksAt) {
+    return [];
+  }
+  const positions: BarrierPosition[] = [];
+  for (const c of candidates) {
+    positions.push({ x: c.x, y: c.y - 1, z: c.z });
+    positions.push({ x: c.x, y: c.y, z: c.z });
+    positions.push({ x: c.x, y: c.y + 1, z: c.z });
+  }
+  const res: unknown = await Promise.resolve()
+    .then(() => blocksAt({ positions }))
+    .catch(() => null);
+  const blocks = isRecord(res) && isUnknownArray(res['blocks']) ? res['blocks'] : null;
+  if (!blocks || blocks.length < positions.length) {
+    return [];
+  }
+  const scored: { readonly spot: BarrierPosition; readonly tier: number; readonly dist: number }[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const spot = candidates[i];
+    if (!spot) continue;
+    const support = blocks[i * 3];
+    const feet = blocks[i * 3 + 1];
+    const head = blocks[i * 3 + 2];
+    if (isHazardBlock(support) || isHazardBlock(feet) || isHazardBlock(head)) continue;
+    const feetFree = isFreeBodyBlock(feet);
+    const headFree = isFreeBodyBlock(head);
+    const supportSolid = isStandableSupportBlock(support);
+    let tier = -1;
+    if (feetFree && headFree && supportSolid) {
+      const supportName = normalizeBlockShortName(support);
+      tier = supportName === 'farmland' ? 1 : 0;
+    } else if (isWaterBlock(feet) && headFree && supportSolid) {
+      tier = 2;
+    }
+    if (tier < 0) continue;
+    const dist = Math.hypot((spot.x + 0.5) - botPos.x, spot.y - botPos.y, (spot.z + 0.5) - botPos.z);
+    scored.push({ spot, tier, dist });
+  }
+  scored.sort((a, b) => a.tier - b.tier || a.dist - b.dist);
+  return scored.slice(0, 2).map((entry) => ({
+    x: entry.spot.x + 0.5,
+    y: entry.spot.y,
+    z: entry.spot.z + 0.5,
+    range: 1.5,
+  }));
+}
+
+async function waitForShieldOrCooldown(
+  attack: CombatAttackPort,
+  sleep: (ms: number) => Promise<void>,
+  waitMs: number,
+  useShield: boolean,
+  shieldedRef: { used: boolean },
+): Promise<void> {
+  if (waitMs <= 0) return;
+  if (useShield) {
+    // Hold shield for the bulk of the wait window, leaving ~80ms to drop guard cleanly before swinging.
+    const shieldMs = Math.max(0, waitMs - 80);
+    const holdTicks = Math.min(12, Math.floor(shieldMs / 50));
+    if (holdTicks >= 2) {
+      await attack.useOffhandItem({ holdTicks }).catch(ignoreError);
+      shieldedRef.used = true;
+      const remain = waitMs - holdTicks * 50;
+      if (remain > 0) await sleep(remain);
+      return;
+    }
+  }
+  await sleep(waitMs);
+}
+
+function buildNavSummary(go: CombatGotoResult | null | undefined): CombatNavigationSummary {
+  if (go) {
+    return {
+      ok: go.ok !== false,
+      running: Boolean(go.running),
+      state: truthyOrNull(go.state),
+      reason: truthyOrNull(go.error?.reason),
+      message: truthyOrNull(go.error?.message),
+      details: truthyOrNull(go.error?.details),
+      goal: firstTruthyOrNull(go.goal, go.result?.goal),
+      elapsedMs: go.elapsedMs ?? go.result?.elapsedMs ?? null,
+      position: truthyOrNull(go.position),
+    };
+  }
+  return {
+    ok: false,
+    running: false,
+    state: null,
+    reason: 'NAVIGATION_FAILED',
+    message: null,
+    position: null,
+  };
+}
+
 let activeCombatEngageCount = 0;
 
 /** Returns true while an explicit `combatEngage` (`mc_attack`) call is actively executing. */
@@ -316,6 +496,10 @@ async function combatEngageInner(
     await equipBetterArmor(inventory);
   }
 
+  const blocksAtReader = backend.blocksAt
+    ? (query: CombatBlocksQuery) => backend.blocksAt?.(query)
+    : null;
+  const allowTerrainMod = args.allowTerrainModification === true;
   let hits = 0;
   let killed = false;
   let fled = false;
@@ -324,6 +508,11 @@ async function combatEngageInner(
   let engagedTarget: CombatTargetIdentity | null = null;
   let navigationResult: CombatNavigationSummary | null = null;
   let consecutiveMisses = 0;
+  let fallbackSteps = 0;
+  let stalledFallbackSteps = 0;
+  let lastProgressDist = Number.POSITIVE_INFINITY;
+  let lastAttackAtMs = 0;
+  const shieldState = { used: false };
 
   while (hits < maxHits && clock.nowMs() < deadline) {
     if (isAborted(ctx)) {
@@ -383,9 +572,7 @@ async function combatEngageInner(
       abortReason = 'DANGER_LOW_HEALTH';
       if (autoFlee && navigation.flee) {
         const nearbyThreats = await knowledge.filterReachableHostiles(entities, state.position, {
-          blocksAt: backend.blocksAt
-            ? (query: CombatBlocksQuery) => backend.blocksAt?.(query)
-            : null,
+          blocksAt: blocksAtReader,
           maxDistance: 14,
           includeProvoked: true,
         });
@@ -413,9 +600,7 @@ async function combatEngageInner(
       match = entities.find((entity) => knowledge.normalizeItemName(entity.name).includes(key)) ?? null;
     } else if (autoPickHostile) {
       const reachable = await knowledge.filterReachableHostiles(entities, state.position, {
-        blocksAt: backend.blocksAt
-          ? (query: CombatBlocksQuery) => backend.blocksAt?.(query)
-          : null,
+        blocksAt: blocksAtReader,
         maxDistance: radius,
       });
       const picked = reachable[0];
@@ -436,23 +621,30 @@ async function combatEngageInner(
       : profile.archetype === 'ranged'
         ? 'shield_approach'
         : 'melee';
+    const euclidDistance = calcDistance3D(match.position, state.position);
     const rawDistance = Number(match.distance);
-    const matchDistance = Number.isFinite(rawDistance)
-      ? rawDistance
-      : (match.position && state.position
-          ? Math.hypot(
-              match.position.x - state.position.x,
-              match.position.y - state.position.y,
-              match.position.z - state.position.z,
-            )
-          : Number.POSITIVE_INFINITY);
+    const matchDistance = Number.isFinite(euclidDistance)
+      ? euclidDistance
+      : (Number.isFinite(rawDistance) ? rawDistance : Number.POSITIVE_INFINITY);
 
-    // Raise offhand shield briefly before closing in on ranged enemies
+    if (matchDistance + 0.55 < lastProgressDist) {
+      lastProgressDist = matchDistance;
+      stalledFallbackSteps = 0;
+    }
+
+    const desiredReach = MELEE_DIRECT_REACH;
+    const shieldEnabled = shieldReady && args.useShield !== false;
+    const hasDirectLos = !profile.aerial && matchDistance <= desiredReach && match.position && state.position
+      ? await hasAttackLineOfSight(state.position, match.position, blocksAtReader)
+      : false;
+    const canStrikeNow = !profile.aerial && matchDistance <= desiredReach && hasDirectLos;
+
+    // Raise offhand shield while closing in on ranged enemies beyond melee reach.
     if (
-      shieldReady
+      shieldEnabled
       && strategy === 'shield_approach'
-      && matchDistance > 3.6
-      && matchDistance <= 14
+      && !canStrikeNow
+      && matchDistance <= 18
     ) {
       if (match.position && attack.lookAt) {
         await attack.lookAt({
@@ -461,11 +653,11 @@ async function combatEngageInner(
           z: match.position.z,
         }).catch(ignoreError);
       }
-      await attack.useOffhandItem({ holdTicks: 8 }).catch(ignoreError);
+      await attack.useOffhandItem({ holdTicks: 6 }).catch(ignoreError);
+      shieldState.used = true;
       shieldUsed = true;
     }
 
-    const desiredReach = strategy === 'kite_creeper' ? 3.4 : 3.1;
     if (profile.aerial) {
       const verticalGap = match.position && state.position
         ? Math.abs(match.position.y - state.position.y)
@@ -479,88 +671,158 @@ async function combatEngageInner(
         abortReason = 'TARGET_OUT_OF_REACH';
         break;
       }
-    } else if (matchDistance > desiredReach && match.position) {
-      const gotoRequest: CombatGotoRequest = {
-        x: match.position.x,
-        y: match.position.y,
-        z: match.position.z,
-        range: strategy === 'kite_creeper' ? 2.6 : 2,
-        timeoutMs: Math.min(9000, Math.max(4000, Math.round(matchDistance * 350))),
-        ...(args.allowTerrainModification === false
-          ? {
-              allowBreak: false,
-              allowPlace: false,
-              scaffoldMin: 0,
-              scaffoldBudgetMs: 0,
-            }
-          : {}),
-      };
-      const go: CombatGotoResult | null | undefined = await navigation
-        .goto(gotoRequest)
-        .catch((error: unknown) => ({
-          ok: false,
-          error: {
-            reason: readFailureReason(error),
-            message: readFailureMessage(error),
-          },
-        }));
-      let navSummary: CombatNavigationSummary;
-      if (go) {
-        navSummary = {
-          ok: go.ok !== false,
-          running: Boolean(go.running),
-          state: truthyOrNull(go.state),
-          reason: truthyOrNull(go.error?.reason),
-          message: truthyOrNull(go.error?.message),
-          details: truthyOrNull(go.error?.details),
-          goal: firstTruthyOrNull(go.goal, go.result?.goal),
-          elapsedMs: go.elapsedMs ?? go.result?.elapsedMs ?? null,
-          position: truthyOrNull(go.position),
-        };
-      } else {
-        navSummary = {
-          ok: false,
-          running: false,
-          state: null,
-          reason: 'NAVIGATION_FAILED',
-          message: null,
-          position: null,
-        };
+    } else if (!canStrikeNow && match.position) {
+      const approachGoals = state.position
+        ? await selectApproachGoals(state.position, match.position, blocksAtReader)
+        : [];
+      if (approachGoals.length === 0) {
+        approachGoals.push({
+          x: match.position.x,
+          y: match.position.y,
+          z: match.position.z,
+          range: strategy === 'kite_creeper' ? 2.8 : 2.6,
+        });
       }
-      navigationResult = navSummary;
-      if (!go?.ok || go.running) {
-        const navigationReason = go?.error?.reason;
-        if (navigationReason === 'BUSY' && attack.move && match.position) {
-          if (attack.lookAt) {
-            await attack.lookAt({ x: match.position.x, y: match.position.y + 1.0, z: match.position.z }).catch(ignoreError);
+
+      let navSucceeded = false;
+      let lastReason: string | null = null;
+      const perAttemptTimeoutMs = Math.min(5500, Math.max(2500, Math.round(matchDistance * 320)));
+      const remainingBudgetMs = Math.max(0, deadline - clock.nowMs());
+
+      if (remainingBudgetMs > 600 && stalledFallbackSteps === 0) {
+        for (const goalSpot of approachGoals) {
+          if (isAborted(ctx) || clock.nowMs() >= deadline) break;
+          const gotoRequest: CombatGotoRequest = {
+            x: goalSpot.x,
+            y: goalSpot.y,
+            z: goalSpot.z,
+            range: goalSpot.range,
+            timeoutMs: Math.min(perAttemptTimeoutMs, Math.max(1500, deadline - clock.nowMs())),
+            allowBreak: allowTerrainMod,
+            allowPlace: allowTerrainMod,
+            allowWater: true,
+            avoidHostileMobs: false,
+            ...(!allowTerrainMod
+              ? {
+                  scaffoldMin: 0,
+                  scaffoldBudgetMs: 0,
+                }
+              : {}),
+          };
+          const go: CombatGotoResult | null | undefined = await navigation
+            .goto(gotoRequest)
+            .catch((error: unknown) => ({
+              ok: false,
+              error: {
+                reason: readFailureReason(error),
+                message: readFailureMessage(error),
+              },
+            }));
+          const navSummary = buildNavSummary(go);
+          navigationResult = navSummary;
+          if (go?.ok && !go.running) {
+            navSucceeded = true;
+            break;
           }
-          await attack.move({ forward: 1, ticks: 8 }).catch(ignoreError);
-          consecutiveMisses += 1;
-          if (consecutiveMisses < 6) continue;
+          if (go?.running && navigation.stop) {
+            await navigation.stop({
+              taskId: go.taskId,
+              cancelReason: 'combat navigation did not arrive',
+            }).catch(ignoreError);
+            navSummary.stopped = true;
+          }
+          lastReason = go?.error?.reason ?? (go?.running ? 'NAVIGATION_TIMEOUT' : 'TARGET_UNREACHABLE');
+          if (NON_RECOVERABLE_NAV_REASONS.has(lastReason)) break;
+
+          // Target may have moved into melee reach while pathfinding was running.
+          const afterNavState = await backend.state().catch(() => state);
+          const afterNavDist = calcDistance3D(match.position, afterNavState.position);
+          if (afterNavDist <= desiredReach && afterNavState.position) {
+            const losAfterNav = await hasAttackLineOfSight(afterNavState.position, match.position, blocksAtReader);
+            if (losAfterNav) {
+              navSucceeded = true;
+              break;
+            }
+          }
         }
-        if (navigationReason) {
-          abortReason = navigationReason;
-        } else {
-          abortReason = go?.running ? 'NAVIGATION_TIMEOUT' : 'TARGET_UNREACHABLE';
+      }
+
+      if (!navSucceeded) {
+        if (lastReason && NON_RECOVERABLE_NAV_REASONS.has(lastReason)) {
+          abortReason = lastReason;
+          break;
         }
-        if (go?.running && navigation.stop) {
-          await navigation.stop({
-            taskId: go.taskId,
-            cancelReason: 'combat navigation did not arrive',
+        // Fallback: short-step direct approach / left-right flank cut-angle + auto jump/allowWater
+        // so Create partial blocks, farmland, shallow water or unreachable feet cells never deadlock combat.
+        if (attack.move && fallbackSteps < MAX_FALLBACK_STEPS && stalledFallbackSteps < MAX_STALLED_FALLBACK_STEPS && clock.nowMs() < deadline) {
+          const pattern = FLANK_PATTERNS[fallbackSteps % FLANK_PATTERNS.length] ?? DEFAULT_FLANK_PATTERN;
+          const targetHigher = state.position ? (match.position.y - state.position.y) > 0.35 : false;
+          const needsJump = pattern.jump || targetHigher || stalledFallbackSteps >= 1;
+          if (attack.lookAt) {
+            await attack.lookAt({
+              x: match.position.x,
+              y: match.position.y + 1.0,
+              z: match.position.z,
+            }).catch(ignoreError);
+          }
+          await attack.move({
+            forward: 1,
+            strafe: pattern.strafe,
+            jump: needsJump,
+            allowWater: true,
+            ticks: pattern.ticks,
           }).catch(ignoreError);
-          navSummary.stopped = true;
+          fallbackSteps += 1;
+          stalledFallbackSteps += 1;
+          if (shieldEnabled && strategy === 'shield_approach' && clock.nowMs() + 300 < deadline) {
+            await attack.useOffhandItem({ holdTicks: 5 }).catch(ignoreError);
+            shieldState.used = true;
+            shieldUsed = true;
+          }
+          continue;
         }
+        abortReason = lastReason ?? 'TARGET_UNREACHABLE';
         break;
       }
     }
 
+    // Honor weapon cooldown before swinging to avoid weak partial-charge hits,
+    // raising the shield against ranged mobs during the remaining wait window.
+    const cooldown = knowledge.weaponCooldownMs(weaponName);
+    if (lastAttackAtMs > 0 && clock.nowMs() < deadline) {
+      const elapsedSinceSwing = clock.nowMs() - lastAttackAtMs;
+      const preSwingWait = Math.min(Math.max(0, cooldown - elapsedSinceSwing), Math.max(0, deadline - clock.nowMs()));
+      if (preSwingWait > 0) {
+        await waitForShieldOrCooldown(
+          attack,
+          sleep,
+          preSwingWait,
+          shieldEnabled && strategy === 'shield_approach',
+          shieldState,
+        );
+        if (shieldState.used) shieldUsed = true;
+      }
+    }
+
+    if (match.position && attack.lookAt) {
+      await attack.lookAt({
+        x: match.position.x,
+        y: match.position.y + 1.0,
+        z: match.position.z,
+      }).catch(ignoreError);
+    }
+
     try {
+      lastAttackAtMs = clock.nowMs();
       const outcome: CombatAttackOutcome = await attack.attackEntity({
         entityId: match.id,
         radius: 5,
       });
       hits++;
       consecutiveMisses = 0;
+      fallbackSteps = 0;
+      stalledFallbackSteps = 0;
+      lastProgressDist = Number.POSITIVE_INFINITY;
       if (outcome.entityStillPresent === false) {
         killed = true;
         break;
@@ -574,32 +836,45 @@ async function combatEngageInner(
             z: match.position.z,
           }).catch(ignoreError);
         }
-        await attack.move({ forward: -1, ticks: 10 }).catch(ignoreError);
+        await attack.move({ forward: -1, allowWater: true, ticks: 10 }).catch(ignoreError);
       }
     } catch {
       consecutiveMisses++;
-      // Try to close gap on a whiff instead of giving up on the fight.
+      // Try to close gap with alternating flank/jump on a whiff instead of giving up.
       if (match.position && attack.lookAt) {
         await attack.lookAt({ x: match.position.x, y: match.position.y + 1.0, z: match.position.z }).catch(ignoreError);
       }
-      if (attack.move) await attack.move({ forward: 1, ticks: 5 }).catch(ignoreError);
+      if (attack.move) {
+        const whiffPattern = FLANK_PATTERNS[consecutiveMisses % FLANK_PATTERNS.length] ?? DEFAULT_FLANK_PATTERN;
+        await attack.move({
+          forward: 1,
+          strafe: consecutiveMisses >= 2 ? whiffPattern.strafe : 0,
+          jump: consecutiveMisses >= 2 || whiffPattern.jump,
+          allowWater: true,
+          ticks: 6,
+        }).catch(ignoreError);
+      }
       if (consecutiveMisses >= 6) {
         abortReason = 'TARGET_UNREACHABLE';
         break;
       }
     }
 
-    const cooldown = knowledge.weaponCooldownMs(weaponName);
     if (hits < maxHits && clock.nowMs() < deadline) {
-      // Hold offhand shield during the weapon cooldown window to block counter-hits,
+      // Hold offhand shield during the weapon cooldown window to block counter-hits/arrows,
       // then lower it in time for the next swing.
-      if (shieldReady && args.useShield !== false) {
-        const holdTicks = Math.max(6, Math.min(10, Math.round(cooldown / 60)));
-        await attack.useOffhandItem({ holdTicks }).catch(ignoreError);
+      const elapsedSinceSwing = clock.nowMs() - lastAttackAtMs;
+      const remainCooldown = Math.min(Math.max(0, cooldown - elapsedSinceSwing), Math.max(0, deadline - clock.nowMs()));
+      if (remainCooldown > 0) {
+        await waitForShieldOrCooldown(
+          attack,
+          sleep,
+          remainCooldown,
+          shieldEnabled,
+          shieldState,
+        );
+        if (shieldState.used) shieldUsed = true;
       }
-      const remainCooldown = Math.max(60, cooldown - 400);
-      const sleepMs = Math.min(remainCooldown, Math.max(0, deadline - clock.nowMs()));
-      if (sleepMs > 0) await sleep(sleepMs);
     }
   }
 
