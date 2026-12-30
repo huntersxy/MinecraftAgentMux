@@ -1,6 +1,6 @@
 /**
  * Companion port adapters. Only structural adapters live here; concrete I/O
- * (files, PostgreSQL, timers, SSE transports, worker processes) is supplied by
+ * (files, SQLite, timers, SSE transports, worker processes) is supplied by
  * the composition root or the rewritten DSH plugin.
  */
 import type { ContextAudience, ContextPacket, WorldSignalScope } from '../perception/index.ts';

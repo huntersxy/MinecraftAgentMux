@@ -5,7 +5,7 @@
  *   1. Local BM25 lexical retrieval (ASCII identifier/word tokens + CJK unigrams
  *      & bigrams + short-run phrases) — always works offline with zero latency.
  *   2. Optional OpenAI-compatible dense vector embeddings (cosine similarity)
- *      with a persistent vector cache (PostgreSQL `memory_rag_vectors`) and
+ *      with a persistent vector cache (SQLite `rag_vectors`) and
  *      graceful fallback to local BM25 whenever remote is unconfigured or fails.
  *   3. Reciprocal Rank Fusion (RRF) + scope, spatial proximity, and recency
  *      boosts so multi-domain Minecraft memories rank naturally together.
@@ -110,7 +110,7 @@ export interface RagStatsResult extends JsonRecord {
   remoteConfigured: boolean;
   embeddingModel: string | null;
   cachedVectors: number;
-  source: 'postgres';
+  source: 'sqlite';
   pendingJobs: number;
 }
 
@@ -663,7 +663,7 @@ export class RagEngine {
       remoteConfigured: remote,
       embeddingModel: remote ? this.embeddingModel : null,
       cachedVectors: this._vectors.size,
-      source: 'postgres',
+      source: 'sqlite',
       pendingJobs: this._pendingJobs.size,
     };
   }

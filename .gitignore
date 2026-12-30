@@ -40,6 +40,6 @@ build/
 /playlog
 /scripts/minecraft-chat-bridge.mjs
 
-# Local PostgreSQL runtime (binaries, data, logs)
+# Local runtime caches and tool state
 /.local/
 /.workbuddy

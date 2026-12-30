@@ -2,7 +2,7 @@
  * Built-in presets and category (domain entry) manifests.
  *
  * Everything here ships with the repository, is versioned in source control
- * and is never written to PostgreSQL. Categories are pure data: adding a new
+ * and is never written to SQLite. Categories are pure data: adding a new
  * domain means adding a `PresetCategoryManifest` + presets to these arrays (or
  * passing extra entries to `createPresetRegistry`), with no branching in the
  * registry.

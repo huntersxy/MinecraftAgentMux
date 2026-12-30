@@ -12,7 +12,7 @@
  *   continuously downward in one designated area instead of cratering the map
  *   (`planMineShaftStep`).
  * - Projects zones cleanly to/from `PerceivedPlace` and `AtlasHotspotRecord`
- *   so zones persist across PostgreSQL/SQLite/memory with zero schema change.
+ *   so zones persist across SQLite/memory with zero schema change.
  */
 import {
   blockNameOf,

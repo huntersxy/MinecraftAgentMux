@@ -1,6 +1,6 @@
 /**
  * Small, scoped and human-readable world memory persisted through the async
- * `MemoryRepository` (PostgreSQL in production, in-memory fake in unit tests).
+ * `MemoryRepository` (SQLite in production, in-memory fake when unavailable).
  *
  * Memory is deliberately separate from the action queue. A queue is short-lived
  * execution state, while this store keeps facts that are useful after a
@@ -254,7 +254,7 @@ export interface SnapshotResult extends JsonRecord {
 }
 
 export interface WorldSummary extends JsonRecord {
-  source: 'postgres';
+  source: 'sqlite';
   version: number;
   scopes: number;
   entries: number;
@@ -451,7 +451,7 @@ export class WorldMemory {
     await this.repository.deleteExpiredWorldEntries(this.clock.nowIso());
     const rows = await this.repository.listWorldEntries(filter ? scopeKey(filter) : null);
     const scopes = new Set(rows.map((entry) => scopeKey(entry.scope))).size;
-    return { source: 'postgres', version: 1, scopes, entries: rows.length };
+    return { source: 'sqlite', version: 1, scopes, entries: rows.length };
   }
 
   async rememberPlacement(options: RememberPlacementOptions = {}): Promise<RememberResult | null> {

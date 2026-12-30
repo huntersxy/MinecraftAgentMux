@@ -111,7 +111,7 @@ Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实�
 | `list` | `includeDisabled?` | 列出本作用域内置（只读）+ 自定义预设（含启用/禁用状态） |
 | `get` | `preset`/`name` | 取单个预设条目（manifest、builtin 标志、作用域） |
 | `validate` | `manifest`（或 `preset` 对象，或 `preset` ID 校验已存条目） | 校验 manifest/已存条目并返回 `validation.issues`；不写入 |
-| `save` | `manifest` 或 `preset` ID + `definition` | 校验并保存自定义预设（新建 version=1，更新 version+1，保留 `createdAt`）；**校验通过即生效**并持久化 PostgreSQL |
+| `save` | `manifest` 或 `preset` ID + `definition` | 校验并保存自定义预设（新建 version=1，更新 version+1，保留 `createdAt`）；**校验通过即生效**并持久化 SQLite |
 | `delete` | `preset`/`name` | 删除自定义预设；内置返回 `PRESET_CONFLICT` |
 | `enable` / `disable` | `preset`/`name` | 切换自定义预设启用状态；禁用后仍可见但拒绝执行；内置不可改 |
 | `export` | `preset`/`name` | 导出 `{format:"mc-agent-preset", formatVersion:1, preset}` 文档 |
@@ -125,7 +125,7 @@ Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实�
 ## 5. 预设：双形态与生效规则
 
 - **内置预设**：随仓库源码版本化（`src/modules/automation/builtin-presets.ts`），只读、不写数据库。当前内置：`mc_fishing_default`（默认钓鱼流程：status → 装备鱼竿 → 找水域 → 3 次 cast/wait/reel）、`mc_fishing_patience`（更长等待/更耐心的变体）。类别 `fishing` 的配置含 `rod`、`waterSearchRadius`、`autoEquipRod`。
-- **自定义预设**：ID 形如 `mc_<category>_<suffix>`（例如 `mc_fishing_1`），带 `category`、`description`、`paramsSchema`、`configDefaults`、`implementation`、`requirements`、`source`（`ai`/`owner`）与归属/版本/启用状态。按 `SessionIdentity` 派生的作用域持久化到 PostgreSQL（`003_preset_schema`），不能占用内置 ID。
+- **自定义预设**：ID 形如 `mc_<category>_<suffix>`（例如 `mc_fishing_1`），带 `category`、`description`、`paramsSchema`、`configDefaults`、`implementation`、`requirements`、`source`（`ai`/`owner`）与归属/版本/启用状态。按 `SessionIdentity` 派生的作用域持久化到 SQLite，不能占用内置 ID。
 - **声明式实现**：`{ kind:"declarative", steps:[...] }`。普通步骤 `{id, tool, args?, when?, repeat?, delayMs?, onError?}`；组步骤 `{kind:"group", id, steps:[...], when?, repeat?, delayMs?, onError?}`（整组重复）。参数模板：`$params.x`、`$config.x`、`$prev`、`$prev.path`、`$steps.<id>.path`、数组数字下标、`$$` 转义；`when` 支持布尔/模板表达式（如 `"$config.autoEquipRod"`、`"!$prev.ok"`）；默认失败即停，`onError:"continue"` 继续，取消/预算耗尽始终终止；每次尝试记入 `steps`。上限 `maxSteps:128`、`repeat≤100`、`delayMs≤600000`。
 - **沙箱脚本实现**：`{ kind:"sandbox", language:"javascript", apiVersion:1, source:"async function (mc, params, ctx, config) { ... }", timeoutMs?, maxSteps? }`。只能调用类别 skill 文档 API 白名单中的 `mc.<tool>(...)`/`mc.call("mc_x", ...)` 与 `mc.log`；无 `require`/`import`/`process`/`fs`/网络/定时器；超时、步数与取消受限（失败码 `PRESET_TIMEOUT`/`PRESET_BUDGET_EXCEEDED`/`PRESET_SANDBOX_VIOLATION`）。执行依赖会话工具运行时的 `deferredInvoker` 与沙箱端口，由组合根注入。
 - **生效与持久化**：`validate` 只校验不改状态；`save`/`import` 在完整校验通过后写入即启用；更新版本号递增；禁用不删除；删除/导出的作用域与读取一致。内置预设永不落库、不可覆盖/禁用/删除。预设可经 HTTP `/api/presets`、`/api/presets/:category/:name` 与领域入口两条路径访问。
@@ -151,7 +151,7 @@ Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实�
 ## 7. 当前限制与运行状态
 
 1. `mc_get`：在未注入 `getExecutor` 时返回 `GET_PORT_UNAVAILABLE` 或 `CAPABILITY_UNAVAILABLE`；有 raw backend 时由 `acquisition-runtime-adapter` 默认装配。
-2. `mc_search`：持久容器索引（Atlas/PostgreSQL）已可用；在未接通 live 容器读取器（`ContainerSnapshotReader`/`liveScanner`）时仅检索索引。
+2. `mc_search`：持久容器索引（Atlas/SQLite）已可用；在未接通 live 容器读取器（`ContainerSnapshotReader`/`liveScanner`）时仅检索索引。
 3. `mc_craft`/`mc_smelt`：有 raw backend 时由 `acquisition-runtime-adapter` 接入，部分可选端口（如工作站放置、`collectDrops`）未接通时返回 `CAPABILITY_UNAVAILABLE`。
 4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；具体能力以 `mc_status.capabilities` 为准。
 5. 被动感知与地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）把自身状态、局部方块样本与邻近敌对实体喂入 `WorldModel`（`reflex` 默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`；无真实会话或适配器 mod 时地图与热点可能为空。

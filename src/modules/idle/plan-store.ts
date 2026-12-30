@@ -4,7 +4,7 @@
  * The legacy store synchronously read/wrote `<stateDir>/idle-plans.json` via
  * `node:fs`; the module version never touches the filesystem. Callers provide
  * a repository (for example an adapter backed by `FileStorePort` or
- * PostgreSQL), and tests can use `InMemoryIdlePlanRepository`.
+ * SQLite), and tests can use `InMemoryIdlePlanRepository`.
  */
 import { AgentError, CODES } from '../../shared/errors.ts';
 import type { ClockPort, IdPort, LoggerPort } from '../../ports/platform.ts';

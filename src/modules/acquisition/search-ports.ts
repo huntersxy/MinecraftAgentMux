@@ -3,7 +3,7 @@
  *
  * Every port receives the per-call `ActionContext` explicitly (except the
  * persistent container index, whose shape intentionally mirrors
- * `AtlasRepository` so the composition root can inject the PostgreSQL atlas
+ * `AtlasRepository` so the composition root can inject the SQLite atlas
  * repository directly without an adapter). All methods are async and
  * failures reject; the service isolates non-critical port failures.
  */
@@ -24,7 +24,7 @@ import type { Vec3 } from './types.ts';
 
 /**
  * Narrow structural subset of `AtlasRepository` used by the search service,
- * derived with `Pick` so `PostgresAtlasRepository` is assignable without an
+ * derived with `Pick` so the SQLite `AtlasRepository` is assignable without an
  * adapter.
  */
 export type ContainerIndexPort = Pick<

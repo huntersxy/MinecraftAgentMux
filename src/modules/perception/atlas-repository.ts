@@ -1,9 +1,9 @@
 /**
  * Persistence port for the perception module's World Atlas (`AtlasRepository`).
  *
- * The PostgreSQL implementation lives in
- * `src/runtime/storage/postgres-atlas-repository.ts`; this module never imports
- * `pg`, SQL, Node built-ins, runtime or core code.
+ * The SQLite implementation lives in
+ * `src/runtime/storage/sqlite-repositories.ts`; this module never imports
+ * SQL, Node built-ins, runtime or core code.
  *
  * Conventions:
  * - Scope: every record carries `scopeKey`, the canonical key produced by
@@ -186,7 +186,7 @@ export interface ContainerItemSearchQuery {
 /**
  * Asynchronous storage port for World Atlas facts. All methods are scoped by
  * canonical `scopeKey`; the implementation is injectable so perception never
- * depends on PostgreSQL directly.
+ * depends on SQLite directly.
  */
 export interface AtlasRepository {
   /* --------------------------------- Hotspots -------------------------------- */

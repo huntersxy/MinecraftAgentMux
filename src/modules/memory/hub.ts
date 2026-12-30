@@ -192,7 +192,7 @@ export interface HubStatsResult extends JsonRecord {
     world: WorldSummary;
     experience: ExperienceSummary;
     incidents: { incidents: number; hazards: number; candidates: number };
-    chests: { containers: number; source: 'postgres' };
+    chests: { containers: number; source: 'sqlite' };
   };
   rag: RagStatsResult;
 }
@@ -780,7 +780,7 @@ export class MemoryHub {
           hazards: hazards.length,
           candidates: candidateRows.filter(inScope).length,
         },
-        chests: { containers: chestDocs, source: 'postgres' },
+        chests: { containers: chestDocs, source: 'sqlite' },
       },
       rag: this.rag.stats(),
     };

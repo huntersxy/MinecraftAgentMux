@@ -4,7 +4,7 @@
 
 **当前实现快照（与下文设计的差异）**
 
-- ✅ 已实现：`perception` 严格 TS 模块（`lod`、`world-model`、`threat-board`、`context-broker`、`passive-runtime`、`map-service`、`atlas-repository` 端口等）；`AdapterContextPort` 与 compat-mod `/context/v1/*` 归一化适配器；记忆感知 sink / memory context provider；PostgreSQL atlas 仓库与 `002_atlas_schema`、`004_map_cache_no_expiry`；`MapService` + `runtime/render/map-png.ts` + `/api/map/*` + `src/web/` 2D 控制台 + DSH 插件页 iframe；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image` 动作。
+- ✅ 已实现：`perception` 严格 TS 模块（`lod`、`world-model`、`threat-board`、`context-broker`、`passive-runtime`、`map-service`、`atlas-repository` 端口等）；`AdapterContextPort` 与 compat-mod `/context/v1/*` 归一化适配器；记忆感知 sink / memory context provider；SQLite atlas 仓库；`MapService` + `runtime/render/map-png.ts` + `/api/map/*` + `src/web/` 2D 控制台 + DSH 插件页 iframe；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image` 动作。
 - ⚠️ 未完成/有差异：`runtime/backends/protocol-perception-bridge.ts` 的协议轮询桥已在有 raw backend 时由 `SessionRuntime` 默认装配，把自身状态（`protocol-self`）、局部方块样本/邻近敌对实体（`protocol-observed`）喂入 `WorldModel` 并提供 `protocol.self` 上下文；周期采样仍是低频轮询（默认 state 1.5s / 方块样本 8s，带半径与样本预算）；`game-event-bridge.ts` 已订阅 raw backend 的 `gameEvent`/`disconnected`（或轮询 HeadlessMC bridge），通过 `ingestGameEvent` 把聊天/受击/死亡/重生/断线**即时 push** 为 `protocol-observed` 信号（敌对攻击者同时写入 `hostile-entity` 威胁），并转发给 Companion/reflex/idle（`main.ts` 接 `companion.publishEvent`）；`reflex-runtime-adapter.ts` 默认挂载 `ReflexEngine` 并订阅协议威胁；`idle-runtime-adapter.ts` 默认挂载 `IdleController`（`options.idle` 可配置/关闭，默认 `survival_chill`；`containers.scan/inspect`、`furnaces.collect`、沙箱 `scripts`/declarative steps、`rest.sleep` 与 `acquisition.mine` 已接通）；被动感知富上下文仍主要依赖适配器 mod；`atlas_cells` terrain 投影已接入 `MapService`，并由 `atlas-terrain-writer.ts` 从协议方块采样自动 upsert terrain cells；`container_item_index`/`liveScanner`/`getExecutor` 已由 `acquisition-runtime-adapter` 接通 raw backend；页面无 SSE 自动更新；真实游戏联调待做。
 - 命名说明：地图读图与热点/详情/图例能力统一并入只读工具 `mc_observe`（`map_image`/`hotspots`/`inspect`/`legend`）；层间接口位于 `/api/layers/*` 与 `/api/context/pack`。
 
@@ -128,18 +128,18 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - 无 mod 时：`availability()` 不可用 → `perception` 不轮询、不报错刷屏、不猜测；协议可见的自身状态、视野内主人位置/动作、聊天仍照常工作，世界模型里对应字段标注不可用/缺席；
 - 安全与隐私：桥只对受信任的本地/服务器侧开放，沿用现有绑定/配置；可配置只暴露主人和必要玩家、是否暴露完整背包；所有 `adapter-mod` 数据保留来源与时间戳，归属只作证据，由 `perception` 世界模型与 `knowledge` 规则判断是否认定为家/农田/工作台。
 
-## 6. 持久化与 PostgreSQL
+## 6. 持久化与 SQLite
 
 ### 6.1 作用域与生命周期
 
 - 地图、热点、归属、经历全部按 `SessionIdentity` 派生作用域（`serverKey | dimension [| worldId]`）保存；**不换服务器且存档/维度未变即跨重启保留**，换服或新存档自动隔离。
-- 世界模型在内存里维护实时视图 + 缓存；显著变化异步写入 PostgreSQL，重启时从库恢复地图与热点，再叠加实时层。
+- 世界模型在内存里维护实时视图 + 缓存；显著变化异步写入 SQLite，重启时从库恢复地图与热点，再叠加实时层。
 - 动态实体（自己/主人/其他玩家/敌对实体实时位置）与当前活动威胁属于实时层，可保留 TTL/新鲜度语义，不固化成永久热点，也不写入持久地图缓存表。
 - 持久地图缓存（`atlas_cells`、`atlas_hotspots`、`atlas_coverage`、`container_item_index`）写入后一直有效：不设 `expires_at`，不按时间过期/衰减/清理；只能由同一作用域/主键的新观测覆写（upsert），或由显式删除/世界重置路径移除。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 仅作新鲜度元数据展示。
 
 ### 6.2 已有表与待新增表
 
-已落地的记忆表见 [`001_memory_schema.sql`](../migrations/postgres/001_memory_schema.sql)（世界记忆、经历、经验、事故、危险点、候选方块、箱子、RAG 向量等）。
+已落地的记忆与地图表均由 `src/runtime/storage/sqlite-repositories.ts` 在启动时幂等创建（世界记忆、经历、经验、事故、危险点、候选方块、箱子、RAG 向量等）。
 
 地图/上下文建议新增迁移（`002_*`，名称实现时可调整）：
 
@@ -148,11 +148,9 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - `atlas_coverage`：已探索范围/扫描时间，支撑迷雾与「哪些区域还没感知」；
 - 归属事实（谁放置/种植/建造）可作为热点 `evidence`/独立归因表保存；owner 原始快照含隐私，短 TTL 缓存或只持久化派生事实，不默认长期存完整背包。
 
-### 6.3 pgvector 决策（暂缓，预留接入点）
+### 6.3 向量检索说明
 
-- 当前向量检索由 Node 进程内完成：BM25 + 中英分词 + RRF + 空间/时效加权；向量存 `memory_rag_vectors.vector double precision[]`。当前量级（向量上限约 2000、文档数百到数千）与远程 embedding 默认可关闭的情况下，pgvector 收益有限，本机便携 PostgreSQL 也未装该扩展。
-- **何时再上**：远程/本地 embedding 常态开启，或单作用域记忆达数千条以上/多 Worker 并发检索需要下推候选召回时。
-- **届时方案**：只把稠密向量候选召回交给 pgvector（`vector` 列 + HNSW/IVFFlat + 模型/作用域过滤列），BM25、RRF、空间/时效加权仍保留在 `RagEngine`；仓库端口预留 `searchVectors` 扩展位。模型维度不同需按模型分区/表达式索引或分表。
+- 当前向量检索由 Node 进程内完成：BM25 + 中英分词 + RRF + 空间/时效加权；向量存 SQLite `rag_vectors` 表。当前量级（向量上限约 2000、文档数百到数千）与远程 embedding 默认可关闭的情况下，进程内余弦检索已足够且零外部依赖。
 
 ### 6.4 未加载区块缓存、持久化与索引（进阶工具的基础）
 
@@ -161,10 +159,10 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 **加载状态与缓存语义**
 
 - 每个区块/列必须有明确状态：`loaded`（实时可读）、`unloaded-cached`（曾观测过、当前未加载，保留最后已知快照并标注当前未加载与观测时间，不是过期删除）、`unknown`（从未观测）；**绝不能把未加载区块当成空气/空箱子**。
-- 区块卸载时保留最后已知的低分辨率地形与方块/容器快照到会话内存 LRU + PostgreSQL（按作用域/维度/区块坐标/观测时间/世界版本）。重新进入区块时先显示缓存，再用实时方块事件/差分更新并经 `updatedAt`、来源、置信度标注。
+- 区块卸载时保留最后已知的低分辨率地形与方块/容器快照到会话内存 LRU + SQLite（按作用域/维度/区块坐标/观测时间/世界版本）。重新进入区块时先显示缓存，再用实时方块事件/差分更新并经 `updatedAt`、来源、置信度标注。
 - 观测版本/时间只作新鲜度元数据：持久地图缓存没有 TTL/过期策略，不因 `observedAt`、`lastSeen`、`updatedAt` 或 `lastVerifiedAt` 老化而删除、隐藏或判定失效。新观测通过同一主键覆写旧值（容器内容以最近一次扫描/核验的 `lastVerifiedAt` 与计数覆写；世界方块变化通过增量方块事件、区块重载差分或新观测覆写）；`mc_get` 等动作到达后仍先复核。较早观测或未加载数据仍可用于规划，UI/AI 可依据观测时间标注新鲜度，但「当前未加载」与「过期失效」是两回事。
 
-**持久化与索引（PostgreSQL）**
+**持久化与索引（SQLite）**
 
 - 现有 `memory_chests` 已保存建立过索引的容器内容（`items/counts/total_items/last_inspected_at`，按 `scope_key + pos_key`）。在其上增加/派生**容器物品倒排索引**（候选表 `container_item_index`：`scope_key, item_id, container_pos_key, count, last_verified_at, source, confidence`，或对 `counts` JSONB 建 GIN 索引 + 查询函数），使 `mc_search(item)` 不必全表扫描 JSONB；索引在容器扫描、取放、实时观察方块/容器界面时更新。
 - 容器记录需带容器类型（箱子/熔炉/桶/潜影盒等，来自方块注册表/知识分类，不写死单个模组）、维度、坐标、最后核验时间（`lastVerifiedAt`，仅新鲜度元数据）与来源；未加载或较早核验的记录保留在索引中，不因时间被删除或从查询中隐藏（调用方可按新鲜度展示或显式筛选，但缓存本身不过期）。
@@ -221,7 +219,7 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - `memory`：通过 `MemoryRepository` 持久化经历/世界事实/地图表；接收 `WorldModel` 的显著变化事件；向感知提供先验；
 - `companion` / DSH 适配层：消费 `ContextPacket`，暴露 SSE/端点；DSH 插件侧做展示与主人侧上下文上报；
 - `knowledge`：方块标签/分类/模组注册表提供聚类与地点识别规则；
-- `runtime` / `backends` / `ports`：适配器上下文端口实现（compat-mod 桥）、事件标准化、图像渲染适配器、PostgreSQL 仓库实现；
+- `runtime` / `backends` / `ports`：适配器上下文端口实现（compat-mod 桥）、事件标准化、图像渲染适配器、SQLite 仓库实现；
 - `interfaces` + `web`：`/api/map/*`、MCP `mc_map` 注册与 PNG 返回、WebUI 地图页/复用组件；
 - `tools`：读图/热点/详情/图例并入 `mc_observe` 动作契约与 annotations（独立 `mc_map`、`mc_assist` 未落地且已从新工具面移除）。
 
@@ -235,10 +233,10 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 | compat-mod 玩家快照、增量事件、方块归属、隐私配置 | ✅ 实现 | `/context/v1/{capabilities,players,events}`；`contextEnabled`、`contextExposeInventory`、`contextAllowPlayers`、`contextEventBufferSize`（`[compat]`） |
 | `perception` 常驻被动循环、`WorldModel`、LOD 聚类、地点/威胁板、注入严格 TS | ✅ 模块已实现；✅ 协议轮询桥已接 | `passive-runtime`/`world-model`/`lod`/`threat-board`；`main.ts` 仅在 adapter context 存在时注入 unref 调度器；`runtime/backends/protocol-perception-bridge.ts` 在 `SessionRuntime` 有 raw backend 时默认启用（state 1.5s / 方块样本 8s，预算受 `maxBlockSamples` 限制），无事件 push；`reflex-runtime-adapter` 已订阅协议威胁 |
 | 记忆双向联动（感知 → 记忆、记忆先验 → 感知/上下文） | ✅ 适配器已实现 | `runtime/adapters/perception-memory-sink.ts`、`memory-context-provider.ts`；覆盖受 mod 输入限制 |
-| 持久缓存与索引：atlas 表、容器倒排、作用域隔离、不过期语义 | ✅ 结构/仓库已实现；✅ raw backend 适配已接入 | `002_atlas_schema`、`004_map_cache_no_expiry`、`postgres-atlas-repository.ts`；`acquisition-runtime-adapter` 的 live scanner/`getExecutor` 在有 raw backend 时由 `SessionRuntime` 默认装配 |
+| 持久缓存与索引：atlas 表、容器倒排、作用域隔离、不过期语义 | ✅ 结构/仓库已实现；✅ raw backend 适配已接入 | `sqlite-repositories.ts`；`acquisition-runtime-adapter` 的 live scanner/`getExecutor` 在有 raw backend 时由 `SessionRuntime` 默认装配 |
 | `reflex` 订阅威胁、抢占去抖 | ✅ 模块已迁移并默认挂载 | `modules/reflex` + `runtime/backends/reflex-runtime-adapter.ts`；`SessionRuntime` 有 raw backend 时默认启动周期自保并订阅协议威胁（真实联调待做，可用 `SessionReflexOptions` 关闭/配置） |
 | `ContextBroker` + `/api/context/pack` + `/api/layers/*` SSE + DSH 插件集成 | ✅ API 与插件重写已落盘；⚠️ 无真实联调 | 新端点见 `layer-api.ts`；插件用 `mc_layers`/`mc_worker_report`/`mc_worker_ack`；尚未在真实 DSH + 真实游戏会话验证 |
-| PostgreSQL atlas 迁移与重启恢复 | ✅ 迁移/仓库完成；✅ terrain 投影已接入 | 热点持久化与预载已接；`atlas_cells` terrain / `atlas_coverage` 投影经 `runtime/adapters/atlas-map-source.ts` 接入 `/api/map/*` 与 `SessionRuntime`；仍需真实写入端数据 |
+| SQLite atlas 持久化与重启恢复 | ✅ 仓库完成；✅ terrain 投影已接入 | 热点持久化与预载已接；`atlas_cells` terrain / `atlas_coverage` 投影经 `runtime/adapters/atlas-map-source.ts` 接入 `/api/map/*` 与 `SessionRuntime`；仍需真实写入端数据 |
 | `MapService` + PNG + `/api/map/*` + 2D 地图页 + DSH iframe | ✅ 已实现 | `runtime/render/map-png.ts`、`interfaces/http/map-api.ts`、`src/web/`、插件页面 `iframe`；页面无 SSE 自动更新 |
 | AI 读图/热点/图例/详情 | ✅ 并入 `mc_observe` | 无独立 `mc_map`/`mc_assist`；`mc_observe` 的 `scene/features/blocks/hotspots/inspect/legend/map_image`（PNG 多内容块） |
 | 文档记录已知限制 | ✅ 本次更新 | README、architecture、architecture-redesign 与本文档均列明当前限制 |
@@ -249,4 +247,4 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 - 无适配器 mod 时不获取主人的饱食度、完整背包、视野外行为等富上下文；不伪造、不轮询不存在的接口。
 - 地图持久化不等于实时全知：重启后先恢复持久事实，再用实时感知增量更新。
 - 不把 DSH 插件逻辑复制进领域模块，也不让领域模块依赖插件；页面与 AI 工具共享同一套 `MapService`/API。
-- pgvector 暂缓，不在本次感知/地图落地中引入；保留未来接入点。
+- 仓库仅依赖内置 `node:sqlite`，不引入外部数据库或向量扩展。

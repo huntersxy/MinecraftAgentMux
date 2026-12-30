@@ -4,9 +4,8 @@
 
 - **Java 适配器 Mod（`compat-mod`）**：原版本 `0.4.15`，基于 `CompatRegistryHttpServer` 单监听端口同时暴露 `/health`、`/registry/*`、`/lua`、`/context/v1/*`。`CompatRegistryExporter` 已导出 `loadedMods`（含 `id`、`name`、`version`）与 `modListComplete` 标志。
 - **持久化 Schema**：
-  - PostgreSQL（`migrations/postgres/001~004`）：`memory_experiences`（含 `payload jsonb`）、`memory_world_entries`（纯规范化列，无 `payload`）、`atlas_hotspots`（含 `metadata jsonb`）、`atlas_cells`（海量原始栅格，明确排除同步）、`agent_presets`（含 `manifest jsonb`）。
-  - SQLite（`src/runtime/storage/sqlite-repositories.ts`）：使用 `node:sqlite`，上述表均为 `(pk..., data TEXT)` JSON 存储。
-  - In-Memory（`src/runtime/storage/memory-repositories.ts`）：无数据库时的回退实现。
+  - SQLite（`node:sqlite`，`src/runtime/storage/sqlite-repositories.ts` 与 `knowledge-sync-repository.ts`）：统一作为唯一持久化后端（已移除 PostgreSQL）；业务表与知识同步表（`knowledge_tombstones`、`knowledge_sync_state`）均在启动时幂等建表，存储为 `(pk..., data TEXT)` JSON 结构。
+  - In-Memory（`src/runtime/storage/memory-repositories.ts`）：SQLite 无法打开时的内存回退实现。
 - **`mc_memory` 与会话接线**：
   - `src/runtime/tools/memory-tools.ts` 基于 `MemoryModule`（`world` / `experience` / `hub`）读写，按 `serverKey + dimension`（含 `global`）共享。
   - `src/app/app-wiring.ts` 热更新时会通过 `hotSwapPrototypeMethods` 原位替换 `MemoryHub`、`WorldMemory`、`ExperienceMemory` 的原型方法。
@@ -105,13 +104,12 @@
 - 修改 `compat-mod/src/main/java/dev/mcagent/compat/CompatJson.java`（`/mcagent status` 输出同步状态）
 - 修改 `compat-mod/src/main/java/dev/mcagent/compat/McAgentCompatMod.java`、`compat-mod/build.gradle`、`compat-mod/src/main/resources/META-INF/neoforge.mods.toml`（版本升至 `0.4.16`）
 
-### TS / Node 客户端与数据库迁移
-- 新增 `migrations/postgres/005_knowledge_sync_schema.sql`
+### TS / Node 客户端与存储
 - 新增 `src/modules/memory/knowledge-scope.ts`
-- 新增 `src/runtime/storage/knowledge-sync-repository.ts`（PG / SQLite / In-Memory 三套仓储实现）
+- 新增 `src/runtime/storage/knowledge-sync-repository.ts`（SQLite / In-Memory 仓储实现）
 - 新增 `src/runtime/adapters/compat-knowledge-sync.ts`
 - 修改 `src/modules/memory/types.ts`、`index.ts`、`module.ts`、`hub.ts`、`experience-memory.ts`、`world-memory.ts`
-- 修改 `src/runtime/storage/postgres-memory-repository.ts`、`sqlite-repositories.ts`
+- 修改 `src/runtime/storage/sqlite-repositories.ts`
 - 修改 `src/runtime/tools/memory-tools.ts`、`zone-tools.ts`、`bind-tools.ts`
 - 修改 `src/tools/definitions/advanced.ts`（新增 `portability`、`relatedMods`、`includeIncompatible`、`sync_now`、`sync_status`）
 - 修改 `src/app/runtime-core.ts`、`src/app/session-runtime.ts`（连接后 2.5s 自动首次增量同步、每 60s 周期同步、热区同步后自动 `zoneManager.hydrateFromAtlas()`）
@@ -133,7 +131,7 @@
 ## 5. 待部署与后续事项
 
 1. **服务端部署**：将 `minecraftagentmux-compat-0.4.16.jar` 替换目标 NeoForge 1.21.1 服务端 `mods/` 目录下的旧版 `minecraftagentmux-compat-0.4.15.jar` 并重启服务端；可选配置 `knowledgeSyncToken`（或 `MC_AGENT_KNOWLEDGE_TOKEN`）启用 Bearer 鉴权。
-2. **客户端数据库迁移**：使用 PostgreSQL 的实例下次启动时会自动执行 `migrations/postgres/005_knowledge_sync_schema.sql`；SQLite 实例启动时自动幂等建表。
+2. **客户端数据库初始化**：统一使用内置 `node:sqlite`（默认 `run/mcagent.sqlite`），实例启动时自动幂等创建业务表及 `knowledge_tombstones` / `knowledge_sync_state` 表。
 3. **Preset 删除墓碑**：当前 `experiences`、`world_entries` 与 `atlas_hotspots`（经 `mc_zone`）的删除均已写入墓碑；若后续通过自定义接口直接调用 `PresetRegistry.delete` 删除自定义预设，可补充类似 `onZoneDeleted` 的墓碑写入钩子。
 4. **实机联调验证**：待新 jar 部署到测试/线上 MC 服务端后，建议用两台 Bot 实机执行「A 写入经验/保护区 → B 连接自动拉取 → B 删除触发墓碑 → 旧状态 A 重连不复活 → 切换异整合包验证 `mod` 过滤与 `vanilla` 复用」完整闭环。
 5. **环境注记**：本次工作中 `package-lock.json` 存在预先差异（仅 `license` 与 `bin` 字段由 `src/legacy/index.js` 变为 `src/index.ts`），未由本任务修改，保留原状未回滚。

@@ -384,7 +384,7 @@ export interface StartApplicationOptions {
   readonly webRoot?: string;
   /** Structured logger; defaults to a stderr logger. */
   readonly logger?: LoggerPort;
-  /** Process-core options passed through (memory, embedding, connectionString, presetExecution, ...). */
+  /** Process-core options passed through (memory, embedding, sqlitePath, presetExecution, ...). */
   readonly coreOptions?: Omit<ProcessCoreOptions, 'env' | 'platform' | 'logger' | 'loggerPort'>;
   /** Session-runtime overrides passed through the session manager. */
   readonly runtimeOptions?: SessionRuntimeOverrides;

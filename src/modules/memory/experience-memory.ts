@@ -200,7 +200,7 @@ export interface ExperienceSearchResultOutput extends JsonRecord {
 }
 
 export interface ExperienceSummary extends JsonRecord {
-  source: 'postgres';
+  source: 'sqlite';
   version: number;
   entries: number;
   embedded: number;
@@ -917,7 +917,7 @@ export class ExperienceMemory {
       Array.isArray(entry.embedding) && entry.embedding.length > 0
     )).length;
     return {
-      source: 'postgres',
+      source: 'sqlite',
       version: 2,
       entries: entries.length,
       embedded,

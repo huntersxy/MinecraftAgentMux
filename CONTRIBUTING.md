@@ -10,19 +10,18 @@
 | [src/app/](src/app/) | 进程级 core/DB、`SessionManager`、`SessionRuntime`、`CompanionRuntime`、应用装配与关闭顺序 |
 | [src/modules/](src/modules/) | 12 个严格 TS 领域模块：`knowledge`、`memory`、`inventory`、`perception`、`navigation`、`building`、`acquisition`、`combat`、`reflex`、`idle`、`companion`、`automation` |
 | [src/ports/](src/ports/) | 平台/上下文/会话等窄端口契约；模块自身 `ports.ts` 也由组合根注入实现 |
-| [src/runtime/](src/runtime/) | 基础设施实现：`storage`（PostgreSQL 仓库与迁移）、`platform`、`adapters`、`render`、`tools`、`backends`、`sandbox`、`session` |
+| [src/runtime/](src/runtime/) | 基础设施实现：`storage`（SQLite 仓库）、`platform`、`adapters`、`render`、`tools`、`backends`、`sandbox`、`session` |
 | [src/tools/core/](src/tools/core/) · [src/tools/definitions/](src/tools/definitions/) | 工具注册表/运行时与声明式契约（15 基础 + 6 进阶 + audience profiles） |
 | [src/interfaces/http/](src/interfaces/http/) | HTTP 服务：REST、MCP `/mcp`、`/api/map/*`、`/api/layers/*`、`/api/context/pack`、`/api/presets*`、静态 UI |
 | [src/web/](src/web/) | 2D 地图控制台静态资源（无构建步骤） |
 | [src/shared/](src/shared/) | 通用错误与文本编码 |
 | [src/runtime/session/](src/runtime/session/index.ts) | TS 会话连接基础设施：配置、探测、路由、适配器、缓存、后端注册表与 connector |
 | [src/backends/](src/backends/) | 严格 TS 协议与客户端后端：`mineflayer.ts`、`headlessmc.ts`、`client-bridge.ts`、`controls.ts`、`mineflayer-compat.ts`、`util.ts` |
-| [migrations/postgres/](migrations/postgres/) | PostgreSQL 迁移（`001_memory_schema` … `004_map_cache_no_expiry`） |
-| [compat-mod/](compat-mod/README.md) | NeoForge 1.21.1 服务端兼容模组（注册表桥、`/context/v1/*`、Lua） |
+| [compat-mod/](compat-mod/README.md) | NeoForge 1.21.1 服务端兼容模组（注册表桥、`/context/v1/*`、`/knowledge/v1/*`、Lua） |
 | [client-mods/baritone-bridge/](client-mods/baritone-bridge/README.md) | HeadlessMC 真实客户端桥接模组 |
 | [integrations/dsh-companion-plugin/](integrations/dsh-companion-plugin/README.md) | DSH Chat + Worker 插件（原生 `mc_layers`、`mc_worker_report`、`mc_worker_ack`，共享地图 iframe） |
 | [config/](config/) | 公开示例（`servers.example.json`）；本地真实配置 `config/servers.json` 被 git 忽略 |
-| [scripts/](scripts/) | `local-postgres.mjs`（`db:*`）、`check-architecture.ts`、启停脚本等 |
+| [scripts/](scripts/) | `check-architecture.ts`、启停与热更新脚本等 |
 | [servers/](servers/README.md) · [playground/](playground/README.md) | 本地测试服模板与 Playground 脚本（勿全量扫描，见 `AGENTS.md`） |
 | [docs/](docs/) | 架构、工具与模块设计文档 |
 
@@ -58,26 +57,25 @@
 ### 3.3 领域入口与预设
 
 - 领域入口由 `PresetRegistry` 的类别 manifest 动态生成 `mc_<category>`（无需手写 MCP 工具）；内置类别/预设定义在 `src/modules/automation/builtin-presets.ts`，随仓库版本化，不写数据库。
-- 自定义预设（如 `mc_fishing_1`）支持声明式步骤与受限沙箱脚本，保存前完整校验，校验通过即生效并持久化到 PostgreSQL 的预设表（按会话作用域隔离）；内置预设只读，不能覆盖/删除/禁用。
+- 自定义预设（如 `mc_fishing_1`）支持声明式步骤与受限沙箱脚本，保存前完整校验，校验通过即生效并持久化到 SQLite 的预设表（按会话作用域隔离）；内置预设只读，不能覆盖/删除/禁用。
 - 修改 `PresetRegistry.domainEntry` 的动作集合或预设 schema 时，同步更新 `docs/tools.md` 与 `docs/tool-layer-redesign.md`；读取/列表/导出类动作对 `chat`/`plugin` 只读，写动作返回 `PRESET_READ_ONLY`。
 
-### 3.4 数据库迁移与存储
+### 3.4 存储与 SQLite Schema
 
-- 新迁移加到 `migrations/postgres/`，按现有顺序编号（如 `005_xxx.sql`），不要改写已发布迁移；运行器 `src/runtime/storage/postgres.ts` 的 `applyPostgresMigrations` 自动记录并应用。
-- 领域模块只接收异步仓库接口（如 `MemoryRepository`、`PresetRepository`、`AtlasRepository`），**不得接触 `pg`/SQL/文件系统**；PostgreSQL 实现放 `src/runtime/storage/`。
+- 持久化统一使用 Node 内置 `node:sqlite`（WAL 模式，默认 `run/mcagent.sqlite`，可通过 `MC_AGENT_SQLITE_PATH` 覆盖）；表结构由 `src/runtime/storage/sqlite-repositories.ts` 与 `knowledge-sync-repository.ts` 在启动时幂等创建。
+- 领域模块只接收异步仓库接口（如 `MemoryRepository`、`PresetRepository`、`AtlasRepository`、`KnowledgeSyncRepository`），**不得接触 SQL/文件系统**；SQLite 实现放 `src/runtime/storage/`。
 - **地图缓存永不过期**：`atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index` 等持久缓存没有 `expires_at`，不得按时间删除/隐藏；新观测用 upsert 覆写，或走显式删除/世界重置。`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 仅作新鲜度元数据。实时威胁/实体 TTL 只能留在 `WorldModel`/`ThreatBoard` 等内存层。
-- 向量检索当前用 `memory_rag_vectors.vector double precision[]` 在 `RagEngine` 内算 BM25/RRF/余弦，pgvector 暂缓。
+- 向量检索当前将向量存于 SQLite `rag_vectors` 表，在 `RagEngine` 内算 BM25/RRF/余弦。
 
 ### 3.5 验证方式
 
-环境：Node.js ≥ 22.18、npm；本地数据库由 `npm run db:start` 启动（便携 PostgreSQL 位于 `.local/pg/`，忽略入库）。本项目不编写自动化测试，所有功能通过静态检查与真实使用验证。
+环境：Node.js ≥ 22.18、npm；内置 `node:sqlite`，无需外部数据库。本项目不编写自动化测试，所有功能通过静态检查与真实使用验证。
 
 ```sh
 # 1. 类型检查 + ESLint + 架构守卫（12 个模块）
 npm run verify
 
-# 2. 启动本地 PostgreSQL 与 HTTP/MCP 服务进行真实使用验证
-npm run db:start
+# 2. 启动本地 HTTP/MCP 服务进行真实使用验证
 npm start
 ```
 
@@ -97,6 +95,6 @@ npm start
 提交或发布前：
 
 1. 执行 `git status --short`、`git diff --check`、`git diff --cached --check` 与 `npm run verify`。
-2. 用 `git ls-files` 复核受控文件树，确认未误加二进制产物、本机绝对路径、玩家隐私、日志或凭据；不要提交 `.local/pg` 数据目录。
+2. 用 `git ls-files` 复核受控文件树，确认未误加二进制产物、本机绝对路径、玩家隐私、日志或凭据。
 3. 如需打包纯净源码，使用 `git archive --format=zip -o ../minecraft-agent-mux.zip HEAD`，不要压缩整个工作目录。
 4. 根包为 `"private": true`，不直接发布 npm；子模组许可证与根仓库许可证分别维护。

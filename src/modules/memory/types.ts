@@ -1,7 +1,7 @@
 /**
  * Domain types for the memory module.
  *
- * Records are persisted through `MemoryRepository` (PostgreSQL adapter in
+ * Records are persisted through `MemoryRepository` (SQLite adapter in
  * `src/runtime/storage/`). Index signatures keep forward-compatible fields
  * round-trippable while the well-known columns remain explicitly typed.
  */

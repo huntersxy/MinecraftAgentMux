@@ -14,9 +14,9 @@
 | 会话生命周期 | 世界/后端相关模块为会话级，连接时由 `SessionRuntime` 组装，断开/切换销毁重建；`knowledge`、`memory`、数据库、预设注册表等为进程级 `ProcessCore` |
 | 调用上下文 | 取消、超时、trace、`SessionIdentity` 按次经 `ActionContext` 显式传入 |
 | 语言与约束 | 全部严格 TS（`erasableSyntaxOnly`、`exactOptionalPropertyTypes` 等），模块禁 `any`/Node 内置/动态 import/循环依赖；由 `npm run verify` 检查 |
-| 持久化 | PostgreSQL（默认 `postgresql://postgres@127.0.0.1:55432/mcagent`，`npm run db:start`）；领域模块只依赖异步仓库端口，SQL 与 `pg` 仅在 `src/runtime/storage/` |
+| 持久化 | SQLite（`node:sqlite`，默认 `run/mcagent.sqlite`，可通过 `MC_AGENT_SQLITE_PATH` 覆盖）；领域模块只依赖异步仓库端口，SQL 仅在 `src/runtime/storage/` |
 | 扩展能力来源 | 服务端数据经 `compat-mod` 的可选 `AdapterContextPort`（`/context/v1/*`）提供；无 mod 不获取、不猜测、不轮询 |
-| 被动感知与地图 | `perception` 的常驻被动感知 + WorldModel + ContextBroker + `MapService` + PostgreSQL atlas；WebUI 与 DSH 插件页共用 `/api/map/*`；AI 经 `mc_observe` 读图与下钻 |
+| 被动感知与地图 | `perception` 的常驻被动感知 + WorldModel + ContextBroker + `MapService` + SQLite atlas；WebUI 与 DSH 插件页共用 `/api/map/*`；AI 经 `mc_observe` 读图与下钻 |
 | 工具面 | 21 个静态工具（15 基础 + 6 进阶）+ `mc_<category>` 动态入口 + 声明式/沙箱双形态预设 |
 | DSH 插件 | Chat + Worker 双层 + 共享地图 iframe，使用 `mc_layers`/`mc_worker_report`/`mc_worker_ack` 与 `/api/layers/*` |
 
@@ -27,7 +27,7 @@ src/
   index.ts                 # 进程启动包装 → app/main.ts
   app/
     main.ts                # startApplication / runCli（组合根，HTTP + MCP + 动态服务）
-    database.ts            # DB URL 解析、连接池、迁移
+    database.ts            # SQLite 路径解析与打开/关闭
     runtime-core.ts        # 进程级 ProcessCore：memory、presetRegistry、atlasRepository、adapterContext
     session-manager.ts     # 连接/复用/切换/断开（基于 src/runtime/session）
     session-runtime.ts     # 会话级装配：host、world、map、context、passive、navigation、search、tools
@@ -41,7 +41,7 @@ src/
     core/                  # registry / runtime / defineTool / errors
     definitions/           # base(15), advanced(6), profiles
   runtime/
-    storage/               # postgres、memory/atlas/preset repositories、迁移应用
+    storage/               # sqlite & in-memory repositories（memory/atlas/preset/knowledge-sync）
     platform/node.ts
     adapters/              # compat-context*, perception-memory-sink, memory-context-provider, atlas-*
     render/map-png.ts
@@ -76,15 +76,15 @@ src/
 - `src/modules/**` 禁止引用外部基础设施层、`node:*`/Node 内置、动态 `import()`、`require()`、显式 `any`、非空断言；模块间只能 import 对方 `index.ts` 且无环。
 - TypeScript 5.9.x + Node.js ≥ 22.18 原生类型擦除执行；通过 `npm run verify`（`typecheck` + `eslint` + `check:arch`，12/12 模块）与真实使用验证。
 
-## 4. PostgreSQL 持久化与地图缓存语义
+## 4. SQLite 持久化与地图缓存语义
 
-- 迁移文件位于 `migrations/postgres/`：`001_memory_schema.sql`、`002_atlas_schema.sql`、`003_preset_schema.sql`、`004_map_cache_no_expiry.sql`。
+- 使用 Node 内置 `node:sqlite`（WAL 模式，默认 `run/mcagent.sqlite`），启动时自动幂等建表，无外部数据库依赖。
 - 持久地图缓存（`atlas_hotspots`、`atlas_cells`、`atlas_coverage`、`container_item_index`）**不按时间过期**，没有 `expires_at` 列，只能由新观测 upsert 覆写或显式删除；`observedAt`/`lastSeen`/`updatedAt`/`lastVerifiedAt` 仅作新鲜度元数据。实时威胁/实体 TTL 仅存在于内存层。
-- 向量检索当前在 `RagEngine` 内使用 `memory_rag_vectors.vector double precision[]` 计算 BM25/RRF/余弦。
+- 向量检索当前在 `RagEngine` 内使用 SQLite `rag_vectors` 表计算 BM25/RRF/余弦。
 
 ## 5. 当前待办
 
 1. **真实后端联调**：在真实 Minecraft 会话中联调 `acquisition-runtime-adapter`（`mc_search` live 扫描、`mc_get`、`mc_craft`、`mc_smelt`）并补齐可选 `InventoryService`/工作站放置/`collectDrops`/LOS 重试。
 2. **协议感知与自主行为**：持续完善真实游戏下的 `reflex` 抢占与 `idle` 自主行为表现。
 3. **地图与 DSH 联调**：补齐地图 SSE 自动更新，并在真实 DSH 宿主 + 真实游戏会话中完成 Chat/Worker 双流、指令邮箱、报告与共享地图 iframe 联调。
-4. **后续评估**：无视觉模型下的地图上下文预算、`pgvector` 扩展以及更多内置领域类别（当前内置 `fishing`）。
+4. **后续评估**：无视觉模型下的地图上下文预算以及更多内置领域类别（当前内置 `fishing`）。

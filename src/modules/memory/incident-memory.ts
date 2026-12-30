@@ -125,7 +125,7 @@ export interface RecentDeathsOptions {
 }
 
 export interface IncidentSummary extends JsonRecord {
-  source: 'postgres';
+  source: 'sqlite';
   incidents: number;
   hazards: number;
   candidates: number;
@@ -881,7 +881,7 @@ export class IncidentMemory {
     const candidateRows = (await this.repository.listCandidates(scope ? scopeKey(scope) : null)).filter(matches);
     const hazards = await this.activeHazards({ scope, limit: this.hazardLimit });
     return {
-      source: 'postgres',
+      source: 'sqlite',
       incidents: incidentRows.length,
       hazards: hazards.length,
       candidates: candidateRows.length,

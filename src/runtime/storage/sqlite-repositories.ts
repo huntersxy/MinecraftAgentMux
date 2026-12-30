@@ -1,11 +1,11 @@
 /**
- * SQLite fallback implementations of the storage repository ports
+ * SQLite implementations of the storage repository ports
  * (`MemoryRepository`, `AtlasRepository`, `PresetRepository`).
  *
- * Uses Node's built-in `node:sqlite` (`DatabaseSync` in WAL mode) so when
- * PostgreSQL is unavailable all memories, atlas cells/hotspots, container
- * indexes and custom presets still persist across process restarts without any
- * external dependency or daemon.
+ * Uses Node's built-in `node:sqlite` (`DatabaseSync` in WAL mode) so all
+ * memories, atlas cells/hotspots, container indexes, knowledge sync state and
+ * custom presets persist across process restarts without any external
+ * dependency or daemon.
  */
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';

@@ -23,7 +23,7 @@
 | 预设执行与管理 | 支持 `skill` / `execute` / `save` / `list` / `get` / `validate` / `delete` / `enable` / `disable` / `export` / `import`；`chat` 与 `plugin` 只读 |
 | 预设归属 | manifest 包含名称、类别、版本、描述、参数 schema、默认配置、实现体、依赖能力与来源（`builtin` / `owner` / `ai`） |
 | **内置预设** | 随仓库源码版本化（`src/modules/automation/builtin-presets.ts`），只读、不写数据库 |
-| **自定义预设** | 持久化到 PostgreSQL（按会话作用域隔离），支持版本递增、启用/禁用、导出/导入；校验通过即生效 |
+| **自定义预设** | 持久化到 SQLite（按会话作用域隔离），支持版本递增、启用/禁用、导出/导入；校验通过即生效 |
 | **双形态实现** | 同时支持声明式步骤（`declarative`）与受限 JavaScript 沙箱脚本（`sandbox`） |
 | **工具 profile** | 由 `src/tools/definitions/profiles.ts` 根据声明的 `audiences` 自动导出 `chat` / `worker` / `plugin` / `admin` 四类视图，不手写白名单 |
 
@@ -64,7 +64,7 @@ type GotoTarget =
 - 机制由 `PresetRegistry` 动态生成 `mc_<category>`；当前内置类别为 `fishing`（入口 `mc_fishing`，内置预设 `mc_fishing_default`、`mc_fishing_patience`），其他类别按同一 manifest 机制扩展。
 - **声明式实现**：`{ kind: "declarative", steps: [...] }`，支持 `when` / `repeat` / `delayMs` / `onError` 与 `$params` / `$config` / `$prev` / `$steps.<id>` 模板引用。
 - **沙箱脚本实现**：`{ kind: "sandbox", language: "javascript", apiVersion: 1, source: "..." }`，仅开放白名单 `mc.*` API 与 `mc.log`，受超时、步数与取消信号限制。
-- 自定义预设经 `save` / `import` 完整校验通过后立即生效并写入 PostgreSQL。
+- 自定义预设经 `save` / `import` 完整校验通过后立即生效并写入 SQLite。
 
 ## 5. 工具运行时
 
