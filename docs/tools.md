@@ -49,6 +49,10 @@
 
 **显式浅水拾取（Mineflayer）**：默认 `mc_dig` 自动拾取和 `mc_get({from:"drops"})` 均保持干地模式。用 `mc_get({from:"drops",item:"clay_ball",count:4,allowWaterPickup:true})` 明确允许一次浅水短程拾取；必须指定物品，不适用于容器、auto 或无目标全捡。从已观察干岸选择最多两格相邻、已确认安全底部且脚部仅一格静止水源、头部及上方为空气的站位；不要求站在掉落物正下方，也不进入挖掘留下的深坑。实时检查路线状态、低血量和已知低氧等风险；氧气不可观测时不假定满氧，仅在头部明确处于空气且已确认浅水地形时行动。尝试按原有界路线返岸，必要时向原岸点进行有界紧急导航；出水但未落地时短暂观察，不再为落地额外发送移动。仅实际干岸稳定且达到请求数量才报告成功。查看 `withdrawn`、`pickedUp`、`remainingDrops`、`safe`、`escaped`、`movementStopped`；未达到数量时仍返回已确认库存增量。若 `escaped:false`，停止继续收集并使用 `mc_survival({preset:"mc_survival_escape_to_shore"})`。这不是潜水采集功能；其他后端暂不支持。
 
+**普通方块右键的自动靠近**：`mc_use` 仅在点击目标（指定面时取面中心）的估算眼部距离大于 4.2 格时尝试一次自动靠近。默认只从已确认干燥位置走已确认干路，不自动涉水、不挖方块或搭路。已可触及的显式点击保持原动作；需要涉水自动接近时，普通 block 目标可明确传入顶层 `allowWaterApproach:true`，此选项不适用于 `fluidFill:true`，也不保证水路安全。需要挖掘或搭路时请先显式导航或放置。返回的 `approach` 包含是否尝试移动与点击、策略、估算眼部距离、移动前后实际状态及导航结果；路径失败但仍处于安全位置时，底层只尝试一次原有点击并校验实际触及和视线。自动靠近后状态未知或不满足干地要求时在点击前停止。
+
+**显式放置核验**：普通 `mc_use` 的 `used:true` 表示已发送右键交互，不保证新方块放置成功。对于确切的单个目的格，可以用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"dirt",expectedBlock:"dirt"}})`；必须指定物品、点击面、主手（与 fluidFill 互斥）。目的格为所点支撑方块的指定面相邻格（对交互容器贴面放置需 `sneak:true`）。实际点击前后检查目的块和背包物品；只有旧块不同、新块名称与预期匹配且物品真实净减才返回 `placed:true`，并记录此确证位置。已是预期块时直接返回 `USE_PLACEMENT_ALREADY_PRESENT`；无新方块、仅消耗物品、创意模式不消耗物品或观测不充分时返回 `USE_PLACEMENT_NOT_CONFIRMED` 或状态不可用错误，携带 `placement.before/after/consumed`。底层原有触及、视线等错误仍保留，附核验信息。不自动重发点击；先观察再决定。多方块结构仅核验指定中心格和物品消耗，其他组成方块仍需独立观察。
+
 **显式装液（Mineflayer / 协议适配模式）**：模组液体容器不一定走方块交互事件。使用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"容器ID",fluidFill:true,expectedItem:"预期装液后的物品ID"},holdMs:350})`。仅接受可达、无遮挡的静止水/岩浆源，不自动寻路或重复右键；支持已有 `offhand` 参数。发送一次视线物品使用，并同时核验输入物品净减少及另一物品净增加；`expectedItem` 可选，建议填写以排除无关拾取。未观察到转换则返回 `FLUID_FILL_NOT_CONFIRMED`（包含实际背包差值，先重新观察再决定下一步），同 ID 仅改变 NBT/组件等情况也不会被猜成成功。普通 `target: block` 仍使用原方块交互逻辑；协议端对液体明确指定物品却未观测到背包或方块效果时返回 `USE_FLUID_EFFECT_UNCONFIRMED`，不会自动执行额外的物品使用。HeadlessMC 暂不支持显式装液，返回能力错误。
 
 

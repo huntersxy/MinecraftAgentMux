@@ -4778,6 +4778,8 @@ export class MineflayerBackend extends EventEmitter {
         const wantSneak = args['sneak'] === true;
         const adjacentForPillar = faceVec ? target.offset(faceVec.x, faceVec.y, faceVec.z) : null;
         const adjacentBlockBefore = adjacentForPillar ? bot.blockAt(adjacentForPillar) : null;
+        const adjacentNameBefore = adjacentBlockBefore?.name ?? null;
+        const adjacentStateIdBefore = adjacentBlockBefore?.stateId ?? null;
         const interactiveTarget = !wantSneak && isSneakPlaceTargetBlock(block);
         if (isFluidContainer && !interactiveTarget && !isCollectibleFluid) {
           const waterSources = this._nearbyWaterSources(bot, 10, 5);
@@ -5057,6 +5059,15 @@ export class MineflayerBackend extends EventEmitter {
           ? target.offset(faceVec.x, faceVec.y, faceVec.z)
           : null;
         const adjacentAfter = adjacentTarget ? bot.blockAt(adjacentTarget) : null;
+        const adjacentNameAfter = adjacentAfter?.name ?? null;
+        // Preserve unknown separately: an unloaded/missing state is not
+        // evidence of either a placement or a no-op.
+        const adjacentBlockChanged = adjacentNameBefore !== null && adjacentNameAfter !== null
+          ? adjacentNameBefore !== adjacentNameAfter ? true
+            : adjacentStateIdBefore !== null && typeof adjacentAfter?.stateId === 'number'
+              ? adjacentStateIdBefore !== adjacentAfter.stateId
+              : isAirBlockName(adjacentNameBefore) ? false : null
+          : null;
         const fluidChanges = invBeforeFluidEffect !== null
           ? this._diffInventoryCounts(invBeforeFluidEffect, this._inventoryItemCounts(bot)) : null;
         const fluidTargetChanged = after !== null
@@ -5095,7 +5106,9 @@ export class MineflayerBackend extends EventEmitter {
           ...(adjacentTarget
             ? {
                 adjacentTarget: posObj(adjacentTarget),
-                adjacentBlockAfter: adjacentAfter?.name ?? null,
+                adjacentBlockBefore: adjacentNameBefore,
+                adjacentBlockAfter: adjacentNameAfter,
+                adjacentBlockChanged,
               }
             : {}),
           properties: afterProperties,
