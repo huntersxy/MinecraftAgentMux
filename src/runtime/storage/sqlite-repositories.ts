@@ -9,7 +9,7 @@
  */
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { PresetManifest, PresetRepository } from '../../modules/automation/index.ts';
 import {
   scopeKey as toScopeKey,
@@ -243,6 +243,79 @@ function withTransaction(db: DatabaseSync, fn: () => void): void {
   }
 }
 
+// Date.parse never returns an instant earlier than -8.64e15 ms. A finite
+// sentinel below that range sorts invalid/missing times exactly as -Infinity
+// did; SQL NULL means the row still needs to be interpreted by JavaScript.
+const INVALID_EPISODE_TIME = -8_640_000_000_000_001;
+// Persist only timezone-independent ISO instants. Date.parse on local-time
+// or implementation-defined strings can depend on the process timezone or
+// engine version; those records keep using the original comparator.
+const ABSOLUTE_EPISODE_ISO = /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function episodeRetentionTime(data: string): number | null {
+  const record: unknown = JSON.parse(data);
+  if (typeof record !== 'object' || record === null || !('id' in record)
+      || typeof record.id !== 'string') return null;
+  const at = 'at' in record ? record.at : undefined;
+  // Preserve unusual legacy shapes by using the original trim path, rather
+  // than guessing how SQLite should coerce non-string values.
+  if (at !== undefined && typeof at !== 'string') return null;
+  if (at !== undefined && at !== '' && !ABSOLUTE_EPISODE_ISO.test(at)) return null;
+  const time = at === undefined || at === '' ? Number.NaN : Date.parse(at);
+  return Number.isNaN(time) ? INVALID_EPISODE_TIME : time;
+}
+
+interface EpisodeRetentionStatements {
+  insert: StatementSync;
+  uncached: StatementSync;
+  cache: StatementSync;
+  count: StatementSync;
+  boundary: StatementSync;
+  candidates: StatementSync;
+}
+
+function prepareEpisodeRetention(db: DatabaseSync): EpisodeRetentionStatements | null {
+  try {
+    withTransaction(db, () => {
+      const columns = db.prepare('PRAGMA table_info(episodes)').all();
+      const existing = columns.find(column => column['name'] === 'retention_at_ms');
+      if (existing === undefined) {
+        db.exec('ALTER TABLE episodes ADD COLUMN retention_at_ms INTEGER');
+      } else if (existing['type'] !== 'INTEGER' || existing['notnull'] !== 0 || existing['dflt_value'] !== null) {
+        throw new Error('Incompatible episode retention cache column');
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_episodes_retention_v1 ON episodes (retention_at_ms);
+        CREATE TRIGGER IF NOT EXISTS episodes_retention_data_changed_v1
+          AFTER UPDATE OF data ON episodes
+          WHEN NEW.retention_at_ms IS NOT NULL
+          BEGIN
+            UPDATE episodes SET retention_at_ms = NULL WHERE rowid = NEW.rowid;
+          END;
+      `);
+      const index = db.prepare('PRAGMA index_info(idx_episodes_retention_v1)').all();
+      if (index.length !== 1 || index[0]?.['name'] !== 'retention_at_ms') {
+        throw new Error('Incompatible episode retention cache index');
+      }
+    });
+    return {
+      insert: db.prepare('INSERT OR IGNORE INTO episodes (id, scope_key, data, retention_at_ms) VALUES (?, ?, ?, ?)'),
+      uncached: db.prepare('SELECT CAST(rowid AS TEXT) AS row_key, data FROM episodes INDEXED BY idx_episodes_retention_v1 WHERE retention_at_ms IS NULL ORDER BY rowid'),
+      cache: db.prepare('UPDATE episodes SET retention_at_ms = ? WHERE rowid = ?'),
+      count: db.prepare('SELECT COUNT(*) AS count FROM episodes INDEXED BY idx_episodes_retention_v1'),
+      boundary: db.prepare('SELECT retention_at_ms AS time FROM episodes INDEXED BY idx_episodes_retention_v1 ORDER BY retention_at_ms ASC LIMIT 1 OFFSET ?'),
+      // Explicit rowid order reproduces the stable tie order of the original
+      // table scan. Do not replace localeCompare with SQLite's BINARY order.
+      candidates: db.prepare('SELECT data FROM episodes INDEXED BY idx_episodes_retention_v1 WHERE retention_at_ms <= ? ORDER BY rowid'),
+    };
+  } catch {
+    // This is optional acceleration, not a requirement for opening an
+    // existing SQLite memory. An unavailable migration keeps the legacy path.
+    process.emitWarning('Episode retention index unavailable; using legacy retention.');
+    return null;
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* MemoryRepository                                                           */
 /* -------------------------------------------------------------------------- */
@@ -256,6 +329,7 @@ export function createSqliteMemoryRepository(db: DatabaseSync): MemoryRepository
     'INSERT OR IGNORE INTO episodes (id, scope_key, data) VALUES (?, ?, ?)',
   );
   const deleteEpisodeStmt = db.prepare('DELETE FROM episodes WHERE id = ?');
+  const episodeRetention = prepareEpisodeRetention(db);
   const upsertExpStmt = db.prepare(
     'INSERT INTO experiences (id, scope_key, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET scope_key = excluded.scope_key, data = excluded.data',
   );
@@ -355,7 +429,12 @@ export function createSqliteMemoryRepository(db: DatabaseSync): MemoryRepository
     insertEpisodes(entries: readonly EpisodeRecord[]): Promise<void> {
       withTransaction(db, () => {
         for (const entry of entries) {
-          insertEpisodeStmt.run(entry.id, toScopeKey(entry.scope), JSON.stringify(entry));
+          const data = JSON.stringify(entry);
+          if (episodeRetention === null) {
+            insertEpisodeStmt.run(entry.id, toScopeKey(entry.scope), data);
+          } else {
+            episodeRetention.insert.run(entry.id, toScopeKey(entry.scope), data, episodeRetentionTime(data));
+          }
         }
       });
       return Promise.resolve();
@@ -394,14 +473,58 @@ export function createSqliteMemoryRepository(db: DatabaseSync): MemoryRepository
     trimEpisodes(limit: number): Promise<void> {
       const keep = keepLimit(limit);
       if (keep === null) return Promise.resolve();
-      const items = parseRows<EpisodeRecord>(db.prepare('SELECT data FROM episodes').all());
-      if (items.length <= keep) return Promise.resolve();
-      items.sort((a, b) => compareIsoDesc(a.at, b.at) || b.id.localeCompare(a.id));
-      withTransaction(db, () => {
-        for (let i = keep; i < items.length; i += 1) {
+      const legacyItems = (): EpisodeRecord[] => {
+        const items = parseRows<EpisodeRecord>(db.prepare('SELECT data FROM episodes').all());
+        if (items.length > keep) {
+          items.sort((a, b) => compareIsoDesc(a.at, b.at) || b.id.localeCompare(a.id));
+        }
+        return items;
+      };
+      const deleteTail = (items: EpisodeRecord[], start: number): void => {
+        for (let i = start; i < items.length; i += 1) {
           const entry = items[i];
           if (entry !== undefined) deleteEpisodeStmt.run(entry.id);
         }
+      };
+      if (episodeRetention === null) {
+        const items = legacyItems();
+        if (items.length > keep) withTransaction(db, () => { deleteTail(items, keep); });
+        return Promise.resolve();
+      }
+      withTransaction(db, () => {
+        const trimLegacy = (): void => { deleteTail(legacyItems(), keep); };
+        // Inserts by older versions omit the nullable column. Fill those
+        // rows lazily; the index makes the usual empty lookup inexpensive.
+        for (const row of episodeRetention.uncached.all()) {
+          const data = readRowData(row);
+          const time = data === null ? null : episodeRetentionTime(data);
+          if (time === null || typeof row['row_key'] !== 'string') {
+            trimLegacy();
+            return;
+          }
+          episodeRetention.cache.run(time, row['row_key']);
+        }
+        const count = episodeRetention.count.get()?.['count'];
+        if (typeof count !== 'number' || !Number.isSafeInteger(count)) {
+          trimLegacy();
+          return;
+        }
+        const excess = count - keep;
+        if (excess <= 0) return;
+        const time = episodeRetention.boundary.get(excess - 1)?.['time'];
+        if (typeof time !== 'number') {
+          trimLegacy();
+          return;
+        }
+        // All older rows and the complete boundary-time tie group are
+        // sufficient. Sort this subset with the same comparator as before.
+        const items = parseRows<EpisodeRecord>(episodeRetention.candidates.all(time));
+        if (items.length < excess) {
+          trimLegacy();
+          return;
+        }
+        items.sort((a, b) => compareIsoDesc(a.at, b.at) || b.id.localeCompare(a.id));
+        deleteTail(items, items.length - excess);
       });
       return Promise.resolve();
     },
