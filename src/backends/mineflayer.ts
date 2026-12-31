@@ -217,6 +217,7 @@ interface MineflayerBotLike {
   };
   version?: string;
   protocolVersion?: number;
+  supportFeature?: (feature: string) => boolean;
   username?: string;
   entity?: MineflayerEntityLike;
   entities?: Record<string, MineflayerEntityLike | undefined>;
@@ -4425,7 +4426,45 @@ export class MineflayerBackend extends EventEmitter {
 
         const registry = asRecord(bot.registry);
         const regEntitiesByName = asRecord(registry['entitiesByName']);
-        const bobberDef = asRecord(regEntitiesByName['fishing_bobber']);
+        // Match the upstream Mineflayer fishing plugin's protocol feature:
+        // before 1.14 the wire spawn object is type 90, NOT the similarly
+        // named entity registry ID (e.g. 1.13.2 also has a mob ID 93).
+        let versionData: UnknownRecord | undefined;
+        const exactVersionData = (): UnknownRecord => {
+          if (versionData !== undefined) return versionData;
+          versionData = {};
+          if (typeof bot.version !== 'string') return versionData;
+          try {
+            const lookup = minecraftDataImport as unknown as (version: string) => unknown;
+            const found = asRecord(lookup(bot.version));
+            const version = asRecord(found['version']);
+            if (version['minecraftVersion'] === bot.version
+              && (bot.protocolVersion === undefined || version['version'] === bot.protocolVersion)) {
+              versionData = found;
+            }
+          } catch { /* A missing exact protocol schema is not evidence. */ }
+          return versionData;
+        };
+        const namedFeature = bot.supportFeature?.('fishingBobberCorrectlyNamed');
+        const versionFeature = (): unknown => {
+          const data = exactVersionData();
+          const feature = data['supportFeature'];
+          return typeof feature === 'function'
+            ? (feature as (name: string) => unknown)('fishingBobberCorrectlyNamed') : undefined;
+        };
+        const legacyObjectProtocol = (namedFeature ?? versionFeature()) === false;
+        const legacyObject = (objects: unknown): UnknownRecord => {
+          const def = asRecord(asRecord(objects)['90']);
+          const name = normalizeItemName(def['name']).replace(/\s+/g, '_');
+          // Verify this is the actual legacy fishing object, not an arbitrary
+          // entity using the same ID on a different protocol.
+          return def['id'] === 90 && def['type'] === 'object'
+            && (name === 'fishing_hook' || name === 'fishing_float') ? def : {};
+        };
+        const liveLegacy = legacyObjectProtocol ? legacyObject(registry['objects']) : {};
+        const bobberDef = legacyObjectProtocol
+          ? liveLegacy['id'] === 90 ? liveLegacy : legacyObject(exactVersionData()['objects'])
+          : asRecord(regEntitiesByName['fishing_bobber']);
         const bobberTypeId = bobberDef['id'];
         if (typeof bobberTypeId !== 'number' || !Number.isInteger(bobberTypeId)) {
           return { backend: 'mineflayer', action: 'fish', ok: false, bite: false, caught: false,
@@ -4435,25 +4474,20 @@ export class MineflayerBackend extends EventEmitter {
         // Modded registries can replace a vanilla entity definition's network
         // ID and omit metadataKeys. Recover only the vanilla bobber schema
         // from the exact negotiated Minecraft version, not a guessed index.
-        let bitingIndex = Array.isArray(bobberDef['metadataKeys'])
+        let bitingIndex = !legacyObjectProtocol && Array.isArray(bobberDef['metadataKeys'])
           ? bobberDef['metadataKeys'].indexOf('biting') : -1;
         let biteSchema = bitingIndex >= 0 ? 'registry' : 'particle-fallback';
-        let versionData: UnknownRecord = {};
-        if (bitingIndex < 0 && typeof bot.version === 'string') {
-          try {
-            const lookup = minecraftDataImport as unknown as (version: string) => unknown;
-            versionData = asRecord(lookup(bot.version));
-            if (asRecord(versionData['version'])['minecraftVersion'] !== bot.version) versionData = {};
-            const vanilla = asRecord(asRecord(versionData['entitiesByName'])['fishing_bobber']);
-            if (Array.isArray(vanilla['metadataKeys'])) {
-              bitingIndex = vanilla['metadataKeys'].indexOf('biting');
-              if (bitingIndex >= 0) biteSchema = 'minecraft-data-version';
-            }
-          } catch { /* No named schema: use only the strict particle fallback. */ }
+        if (bitingIndex < 0 && !legacyObjectProtocol) {
+          const vanilla = asRecord(asRecord(exactVersionData()['entitiesByName'])['fishing_bobber']);
+          if (Array.isArray(vanilla['metadataKeys'])) {
+            bitingIndex = vanilla['metadataKeys'].indexOf('biting');
+            if (bitingIndex >= 0) biteSchema = 'minecraft-data-version';
+          }
         }
-        const particleTable = asRecord(registry['particlesByName'] ?? versionData['particlesByName']);
+        const particleTable = asRecord(registry['particlesByName']);
         const fishParticleIds = new Set(['fishing', 'bubble']
-          .map((name) => asRecord(particleTable[name])['id'])
+          .map((name) => asRecord(particleTable[name])['id']
+            ?? asRecord(asRecord(exactVersionData()['particlesByName'])[name])['id'])
           .filter((id): id is number => typeof id === 'number' && Number.isInteger(id)));
         type FishEnd = 'metadata' | 'particle' | 'timeout' | 'destroyed' | 'unconfirmed' | 'interrupted';
         const hook = {
@@ -4619,6 +4653,7 @@ export class MineflayerBackend extends EventEmitter {
           bite: didBite,
           biteBy: finalBiteBy,
           biteSchema,
+          bobberTypeSource: legacyObjectProtocol ? 'legacy-object' : 'registry',
           ownBobberConfirmed: hook.id !== null,
           bobberId: hook.id,
           reeled: reelSent,
