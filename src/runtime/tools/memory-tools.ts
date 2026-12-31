@@ -15,6 +15,7 @@ import {
   type JsonRecord,
   type MemoryModule,
   type MemoryScope,
+  type RagHit,
   type ServerModContext,
   type Vec3,
 } from '../../modules/memory/index.ts';
@@ -521,8 +522,10 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             includeIncompatible: args['includeIncompatible'] === true,
             modContext: deps.getModContext?.() ?? null,
           });
-          if (action === 'context_pack') return { ok: true, action, count: res.count, contextBlock: res.contextBlock, hits: res.hits.map(slimHit) };
-          return { ok: true, action: 'search', mode: res.mode, count: res.count, totalCandidates: res.totalCandidates, contextBlock: res.contextBlock, hits: res.hits.map(slimHit), note: '历史经验仅供参考，与当前工具实测冲突时以实测为准；过期经验可用 forget_experience(id) 删除' };
+          if (action === 'context_pack') return { ok: true, action, count: res.count, contextBlock: res.contextBlock, hits: res.hits.map(legacySlimHit) };
+          if (res.mode !== 'local_bm25') return { ok: true, action: 'search', mode: res.mode, count: res.count, totalCandidates: res.totalCandidates, contextBlock: res.contextBlock, hits: res.hits.map(legacySlimHit), note: '历史经验仅供参考，与当前工具实测冲突时以实测为准；过期经验可用 forget_experience(id) 删除' };
+          const hits = res.hits.map(slimHit);
+          return { ok: true, action: 'search', mode: res.mode, count: res.count, totalCandidates: res.totalCandidates, contextBlock: compactSearchContext(res.contextBlock, res.hits), hits, note: '历史经验仅供参考，与当前工具实测冲突时以实测为准；local_bm25 的 lexicalCoverage 是实际文字匹配加权比例，score 是排序分而非置信概率；世界记忆摘要截断时用 key 执行 recall 取完整内容；过期经验可用 forget_experience(id) 删除' };
         }
 
         case 'search_experiences':
@@ -578,7 +581,9 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
             limit: clampLimit(args['limit'], 10, 30),
             scopeMode: 'server',
           });
-          return { ok: true, action: 'recall', count: res.count, contextBlock: res.contextBlock, hits: res.hits.map(slimHit) };
+          if (res.mode !== 'local_bm25') return { ok: true, action: 'recall', count: res.count, contextBlock: res.contextBlock, hits: res.hits.map(legacySlimHit) };
+          const hits = res.hits.map(slimHit);
+          return { ok: true, action: 'recall', count: res.count, contextBlock: compactSearchContext(res.contextBlock, res.hits), hits, note: '词法覆盖度不是语义置信概率；世界记忆摘要截断时用 key 执行 recall 取完整内容。' };
         }
 
         case 'stations':
@@ -818,7 +823,21 @@ export function createMemoryToolSystem(deps: MemoryToolDependencies): MemoryTool
   return { handler, wrap, invalidate };
 }
 
-function slimHit(hit: unknown): Record<string, unknown> {
+/** Keep ordinary search previews in hits instead of repeating long world notes in contextBlock. */
+function compactSearchContext(context: string, hits: readonly RagHit[]): string {
+  if (!hits.some((hit) => hit.domain === 'world')) return context;
+  return hits.slice(0, 10).map((hit, idx) => {
+    if (hit.domain !== 'world') {
+      const dist = hit.distance !== null ? ` (${hit.distance}m)` : '';
+      return `${idx + 1}. ${hit.summary}${dist} [score=${hit.score}]`;
+    }
+    const data = isRecord(hit.data) ? hit.data : null;
+    const key = text(data?.['key']);
+    return `${idx + 1}. [world/${text(data?.['category'])}] ${key}（详情见 hits.summary；完整记录按 key recall） [score=${hit.score}]`;
+  }).join('\n');
+}
+
+function legacySlimHit(hit: unknown): Record<string, unknown> {
   if (!isRecord(hit)) return {};
   const data = isRecord(hit['data']) ? hit['data'] : null;
   const rawId = text(hit['id']).replace(/^experience:/, '');
@@ -829,6 +848,33 @@ function slimHit(hit: unknown): Record<string, unknown> {
     ...(data?.['lessons'] ? { lessons: data['lessons'] } : {}),
     ...(hit['pos'] ? { pos: hit['pos'] } : {}),
     ...(typeof hit['score'] === 'number' ? { score: Math.round(hit['score'] * 100) / 100 } : {}),
+  };
+}
+
+function slimHit(hit: unknown): Record<string, unknown> {
+  if (!isRecord(hit)) return {};
+  const data = isRecord(hit['data']) ? hit['data'] : null;
+  const rawId = text(hit['id']).replace(/^experience:/, '');
+  const world = hit['domain'] === 'world';
+  // World key/category/position have independent fields; do not consume the
+  // note budget by repeating those prefixes, especially for waypoint routes.
+  const fullSummary = world && text(data?.['note']) !== '' ? text(data?.['note']) : text(hit['summary']);
+  const summaryTruncated = fullSummary.length > 320;
+  return {
+    ...(rawId ? { id: rawId } : {}),
+    domain: hit['domain'],
+    summary: world && summaryTruncated ? `${fullSummary.slice(0, 317)}...` : fullSummary.slice(0, 320),
+    ...(world ? {
+      key: text(data?.['key']),
+      category: text(data?.['category']),
+      updatedAt: text(hit['updatedAt']) || null,
+      summaryTruncated,
+    } : {}),
+    ...(data?.['lessons'] ? { lessons: data['lessons'] } : {}),
+    ...(hit['pos'] ? { pos: hit['pos'] } : {}),
+    ...(typeof hit['score'] === 'number' ? { score: Math.round(hit['score'] * 100) / 100 } : {}),
+    ...(typeof hit['lexicalCoverage'] === 'number' ? { lexicalCoverage: hit['lexicalCoverage'] } : {}),
+    ...(Array.isArray(hit['matchedTerms']) ? { matchedTerms: hit['matchedTerms'] } : {}),
   };
 }
 

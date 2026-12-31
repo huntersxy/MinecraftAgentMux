@@ -355,6 +355,16 @@ export class MemoryHub {
       const pos = entry.pos ?? toVec3(valueObj?.['origin']) ?? toVec3(valueObj?.['pos'])
         ?? toVec3(valueObj?.['center']);
       const text = [entry.key, entry.category, entry.note, valText].filter(Boolean).join(' ');
+      // Explicit aliases are local lexical evidence only. No translation,
+      // namespace guessing or mutation of persisted memory/embedding text.
+      const aliasValues: unknown = valueObj?.['aliases'];
+      const aliasList: unknown[] = Array.isArray(aliasValues) ? aliasValues.slice(0, 8) : [];
+      const aliases = [
+        valueObj?.['name'], valueObj?.['alias'],
+        ...aliasList,
+      ].filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+        .map((value) => value.trim().slice(0, 128));
+      const lexicalTitle = [entry.key, entry.category, ...aliases].filter(Boolean).join(' ');
       const summary = `[world/${entry.category || 'general'}] ${entry.key}${posLabel(pos)}${entry.note ? `: ${entry.note}` : ''}`;
       docs.push({
         docId: `world:${scopeKey(scope)}:${entry.key}`,
@@ -364,6 +374,7 @@ export class MemoryHub {
         pos: pos ?? null,
         updatedAt: entry.updatedAt || entry.createdAt || null,
         text,
+        lexicalTitle,
         textHash: this.hash(text),
         summary,
         data: {
