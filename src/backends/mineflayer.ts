@@ -1192,6 +1192,13 @@ export class MineflayerBackend extends EventEmitter {
   private _attachPersistentListeners(): void {
     const bot = this.bot;
     if (!bot) return;
+    let source: {
+      at: number;
+      damageType: string | null;
+      attacker: UnknownRecord | null;
+      directEntity: UnknownRecord | null;
+      sourcePosition: { x: number; y: number; z: number } | null;
+    } | null = null;
     bot.on('error', (err: unknown): void => {
       const msg = errorMessage(err);
       this.lastError = msg;
@@ -1223,6 +1230,7 @@ export class MineflayerBackend extends EventEmitter {
     });
     bot.on('spawn', (): void => {
       this.spawnCount += 1;
+      source = null;
       this.inWorld = true;
       this._readyWindow = null;
       this.emit('gameEvent', { type: 'respawn', data: { spawnCount: this.spawnCount } });
@@ -1233,6 +1241,7 @@ export class MineflayerBackend extends EventEmitter {
     bot.on('windowClose', (): void => {
       this._readyWindow = null;
     });
+    let observedDeathSpawn: number | null = null;
     bot.on('death', (): void => {
       this.logger.info('mineflayer bot died');
       const now = Date.now();
@@ -1253,6 +1262,29 @@ export class MineflayerBackend extends EventEmitter {
         position: posObj(deathPosition),
       };
       this._pendingDeathMessage = null;
+      // A death callback identifies our own player; a chat broadcast does not.
+      // Use only an as-yet-unconsumed recent damage packet, not the previous
+      // non-fatal hit or nearby entities, to describe its possible cause.
+      const observedCause = source !== null && now >= source.at && now - source.at <= 1500 ? source : null;
+      const ownName = bot.username ?? this.username;
+      const ownPosition = posObj(deathPosition);
+      const dimension = bot.game?.dimension;
+      const observedDeath = this.bot === bot && observedDeathSpawn !== this.spawnCount
+        && ownName && dimension && ownPosition && this.connectedAt
+        ? {
+          eventKey: `${this.connectedAt}:${String(this.spawnCount)}:${String(now)}`,
+          at: now,
+          actorName: ownName,
+          actorUuid: bot.player?.uuid ?? null,
+          dimension,
+          worldId: this.worldIdentity?.hashedSeed !== null ? this.worldIdentity?.id ?? null : null,
+          position: ownPosition,
+          damageType: observedCause?.damageType ?? null,
+          attacker: observedCause?.attacker ?? null,
+          causeObservedAt: observedCause?.at ?? null,
+        }
+        : null;
+      if (observedDeath !== null) observedDeathSpawn = this.spawnCount;
       this.emit('gameEvent', {
         type: 'death',
         data: {
@@ -1262,18 +1294,12 @@ export class MineflayerBackend extends EventEmitter {
           attacker: recentDmg?.['attacker'] ?? null,
           directEntity: recentDmg?.['directEntity'] ?? null,
           ...context,
+          ...(observedDeath !== null ? { observedSelfDeath: observedDeath } : {}),
         },
       });
     });
 
     let prevHealth: number | null = typeof bot.health === 'number' ? bot.health : null;
-    let source: {
-      at: number;
-      damageType: string | null;
-      attacker: UnknownRecord | null;
-      directEntity: UnknownRecord | null;
-      sourcePosition: { x: number; y: number; z: number } | null;
-    } | null = null;
     const summarizeEntity = (e: MineflayerEntityLike | undefined): UnknownRecord | null => {
       if (!e || e === bot.entity) return null;
       return {
