@@ -23,6 +23,7 @@ import {
 import type { MemoryModule } from '../modules/memory/index.ts';
 import {
   createZoneManager,
+  projectZoneHotspotForActor,
   type ContextPacket,
   type Vec3,
   type ZoneAwarenessSummary,
@@ -731,6 +732,10 @@ export function buildAppWiringServices(deps: AppWiringDeps): AppServerServices {
     logger,
     ...(core.atlasRepository !== null ? { atlas: core.atlasRepository } : {}),
     getMapService: () => manager.current()?.runtime.mapService,
+    projectZoneHotspot: (record) => {
+      const active = manager.current();
+      return active?.scopeKey === record.scopeKey ? active.runtime.zoneManager.projectHotspot(record) : projectZoneHotspotForActor(record);
+    },
     getAssetCache: () => manager.current()?.runtime.assetCache ?? null,
     session: {
       currentScope: () => manager.current()?.identity ?? null,

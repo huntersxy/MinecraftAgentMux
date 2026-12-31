@@ -133,6 +133,8 @@ export interface MarkedZone {
   readonly policy: ZonePolicy;
   readonly policyOverrides?: ZonePolicyOverrides;
   readonly affiliation: Affiliation;
+  /** Actor that asserted a private zone; ownerRef is only descriptive. */
+  readonly selfActorRef?: string;
   readonly ownerRef?: string;
   readonly note?: string;
   readonly signTexts?: readonly string[];
@@ -336,6 +338,50 @@ export function resolveZonePolicy(
 
 export function defaultBufferRadiusForKind(kind: ZoneKind): number {
   return DEFAULT_ZONE_SPECS[kind].bufferRadius;
+}
+
+/** Prefer the server-reported UUID. Exact observed names are the fallback for backends lacking one. */
+export function zoneActorRefFromIdentity(uuid?: string, name?: string): string | undefined {
+  const normalizedUuid = uuid?.trim().replaceAll('-', '').toLowerCase();
+  if (normalizedUuid !== undefined && /^[0-9a-f]{32}$/.test(normalizedUuid)) {
+    return `uuid:${normalizedUuid}`;
+  }
+  const normalizedName = name?.trim();
+  return normalizedName !== undefined && normalizedName !== '' ? `name:${normalizedName}` : undefined;
+}
+
+/** Persisted identity tokens are tagged; do not conflate case-distinct offline account names. */
+export function normalizeZoneActorRef(value: string | undefined): string | undefined {
+  if (value?.startsWith('uuid:') === true) return zoneActorRefFromIdentity(value.slice(5));
+  if (value?.startsWith('name:') === true) return zoneActorRefFromIdentity(undefined, value.slice(5));
+  return undefined;
+}
+
+/** Keep the canonical zone unchanged; apply private-zone policy in the viewer's perspective. */
+export function projectZoneForActor(zone: MarkedZone, actorRef?: string): MarkedZone {
+  if (zone.affiliation !== 'self') return zone;
+  const actor = normalizeZoneActorRef(actorRef);
+  if (actor !== undefined && normalizeZoneActorRef(zone.selfActorRef) === actor) return zone;
+  const policy = { ...DEFAULT_ZONE_SPECS.player_build.policy, allowEnter: zone.policy.allowEnter };
+  return { ...zone, affiliation: 'discovered', policy, policyOverrides: policy };
+}
+
+/** Projection for persisted fallback views (never write this projection back to the atlas). */
+export function projectZoneHotspotForActor(record: AtlasHotspotRecord, actorRef?: string): AtlasHotspotRecord {
+  // Archived/resolved records are still visible in historical map views.
+  const zone = zoneFromAtlasHotspot({ ...record, status: 'active' });
+  if (zone === null) return record;
+  const projected = projectZoneForActor(zone, actorRef);
+  if (projected === zone) return record;
+  return {
+    ...record,
+    affiliation: projected.affiliation,
+    metadata: {
+      ...record.metadata,
+      [ZONE_METADATA_KEY]: serializeZoneMetadata(projected),
+      policySummary: formatZonePolicySummary(projected),
+    },
+  };
 }
 
 export function defaultAffiliationForKind(kind: ZoneKind): Affiliation {
@@ -1216,6 +1262,9 @@ export function planMineShaftSteps(
 
 export function formatZonePolicySummary(zone: MarkedZone): string {
   const parts: string[] = [];
+  if ((zone.kind === 'base' || zone.kind === 'mine') && zone.affiliation === 'discovered') {
+    parts.push('其他角色或归属未确认，仅观察');
+  }
   const p = zone.policy;
   if (!p.allowEnter) parts.push('禁止进入');
   if (p.miningPreferred) parts.push('优先采矿/深矿井');
@@ -1240,12 +1289,12 @@ export function zoneToPerceivedPlace(zone: MarkedZone): PerceivedPlace {
     affiliation: zone.affiliation,
     position: copyVec3(zone.centroid),
     confidence: zone.confidence,
-    ...(zone.ownerRef !== undefined ? { actorRef: zone.ownerRef, actorName: zone.ownerRef } : {}),
+    ...(zone.selfActorRef !== undefined ? { actorRef: zone.selfActorRef } : {}),
     detail: { text, zoneKind: zone.kind, zoneOrigin: zone.origin },
   }));
   return {
     id: zone.id,
-    type: zoneKindToPlaceType(zone.kind),
+    type: zone.kind === 'base' && zone.affiliation !== 'self' ? 'building' : zoneKindToPlaceType(zone.kind),
     label: zone.label,
     affiliation: zone.affiliation,
     bounds: copyBounds(zone.bounds),
@@ -1278,6 +1327,7 @@ export function serializeZoneMetadata(zone: MarkedZone): Readonly<Record<string,
     policy: { ...zone.policy },
     ...(zone.policyOverrides !== undefined ? { policyOverrides: { ...zone.policyOverrides } } : {}),
     affiliation: zone.affiliation,
+    ...(zone.selfActorRef !== undefined ? { selfActorRef: zone.selfActorRef } : {}),
     ...(zone.ownerRef !== undefined ? { ownerRef: zone.ownerRef } : {}),
     ...(zone.note !== undefined ? { note: zone.note } : {}),
     ...(zone.signTexts !== undefined && zone.signTexts.length > 0 ? { signTexts: [...zone.signTexts] } : {}),
@@ -1448,6 +1498,9 @@ export function zoneFromAtlasHotspot(record: AtlasHotspotRecord): MarkedZone | n
     }
   }
   const affiliation = record.affiliation ?? defaultAffiliationForKind(rawKind);
+  const selfActorRef = typeof rawZone?.['selfActorRef'] === 'string'
+    ? normalizeZoneActorRef(rawZone['selfActorRef'])
+    : undefined;
 
   return {
     id: record.id,
@@ -1460,6 +1513,7 @@ export function zoneFromAtlasHotspot(record: AtlasHotspotRecord): MarkedZone | n
     policy,
     ...(policyOverrides !== undefined ? { policyOverrides } : {}),
     affiliation,
+    ...(selfActorRef !== undefined ? { selfActorRef } : {}),
     ...(ownerRef !== undefined ? { ownerRef } : {}),
     ...(note !== undefined ? { note } : {}),
     ...(signTexts.length > 0 ? { signTexts } : {}),

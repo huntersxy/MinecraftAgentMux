@@ -128,6 +128,7 @@ export function createZoneHandler(deps: ZoneHandlerDependencies = {}): ZoneHandl
       throw bindingUnavailable('mc_zone', 'zone manager');
     }
     const action: ZoneToolAction = args.action ?? 'list';
+    const admin = (ctx.audience ?? ctx.caller?.audience) === 'admin';
     const actionCtx = toActionContext(ctx, {
       tool: 'mc_zone',
       ...(fallbackIdentity !== undefined ? { fallbackIdentity } : {}),
@@ -190,7 +191,7 @@ export function createZoneHandler(deps: ZoneHandlerDependencies = {}): ZoneHandl
           ...(args.ownerRef !== undefined ? { ownerRef: args.ownerRef } : {}),
           ...(args.note !== undefined ? { note: args.note } : {}),
           ...(args.mineShaft !== undefined ? { mineShaft: args.mineShaft } : {}),
-        });
+        }, { admin });
         return {
           ok: true,
           action: 'mark',
@@ -213,7 +214,7 @@ export function createZoneHandler(deps: ZoneHandlerDependencies = {}): ZoneHandl
           ...(args.ownerRef !== undefined ? { ownerRef: args.ownerRef } : {}),
           ...(args.note !== undefined ? { note: args.note } : {}),
           ...(args.mineShaft !== undefined ? { mineShaft: args.mineShaft } : {}),
-        });
+        }, { admin });
         if (updated === null) {
           return {
             ok: false,
@@ -234,7 +235,7 @@ export function createZoneHandler(deps: ZoneHandlerDependencies = {}): ZoneHandl
         if (args.zoneId === undefined || args.zoneId.trim() === '') {
           throw new AgentError(CODES.INVALID_ARGS, `mc_zone action="${action}" requires zoneId`);
         }
-        const removed = await manager.deleteZone(args.zoneId);
+        const removed = await manager.deleteZone(args.zoneId, { admin });
         if (removed && deps.onZoneDeleted) {
           await deps.onZoneDeleted(args.zoneId).catch(() => undefined);
         }

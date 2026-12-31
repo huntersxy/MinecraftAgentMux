@@ -308,6 +308,8 @@ export interface SessionRuntimeOptions {
   readonly scope?: WorldSignalScope;
   /** Companion/self player name for passive normalization. */
   readonly username?: string;
+  /** Server-observed actor token for private zones; independent of display labels. */
+  readonly zoneActorRef?: string;
   /** Injected navigation service (overrides the adapter-backed navigation). */
   readonly navigation?: SessionNavigationOverride | null;
   /** Injected search service (overrides the atlas/live-scanner-backed service). */
@@ -752,28 +754,12 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     world: worldModel,
     atlas: atlasRepository,
     scopeKey,
+    ...(options.zoneActorRef !== undefined ? { selfActorRef: options.zoneActorRef } : {}),
     ...(logger !== undefined ? { logger } : {}),
   });
   await zoneManager.hydrateFromAtlas();
-  if (memory !== null) {
-    try {
-      const scope = {
-        serverKey: identity.serverKey,
-        dimension: identity.dimension,
-        ...(identity.worldId !== undefined ? { worldId: identity.worldId } : {}),
-      };
-      const [stationPlacements, placedPlacements] = await Promise.all([
-        memory.world.findPlacements({ scope, category: 'station', limit: 512 }),
-        memory.world.findPlacements({ scope, category: 'placed', limit: 512 }),
-      ]);
-      zoneManager.recordSelfPlacements([
-        ...stationPlacements.map((entry) => entry.pos),
-        ...placedPlacements.map((entry) => entry.pos),
-      ]);
-    } catch (error: unknown) {
-      logDebug(logger, 'session-runtime: self placement hydration failed', { error: errorMessage(error) });
-    }
-  }
+  // Shared world placement entries do not identify the actor; only actor-scoped
+  // zone metadata may suppress discovery as a self-placement.
 
   /* 1. Raw backend guard + adapter (never imports legacy, never owns lifecycle). */
   let rawBackend: RawGameBackend | null = null;

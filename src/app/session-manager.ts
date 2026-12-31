@@ -19,7 +19,7 @@
  */
 import type { EnvPort, LoggerPort, SessionIdentity } from '../ports/index.ts';
 import { AgentError, CODES, toAgentError, type AgentErrorJson } from '../shared/errors.ts';
-import { perceptionScopeKey } from '../modules/perception/index.ts';
+import { perceptionScopeKey, zoneActorRefFromIdentity } from '../modules/perception/index.ts';
 import {
   createSessionRuntime,
   type SessionCoreDeps,
@@ -157,7 +157,7 @@ export interface SessionControlHooks {
 }
 
 /** Runtime options forwarded to `createSessionRuntime` (core/backend/identity are supplied by the manager). */
-export type SessionRuntimeOverrides = Omit<SessionRuntimeOptions, 'core' | 'backend' | 'identity'>;
+export type SessionRuntimeOverrides = Omit<SessionRuntimeOptions, 'core' | 'backend' | 'identity' | 'zoneActorRef'>;
 
 /** Construction options for {@link createSessionManager}. */
 export interface SessionManagerOptions {
@@ -297,6 +297,7 @@ async function disconnectBackendSafely(
 /* -------------------------------------------------------------------------- */
 
 interface ActiveSession extends ActiveSessionSnapshot {
+  readonly zoneActorRef: string | undefined;
   readonly requestedUsername: string;
   readonly auth: string | undefined;
   readonly version: string | undefined;
@@ -317,11 +318,12 @@ interface RuntimeOptionsContext {
   readonly identity: SessionIdentity;
   readonly owner: SessionOwnerRef | undefined;
   readonly username: string | undefined;
+  readonly zoneActorRef: string | undefined;
   readonly logger: LoggerPort | undefined;
 }
 
 function buildRuntimeOptions(context: RuntimeOptionsContext): SessionRuntimeOptions {
-  const { runtimeOptions, core, backend, identity, owner, username, logger } = context;
+  const { runtimeOptions, core, backend, identity, owner, username, zoneActorRef, logger } = context;
   const runtimeLogger = runtimeOptions?.logger ?? logger;
   return {
     ...runtimeOptions,
@@ -330,6 +332,7 @@ function buildRuntimeOptions(context: RuntimeOptionsContext): SessionRuntimeOpti
     identity,
     ...(owner !== undefined ? { owner } : {}),
     ...(username !== undefined && username !== '' ? { username } : {}),
+    ...(zoneActorRef !== undefined ? { zoneActorRef } : {}),
     ...(runtimeLogger !== undefined ? { logger: runtimeLogger } : {}),
   };
 }
@@ -643,7 +646,9 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
         ?? connectedOwner
         ?? optionConfigOwner;
       const connectedUsername = stringField(connectedRecord, 'username');
-      const username = runtimeOptions?.username ?? connectedUsername ?? request.username;
+      const observedUsername = stringField(state ?? {}, 'username') ?? stringField(state ?? {}, 'playerName');
+      const username = observedUsername ?? connectedUsername ?? runtimeOptions?.username ?? request.username;
+      const zoneActorRef = zoneActorRefFromIdentity(stringField(state ?? {}, 'uuid'), observedUsername);
       const backendKind = stringField(connectedRecord, 'backendKind')
         ?? stringField(asRecord(rawBackend), 'name')
         ?? (request.modeKind === 'auto' ? 'custom' : request.mode);
@@ -657,6 +662,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
         identity,
         owner,
         username,
+        zoneActorRef,
         logger,
       }));
       runtime.start();
@@ -675,6 +681,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
         host: request.host,
         port: request.port,
         username: username ?? '',
+        zoneActorRef,
         requestedUsername: stringField(connectedRecord, 'requestedUsername') ?? request.username ?? username ?? '',
         ...(owner !== undefined ? { owner } : {}),
         connectedAt,
@@ -856,7 +863,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
           if (await previous.isBusyForReload()) return deferred();
           replacement = await module.createSessionRuntime({
             ...buildRuntimeOptions({ core, runtimeOptions, backend: session.backend, identity: session.identity,
-              owner: session.owner, username: session.username, logger }),
+              owner: session.owner, username: session.username, zoneActorRef: session.zoneActorRef, logger }),
             droneRecorder: previous.droneRecorder,
           });
           startIdle = previous.idleController?.summary().active === true;
