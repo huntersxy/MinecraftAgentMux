@@ -71,7 +71,7 @@ export const getTool = defineTool({
   category: 'advanced',
   title: 'Pick up nearby drops or take items from a container',
   description:
-    '把物品拿到背包里（自动校验数量变化）：① 捡地上掉落物 {"from":"drops","radius":16}（全捡附近安全掉落）或加 item/count 筛选，如 {"from":"drops","item":"oak_log","count":16}；'
+    '把物品拿到背包里（自动校验数量变化）：① 捡地上掉落物 {"from":"drops","radius":16}（全捡附近安全干地掉落，不自动涉水）或加 item/count 筛选，如 {"from":"drops","item":"oak_log","count":16}；'
     + '② 从容器拿物：优先传 mc_search 返回的 {"id":"结果id","count":16}，或传 item + from:"containers"。注意：from 不是 "drops" 时，id 和 item 至少要传一个。',
   inputSchema: z.object({
     id: z.union([z.string().min(1), z.number().int()]).optional().describe('Result id from mc_search (preferred for containers)'),

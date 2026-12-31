@@ -332,7 +332,7 @@ export const digTool = defineTool({
   inputSchema: z.object({
     target: digTargetSchema.optional().describe('Block to dig; omit for the block under the crosshair'),
     holdMs: z.number().int().min(0).max(300000).optional().describe('Maximum hold time per block in ms'),
-    allowDrop: z.boolean().optional().describe('Leave drops on the ground instead of collecting them (default false: automatically walk over and collect drops after digging)'),
+    allowDrop: z.boolean().optional().describe('Leave drops on the ground instead of collecting them (default false: automatically collect safely reachable dry drops after digging; no automatic swimming)'),
   }),
   annotations: { ...DESTRUCTIVE_ANNOTATIONS, openWorldHint: true },
   requirements: { scope: 'in-world', backendCapabilities: ['dig'] },

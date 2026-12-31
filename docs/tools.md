@@ -133,6 +133,16 @@ Mineflayer 的显式小范围方块详情（`action:"blocks"`，指定 `bounds`�
 
 ---
 
+### 掉落物拾取的水域安全边界
+
+`mc_dig` 的默认自动拾取和 `mc_get({from:"drops"})` 只主动接近可安全到达的干地掉落物。跳过水中/岩浆中掉落物；寻路必须使用已确认干燥的脚部、头部及支撑方块，路径中重新检查，水接触或危险状态时停止。普通干地拾取仍以背包实际净增验证。挖掘成功不等于掉落物已收集，检查 `collectedDrops` / `remainingDrops` / `skippedDrops`，例如原因 `IN_WATER`。有明确水中活动目的时，仍可通过显式 `mc_move` 或 `mc_goto({allowWater:true,...})` 和 `mc_dig({allowDrop:true,...})` 操作；拾取不会自行追入水中。
+
+### 生存：水中脱困
+
+`mc_survival({preset:"mc_survival_escape_to_shore",args:{radius:8,timeoutMs:15000}})` 是显式调用的内置脱困流程，采用独立内置名称，不改写已有自定义预设，也不改变常驻 reflex/idle 的触发条件。优先以短上浮动作恢复呼吸；只有完整观测到头顶水/空气时才上浮，遇到遮挡或未知地形停止。恢复呼吸后在有限的附近方块盒中寻找干燥、足够净空的落脚点，检查区域进入权限，交给现有安全寻路（允许水路，不允许挖放）。仅当实时状态确认完全离水且站稳时，`result.escaped=true`；仍在水中但能呼吸时 `breathing=true` 只是部分恢复，不代表脱险。缺失实时水状态或方块覆盖、冰下封闭、深水无可达岸等情况会明确报告失败或能力不可用，不盲目朝某方向长冲刺。支持现有生存任务的取消与预算约束，调用者仍需查看实际输出。
+
+---
+
 ## 5. 预设：双形态与生效规则
 
 - **内置预设**：随仓库源码版本化（`src/modules/automation/builtin-presets.ts`），只读、不写数据库。当前内置：`mc_fishing_default`（默认钓鱼流程：status → 装备鱼竿 → 找水域 → 3 次 cast/wait/reel）、`mc_fishing_patience`（更长等待/更耐心的变体）。类别 `fishing` 的配置含 `rod`、`waterSearchRadius`、`autoEquipRod`。

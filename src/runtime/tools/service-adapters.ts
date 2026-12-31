@@ -327,6 +327,7 @@ export function createGetHandler(
             { item: args.item, count: args.count, radius: args.radius ?? 16 },
             actionCtx,
           );
+          if (typeof pickedFromDrops['movementStopped'] === 'string') return pickedFromDrops;
           const got = typeof pickedFromDrops['withdrawn'] === 'number' ? pickedFromDrops['withdrawn'] : 0;
           if (got >= args.count && pickedFromDrops['ok'] === true) {
             return pickedFromDrops;
@@ -359,6 +360,7 @@ export function createGetHandler(
           dropsPickup: pickedFromDrops,
         };
       }
+      return { ...containerRes, dropsPickup: pickedFromDrops };
     }
     return containerRes;
   };

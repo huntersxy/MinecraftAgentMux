@@ -587,8 +587,8 @@ function normalizeBackendState(rawValue: unknown, action = 'state'): BackendStat
     food: readFiniteNumber(rawValue, 'food'),
     oxygen: readFiniteNumber(rawValue, 'oxygen'),
     onGround: toBoolean(rawValue['onGround']),
-    inWater: toBoolean(rawValue['inWater']),
-    inLava: toBoolean(rawValue['inLava']),
+    inWater: toBoolean(rawValue['inWater']) ?? toBoolean(rawValue['isInWater']),
+    inLava: toBoolean(rawValue['inLava']) ?? toBoolean(rawValue['isInLava']),
     dead: toBoolean(rawValue['dead']),
     flying: toBoolean(rawValue['flying']),
     gameMode,
@@ -612,6 +612,7 @@ function normalizeNavigationState(rawValue: unknown): NavigationWorldState | nul
     onGround: snapshot.onGround,
     inLava: snapshot.inLava,
     inWater: snapshot.inWater,
+    headInWater: toBoolean(snapshot.raw['headInWater']),
     dead: snapshot.dead,
     flying: snapshot.flying,
     ...(vehicle !== undefined ? { vehicle } : {}),
@@ -3019,6 +3020,11 @@ export function createSessionBackendAdapter(
           skippedDrops.push({ entityId: drop.entityId, item: drop.item, position: drop.position, reason: 'IN_LAVA' });
           continue;
         }
+        if (drop.inWater) {
+          skippedIds.add(drop.entityId);
+          skippedDrops.push({ entityId: drop.entityId, item: drop.item, position: drop.position, reason: 'IN_WATER' });
+          continue;
+        }
         if (zoneGuard !== null) {
           const check = zoneGuard.checkAction(
             { x: Math.floor(drop.position.x), y: Math.floor(drop.position.y), z: Math.floor(drop.position.z) },
@@ -3040,26 +3046,37 @@ export function createSessionBackendAdapter(
       return usable;
     };
 
-    const initialCollectible = filterCollectible(initialList.drops);
-    if (initialCollectible.length === 0) {
-      return {
-        ok: false,
-        action: 'get',
-        from: 'drops',
-        item: wanted ?? 'any',
-        requested: targetCount ?? 1,
-        withdrawn: 0,
-        verified: false,
-        pickedUp: {},
-        totalPickedUp: 0,
-        remainingDrops: [],
-        skippedDrops,
-        reason: skippedDrops.length > 0 ? skippedDrops[0]?.reason ?? 'NO_REACHABLE_DROPS' : 'NO_DROPS_FOUND',
-        message: skippedDrops.length > 0
-          ? `Nearby drops could not be entered safely (${skippedDrops.map((s) => `${s.item}:${s.reason}`).join(', ')})`
-          : `No dropped ${wanted ?? 'items'} found within ${radius} blocks`,
-      };
-    }
+    // An ordinary pickup is not an instruction to swim. Do not continue
+    // movement after entering water, even when a previous approach started dry.
+    const pickupSafety: { stopped: string | null } = { stopped: null };
+    const readDryState = async (): Promise<BackendStateSnapshot | null> => {
+      assertContext('collect_drops', ctx, clock);
+      const stateFn = raw.state;
+      let state: BackendStateSnapshot | null = null;
+      try {
+        if (stateFn !== undefined) {
+          state = normalizeBackendState(
+            await runWithContext('drops.state', ctx, clock, () => stateFn.call(raw)),
+            'state',
+          );
+        }
+      } catch {
+        assertContext('collect_drops', ctx, clock);
+      }
+      if (!state?.position || state.inWater === null || state.inWorld === false) {
+        pickupSafety.stopped = 'PICKUP_STATE_UNAVAILABLE';
+      } else if (state.inWater || state.raw['headInWater'] === true) {
+        pickupSafety.stopped = 'PICKUP_UNSAFE_WATER';
+      } else if (state.inLava || state.dead || (state.health !== null && state.health <= 0)) {
+        pickupSafety.stopped = 'PICKUP_UNSAFE_STATE';
+      }
+      return pickupSafety.stopped === null ? state : null;
+    };
+    const distTo = (from: Vec3, to: Vec3): number =>
+      Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+
+    filterCollectible(initialList.drops);
+    await readDryState();
 
     let collectedSteps = 0;
     const countMatchedDelta = (afterCounts: Record<string, number>): number => {
@@ -3073,7 +3090,8 @@ export function createSessionBackendAdapter(
     };
 
     for (let step = 0; step < maxDrops; step += 1) {
-      assertContext('collect_drops', ctx, clock);
+      const self = await readDryState();
+      if (!self?.position) break;
       const currentList = step === 0
         ? initialList
         : await listDropsImpl({
@@ -3082,18 +3100,13 @@ export function createSessionBackendAdapter(
             limit: 32,
             ...(request.center !== undefined ? { center: request.center } : {}),
           }, ctx);
-      const candidates = filterCollectible(currentList.drops);
-      const nextDrop = candidates[0];
+      const nextDrop = filterCollectible(currentList.drops)[0];
       if (nextDrop === undefined) break;
-
-      const maxTriesFor = (d: NormalizedDrop): number => (d.inWater ? 3 : 1);
       const prevTries = attemptCount.get(nextDrop.entityId) ?? 0;
-      if (prevTries >= maxTriesFor(nextDrop)) {
+      if (prevTries >= 1) {
         skippedIds.add(nextDrop.entityId);
         skippedDrops.push({
-          entityId: nextDrop.entityId,
-          item: nextDrop.item,
-          position: nextDrop.position,
+          entityId: nextDrop.entityId, item: nextDrop.item, position: nextDrop.position,
           reason: 'UNCOLLECTED_AFTER_APPROACH',
           navError: lastNavErrorByDrop.get(nextDrop.entityId) ?? null,
         });
@@ -3101,7 +3114,6 @@ export function createSessionBackendAdapter(
       }
       attemptCount.set(nextDrop.entityId, prevTries + 1);
 
-      // Water currents drift floating drops; re-resolve the live entity position by id.
       const readLiveDrop = async (): Promise<NormalizedDrop | null> => {
         const live = await listDropsImpl({
           ...(wanted !== null ? { item: wanted } : {}),
@@ -3109,118 +3121,57 @@ export function createSessionBackendAdapter(
           limit: 32,
           ...(request.center !== undefined ? { center: request.center } : {}),
         }, ctx);
-        return live.drops.find((d) => d.entityId === nextDrop.entityId) ?? null;
+        return filterCollectible(live.drops.filter((d) => d.entityId === nextDrop.entityId))[0] ?? null;
       };
 
-      const readSelfPos = async (): Promise<Vec3 | null> => {
-        const stateFn = raw.state;
-        if (stateFn === undefined) return null;
-        const st = normalizeBackendState(
-          await runWithContext('drops.state', ctx, clock, () => stateFn.call(raw)),
-          'state',
-        );
-        return st?.position ?? null;
-      };
-      const distTo = (from: Vec3 | null, to: Vec3): number => from
-        ? Math.hypot(to.x - from.x, to.y - from.y, to.z - to.z)
-        : Infinity;
-
-      let target = await readLiveDrop();
-      if (target === null) continue; // Despawned or picked up already.
-      let selfPos = await readSelfPos();
-      let movedOk = distTo(selfPos, target.position) <= 1.6;
-      if (navService !== null && distTo(selfPos, target.position) > 1.2) {
-        const isWet = target.inWater;
-        const approaches: readonly { readonly range: number; readonly allowBreak: boolean; readonly timeoutMs: number }[] = isWet
-          ? [
-              { range: 1.4, allowBreak: false, timeoutMs: 4000 },
-              { range: 1.8, allowBreak: true, timeoutMs: 4500 },
-              { range: 2.2, allowBreak: false, timeoutMs: 3500 },
-            ]
-          : [
-              { range: 1.4, allowBreak: false, timeoutMs: 4500 },
-              { range: 1.8, allowBreak: true, timeoutMs: 5000 },
-            ];
-        for (const approach of approaches) {
-          target = (await readLiveDrop()) ?? target;
-          try {
-            const goRes = await navService.goto({
-              target: {
-                kind: 'position',
-                x: target.position.x,
-                y: target.position.y,
-                z: target.position.z,
-              },
-              range: approach.range,
-              allowBreak: approach.allowBreak,
-              allowPlace: false,
-              timeoutMs: approach.timeoutMs,
-            }, ctx);
-            if (goRes.ok) {
-              movedOk = true;
-              break;
-            }
-            const code = (goRes as { error?: { code?: string; reason?: string } }).error;
-            lastNavErrorByDrop.set(nextDrop.entityId, String(goRes.reason ?? code?.reason ?? code?.code ?? goRes.message ?? 'GOTO_FAILED'));
-          } catch (e) {
-            lastNavErrorByDrop.set(nextDrop.entityId, e instanceof Error ? e.message : String(e));
-          }
-        }
-      }
-
-      // Live-tracking magnet nudges (wider reach and repeated bursts for drops floating in water).
-      for (let nudgeStep = 0; nudgeStep < (target.inWater ? 4 : 1); nudgeStep += 1) {
-        const fresh = await readLiveDrop();
-        if (fresh === null) { movedOk = true; break; } // Gone from world: picked up or despawned.
-        const curTarget = fresh;
-        target = curTarget;
-        selfPos = await readSelfPos();
-        if (raw.look === undefined || raw.move === undefined || selfPos === null) break;
-        const hDist = Math.hypot(curTarget.position.x - selfPos.x, curTarget.position.z - selfPos.z);
-        const vDiff = curTarget.position.y - selfPos.y;
-        const maxNudgeH = curTarget.inWater ? 7.5 : 3.4;
-        if (hDist <= 0.2 || hDist > maxNudgeH || Math.abs(vDiff) > 4.0) break;
+      // Replace open-loop magnet nudges with short, water-avoiding routes.
+      // A wider fallback preserves collection near uneven dry ground.
+      for (const approach of [
+        { range: 0.8, timeoutMs: 4500 },
+        { range: 1.4, timeoutMs: 3500 },
+      ]) {
+        const target = await readLiveDrop();
+        if (target === null) break;
+        const state = await readDryState();
+        if (!state?.position) break;
+        if (distTo(state.position, target.position) <= approach.range || navService === null) break;
         try {
-          await runWithContext('drops.look', ctx, clock, () => (raw.look as (...a: unknown[]) => unknown).call(raw, withContext({
-            x: curTarget.position.x,
-            y: curTarget.position.y,
-            z: curTarget.position.z,
-          }, ctx)));
-          const ticks = Math.max(6, Math.min(14, Math.round((Math.max(hDist, 1) / 4.2) * 20)));
-          await runWithContext('drops.nudge', ctx, clock, () => (raw.move as (...a: unknown[]) => unknown).call(raw, withContext({
-            forward: 1,
-            jump: vDiff > 0.3 || curTarget.inWater,
-            allowWater: true,
-            ticks,
-          }, ctx)));
-          movedOk = true;
-        } catch {
-          break;
+          const goRes = await navService.goto({
+            target: { kind: 'position', ...target.position },
+            range: approach.range,
+            allowBreak: false,
+            allowPlace: false,
+            allowWater: false,
+            dryOnly: true,
+            timeoutMs: approach.timeoutMs,
+          }, ctx);
+          const code = goRes.error?.reason ?? goRes.error?.code;
+          if (!goRes.ok) {
+            lastNavErrorByDrop.set(nextDrop.entityId, goRes.reason ?? code ?? goRes.message ?? 'GOTO_FAILED');
+            const danger = [goRes.reason, code].find((reason) => reason?.startsWith('DANGER_') === true || reason === 'DEATH');
+            if (danger !== undefined) pickupSafety.stopped = danger;
+          }
+          if (pickupSafety.stopped !== null || await readDryState() === null || goRes.ok) break;
+        } catch (e) {
+          assertContext('collect_drops', ctx, clock);
+          lastNavErrorByDrop.set(nextDrop.entityId, e instanceof Error ? e.message : String(e));
+          if (await readDryState() === null) break;
         }
-        await pause(200, ctx, 'collect_drops.waterTrack');
       }
-
-      await pause(300, ctx, 'collect_drops.magnet');
-      collectedSteps += 1;
-
-      selfPos = await readSelfPos();
-      target = (await readLiveDrop()) ?? target;
-      const playerDist = distTo(selfPos, target.position);
-      if (!movedOk && playerDist > 3.2) {
-        skippedIds.add(nextDrop.entityId);
+      if (pickupSafety.stopped !== null) {
         skippedDrops.push({
-          entityId: nextDrop.entityId,
-          item: nextDrop.item,
-          position: target.position,
-          reason: 'UNREACHABLE',
+          entityId: nextDrop.entityId, item: nextDrop.item, position: nextDrop.position,
+          reason: pickupSafety.stopped,
+          navError: lastNavErrorByDrop.get(nextDrop.entityId) ?? null,
         });
+        break;
       }
-
+      await pause(300, ctx, 'collect_drops.settle');
+      collectedSteps += 1;
+      if (await readDryState() === null) break;
       const midInv = await readInventoryCounts(ctx);
       if (targetCount !== null && countMatchedDelta(midInv.counts) >= targetCount) break;
-      if (midInv.emptySlots !== null && midInv.emptySlots <= 0 && wanted === null) {
-        if (prevTries >= 1) break;
-      }
+      if (midInv.emptySlots !== null && midInv.emptySlots <= 0 && wanted === null) break;
     }
 
     const afterInv = await readInventoryCounts(ctx);
@@ -3256,14 +3207,19 @@ export function createSessionBackendAdapter(
       pickedUp,
       totalPickedUp,
       steps: collectedSteps,
+      ...(pickupSafety.stopped !== null ? { movementStopped: pickupSafety.stopped } : {}),
       remainingDrops: afterList.drops,
       skippedDrops,
       ...(!ok
         ? {
-            reason: withdrawn > 0 ? 'QUANTITY_SHORTFALL' : 'NO_DROPS_COLLECTED',
+            reason: pickupSafety.stopped ?? (withdrawn > 0 ? 'QUANTITY_SHORTFALL' : skippedDrops[0]?.reason ?? (initialList.total === 0 ? 'NO_DROPS_FOUND' : 'NO_DROPS_COLLECTED')),
             message: withdrawn > 0
               ? `Picked up ${withdrawn} ${wanted ?? 'items'} from nearby drops (requested ${targetCount ?? initialList.totalCount})`
-              : `Could not collect nearby ${wanted ?? 'drops'} (inventory full or unreachable)`,
+              : pickupSafety.stopped !== null
+                ? `Pickup movement stopped: ${pickupSafety.stopped}`
+                : skippedDrops.length > 0
+                  ? `Skipped nearby drops: ${skippedDrops.map((drop) => `${drop.item}:${drop.reason}`).join(', ')}`
+                  : `Could not collect nearby ${wanted ?? 'drops'} (inventory full or unreachable)`,
           }
         : {}),
     };

@@ -65,6 +65,12 @@ export interface NormalizedBlockRecord {
   readonly standingHeight?: number;
 }
 
+/** A proven dry cell for strictly water-avoiding internal actions. */
+export function isKnownDryBlock(block: NormalizedBlockRecord | undefined): boolean {
+  const waterlogged = readField(block?.properties, 'waterlogged');
+  return block?.known === true && !isWaterBlockName(block.name) && waterlogged !== true && waterlogged !== 'true';
+}
+
 export type PathBlockMap = Map<string, NormalizedBlockRecord>;
 
 export type PlacementFace = 'up' | 'east' | 'west' | 'south' | 'north';
@@ -109,6 +115,8 @@ export interface PathfinderConfig {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
   readonly allowWater?: boolean;
+  /** Internal pickup policy: even shallow-water cells are excluded. */
+  readonly dryOnly?: boolean;
   readonly allowParkour: boolean;
   readonly allowSprint: boolean;
   readonly canOpenDoors: boolean;
@@ -697,6 +705,7 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       const sideA = blocks.get(blockKey(next.x, next.y, next.z));
       const sideB = blocks.get(blockKey(next.x, next.y + 1, next.z));
       const support = blocks.get(blockKey(next.x, next.y - 1, next.z));
+      if (config.dryOnly === true && ![sideA, sideB, support].every(isKnownDryBlock)) continue;
       // Only bridge a sampled, empty cell beside an existing support. Unknown
       // chunks must never turn into hypothetical floors.
       let place: PathPlacement | null = null;
@@ -869,6 +878,9 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
   if (!startFeet || !startHead || !startSupport) {
     return { ok: false, reason: 'WORLD_SAMPLE_INCOMPLETE', expanded: 0, path: [], bounds: box, sampled: map.size };
   }
+  if (cfg.dryOnly && ![startFeet, startHead, startSupport].every(isKnownDryBlock)) {
+    return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
+  }
   const avoidSet = new Set((cfg.blocksToAvoidBreaking ?? []).map((name) => normalizeBlockName(name)));
   // 1) Sub-block-height supports (farmland 0.9375, dirt_path 0.9375, slabs 0.5, soul_sand/mud/chests 0.875):
   //    entity.y has a fractional part > 0.25 inside the support voxel, so floor(y) lands on the solid
@@ -901,6 +913,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
           const cHead = map.get(blockKey(cx, cy + 1, cz));
           const cSupport = map.get(blockKey(cx, cy - 1, cz));
           if (!cFeet || !cHead || !cSupport) continue;
+          if (cfg.dryOnly && ![cFeet, cHead, cSupport].every(isKnownDryBlock)) continue;
           if (!isFree(cFeet) || !isFree(cHead) || !isSupport(cSupport, cfg)) continue;
           if (cfg.isProtected?.(cFeet)) continue;
           const dist = Math.hypot(rawStartX - (cx + 0.5), cy - rawStartY, rawStartZ - (cz + 0.5)) + Math.abs(cy - s.y) * 0.5;
@@ -917,6 +930,9 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
       startHead = best.head;
       startSupport = best.support;
     }
+  }
+  if (cfg.dryOnly && ![startFeet, startHead, startSupport].every(isKnownDryBlock)) {
+    return { ok: false, reason: 'START_BLOCKED', expanded: 0, path: [], bounds: box, sampled: map.size };
   }
   const inShallowWater = (isWaterBlockName(startFeet) || isWaterBlockName(startSupport))
     && (cfg.allowWater === true || (isFree(startHead) && !isWaterBlockName(startHead)))

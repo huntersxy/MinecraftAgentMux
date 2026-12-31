@@ -16,6 +16,7 @@ import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
   isHostileEntity,
+  isKnownDryBlock,
   normalizeBlockName,
   normalizeBlockRecord,
   planUnifiedPath,
@@ -132,6 +133,8 @@ export interface GotoArgs {
   readonly allowPlace?: boolean;
   /** Allow swimming/wading through water pools instead of detouring or failing. */
   readonly allowWater?: boolean;
+  /** Internal pickup policy: require dry routes and stop on water contact. */
+  readonly dryOnly?: boolean;
   /** Override configured hostile-mob avoidance for this call (e.g. false when engaging a mob in combat). */
   readonly avoidHostileMobs?: boolean;
   readonly background?: boolean;
@@ -369,6 +372,7 @@ interface NormalizedGotoOptions {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
   readonly allowWater: boolean;
+  readonly dryOnly: boolean;
   readonly avoidHostileMobs: boolean | undefined;
   readonly background: boolean;
   readonly emergencyEscape: boolean;
@@ -441,6 +445,7 @@ interface RunToGoalOptions {
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
   readonly allowWater?: boolean | undefined;
+  readonly dryOnly?: boolean | undefined;
   readonly avoidHostileMobs?: boolean | undefined;
   readonly stepMs?: number | undefined;
   readonly nodesPerPlan?: number | undefined;
@@ -754,7 +759,8 @@ function validateGotoArgs(args: GotoArgs): Parsed<NormalizedGotoOptions> {
       dimension: dimension.value,
       allowBreak: args.allowBreak === true,
       allowPlace: args.allowPlace === true,
-      allowWater: args.allowWater === true,
+      allowWater: args.allowWater === true && args.dryOnly !== true,
+      dryOnly: args.dryOnly === true,
       avoidHostileMobs: avoidHostileMobs.value,
       background: args.background === true,
       emergencyEscape: args.emergencyEscape === true,
@@ -2108,6 +2114,7 @@ export class NavigationService {
       allowBreak,
       allowPlace,
       allowWater: options.allowWater,
+      dryOnly: options.dryOnly,
       avoidHostileMobs: options.avoidHostileMobs,
       stepMs: options.stepMs,
       nodesPerPlan: options.nodesPerPlan,
@@ -2466,6 +2473,7 @@ export class NavigationService {
       allowBreak: options.allowBreak,
       allowPlace: options.allowPlace,
       allowWater: options.allowWater === true,
+      dryOnly: options.dryOnly === true,
       allowParkour: this.config.allowParkour,
       allowSprint: this.config.allowSprint,
       canOpenDoors: this.config.canOpenDoors && typeof this.deps.blockOps?.useBlock === 'function',
@@ -2632,6 +2640,9 @@ export class NavigationService {
       }
       const state = await this.groundedState(task, rawState);
       if (state === null) return null;
+      if (options.dryOnly && (state.inWater !== false || state.headInWater === true)) {
+        return { ok: false, reason: NAV_REASONS.DANGER_DROWNING, message: 'Dry-only route stopped: water contact or uncertain water state', ...(state.position ? { position: state.position } : {}) };
+      }
       const safety = await this.checkSafety(task, state);
       if (safety.danger) {
         const abort = this.safetyAbortInfo(task, safety.danger);
@@ -2786,7 +2797,7 @@ export class NavigationService {
         // that discrepancy; take a short, guarded in-cell centering step.
         if (result.reason === 'ARRIVED' && planned.segment.intermediate !== true
           && goal.kind === 'near' && stalledReplans < 3 && result.path[0] !== undefined) {
-          const centered = await this.centerInGoalCell(task, result.path[0], goal);
+          const centered = await this.centerInGoalCell(task, result.path[0], goal, options.dryOnly === true);
           if (centered === null) return null;
           if (centered) {
             stalledReplans += 1;
@@ -2892,12 +2903,13 @@ export class NavigationService {
     }
   }
 
-  private async centerInGoalCell(task: TaskRecord, cell: PathPosition, goal: PlannerGoal): Promise<boolean | null> {
+  private async centerInGoalCell(task: TaskRecord, cell: PathPosition, goal: PlannerGoal, dryOnly = false): Promise<boolean | null> {
     const state = await this.readState();
     const position = state?.position;
     if (!position || state.onGround !== true || state.inWater === true || state.inLava === true
       || state.flying === true || state.dead === true) return false;
     if (Math.floor(position.x) !== cell.x || Math.floor(position.z) !== cell.z) return false;
+    if (dryOnly && (state.inWater !== false || state.headInWater === true)) return false;
     const center = { x: cell.x + 0.5, y: acceptancePosition(state, goal)?.y ?? position.y, z: cell.z + 0.5 };
     if (!positionSatisfies(center, goal) || this.deps.checkEnter?.(center)?.allowed === false) return false;
     const cells = await this.readBlocksNormalized([
@@ -2912,6 +2924,7 @@ export class NavigationService {
     // obstructed cells should be handled by normal navigation/recovery.
     if (!support?.known || !isSolidSupportBlock(support)
       || !feet?.known || !feet.isAir || !head?.known || !head.isAir) return false;
+    if (dryOnly && ![support, feet, head].every(isKnownDryBlock)) return false;
     const surfaceY = support.y + (support.standingHeight ?? 1);
     if (Math.abs((state.actualPosition ?? position).y - surfaceY) > 0.125) return false;
     const safety = await this.checkSafety(task, state);
@@ -2978,6 +2991,9 @@ export class NavigationService {
     }
     for (let index = 1; index < path.length && index <= maxNodes; index += 1) {
       if (!this.checkpoint(task)) return null;
+      if (options.dryOnly && (currentState.inWater !== false || currentState.headInWater === true)) {
+        return { ok: false, reason: NAV_REASONS.DANGER_DROWNING, message: 'Dry-only route stopped: water contact or uncertain water state', state: currentState };
+      }
       const safety = await this.checkSafety(task, currentState);
       if (safety.danger) {
         const abort = this.safetyAbortInfo(task, safety.danger);
@@ -3449,6 +3465,18 @@ export class NavigationService {
         message: `Invalid navigation step (${dx}, ${next.y - from.y}, ${dz})`,
       };
     }
+    if (options.dryOnly) {
+      // Verify the destination immediately before each short movement, since
+      // fluid can change after planning. Unknown samples are not dry ground.
+      const positions = [-1, 0, 1].map((dy) => ({ x: next.x, y: next.y + dy, z: next.z }));
+      let samples: readonly NormalizedBlockRecord[] = [];
+      try { samples = await this.readBlocksNormalized(positions); } catch { /* Fail closed. */ }
+      if (!this.checkpoint(task)) return null;
+      if (positions.some((p) => {
+        const b = samples.find((sample) => sample.x === p.x && sample.y === p.y && sample.z === p.z);
+        return !isKnownDryBlock(b);
+      })) return { ok: false, reason: NAV_REASONS.NO_PATH, message: 'Dry-only route has wet or unknown destination' };
+    }
     // Aim toward the center of the next cell so the bot self-centers along the
     // path instead of hugging block edges (which causes corner snags and
     // accidental drift into adjacent water).
@@ -3473,7 +3501,7 @@ export class NavigationService {
       durationMs,
       signal: task.controller.signal,
       ...(climbing || startingInWater ? { jump: true } : {}),
-      allowWater: true,
+      allowWater: options.dryOnly !== true,
       ...(task.emergencyEscape ? { emergencyEscape: true } : {}),
       ...(this.config.allowSprint ? { sprint: false } : {}),
     };
@@ -3522,9 +3550,13 @@ export class NavigationService {
       state = await this.groundedState(task, state);
       if (state === null) return null;
     }
+    if (options.dryOnly && (state.inWater !== false || state.headInWater === true)) {
+      return { ok: false, reason: NAV_REASONS.DANGER_DROWNING, message: 'Dry-only route stopped: water contact or uncertain water state', state };
+    }
     const feet = state.position ? floorPosition(state.position) : null;
     if (
-      next.y > from.y
+      options.dryOnly !== true
+      && next.y > from.y
       && state.onGround === true
       && feet?.y === next.y
       && feet.x === from.x

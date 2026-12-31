@@ -2,12 +2,12 @@ import type { PresetCategoryManifest, PresetManifest } from './preset-types.ts';
 
 export const SURVIVAL_CATEGORY: PresetCategoryManifest = {
   category: 'survival', toolName: 'mc_survival', title: 'Scripted survival',
-  summary: 'Prefer a single script for multi-step work. Built-ins: mc_survival_chop_tree (fells vanilla & modded tall trees, auto-pillars up for high logs, cleans up scaffold and collects drops), mc_survival_iron (gathers iron), mc_survival_mine_shaft (excavates deep mine shaft in marked mine zone). Or pass {script:"async mc => { ... }"}. Check progress with {action:"status",taskId}.',
+  summary: 'Prefer a single script for multi-step work. Built-ins: mc_survival_escape_to_shore (bounded water rescue, confirmed air and dry shore), mc_survival_chop_tree (fells vanilla & modded tall trees, auto-pillars up for high logs, cleans up scaffold and collects drops), mc_survival_iron (gathers iron), mc_survival_mine_shaft (excavates deep mine shaft in marked mine zone). Or pass {script:"async mc => { ... }"}. Check progress with {action:"status",taskId}.',
   defaultFlow: [
     { title: 'Check supplies', detail: 'Reuse tools or gather wood and craft a pickaxe.', tools: ['mc_inventory', 'mc_craft'] },
     { title: 'Mine', detail: 'Locate a vein, approach, dig and count collected drops.', tools: ['mc_observe', 'mc_goto', 'mc_dig'] },
   ],
-  usage: ['mc_survival({preset:"mc_survival_iron",args:{ironCount:64},background:true})',
+  usage: ['mc_survival({preset:"mc_survival_escape_to_shore"}) leaves water using observed terrain; inspect result.escaped.', 'mc_survival({preset:"mc_survival_iron",args:{ironCount:64},background:true})',
     'mc_survival({action:"status",taskId}) returns the latest task. Stop with mc_stop({taskId}).'],
   customGuide: [
     'Pass script as an async JavaScript function expression. Use await mc.inventory({}), mc.observe({action:"blocks",blockTypes:["stone"]}), mc.goto({target,...}), mc.dig({target}), mc.craft({item,mode:"execute"}).',
@@ -724,4 +724,177 @@ export const SURVIVAL_CHOP_TREE: PresetManifest = {
   createdAt: '2026-12-28T00:00:00.000Z',
   updatedAt: '2026-12-28T00:00:00.000Z',
   tags: ['wood', 'tree', 'pillar', 'gather'],
+};
+
+// Local deterministic rescue. Use the existing cancellable tool gateway and
+// authoritative navigation guards instead of open-loop horizontal swimming.
+// A complete small-box observation is required before inferring empty cells.
+const escapeToShoreSource = `async (mc, params) => {
+  const now = Date.now;
+  const deadline = now() + params.timeoutMs;
+  const water = name => ['water','flowing_water','bubble_column'].includes(String(name).replace(/^minecraft:/,''));
+  const pos = p => ({x:Math.floor(p.x),y:Math.floor(p.y),z:Math.floor(p.z)});
+  const key = (x,y,z) => [x,y,z].join(',');
+  const finitePos = p => p && [p.x,p.y,p.z].every(Number.isFinite);
+  let state, pulses = 0, attempts = 0, observations = 0, lastFailure = null;
+  const readState = async () => {
+    const raw = await mc.observe({action:'state'});
+    const s = raw.state || raw;
+    if (raw.ok === false || s.inWorld !== true || s.dead === true || !finitePos(s.position)
+        || typeof s.inWater !== 'boolean' || typeof s.headInWater !== 'boolean') {
+      throw Error('WATER_STATE_UNAVAILABLE: live water/position telemetry required');
+    }
+    state = s;
+    return s;
+  };
+  const dry = () => state.inWater === false && state.headInWater === false && state.onGround === true;
+  const result = (reason) => ({
+    ok: dry(), escaped: dry(), reason, breathing: state.headInWater === false,
+    inWater: state.inWater, onGround: state.onGround ?? null, oxygen: state.oxygen ?? null,
+    position: state.position, pulses, attempts, observations, lastFailure,
+  });
+  // Missing cells are air only for a fully observed, unfiltered, untruncated
+  // rectangular sample. The backend caps positions at 128; every box fits.
+  const scan = async (min,max) => {
+    if (now() >= deadline) return null;
+    const center = pos({x:(min.x+max.x)/2,y:(min.y+max.y)/2,z:(min.z+max.z)/2});
+    const radius = Math.max(1,Math.ceil(Math.hypot(
+      Math.max(center.x-min.x,max.x-center.x),
+      Math.max(center.y-min.y,max.y-center.y),
+      Math.max(center.z-min.z,max.z-center.z))));
+    const volume = (max.x-min.x+1)*(max.y-min.y+1)*(max.z-min.z+1);
+    if (volume > 125) return null;
+    const r = await mc.observe({action:'blocks',center,bounds:{min,max},radius,limit:128});
+    observations++;
+    const b = r.nearbyBlocks;
+    if (r.ok === false || !b || b.complete !== true || b.unloaded !== 0
+        || b.scanned !== volume || b.truncated !== false || !Array.isArray(b.positions)
+        || b.nonAir !== b.positions.length) return null;
+    const cells = new Map();
+    for (const e of b.positions) {
+      if (!Number.isInteger(e.x) || !Number.isInteger(e.y) || !Number.isInteger(e.z)
+          || e.x<min.x || e.x>max.x || e.y<min.y || e.y>max.y || e.z<min.z || e.z>max.z
+          || typeof e.name !== 'string' || !e.name || cells.has(key(e.x,e.y,e.z))) return null;
+      cells.set(key(e.x,e.y,e.z),e.name);
+    }
+    return (x,y,z) => x>=min.x && x<=max.x && y>=min.y && y<=max.y && z>=min.z && z<=max.z
+      ? (cells.get(key(x,y,z)) || '') : null;
+  };
+  const zoneAllows = async p => (await mc.zone({action:'check',checkAction:'enter',position:p})).allowed === true;
+  const rise = async () => {
+    let stalled = 0;
+    while (state.headInWater && pulses < 10 && now() + 500 < deadline) {
+      const p = pos(state.position);
+      // An upward-only pulse is permitted through observed water/air, not
+      // through ice, roof, lava or unobserved cells.
+      const col = await scan({x:p.x,y:p.y+1,z:p.z},{x:p.x,y:p.y+3,z:p.z});
+      await readState();
+      if (!state.headInWater) break;
+      const q = pos(state.position);
+      if (q.x!==p.x || q.y!==p.y || q.z!==p.z) { stalled++; if(stalled>=3) break; continue; }
+      if (!col || [1,2,3].some(d => {const b=col(p.x,p.y+d,p.z); return b!=='' && !water(b);})
+          || !(await zoneAllows({x:p.x,y:p.y+1,z:p.z}))) {
+        lastFailure = 'UPWARD_PATH_BLOCKED_OR_UNKNOWN'; break;
+      }
+      await readState();
+      if (!state.headInWater) break;
+      const atMove = pos(state.position);
+      if (atMove.x!==p.x || atMove.y!==p.y || atMove.z!==p.z) { stalled++; if(stalled>=3) break; continue; }
+      if (now()+400>=deadline) break;
+      const prev=state.position.y;
+      try {
+        const r=await mc.move({forward:0,jump:true,allowWater:true,emergencyEscape:true,durationMs:400});
+        if(r.ok===false) lastFailure=r.reason || 'BUOYANCY_FAILED';
+      } catch(e) { lastFailure=e.code || 'BUOYANCY_FAILED'; }
+      pulses++;
+      await readState();
+      stalled = state.position.y-prev<0.08 ? stalled+1 : 0;
+      if(stalled>=3 || state.inLava===true) break;
+    }
+    return state.headInWater === false;
+  };
+  await readState();
+  if (!state.inWater && !state.headInWater) return result(dry()?'ALREADY_DRY':'NOT_IN_WATER');
+  if (state.inLava===true || state.vehicle) return result('UNSUPPORTED_WATER_STATE');
+  if (!(await rise())) return result(lastFailure || 'BREATHABLE_SURFACE_NOT_REACHED');
+  if (dry()) return result('ESCAPED');
+
+  // At the breathable surface, inspect bounded nearby dry landing cells.
+  // Native A* still verifies collision/support and zone traversal live.
+  const support = name => typeof name==='string' && name!=='' && !water(name)
+    && !/(?:lava|magma|fire|cactus|berry_bush|powder_snow|campfire|pointed_dripstone|tnt|wither_rose)/i.test(name);
+  const tried = new Set();
+  while (attempts < 3 && now()+1200 < deadline) {
+    if (state.headInWater && !(await rise())) return result(lastFailure || 'BREATHABLE_SURFACE_NOT_REACHED');
+    if (dry()) return result('ESCAPED');
+    const p = pos(state.position);
+    const candidates = [];
+    const offsets = [[0,0],[-5,0],[5,0],[0,-5],[0,5],[-5,-5],[-5,5],[5,-5],[5,5]];
+    for (const [dx,dz] of offsets) {
+      if (now()+1200>=deadline) break;
+      const box = await scan({x:p.x+dx-2,y:p.y-2,z:p.z+dz-2},{x:p.x+dx+2,y:p.y+2,z:p.z+dz+2});
+      await readState();
+      if (state.headInWater || dry()) break;
+      if (!box) continue;
+      for(let x=p.x+dx-2;x<=p.x+dx+2;x++) for(let z=p.z+dz-2;z<=p.z+dz+2;z++) {
+        for(let y=p.y-1;y<=p.y+1;y++) {
+          const distance=Math.hypot(x+0.5-state.position.x,y-state.position.y,z+0.5-state.position.z);
+          if(distance>params.radius || tried.has(key(x,y,z))) continue;
+          if(box(x,y,z)==='' && box(x,y+1,z)==='' && support(box(x,y-1,z))) {
+            candidates.push({x,y,z,distance});
+          }
+        }
+      }
+      // Keep the search local if a nearby candidate is already observed.
+      if(candidates.some(c=>c.distance<=3)) break;
+    }
+    if (dry()) return result('ESCAPED');
+    if (state.headInWater) { if (!(await rise())) return result(lastFailure||'BREATHABLE_SURFACE_NOT_REACHED'); continue; }
+    candidates.sort((a,b)=>a.distance-b.distance || a.y-b.y || a.x-b.x || a.z-b.z);
+    let target=null;
+    for(const c of candidates.slice(0,6)) {
+      tried.add(key(c.x,c.y,c.z));
+      if(await zoneAllows({x:c.x,y:c.y,z:c.z})) {target=c;break;}
+    }
+    if (!target) return result('NO_CONFIRMED_ACCESSIBLE_SHORE');
+    // Re-read after the scan and zone checks; do not start a horizontal
+    // journey when newly submerged or with missing telemetry.
+    await readState();
+    if(state.headInWater) continue;
+    if(dry()) return result('ESCAPED');
+    const remaining=deadline-now();
+    if(remaining<1200) break;
+    attempts++;
+    try {
+      const r=await mc.goto({target:{kind:'position',x:target.x+0.5,y:target.y,z:target.z+0.5},
+        range:0.35,timeoutMs:Math.min(4500,remaining-200),allowBreak:false,allowPlace:false,
+        allowWater:true,emergencyEscape:true,background:false});
+      if(r.ok===false) lastFailure=r.reason || r.error?.code || 'SHORE_NAVIGATION_FAILED';
+    } catch(e) { lastFailure=e.code || 'SHORE_NAVIGATION_FAILED'; }
+    await readState();
+    if(dry()) return result('ESCAPED');
+  }
+  return result(now()>=deadline-1200?'RESCUE_BUDGET_EXHAUSTED':'SHORE_NOT_REACHED');
+}`;
+
+export const SURVIVAL_ESCAPE_TO_SHORE: PresetManifest = {
+  id: 'mc_survival_escape_to_shore',
+  name: 'mc_survival_escape_to_shore',
+  category: 'survival',
+  version: 1,
+  description: 'Explicit water rescue: rise vertically through observed water/air, then navigate to confirmed dry shoreline; reports actual dry ground, never digs or places.',
+  paramsSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      radius: { type: 'integer', minimum: 2, maximum: 10, default: 8, description: 'Maximum local shore search distance.' },
+      timeoutMs: { type: 'integer', minimum: 3000, maximum: 20000, default: 15000, description: 'Overall rescue time budget (milliseconds).' },
+    },
+  },
+  implementation: { kind: 'sandbox', language: 'javascript', apiVersion: 1, timeoutMs: 22000, maxSteps: 120, source: escapeToShoreSource },
+  source: 'builtin',
+  enabled: true,
+  createdAt: '2026-12-31T00:00:00.000Z',
+  updatedAt: '2026-12-31T00:00:00.000Z',
+  tags: ['water', 'escape', 'survival'],
 };
