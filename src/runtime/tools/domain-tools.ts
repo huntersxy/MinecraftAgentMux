@@ -92,7 +92,7 @@ const survivalInput = domainToolInputSchema.extend({
   script: z.string().min(1).max(200000).optional()
     .describe('自定义脚本字符串，形如 async (mc, params) => { ... }。沙箱内用 mc.工具短名(参数对象) 调工具（不带 mc_ 前缀），如 mc.observe({action:"scene"})、mc.inventory({action:"summary"})、mc.goto({target:{kind:"position",x,y,z}})、mc.dig({target:{kind:"block",x,y,z}})，返回 Promise 需 await；检查返回的 ok:false 并抛错中止。'),
   preset: z.union([z.string().min(1), presetRecordSchema]).optional()
-    .describe('内置预设名（字符串）：mc_survival_chop_tree（args.logCount 砍树）、mc_survival_iron（args.ironCount 挖铁）、mc_survival_mine_shaft（args.steps/targetY 挖竖井）等，完整列表用 action=skill 查'),
+    .describe('内置预设名（字符串）：mc_survival_escape_to_shore（水中脱困）、mc_survival_chop_tree（args.logCount 砍树）、mc_survival_iron（args.ironCount 挖铁）、mc_survival_mine_shaft（args.steps/targetY 挖竖井）等，完整列表用 action=skill 查'),
   background: z.boolean().optional().describe('true 时立即返回 taskId 后台执行（推荐长任务使用），稍后用 { action: "status", taskId } 查结果'),
   taskId: z.string().min(1).optional().describe('background:true 返回的任务 id，用于 action=status 查询'),
   timeoutMs: z.number().int().min(1).max(600000).optional().describe('脚本/预设超时毫秒数'),

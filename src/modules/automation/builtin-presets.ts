@@ -18,7 +18,7 @@ import {
   type PresetManifest,
   type PresetParamsSchema,
 } from './preset-types.ts';
-import { SURVIVAL_CATEGORY, SURVIVAL_CHOP_TREE, SURVIVAL_IRON, SURVIVAL_MINE_SHAFT } from './survival-presets.ts';
+import { SURVIVAL_CATEGORY, SURVIVAL_CHOP_TREE, SURVIVAL_ESCAPE_TO_SHORE, SURVIVAL_IRON, SURVIVAL_MINE_SHAFT } from './survival-presets.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Category: fishing                                                          */
@@ -393,6 +393,7 @@ export const BUILTIN_PRESETS: readonly PresetManifest[] = deepFreezePresetValue(
   SURVIVAL_IRON,
   SURVIVAL_MINE_SHAFT,
   SURVIVAL_CHOP_TREE,
+  SURVIVAL_ESCAPE_TO_SHORE,
 ] satisfies PresetManifest[]);
 
 export const BUILTIN_PRESET_IDS: readonly string[] = Object.freeze(
