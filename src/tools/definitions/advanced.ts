@@ -281,7 +281,7 @@ export const zoneTool = defineTool({
   title: 'Manage passive/active world zones and nearby signs',
   description:
     '区域标记与权限查询（自动读取附近告示牌）。常用 action：list（默认，列出区域与告示牌）、mark（标记区域，需 kind）、scan（扫描建筑/告示牌）、check（行动前检查某坐标能不能做，传 checkAction 与 position）、mining_plan（矿区下一步挖矿计划）。'
-    + 'kind 说明：mine 矿区（优先采矿）、public_building 公共建筑（可用工具方块/拿取，但禁破坏、周边24格禁挖矿）、base 自有基地（允许建造与破坏改建，默认禁自动挖矿）、player_build 他人建筑（自动发现，禁破坏/私拿）、farm 农场、protected 保护区（禁入/禁破坏，如出生点房子）。'
+    + 'kind 说明：mine 矿区（优先采矿）、public_building 公共建筑（可用工具方块/拿取，但禁破坏、周边24格禁挖矿）、base 自有基地（仅该角色可建造与改建，默认禁自动挖矿；其他或归属未知的角色仅观察）、player_build 他人建筑（自动发现，禁破坏/私拿）、farm 农场、protected 保护区（禁入/禁破坏，如出生点房子）。'
     + '示例：自检 {"action":"check","checkAction":"mine","position":{"x":-20,"y":50,"z":10}}；标矿区 {"action":"mark","kind":"mine","label":"一号矿区","radius":8}。挖矿井直接用 mc_survival({preset:"mc_survival_mine_shaft",...})。保护出生点房子等不可破坏建筑请用 kind:"protected" 或 kind:"public_building"（或为 base 传 policy:{allowBreak:false}）。',
   inputSchema: z.object({
     action: z.enum(['list', 'mark', 'update', 'unmark', 'delete', 'check', 'scan', 'mining_plan']).optional().default('list')
@@ -301,7 +301,7 @@ export const zoneTool = defineTool({
     yMax: z.number().int().min(-64).max(319).optional().describe('Optional upper Y bound when marking by center+radius'),
     bufferRadius: z.number().int().min(0).max(128).optional()
       .describe('Horizontal no-mining buffer radius around non-mine zones (default: public_building=24, protected/base=16, player_build=4, farm=12, mine=0; extends at most 10 blocks below foundation, setting 0 disables buffer)'),
-    ownerRef: z.string().min(1).max(64).optional().describe('Optional player name associated with the zone'),
+    ownerRef: z.string().min(1).max(64).optional().describe('Optional descriptive player name associated with the zone; not identity evidence'),
     note: z.string().max(500).optional().describe('Optional notes or instructions for AI'),
     policy: zonePolicyOverrideSchema.optional().describe('可选策略覆盖；base 默认允许建造与破坏(allowBreak:true)、禁自动挖矿(allowMine:false)，需保护的房子请传 {allowBreak:false} 或改标为 protected/public_building'),
     checkAction: zoneActionSchema.optional().describe('Action to check for action="check" (default "mine")'),

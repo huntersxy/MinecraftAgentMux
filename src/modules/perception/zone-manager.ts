@@ -29,6 +29,9 @@ import {
   createInitialMineShaftState,
   createZoneId,
   defaultAffiliationForKind,
+  normalizeZoneActorRef,
+  projectZoneForActor,
+  projectZoneHotspotForActor,
   defaultBufferRadiusForKind,
   defaultLabelForKind,
   detectPassiveBuildings,
@@ -71,6 +74,7 @@ export interface ZoneManagerOptions {
   readonly world?: WorldModel;
   readonly atlas?: AtlasRepository | null;
   readonly scopeKey: string;
+  readonly selfActorRef?: string;
   readonly logger?: LoggerPort;
 }
 
@@ -267,6 +271,7 @@ export class ZoneManager {
   readonly #world: WorldModel | undefined;
   readonly #atlas: AtlasRepository | null;
   readonly #scopeKey: string;
+  readonly #selfActorRef: string | undefined;
   readonly #logger: LoggerPort | undefined;
   readonly #zones = new Map<string, MarkedZone>();
   readonly #signs = new Map<string, ObservedSign>();
@@ -280,11 +285,35 @@ export class ZoneManager {
     this.#world = options.world;
     this.#atlas = options.atlas ?? null;
     this.#scopeKey = options.scopeKey;
+    this.#selfActorRef = normalizeZoneActorRef(options.selfActorRef);
     this.#logger = options.logger;
+  }
+
+  get #selfPlacementsHotspotId(): string | undefined {
+    return this.#selfActorRef === undefined ? undefined : `${SELF_PLACEMENTS_HOTSPOT_ID}:${this.#selfActorRef}`;
   }
 
   get scopeKey(): string {
     return this.#scopeKey;
+  }
+
+  /** View-only projection: identities stay attached to canonical persisted records. */
+  projectZone(zone: MarkedZone): MarkedZone {
+    return projectZoneForActor(zone, this.#selfActorRef);
+  }
+
+  #foreignPrivateZone(zone: MarkedZone): boolean {
+    return zone.affiliation === 'self' && this.projectZone(zone).affiliation !== 'self';
+  }
+
+  #requireEditable(zone: MarkedZone | undefined, admin: boolean): void {
+    if (zone !== undefined && this.#foreignPrivateZone(zone) && !admin) {
+      throw new Error('Private zone belongs to another actor or has unknown ownership; explicit administrator registration is required');
+    }
+  }
+
+  projectHotspot(record: AtlasHotspotRecord): AtlasHotspotRecord {
+    return projectZoneHotspotForActor(record, this.#selfActorRef);
   }
 
   /** Loads persisted zones from AtlasRepository and hydrates WorldModel places. */
@@ -295,7 +324,7 @@ export class ZoneManager {
       let loaded = 0;
       for (const record of records) {
         if (record.scopeKey !== this.#scopeKey) continue;
-        if (record.id === SELF_PLACEMENTS_HOTSPOT_ID) {
+        if (record.id === this.#selfPlacementsHotspotId) {
           const rawKeys = record.metadata['keys'];
           if (Array.isArray(rawKeys)) {
             for (const entry of rawKeys) {
@@ -340,7 +369,7 @@ export class ZoneManager {
         const zone = zoneFromAtlasHotspot(record);
         if (zone === null) continue;
         this.#zones.set(zone.id, zone);
-        this.#world?.upsertPlace(zoneToPerceivedPlace(zone));
+        this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(zone)));
         loaded += 1;
       }
       return loaded;
@@ -402,7 +431,8 @@ export class ZoneManager {
   }
 
   getZone(id: string): MarkedZone | undefined {
-    return this.#zones.get(id);
+    const zone = this.#zones.get(id);
+    return zone === undefined ? undefined : this.projectZone(zone);
   }
 
   listZones(filter?: ZoneListFilter): readonly MarkedZone[] {
@@ -418,7 +448,7 @@ export class ZoneManager {
       const maxR = Math.max(0, filter.radius);
       items = items.filter((z) => Math.hypot(z.centroid.x - origin.x, z.centroid.z - origin.z) <= maxR);
     }
-    return items.sort((a, b) => {
+    return items.map((zone) => this.projectZone(zone)).sort((a, b) => {
       if (a.origin !== b.origin) return a.origin === 'active' ? -1 : 1;
       return compareText(a.id, b.id);
     });
@@ -429,7 +459,7 @@ export class ZoneManager {
    * Any passive `player_build` zones overlapping the newly marked active zone
    * are superseded and removed so manual markings always win cleanly.
    */
-  async markZone(input: MarkZoneInput): Promise<{
+  async markZone(input: MarkZoneInput, options: { readonly admin?: boolean } = {}): Promise<{
     readonly zone: MarkedZone;
     readonly promotedFromPassive: boolean;
     readonly supersededPassiveIds: readonly string[];
@@ -477,6 +507,13 @@ export class ZoneManager {
     const ownerRef = input.ownerRef !== undefined && input.ownerRef.trim() !== ''
       ? input.ownerRef.trim()
       : existingTarget?.ownerRef;
+    const claimTarget = existingTarget ?? this.#zones.get(id);
+    this.#requireEditable(claimTarget, options.admin === true);
+    const allowNewClaim = claimTarget === undefined
+      || (existingTarget !== undefined && existingTarget.affiliation !== 'self');
+    const selfActorRef = affiliation === 'self'
+      ? claimTarget?.selfActorRef ?? (allowNewClaim ? this.#selfActorRef : undefined)
+      : undefined;
     const note = input.note !== undefined && input.note.trim() !== ''
       ? input.note.trim()
       : existingTarget?.note;
@@ -518,6 +555,7 @@ export class ZoneManager {
       policy,
       ...(policyOverrides !== undefined ? { policyOverrides } : {}),
       affiliation,
+      ...(selfActorRef !== undefined ? { selfActorRef } : {}),
       ...(ownerRef !== undefined ? { ownerRef } : {}),
       ...(note !== undefined ? { note } : {}),
       confidence: 1,
@@ -534,7 +572,7 @@ export class ZoneManager {
       if (candidate.id === zone.id) continue;
       if (candidate.origin !== 'passive') continue;
       // Never erase discovered player_build protections when an AI marks its own base nearby.
-      if (candidate.kind === 'player_build') continue;
+      if (candidate.kind === 'player_build' || this.#foreignPrivateZone(candidate)) continue;
       if (zonesOverlap(candidate.bounds, zone.bounds, 2)) {
         supersededPassiveIds.push(candidate.id);
         this.#zones.delete(candidate.id);
@@ -543,18 +581,19 @@ export class ZoneManager {
     }
 
     this.#zones.set(zone.id, zone);
-    this.#world?.upsertPlace(zoneToPerceivedPlace(zone));
+    this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(zone)));
     await this.#persistUpsert(zone);
     if (supersededPassiveIds.length > 0) {
       await this.#persistDelete(supersededPassiveIds);
     }
 
-    return { zone, promotedFromPassive, supersededPassiveIds };
+    return { zone: this.projectZone(zone), promotedFromPassive, supersededPassiveIds };
   }
 
-  async updateZone(id: string, patch: UpdateZoneInput): Promise<MarkedZone | null> {
+  async updateZone(id: string, patch: UpdateZoneInput, options: { readonly admin?: boolean } = {}): Promise<MarkedZone | null> {
     const existing = this.#zones.get(id);
     if (existing === undefined) return null;
+    this.#requireEditable(existing, options.admin === true);
     const nowMs = this.#clock.nowMs();
     const kind = patch.kind ?? existing.kind;
     const bounds = patch.bounds !== undefined ? normalizeZoneBounds(patch.bounds) : copyBounds(existing.bounds);
@@ -601,8 +640,13 @@ export class ZoneManager {
       mineShaft = undefined;
     }
 
+    const nextAffiliation = kindChanged ? defaultAffiliationForKind(kind) : existing.affiliation;
+    const { selfActorRef: previousActor, ...existingWithoutActor } = existing;
+    const selfActorRef = nextAffiliation === 'self'
+      ? previousActor ?? (kindChanged && existing.affiliation !== 'self' ? this.#selfActorRef : undefined)
+      : undefined;
     const updated: MarkedZone = {
-      ...existing,
+      ...existingWithoutActor,
       kind,
       origin: kindChanged ? 'active' : existing.origin,
       label,
@@ -611,7 +655,8 @@ export class ZoneManager {
       bufferRadius,
       policy,
       ...(policyOverrides !== undefined ? { policyOverrides } : {}),
-      affiliation: kindChanged ? defaultAffiliationForKind(kind) : existing.affiliation,
+      affiliation: nextAffiliation,
+      ...(selfActorRef !== undefined ? { selfActorRef } : {}),
       ...(ownerRef !== undefined ? { ownerRef } : {}),
       ...(note !== undefined ? { note } : {}),
       confidence: kindChanged ? 1 : existing.confidence,
@@ -621,13 +666,14 @@ export class ZoneManager {
     };
 
     this.#zones.set(updated.id, updated);
-    this.#world?.upsertPlace(zoneToPerceivedPlace(updated));
+    this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(updated)));
     await this.#persistUpsert(updated);
-    return updated;
+    return this.projectZone(updated);
   }
 
-  async deleteZone(id: string): Promise<boolean> {
+  async deleteZone(id: string, options: { readonly admin?: boolean } = {}): Promise<boolean> {
     const existing = this.#zones.get(id);
+    this.#requireEditable(existing, options.admin === true);
     let dismissedChanged = false;
     if (existing && (existing.origin === 'passive' || existing.id.startsWith('zone:passive:'))) {
       this.#dismissedBounds.push(copyBounds(existing.bounds));
@@ -661,9 +707,9 @@ export class ZoneManager {
     readonly targetY?: number;
   }): MineShaftPlan | null {
     const zone = options?.zoneId !== undefined
-      ? this.#zones.get(options.zoneId)
+      ? this.getZone(options.zoneId)
       : this.findRecommendedMineZone(options?.origin);
-    if (zone?.kind !== 'mine') return null;
+    if (zone?.kind !== 'mine' || !zone.policy.allowMine) return null;
     return planMineShaftSteps(zone, {
       ...(options?.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
       ...(options?.targetY !== undefined ? { targetY: options.targetY } : {}),
@@ -677,7 +723,7 @@ export class ZoneManager {
     progress: { readonly currentY?: number; readonly stepsDug?: number; readonly targetY?: number },
   ): Promise<MarkedZone | null> {
     const existing = this.#zones.get(zoneId);
-    if (existing?.kind !== 'mine') return null;
+    if (existing?.kind !== 'mine' || !this.projectZone(existing).policy.allowMine) return null;
     const nowMs = this.#clock.nowMs();
     const base = existing.mineShaft ?? createInitialMineShaftState(existing.bounds);
     const nextShaft: MineShaftState = {
@@ -762,7 +808,7 @@ export class ZoneManager {
           lastSeenAt: nowMs,
         };
         this.#zones.set(nextZone.id, nextZone);
-        this.#world?.upsertPlace(zoneToPerceivedPlace(nextZone));
+        this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(nextZone)));
         if (boundsChanged) {
           updated.push(nextZone);
           await this.#persistUpsert(nextZone);
@@ -788,7 +834,7 @@ export class ZoneManager {
         lastSeenAt: nowMs,
       };
       this.#zones.set(zone.id, zone);
-      this.#world?.upsertPlace(zoneToPerceivedPlace(zone));
+      this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(zone)));
       created.push(zone);
       await this.#persistUpsert(zone);
     }
@@ -836,7 +882,7 @@ export class ZoneManager {
         lastSeenAt: nowMs,
       };
       this.#zones.set(next.id, next);
-      this.#world?.upsertPlace(zoneToPerceivedPlace(next));
+      this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(next)));
       await this.#persistUpsert(next);
       return next;
     }
@@ -862,7 +908,7 @@ export class ZoneManager {
       lastSeenAt: nowMs,
     };
     this.#zones.set(zone.id, zone);
-    this.#world?.upsertPlace(zoneToPerceivedPlace(zone));
+    this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(zone)));
     await this.#persistUpsert(zone);
     return zone;
   }
@@ -941,7 +987,7 @@ export class ZoneManager {
               ...(changed ? { updatedAt: nowMs } : {}),
             };
             this.#zones.set(nextActive.id, nextActive);
-            this.#world?.upsertPlace(zoneToPerceivedPlace(nextActive));
+            this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(nextActive)));
             if (changed) {
               updatedZones.push(nextActive);
               await this.#persistUpsert(nextActive);
@@ -978,7 +1024,7 @@ export class ZoneManager {
               ...(changed ? { updatedAt: nowMs } : {}),
             };
             this.#zones.set(nextPassive.id, nextPassive);
-            this.#world?.upsertPlace(zoneToPerceivedPlace(nextPassive));
+            this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(nextPassive)));
             if (changed) {
               updatedZones.push(nextPassive);
               await this.#persistUpsert(nextPassive);
@@ -1018,7 +1064,7 @@ export class ZoneManager {
             lastSeenAt: nowMs,
           };
           this.#zones.set(zone.id, zone);
-          this.#world?.upsertPlace(zoneToPerceivedPlace(zone));
+          this.#world?.upsertPlace(zoneToPerceivedPlace(this.projectZone(zone)));
           if (existingById === undefined) {
             createdZones.push(zone);
             await this.#persistUpsert(zone);
@@ -1041,8 +1087,8 @@ export class ZoneManager {
     return {
       signs: observed,
       newSigns,
-      createdZones,
-      updatedZones,
+      createdZones: createdZones.map((zone) => this.projectZone(zone)),
+      updatedZones: updatedZones.map((zone) => this.projectZone(zone)),
       totalSigns: this.#signs.size,
     };
   }
@@ -1239,12 +1285,13 @@ export class ZoneManager {
   }
 
   async #persistSelfPlacementsNow(): Promise<void> {
-    if (this.#atlas === null) return;
+    const id = this.#selfPlacementsHotspotId;
+    if (this.#atlas === null || id === undefined) return;
     const nowIso = atlasIsoFromEpochMs(this.#clock.nowMs());
     try {
       await this.#atlas.upsertHotspot({
         scopeKey: this.#scopeKey,
-        id: SELF_PLACEMENTS_HOTSPOT_ID,
+        id,
         type: 'other',
         subtype: 'zone:meta',
         label: 'AI self-placed blocks',

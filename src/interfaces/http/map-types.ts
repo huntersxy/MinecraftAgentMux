@@ -10,6 +10,7 @@
 import type { ClockPort, LoggerPort } from '../../ports/index.ts';
 import type {
   Affiliation,
+  AtlasHotspotRecord,
   AtlasHotspotStatus,
   AtlasLegendEntry,
   AtlasMapScene,
@@ -153,6 +154,7 @@ export interface MapApiServices {
    * live map service); wins over `mapService` when it returns a service.
    */
   readonly getMapService?: () => MapService | undefined;
+  readonly projectZoneHotspot?: (record: AtlasHotspotRecord) => AtlasHotspotRecord;
   /** Optional compat-mod texture cache for textured 2D map PNG rendering. */
   readonly getAssetCache?: () => CompatAssetCache | null | undefined;
   readonly clock: ClockPort;

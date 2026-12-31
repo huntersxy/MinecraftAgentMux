@@ -22,6 +22,8 @@
  */
 import {
   atlasHotspotToMapHotspot,
+  projectZoneHotspotForActor,
+  projectZoneForActor,
   copyBounds,
   copyVec3,
   createMapService,
@@ -221,7 +223,7 @@ async function buildAtlasBackedService(
     // MapService keeps the first hotspot with a given id; mirror that here.
     if (lifecycleStatusById.has(record.id)) continue;
     try {
-      const hotspot = atlasHotspotToMapHotspot(record);
+      const hotspot = atlasHotspotToMapHotspot(services.projectZoneHotspot?.(record) ?? projectZoneHotspotForActor(record));
       hotspots.push(hotspot);
       lifecycleStatusById.set(record.id, record.status);
     } catch (error) {
@@ -652,7 +654,8 @@ async function handleZonesList(url: URL, request: Request, services: MapApiServi
     zones = records
       .filter((r) => r.scopeKey === scopeKey)
       .map((r) => zoneFromAtlasHotspot(r))
-      .filter((z): z is MarkedZone => z !== null);
+      .filter((z): z is MarkedZone => z !== null)
+      .map((z) => projectZoneForActor(z));
   } else {
     throw new MapApiUnavailableError('Zone data source is not configured');
   }

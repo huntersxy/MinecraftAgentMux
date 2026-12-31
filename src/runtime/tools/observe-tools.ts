@@ -30,6 +30,7 @@ import type { ActionContext, ClockPort, LoggerPort, SessionIdentity } from '../.
 import { AgentError, CODES } from '../../shared/errors.ts';
 import {
   atlasHotspotToMapHotspot,
+  projectZoneHotspotForActor,
   boundsIntersect,
   createMapService,
   normalizeBounds3D,
@@ -611,7 +612,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
       for (const record of records) {
         if (wantedTypes !== undefined && !wantedTypes.has(record.type)) continue;
         if (args.includeStale === false && record.status !== 'active') continue;
-        persisted.push(atlasHotspotToMapHotspot(record));
+        persisted.push(atlasHotspotToMapHotspot(deps.zoneManager?.projectHotspot(record) ?? projectZoneHotspotForActor(record)));
       }
     }
     const seen = new Set<string>();
@@ -655,8 +656,8 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
           ok: true,
           action: 'inspect',
           placeId,
-          hotspot: atlasHotspotToMapHotspot(record),
-          persisted: record,
+          hotspot: atlasHotspotToMapHotspot(deps.zoneManager?.projectHotspot(record) ?? projectZoneHotspotForActor(record)),
+          persisted: deps.zoneManager?.projectHotspot(record) ?? projectZoneHotspotForActor(record),
         };
       }
     }
