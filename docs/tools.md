@@ -191,3 +191,9 @@ Mineflayer 的显式小范围方块详情（`action:"blocks"`，指定 `bounds`�
 3. `mc_craft`/`mc_smelt`：有 raw backend 时由 `acquisition-runtime-adapter` 接入，部分可选端口（如工作站放置、`collectDrops`）未接通时返回 `CAPABILITY_UNAVAILABLE`。
 4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；具体能力以 `mc_status.capabilities` 为准。
 5. 被动感知与地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）把自身状态、局部方块样本与邻近敌对实体喂入 `WorldModel`（`reflex` 默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`；无真实会话或适配器 mod 时地图与热点可能为空。
+
+### 本地记忆检索与路线摘要
+
+未配置或无法使用 embedding 时，`mc_memory({action:"search"})` 的本地 BM25 排序结合独立文字覆盖度：中文按实际词语分段、多字词/短语匹配，单字仅作为较弱辅助线索；英文及标识符按词边界匹配。弱匹配不因排名第一就获得高分。`lexicalCoverage` / `matchedTerms` 表示实际匹配的查询词语加权比例（多字词为主，单字为弱证据）与词语，`score` 是排序分而非语义置信概率；跨语种无实际匹配时可能没有结果。
+
+世界记录的 `key`、`category`、`updatedAt` 独立返回。`summaryTruncated:true` 表示预览省略了内容，应用原 `key` 执行 `mc_memory({action:"recall",key:"..."})` 获取完整记录，不能把截断后的坐标当完整路线。可将可信的中英文关键词、规范游戏实体 ID、地名或实际同义名称写入记录的 note 或 value.name/value.aliases；不会自动翻译旧记忆或修改原文。

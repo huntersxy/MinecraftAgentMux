@@ -46,6 +46,8 @@ export interface MemoryDocument extends JsonRecord {
   domain: string;
   id: string;
   text: string;
+  /** Bounded, explicit identifiers/names/aliases for local lexical ranking only. */
+  lexicalTitle?: string;
   scope: MemoryScope;
   summary: string;
   data: unknown;
@@ -66,6 +68,9 @@ export interface RagHit extends JsonRecord {
   score: number;
   lexicalScore: number;
   vectorScore: number;
+  /** Weighted fraction of distinct meaningful local query terms literally matched; not probability. */
+  lexicalCoverage?: number;
+  matchedTerms?: readonly string[];
   updatedAt: string | null;
   data: unknown;
 }
@@ -154,6 +159,98 @@ export function tokenizeForRag(text: unknown): string[] {
     }
   }
   return tokens;
+}
+
+// Short function-word sets are linguistic filtering, not a translation or game alias table.
+const LOCAL_ASCII_FUNCTION_WORDS = new Set([
+  'a', 'an', 'the', 'to', 'from', 'of', 'for', 'in', 'on', 'at', 'is', 'be',
+  'with', 'and', 'or', 'what', 'which', 'how', 'can', 'do', 'i', 'my', 'it',
+  'where', 'that', 'this',
+]);
+const LOCAL_CJK_FUNCTION_WORDS = new Set([
+  '的', '了', '从', '在', '到', '和', '与', '或', '我', '你', '这', '那',
+  '如何', '怎么', '什么', '哪个', '哪里', '这个', '那个', '可以',
+]);
+const CJK_SEGMENTER = new Intl.Segmenter('zh', { granularity: 'word' });
+const LOCAL_MAX_TERMS = 96;
+
+/** Distinct query concepts; overlapping bigrams and character tokens do not inflate coverage. */
+interface LocalQueryTerm {
+  readonly value: string;
+  readonly cjk: boolean;
+  readonly weight: number;
+}
+
+function meaningfulLocalTerms(query: string): LocalQueryTerm[] {
+  const raw = query.toLowerCase();
+  const ascii = [...raw.matchAll(ASCII_TOKEN_RE)].map((match) => match[0]);
+  const cjk = (raw.match(CJK_RE) ?? []).flatMap((run) =>
+    [...CJK_SEGMENTER.segment(run)]
+      .filter((part) => part.isWordLike === true)
+      .map((part) => part.segment));
+  const meaningfulAscii = ascii.filter((term) => !LOCAL_ASCII_FUNCTION_WORDS.has(term));
+  const meaningfulCjk = cjk.filter((term) => !LOCAL_CJK_FUNCTION_WORDS.has(term));
+  const hasCjkPhrase = meaningfulCjk.some((term) => term.length >= 2);
+  // A single-character target (水, 煤, etc.) remains searchable. In a natural
+  // sentence with real phrases, a non-function single character contributes
+  // weak evidence rather than being discarded or counted as a whole phrase.
+  const terms = [...meaningfulAscii, ...meaningfulCjk];
+  return [...new Set(terms.length ? terms : [...ascii, ...cjk])]
+    .slice(0, LOCAL_MAX_TERMS)
+    .map((value) => {
+      const cjkTerm = isCjkTerm(value);
+      return { value, cjk: cjkTerm, weight: hasCjkPhrase && cjkTerm && value.length === 1 ? 0.5 : 1 };
+    });
+}
+
+function isCjkTerm(term: string): boolean {
+  return /^[\u3400-\u9fff]+$/.test(term);
+}
+
+/** Identifiers can match at namespace/underscore/hyphen boundaries, never inside a word. */
+function hasBoundedAsciiTerm(normalized: string, term: string): boolean {
+  const isWordCharacter = (ch: string | undefined): boolean => ch !== undefined && /^[a-z0-9]$/.test(ch);
+  let start = 0;
+  while (start <= normalized.length - term.length) {
+    const idx = normalized.indexOf(term, start);
+    if (idx === -1) return false;
+    if (!isWordCharacter(normalized[idx - 1]) && !isWordCharacter(normalized[idx + term.length])) return true;
+    start = idx + 1;
+  }
+  return false;
+}
+
+interface LocalQueryEvidence {
+  readonly coverage: number;
+  readonly matchedTerms: readonly string[];
+  readonly titleCoverage: number;
+}
+
+function localQueryEvidence(doc: MemoryDocument, terms: readonly LocalQueryTerm[]): LocalQueryEvidence {
+  if (terms.length === 0) return { coverage: 0, matchedTerms: [], titleCoverage: 0 };
+  const normalizedText = doc.text.toLowerCase();
+  const title = doc.lexicalTitle?.toLowerCase() ?? '';
+  const matches = (source: string, term: LocalQueryTerm): boolean => term.cjk
+    ? source.includes(term.value)
+    : hasBoundedAsciiTerm(source, term.value);
+  let matchedWeight = 0;
+  let titleWeight = 0;
+  let totalWeight = 0;
+  const matchedTerms: string[] = [];
+  for (const term of terms) {
+    totalWeight += term.weight;
+    const titleMatch = matches(title, term);
+    if (titleMatch) titleWeight += term.weight;
+    if (titleMatch || matches(normalizedText, term)) {
+      matchedWeight += term.weight;
+      matchedTerms.push(term.value);
+    }
+  }
+  return {
+    coverage: matchedWeight / totalWeight,
+    matchedTerms,
+    titleCoverage: titleWeight / totalWeight,
+  };
 }
 
 export function normalizeVector(vector: unknown): number[] | null {
@@ -527,27 +624,6 @@ export class RagEngine {
     const avgLen = Math.max(1, totalLen / Math.max(1, N));
     const qLower = cleanQuery.toLowerCase();
 
-    const lexicalScores = filtered.map((doc, idx) => {
-      const entry = tfList[idx] ?? { tf: new Map<string, number>(), len: 0 };
-      let score = 0;
-      for (const qt of queryTokens) {
-        const freq = entry.tf.get(qt) ?? 0;
-        if (!freq) continue;
-        const docFreq = df.get(qt) ?? 0;
-        const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
-        const num = freq * (BM25_K1 + 1);
-        const denom = freq + BM25_K1 * (1 - BM25_B + BM25_B * (entry.len / avgLen));
-        score += idf * (num / denom);
-      }
-      if (qLower.length >= 2 && doc.text.toLowerCase().includes(qLower)) {
-        score += 1.5;
-      }
-      return score;
-    });
-
-    const maxLex = Math.max(0.0001, ...lexicalScores);
-    const normLex = lexicalScores.map((score) => (score > 0 ? Math.min(1, score / maxLex) : 0));
-
     // 2) Optional dense vector cosine scoring
     let queryVec: number[] | null = null;
     let usedRemote = false;
@@ -576,6 +652,45 @@ export class RagEngine {
       const similarity = cosineSimilarity(queryVec, vec);
       return Number.isFinite(similarity) ? Math.max(0, Math.min(1, similarity)) : 0;
     });
+
+    const localTerms = usedRemote ? [] : meaningfulLocalTerms(cleanQuery);
+    const localEvidence = usedRemote ? [] : filtered.map((doc) => localQueryEvidence(doc, localTerms));
+    const hasMultiCjkTerm = localTerms.some((term) => term.cjk && term.value.length >= 2);
+    // Keep all original hybrid BM25 tokens. Offline, character tokens may
+    // assist ranking but cannot create meaningful evidence on their own.
+    const lexicalScores = filtered.map((doc, idx) => {
+      const entry = tfList[idx] ?? { tf: new Map<string, number>(), len: 0 };
+      let score = 0;
+      for (const qt of queryTokens) {
+        const freq = entry.tf.get(qt) ?? 0;
+        if (!freq) continue;
+        const docFreq = df.get(qt) ?? 0;
+        const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
+        const num = freq * (BM25_K1 + 1);
+        const denom = freq + BM25_K1 * (1 - BM25_B + BM25_B * (entry.len / avgLen));
+        const weakLocalToken = (hasMultiCjkTerm && isCjkTerm(qt) && qt.length === 1)
+          || LOCAL_ASCII_FUNCTION_WORDS.has(qt) || LOCAL_CJK_FUNCTION_WORDS.has(qt);
+        const tokenWeight = !usedRemote && weakLocalToken ? 0.1 : 1;
+        score += idf * (num / denom) * tokenWeight;
+      }
+      if (qLower.length >= 2 && doc.text.toLowerCase().includes(qLower)) {
+        score += 1.5;
+      }
+      if (!usedRemote) {
+        const evidence = localEvidence[idx];
+        // Exact title/alias matches are bounded boosts, never enough to
+        // make a weak, unrelated hit look like a strong full-query match.
+        if (evidence === undefined || evidence.coverage === 0) return 0;
+        // A meaningful single-character/short ID query may not have had an
+        // indexed BM25 token; literal bounded evidence is sufficient.
+        if (score <= 0) score = 0.5 * evidence.coverage;
+        score += 0.5 * evidence.titleCoverage;
+      }
+      return score;
+    });
+
+    const maxLex = Math.max(0.0001, ...lexicalScores);
+    const normLex = lexicalScores.map((score) => (score > 0 ? Math.min(1, score / maxLex) : 0));
 
     // 3) Rank-based Reciprocal Rank Fusion (RRF) + blended score
     const lexOrder = filtered
@@ -610,6 +725,11 @@ export class RagEngine {
       const rawBlend = usedRemote && vec > 0 ? (0.45 * lex + 0.55 * vec) : lex;
       const rrfNorm = maxRrf > 0 ? Math.min(1, rrf / maxRrf) : 0;
       let score = rawBlend * 0.8 + rrfNorm * 0.2;
+      const evidence = localEvidence[i];
+      // Local BM25 scores are normalized against the best candidate, not
+      // against an absolute relevance target. Penalize incomplete literal
+      // evidence even for the relative top-ranked document.
+      if (!usedRemote && evidence !== undefined) score *= evidence.coverage ** 2;
 
       if (allScopes && scope && sameScope(doc.scope, scope)) score *= 1.15;
 
@@ -642,6 +762,9 @@ export class RagEngine {
         score: Math.round(score * 1000) / 1000,
         lexicalScore: Math.round(lex * 1000) / 1000,
         vectorScore: Math.round(vec * 1000) / 1000,
+        ...(!usedRemote && evidence !== undefined
+          ? { lexicalCoverage: Math.round(evidence.coverage * 1000) / 1000, matchedTerms: evidence.matchedTerms }
+          : {}),
         updatedAt: doc.updatedAt ?? null,
         data: doc.data,
       });
