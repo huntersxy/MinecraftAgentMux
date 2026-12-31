@@ -3081,6 +3081,9 @@ export class MineflayerBackend extends EventEmitter {
         solid: !isAir && !replaceable && b.boundingBox === 'block',
         ...(b?.boundingBox ? { boundingBox: b.boundingBox } : {}),
         ...(standingHeight > 0 && standingHeight !== 1 ? { standingHeight } : {}),
+        ...((!name.includes(':') || name.startsWith('minecraft:'))
+          && /_door$/i.test(name) && shapes !== undefined && shapes.length > 0
+          ? { nativeDoorShapes: shapes } : {}),
         liquid: /(?:^|:)(?:water|flowing_water|lava|flowing_lava|bubble_column)$/.test(name.toLowerCase()),
         ...(properties && Object.keys(properties).length > 0 ? { properties } : {}),
         ...(typeof b?.stateId === 'number' && Number.isInteger(b.stateId) ? { stateId: b.stateId } : {}),

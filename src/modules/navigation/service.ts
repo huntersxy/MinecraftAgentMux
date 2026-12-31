@@ -11,10 +11,11 @@
 import type { ClockPort, IdPort, LoggerPort } from '../../ports/index.ts';
 import type { ActionContext, SessionIdentity } from '../../ports/index.ts';
 import { AgentError, CODES } from '../../shared/errors.ts';
-import { isBlockOpen, isSafeBuildingBlockItem, isSolidSupportBlock, isStructureBlockName } from '../knowledge/index.ts';
+import { isBlockOpen, isHazardBlockName, isSafeBuildingBlockItem, isSolidSupportBlock, isStructureBlockName } from '../knowledge/index.ts';
 import {
   DEFAULT_PATHFINDER_CONFIG,
   blockKey,
+  doorwayLane,
   isHostileEntity,
   isKnownDryBlock,
   normalizeBlockName,
@@ -3098,7 +3099,9 @@ export class NavigationService {
         if (openOutcome !== true) return openOutcome;
         if (!this.checkpoint(task)) return null;
       }
-      const step = await this.moveOne(task, prevPosition, effectivePrevFloor, next, options, currentState.inWater === true);
+      const step = next.edge?.doorway === true
+        ? await this.moveDoorway(task, effectivePrevFloor, next, currentState)
+        : await this.moveOne(task, prevPosition, effectivePrevFloor, next, options, currentState.inWater === true);
       if (step === null) {
         if (placedBridge !== null) await this.reclaimScaffoldBlock(task, placedBridge);
         return null;
@@ -3446,6 +3449,175 @@ export class NavigationService {
     }
     task.blocksDug += 1;
     return true;
+  }
+
+  /**
+   * Fail-closed local swept footprint check for a short, flat doorway move.
+   * Only used on marked passage edges, not on ordinary navigation.
+   */
+  private async doorwaySweepClear(start: NavigationPosition, end: NavigationPosition, y: number): Promise<boolean> {
+    const radius = 0.3;
+    const minX = Math.min(start.x, end.x) - radius;
+    const maxX = Math.max(start.x, end.x) + radius;
+    const minZ = Math.min(start.z, end.z) - radius;
+    const maxZ = Math.max(start.z, end.z) + radius;
+    const sampled: NavigationPosition[] = [];
+    for (let x = Math.floor(minX + 1e-6); x <= Math.floor(maxX - 1e-6); x++) {
+      for (let z = Math.floor(minZ + 1e-6); z <= Math.floor(maxZ - 1e-6); z++) {
+        if (this.deps.checkEnter?.({ x: x + 0.5, y, z: z + 0.5 })?.allowed === false) return false;
+        for (const dy of [-1, 0, 1]) sampled.push({ x, y: y + dy, z });
+      }
+    }
+    if (sampled.length > 36) return false;
+    let rows: readonly NormalizedBlockRecord[];
+    try {
+      rows = await this.readBlocksNormalized(sampled);
+    } catch {
+      return false;
+    }
+    for (const p of sampled) {
+      const b = rows.find((row) => row.x === p.x && row.y === p.y && row.z === p.z);
+      if (!b?.known || isHazardBlockName(b, { includeWater: true, includeTnt: true })) return false;
+      const waterlogged = readField(b.properties, 'waterlogged');
+      if (waterlogged === true || waterlogged === 'true') return false;
+      if (p.y === y - 1) {
+        if (!isSolidSupportBlock(b) || (b.standingHeight ?? 1) !== 1) return false;
+        continue;
+      }
+      if (!b.name.includes(':') && b.name.endsWith('_door')) {
+        if (!isBlockOpen(b) || b.nativeDoorShapes === undefined) return false;
+        for (const shape of b.nativeDoorShapes) {
+          const [a, h, c, d, j, f] = shape;
+          if (a === undefined || h === undefined || c === undefined || d === undefined || j === undefined || f === undefined
+            || a >= d || h >= j || c >= f) return false;
+          if (b.y + j <= y || b.y + h >= y + 1.8) continue;
+          if (b.x + a < maxX && b.x + d > minX && b.z + c < maxZ && b.z + f > minZ) return false;
+        }
+      } else if (!b.isAir && b.solid) return false;
+    }
+    return this.deps.checkEnter?.(end)?.allowed !== false;
+  }
+
+  /**
+   * Local lane following through an actual native doorway. Align sideways
+   * first, then follow the clear corridor using bounded ordinary sneak moves.
+   * Every pulse is freshly sampled; no jumps, fluid traversal, placement,
+   * teleportation or fallback to walking through an unknown door shape.
+   */
+  private async moveDoorway(
+    task: TaskRecord,
+    from: PathPosition,
+    next: PathPosition,
+    initial: NavigationWorldState,
+  ): Promise<MoveOneResult | null> {
+    let state = initial;
+    const failure = (message: string): MoveOneResult => ({ ok: false, reason: NAV_REASONS.STUCK, message, state });
+    const alongX = from.x !== next.x;
+    const position = (): NavigationPosition | undefined => state.actualPosition ?? state.position ?? undefined;
+    const safeState = (): boolean => {
+      const p = position();
+      return p !== undefined && state.onGround === true && state.inWater === false
+        && state.headInWater !== true && state.inLava !== true && state.dead !== true
+        && state.flying !== true && Math.abs(p.y - from.y) <= 0.125;
+    };
+    const start = position();
+    const startCell = start ? floorPosition(start) : null;
+    if (from.y !== next.y || Math.abs(next.x - from.x) + Math.abs(next.z - from.z) !== 1 || !safeState()
+      || startCell?.x !== from.x || startCell.y !== from.y || startCell.z !== from.z) {
+      return failure('Doorway requires a known dry, flat standing position');
+    }
+    const cells = [from, next].flatMap((p) => [p, { x: p.x, y: p.y + 1, z: p.z }]);
+    let doors: readonly NormalizedBlockRecord[];
+    try {
+      doors = (await this.readBlocksNormalized(cells))
+        .filter((b) => b.nativeDoorShapes !== undefined);
+    } catch {
+      return failure('Doorway collision data unavailable');
+    }
+    if (doors.length === 0) return failure('Doorway collision data unavailable');
+    const lane = doorwayLane(from, next, doors);
+    if (lane === null) return failure('Doorway has no verified body-width lane for this direction');
+    const center = (alongX ? next.x : next.z) + 0.5;
+    const lateral = (p: NavigationPosition): number => alongX ? p.z : p.x;
+    const longitudinal = (p: NavigationPosition): number => alongX ? p.x : p.z;
+    const point = (axis: number, side: number): NavigationPosition => alongX
+      ? { x: axis, y: from.y, z: side }
+      : { x: side, y: from.y, z: axis };
+
+    const pulse = async (target: NavigationPosition): Promise<MoveOneResult | null> => {
+      const p = position();
+      if (!p || !safeState()) return failure('Doorway movement lost dry ground');
+      const dx = target.x - p.x;
+      const dz = target.z - p.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance < 0.02) return { ok: true, state };
+      // Check intended sweep plus a short braking margin (within the same
+      // two-cell corridor) against the newly sampled blocks.
+      const end = { x: target.x + dx / distance * 0.07, y: from.y, z: target.z + dz / distance * 0.07 };
+      if (!await this.doorwaySweepClear(p, end, from.y)) return failure('Doorway sweep is blocked, wet, unsupported or outside permitted space');
+      if (!this.checkpoint(task)) return null;
+      const safety = await this.checkSafety(task, state);
+      if (safety.danger) {
+        const abort = this.safetyAbortInfo(task, safety.danger);
+        return { ok: false, reason: safety.danger.reason, message: abort.message, state, details: abort.details };
+      }
+      if (!this.checkpoint(task)) return null;
+      try {
+        await this.deps.mover.look({ yaw: yawForDirection(dx, dz), pitch: 0 });
+        if (!this.checkpoint(task)) return null;
+        const moved = await this.deps.mover.move({
+          forward: 1, sneak: true, sprint: false, allowWater: false,
+          durationMs: Math.max(50, Math.min(250, Math.round(distance / 1.3 * 1000))),
+          signal: task.controller.signal,
+          ...(task.emergencyEscape ? { emergencyEscape: true } : {}),
+        });
+        task.moves += 1;
+        if (moved?.ok === false) {
+          const latest = await this.readState();
+          if (latest) state = latest;
+          return { ok: false, reason: moved.reason ?? NAV_REASONS.STUCK, message: moved.message ?? 'Doorway movement failed', state };
+        }
+        await this.deps.sleep(100);
+        if (!this.checkpoint(task)) return null;
+        const latest = await this.readState();
+        if (!latest) return failure('Doorway position unavailable after move');
+        state = latest;
+      } catch (error) {
+        return failure(messageOf(error));
+      }
+      const actual = position();
+      if (!actual || !safeState()) return failure('Doorway movement lost dry ground');
+      const afterSafety = await this.checkSafety(task, state);
+      if (afterSafety.danger) {
+        const abort = this.safetyAbortInfo(task, afterSafety.danger);
+        return { ok: false, reason: afterSafety.danger.reason, message: abort.message, state, details: abort.details };
+      }
+      if (horizontalDistance(actual, p) < 0.015) return failure('Doorway movement made no progress');
+      return { ok: true, state };
+    };
+
+    // Preserve alignment order. Never steer diagonally into the door leaf.
+    for (let i = 0; i < 5; i++) {
+      const p = position();
+      if (!p) return failure('Doorway position unavailable');
+      if (Math.abs(lateral(p) - lane) <= 0.045) break;
+      const aligned = await pulse(point(longitudinal(p), lane));
+      if (!aligned?.ok) return aligned;
+    }
+    const aligned = position();
+    if (!aligned || Math.abs(lateral(aligned) - lane) > 0.045) return failure('Could not align with verified doorway lane');
+    for (let i = 0; i < 10; i++) {
+      const p = position();
+      if (!p || Math.abs(lateral(p) - lane) > 0.06) return failure('Doorway lane drifted outside verified clearance');
+      const feet = floorPosition(p);
+      if (feet.x === next.x && feet.y === next.y && feet.z === next.z && Math.abs(longitudinal(p) - center) <= 0.11) {
+        return { ok: true, state };
+      }
+      // Keep the attained lateral coordinate fixed until through the leaf.
+      const moved = await pulse(point(center, lateral(p)));
+      if (!moved?.ok) return moved;
+    }
+    return failure('Doorway traversal exceeded bounded movement budget');
   }
 
   private async moveOne(

@@ -63,6 +63,7 @@ export interface NormalizedBlockRecord {
   readonly known: boolean;
   readonly properties: unknown;
   readonly standingHeight?: number;
+  readonly nativeDoorShapes?: readonly (readonly number[])[];
 }
 
 /** A proven dry cell for strictly water-avoiding internal actions. */
@@ -101,6 +102,7 @@ export interface PathEdge {
   readonly cost: number;
   readonly breakPositions: PathBreakPosition[];
   readonly openPositions?: PathOpenPosition[];
+  readonly doorway?: true;
   readonly place?: PathPlacement;
 }
 
@@ -236,6 +238,7 @@ interface PathEdgeCandidate {
   readonly cost: number;
   readonly breakPositions: PathBreakPosition[];
   readonly openPositions: PathOpenPosition[];
+  readonly doorway?: true;
   readonly place: PathPlacement | null;
 }
 
@@ -309,6 +312,14 @@ export function normalizeBlockRecord(record: unknown = {}): NormalizedBlockRecor
   const rawSolid = readField(record, 'solid');
   const properties = readField(record, 'properties');
   const standingHeight = finiteNumberFrom(readField(record, 'standingHeight'), null);
+  // Only backend-supplied native door boxes, not inferred render/model
+  // geometry. Reject malformed/unknown data rather than approximating it.
+  const rawDoorShapes = readField(record, 'nativeDoorShapes');
+  const nativeDoorShapes = !name.includes(':') && name.endsWith('_door')
+    && isUnknownArray(rawDoorShapes) && rawDoorShapes.length > 0 && rawDoorShapes.length <= 8
+    && rawDoorShapes.every((shape) => isUnknownArray(shape) && shape.length === 6
+      && shape.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1))
+    ? rawDoorShapes as readonly (readonly number[])[] : undefined;
   const solid = isOpenDoorOrGate
     ? false
     : rawSolid === undefined
@@ -324,7 +335,51 @@ export function normalizeBlockRecord(record: unknown = {}): NormalizedBlockRecor
     known,
     properties: firstTruthy(properties) ?? null,
     ...(standingHeight !== null && standingHeight > 0 ? { standingHeight } : {}),
+    ...(nativeDoorShapes !== undefined ? { nativeDoorShapes } : {}),
   };
+}
+
+/**
+ * Choose a body-width horizontal lane for one flat cardinal doorway edge.
+ * The player radius is 0.3; reserve a small additional clearance to avoid
+ * server/client friction drift. The lane stays in the existing voxel column.
+ * No new A* node dimensions or shape scans on ordinary edges.
+ */
+export function doorwayLane(
+  from: PathPosition,
+  next: PathPosition,
+  doors: readonly NormalizedBlockRecord[],
+): number | null {
+  const alongX = from.x !== next.x;
+  const radius = 0.325;
+  const lateralBase = alongX ? from.z : from.x;
+  const alongMin = Math.min(alongX ? from.x : from.z, alongX ? next.x : next.z) + 0.5 - radius;
+  const alongMax = Math.max(alongX ? from.x : from.z, alongX ? next.x : next.z) + 0.5 + radius;
+  let intervals: { min: number; max: number }[] = [{ min: lateralBase + radius, max: lateralBase + 1 - radius }];
+  for (const door of doors) {
+    if (!door.known || !isBlockOpen(door) || door.nativeDoorShapes === undefined) return null;
+    for (const shape of door.nativeDoorShapes) {
+      const [minX, minY, minZ, maxX, maxY, maxZ] = shape;
+      if (minX === undefined || minY === undefined || minZ === undefined
+        || maxX === undefined || maxY === undefined || maxZ === undefined
+        || minX >= maxX || minY >= maxY || minZ >= maxZ) return null;
+      if (door.y + maxY <= from.y || door.y + minY >= from.y + 1.8) continue;
+      const slabMin = (alongX ? door.x + minX : door.z + minZ);
+      const slabMax = (alongX ? door.x + maxX : door.z + maxZ);
+      if (slabMax <= alongMin || slabMin >= alongMax) continue;
+      const blockedMin = (alongX ? door.z + minZ : door.x + minX) - radius;
+      const blockedMax = (alongX ? door.z + maxZ : door.x + maxX) + radius;
+      intervals = intervals.flatMap(({ min, max }) => {
+        if (blockedMax <= min || blockedMin >= max) return [{ min, max }];
+        return [
+          ...(blockedMin > min ? [{ min, max: blockedMin }] : []),
+          ...(blockedMax < max ? [{ min: blockedMax, max }] : []),
+        ];
+      });
+    }
+  }
+  const lane = intervals.sort((a, b) => (b.max - b.min) - (a.max - a.min))[0];
+  return lane !== undefined && lane.max - lane.min >= 0.02 ? (lane.min + lane.max) / 2 : null;
 }
 
 export function makeBlockMap(records: unknown = []): PathBlockMap {
@@ -678,6 +733,8 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
   const maxFall = Math.max(0, integerOr(config.maxFallHeight, 3));
   const dySteps: number[] = [0, 1];
   for (let d = 1; d <= maxFall; d++) dySteps.push(-d);
+  const currentFoot = blocks.get(blockKey(node.x, node.y, node.z));
+  const currentHead = blocks.get(blockKey(node.x, node.y + 1, node.z));
   for (const [dx, dz] of CARDINAL_DIRECTIONS) {
     for (const dy of dySteps) {
       const next: PathPosition = { x: node.x + dx, y: node.y + dy, z: node.z + dz };
@@ -777,11 +834,19 @@ function neighbors(node: PathPosition, context: NeighborContext): PathEdgeCandid
       if (!Number.isFinite(mobPenalty)) continue;
       const openDoorCost = Math.max(0.1, numberOr(config.openDoorCost, 1.5));
       const waterCost = swimStep ? (sideB !== undefined && isWaterBlockName(sideB.name) ? 4.5 : 1.8) : 0;
+      const doorway = currentFoot?.nativeDoorShapes !== undefined || currentHead?.nativeDoorShapes !== undefined
+        || sideA?.nativeDoorShapes !== undefined || sideB?.nativeDoorShapes !== undefined;
+      if (doorway) {
+        if (dy !== 0 || swimStep || place !== null || breakPositions.length > 0) continue;
+        const doors = [currentFoot, currentHead, sideA, sideB]
+          .filter((b): b is NormalizedBlockRecord => b?.nativeDoorShapes !== undefined);
+        if (doors.every(isBlockOpen) && doorwayLane(node, next, doors) === null) continue;
+      }
       const cost = 1 + (dy > 0 ? 0.8 : 0) + Math.max(0, drop - 1) * 0.7 + waterCost
         + breakPositions.length * Math.max(0.1, numberOr(config.digCost, 3))
         + openPositions.length * openDoorCost
         + mobPenalty;
-      out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, openPositions, place });
+      out.push({ node: next, cost: cost + (place ? config.placeCost : 0), breakPositions, openPositions, place, ...(doorway ? { doorway: true as const } : {}) });
     }
   }
   // Vertical pillar-up (jump and place scaffold directly underfoot) when allowPlace + scaffold are enabled.
@@ -1101,6 +1166,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
           cost: edge.cost,
           breakPositions: edge.breakPositions,
           ...(edge.openPositions.length > 0 ? { openPositions: edge.openPositions } : {}),
+          ...(edge.doorway === true ? { doorway: true as const } : {}),
           ...(edge.place ? { place: edge.place } : {}),
         },
       });
