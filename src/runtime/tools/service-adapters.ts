@@ -73,6 +73,7 @@ export interface DropPickupRequest {
   readonly radius?: number;
   readonly center?: { readonly x: number; readonly y: number; readonly z: number };
   readonly maxDrops?: number;
+  readonly allowWaterPickup?: boolean;
 }
 
 export interface DropPickupService {
@@ -307,6 +308,7 @@ export function createGetHandler(
           ...(args.item !== undefined ? { item: args.item } : {}),
           ...(args.item !== undefined ? { count: args.count } : {}),
           ...(args.radius !== undefined ? { radius: args.radius } : {}),
+          ...(args.allowWaterPickup === true ? { allowWaterPickup: true } : {}),
         },
         actionCtx,
       );

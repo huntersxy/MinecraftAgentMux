@@ -57,6 +57,7 @@ import {
   surveyLoadedBlocks,
   type BlockSearchBotLike,
 } from '../modules/navigation/index.ts';
+import { isShorePickupCell, shoreCellSamples, type ShorePickupCell } from '../modules/navigation/shallow-water.ts';
 import { normalizeBounds3D } from '../modules/perception/index.ts';
 import { minecraftAngles, movement, slotClick, waitDuration } from './controls.ts';
 import { CompatBlockStateCache } from './compat-block-state-cache.ts';
@@ -3774,6 +3775,38 @@ export class MineflayerBackend extends EventEmitter {
     }
     const start = entity.position.clone();
     const healthBefore = bot.health ?? null;
+    // Internal-only guard for explicit shallow-water pickup. The adapter has
+    // already selected and zone-checked a bounded connected shore route.
+    const guarded = args['shorePickupCells'];
+    const shoreCells: ShorePickupCell[] = [];
+    if (guarded !== undefined) {
+      if (!Array.isArray(guarded) || guarded.length === 0 || guarded.length > 3) {
+        throw new AgentError(CODES.INVALID_ARGS, 'Invalid shore pickup route');
+      }
+      for (const row of guarded) {
+        if (!isRecord(row) || typeof row['x'] !== 'number' || !Number.isInteger(row['x'])
+          || typeof row['y'] !== 'number' || !Number.isInteger(row['y'])
+          || typeof row['z'] !== 'number' || !Number.isInteger(row['z'])
+          || typeof row['wet'] !== 'boolean') {
+          throw new AgentError(CODES.INVALID_ARGS, 'Invalid shore pickup cell');
+        }
+        shoreCells.push({ x: row['x'], y: row['y'], z: row['z'], wet: row['wet'] });
+      }
+    }
+    const shoreGuard = async (): Promise<string | null> => {
+      if (shoreCells.length === 0) return null;
+      const current = bot.entity?.position;
+      if (!current || bot.vehicle || bot.entity?.isInLava || bot.health === 0) return 'PICKUP_UNSAFE_STATE';
+      const head = bot.blockAt(current.floored().offset(0, 1, 0));
+      if (!head || isWaterBlockName(head.name)) return 'PICKUP_HEAD_SUBMERGED_OR_UNKNOWN';
+      if (healthBefore !== null && typeof bot.health === 'number' && bot.health < healthBefore) return 'PICKUP_DAMAGE';
+      if (!shoreCells.some(c => Math.floor(current.x) === c.x && Math.floor(current.z) === c.z
+        && current.y >= c.y - 0.15 && current.y < c.y + 1.5)) return 'PICKUP_LEFT_SHALLOW_ROUTE';
+      const sample = await this.blocksAt({ positions: shoreCells.flatMap(shoreCellSamples) });
+      const rows = sample['blocks'];
+      if (!Array.isArray(rows) || !shoreCells.every(c => isShorePickupCell(c, rows))) return 'PICKUP_SHORE_ROUTE_CHANGED';
+      return null;
+    };
     let safetyAbort: { reason: string; message: string; details?: UnknownRecord } | null = null;
     const set = (name: string, on: boolean): void => {
       try {
@@ -3783,6 +3816,8 @@ export class MineflayerBackend extends EventEmitter {
       }
     };
     try {
+      const initialShoreFailure = shoreCells.length > 0 ? await shoreGuard() : null;
+      if (initialShoreFailure !== null) throw new AgentError(CODES.ACTION_FAILED, 'Shore route changed before pickup movement', { reason: initialShoreFailure });
       if (forward > 0) set('forward', true);
       if (forward < 0) set('back', true);
       if (strafe > 0) set('left', true);
@@ -3805,6 +3840,11 @@ export class MineflayerBackend extends EventEmitter {
         await this._waitTicks(slice);
         remaining -= slice;
         if (signal?.aborted) break;
+        const shoreFailure = shoreCells.length > 0 ? await shoreGuard() : null;
+        if (shoreFailure !== null) {
+          safetyAbort = { reason: shoreFailure, message: 'Shallow-water pickup safety guard stopped movement' };
+          break;
+        }
         if (jump && bot.entity.onGround && remaining > 0) pulseJump();
         const feet = bot.entity.position.floored();
         const feetBlock = bot.blockAt(feet);

@@ -43,6 +43,7 @@ import {
   isWorkstationBlockName,
   normalizeItemName,
 } from '../../modules/knowledge/index.ts';
+import { isShorePickupCell, shoreCellKey, shoreCellSamples, type ShorePickupCell } from '../../modules/navigation/shallow-water.ts';
 import {
   createNavigationService,
   normalizeBlockName,
@@ -288,7 +289,7 @@ export interface SessionBackendAdapter {
   }>;
   /** Walks over and collects nearby safe dropped items, verifying inventory delta. */
   readonly collectDrops: (
-    request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number },
+    request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number; readonly allowWaterPickup?: boolean },
     ctx: ActionContext,
   ) => Promise<Record<string, unknown>>;
   /** Registers an externally created NavigationService for cooperative `stop`. */
@@ -2983,11 +2984,268 @@ export function createSessionBackendAdapter(
     return normShort === wantedShort;
   };
 
+  /** One bounded, explicit shore excursion; never used by dig or auto get. */
+  const collectShallowWaterDrops = async (
+    request: { readonly item?: string; readonly count?: number; readonly radius?: number },
+    ctx: ActionContext,
+  ): Promise<Record<string, unknown>> => {
+    const wanted = normalizeItemName(request.item);
+    if (!wanted) throw invalidArgs('Shallow-water pickup requires an explicit item', {});
+    const requested = Math.max(1, Math.floor(request.count ?? 1));
+    const radius = Math.min(8, Math.max(1, Math.floor(request.radius ?? 8)));
+    const list = (): ReturnType<typeof listDropsImpl> => listDropsImpl({ item: wanted, radius, limit: 32 }, ctx);
+    const before = await readInventoryCounts(ctx);
+    const state = async (readCtx: ActionContext = ctx): Promise<BackendStateSnapshot | null> => {
+      const read = raw.state;
+      if (read === undefined) return null;
+      return normalizeBackendState(await runWithContext('shorePickup.state', readCtx, clock, () => read.call(raw)));
+    };
+    const dry = (s: BackendStateSnapshot | null): boolean => s?.inWorld === true && s.inWater === false
+      && s.raw['headInWater'] === false && s.onGround === true && s.dead !== true;
+    const safe = (s: BackendStateSnapshot | null): s is BackendStateSnapshot & { position: Vec3 } =>
+      s?.inWorld === true && s.position !== null && typeof s.inWater === 'boolean'
+      && s.raw['headInWater'] === false && s.inLava !== true && s.dead !== true
+      && s.flying !== true && !s.raw['vehicle'] && s.health !== null && s.health >= 6
+      && (s.oxygen === null || s.oxygen >= 8);
+    const floor = (p: Vec3): Vec3 => ({ x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
+    const center = (c: ShorePickupCell): Vec3 => ({ x: c.x + 0.5, y: c.y, z: c.z + 0.5 });
+    const distance = (a: Vec3,b: Vec3): number => Math.hypot(a.x-b.x,a.z-b.z);
+    const zoneAllows = (c: ShorePickupCell): boolean => zoneGuard === null || zoneGuard.checkAction(c, 'enter').allowed;
+    const initial = await state();
+    const initialDrops = (await list()).drops;
+    let finalState = initial;
+    let reason = 'NO_SHALLOW_WATER_ROUTE';
+    let anchor: ShorePickupCell | null = null;
+    let chosenRoute: ShorePickupCell[] = [];
+    let steps = 0;
+    let rescueAttempted = false;
+    const failure: { reason: string | null } = { reason: null };
+    const deadline = Math.min(clock.nowMs() + 11000, ctx.deadlineMs ?? Number.POSITIVE_INFINITY);
+    const budget = (returning: boolean): boolean => clock.nowMs() + (returning ? 900 : 3500) < deadline && steps < (returning ? 20 : 10);
+    // A jump back onto shore may leave the feet and head dry but airborne
+    // for several ticks. Observe the landing without another movement command.
+    // Keep a separate confirmation bit: a single last-tick grounded sample
+    // after the observation deadline is not a stable landing.
+    const landing = { unconfirmed: false, safetyFailed: false };
+    const needsWaterRescue = (s: BackendStateSnapshot | null): boolean => s?.inWater === true || s?.raw['headInWater'] === true;
+    const awaitLanding = async (initialState: BackendStateSnapshot | null): Promise<BackendStateSnapshot | null> => {
+      if (steps === 0 || !safe(initialState) || initialState.inWater !== false) return initialState;
+      if (dry(initialState) && !landing.unconfirmed) return initialState;
+      landing.unconfirmed = true;
+      const until = Math.min(deadline, clock.nowMs() + 800);
+      const readCtx: ActionContext = { ...ctx, deadlineMs: until };
+      const startingHealth = initialState.health;
+      let current = initialState;
+      let consecutiveGrounded = dry(current) ? 1 : 0;
+      for (let i = 0; i < 8 && clock.nowMs() + 100 < until; i += 1) {
+        try {
+          await pause(100, readCtx, 'shorePickup.landing.wait');
+          const next = await state(readCtx);
+          if (!safe(next)) {
+            landing.safetyFailed = true;
+            failure.reason ??= 'PICKUP_UNSAFE_LANDING_STATE';
+            return next;
+          }
+          if (startingHealth !== null && next.health !== null && next.health < startingHealth) {
+            landing.safetyFailed = true;
+            failure.reason ??= 'PICKUP_DAMAGE';
+            return next;
+          }
+          if (next.inWater !== false) return next;
+          current = next;
+          consecutiveGrounded = dry(current) ? consecutiveGrounded + 1 : 0;
+          if (consecutiveGrounded >= 2) {
+            landing.unconfirmed = false;
+            return current;
+          }
+        } catch {
+          // The local landing timeout is not a reason to retry movement or
+          // invent a grounded observation. Still respect caller cancellation.
+          assertContext('shorePickup.landing', ctx, clock);
+          landing.safetyFailed = true;
+          failure.reason ??= 'PICKUP_LANDING_STATE_UNCONFIRMED';
+          return null;
+        }
+      }
+      return current;
+    };
+    const sample = async (cells: readonly ShorePickupCell[]): Promise<readonly unknown[]> => {
+      const blocksAt = raw.blocksAt;
+      if (blocksAt === undefined) return [];
+      const unique = new Map(cells.flatMap(shoreCellSamples).map(p => [shoreCellKey(p), p]));
+      return extractBlockRows(await runWithContext('shorePickup.blocks', ctx, clock,
+        () => blocksAt.call(raw, { positions: [...unique.values()] })), 'shorePickup.blocks');
+    };
+    const moveToward = async (cell: ShorePickupCell, returning: boolean): Promise<boolean> => {
+      while (budget(returning)) {
+        const s = await state();
+        finalState = s;
+        if (!safe(s)) { failure.reason = 'PICKUP_UNSAFE_STATE'; return false; }
+        const c = center(cell);
+        const dist = distance(s.position,c);
+        if (dist <= 0.24 && Math.abs(s.position.y-c.y) <= 0.55) return true;
+        if (dist > 1.65 || Math.abs(s.position.y-c.y) > 1.5) {
+          failure.reason = 'PICKUP_LEFT_SHALLOW_ROUTE'; return false;
+        }
+        const samples = await sample(chosenRoute);
+        if (!chosenRoute.every(p => zoneAllows(p) && isShorePickupCell(p, samples))) {
+          failure.reason = 'PICKUP_SHORE_ROUTE_CHANGED'; return false;
+        }
+        const live = await state();
+        if (!safe(live) || distance(live.position,s.position) > 0.35) {
+          failure.reason = 'PICKUP_STATE_CHANGED'; return false;
+        }
+        const move = raw.move;
+        if (move === undefined) return false;
+        steps++;
+        // Stop quickly, then re-read the position and all route cells. The
+        // Mineflayer raw mover independently checks the same guard while moving.
+        const yaw = Math.atan2(live.position.x-c.x,c.z-live.position.z)*180/Math.PI;
+        const durationMs = Math.max(100, Math.min(250, Math.round(dist / (live.inWater ? 2.2 : 4.3)*1000)));
+        try {
+          const result = await runTracked('shorePickup.move', ctx, derived => move.call(raw, withContext({
+            yaw, pitch: 0, forward: dist > 0.12 ? 1 : 0, sprint: false,
+            jump: cell.y > live.position.y + 0.2, allowWater: true,
+            ...(returning ? { emergencyEscape: true } : {}),
+            durationMs, shorePickupCells: chosenRoute,
+          }, derived)));
+          if (!isRecord(result) || result['ok'] !== true) {
+            failure.reason = isRecord(result) && typeof result['reason'] === 'string' ? result['reason'] : 'PICKUP_MOVEMENT_FAILED';
+            return false;
+          }
+        } catch (error) {
+          assertContext('shorePickup.move',ctx,clock);
+          failure.reason = errorMessageOf(error); return false;
+        }
+      }
+      failure.reason = 'PICKUP_BUDGET_EXHAUSTED';
+      return false;
+    };
+    // Require a backend that enforces the internal per-pulse route guard,
+    // plus observed dry standing ground and breathable state.
+    if (initial?.raw['backend'] !== 'mineflayer' || !raw.nearbyDrops || !raw.blocksAt || !raw.move) {
+      reason = 'SHALLOW_PICKUP_UNSUPPORTED';
+    } else if (!safe(initial) || !dry(initial)) {
+      reason = 'PICKUP_REQUIRES_SAFE_DRY_SHORE';
+    } else {
+      anchor = { ...floor(initial.position), wet: false };
+      const candidates: ShorePickupCell[] = [anchor];
+      for(let dx=-2;dx<=2;dx++) for(let dz=-2;dz<=2;dz++) {
+        if (Math.abs(dx)+Math.abs(dz)>2 || (dx===0 && dz===0)) continue;
+        for(let dy=-2;dy<=1;dy++) candidates.push({ x:anchor.x+dx,y:anchor.y+dy,z:anchor.z+dz,wet:true });
+      }
+      const samples = await sample(candidates);
+      const usable = candidates.filter(c => zoneAllows(c) && isShorePickupCell(c,samples));
+      if (!usable.includes(anchor)) reason = 'PICKUP_DRY_SHORE_UNCONFIRMED';
+      else {
+        const routes: ShorePickupCell[][] = [[anchor]];
+        for (const route of routes) {
+          if (route.length >= 3) continue;
+          const at = route.at(-1);
+          if (at === undefined) continue;
+          for (const c of usable) {
+            if (!c.wet || route.some(p=>p.x===c.x && p.z===c.z)
+              || Math.abs(at.x-c.x)+Math.abs(at.z-c.z)!==1 || Math.abs(at.y-c.y)>1) continue;
+            routes.push([...route,c]);
+          }
+        }
+        const options = routes.slice(1).flatMap(route => {
+          const last = route.at(-1);
+          if (last === undefined) return [];
+          const end = center(last);
+          return initialDrops.filter(d => d.inWater && !d.inLava && distance(end,d.position)<=1.1
+            && d.position.y >= end.y-1.0 && d.position.y <= end.y+1.4)
+            .map(drop => ({ route, drop, distance:distance(end,drop.position) }));
+        }).sort((a,b)=>a.route.length-b.route.length || a.distance-b.distance);
+        const choice = options[0];
+        if (!choice) reason = initialDrops.some(d => d.inWater) ? 'NO_SHALLOW_WATER_ROUTE' : 'NO_WATER_DROPS_FOUND';
+        else {
+          chosenRoute = choice.route;
+          const targetDrop = choice.drop;
+          // Check that the original observed target still exists before entering.
+          const live = (await list()).drops.find(d => d.entityId === targetDrop.entityId);
+          const last = chosenRoute.at(-1);
+          if (!live || !last || live.inLava || !live.inWater || distance(center(last),live.position)>1.1
+            || live.position.y < last.y-1 || live.position.y > last.y+1.4) {
+            reason = 'PICKUP_DROP_MOVED';
+          } else {
+            reason = 'PICKUP_ROUTE_INCOMPLETE';
+            // Center on the known dry anchor before the first wet step.
+            let reached = await moveToward(anchor,false);
+            for (const cell of chosenRoute.slice(1)) {
+              if (!reached || clock.nowMs()+3500>=deadline || steps>=10) { reached=false;break; }
+              reached = await moveToward(cell,false);
+            }
+            if (reached) {
+              await pause(Math.max(100,Math.min(700,deadline-clock.nowMs()-3000)),ctx,'shorePickup.settle');
+              reason = 'PICKUP_CONTACT_ATTEMPTED';
+            }
+            const current = await awaitLanding(await state());
+            finalState = current;
+            if (steps > 0 && needsWaterRescue(current)) {
+              // Prefer reversing the same short validated route. If the live
+              // scene changed, use the native bounded emergency shore approach.
+              const location = current?.position;
+              const fromIndex = location ? chosenRoute.findIndex(c=>Math.floor(location.x)===c.x && Math.floor(location.z)===c.z) : -1;
+              let returned = fromIndex >= 0;
+              for (let i=fromIndex-1;i>=0 && returned;i--) {
+                const prior = chosenRoute[i];
+                returned = prior !== undefined && await moveToward(prior,true);
+              }
+              if (returned) await pause(150,ctx,'shorePickup.return.settle');
+              finalState=await awaitLanding(await state());
+              if (needsWaterRescue(finalState)) {
+                const nav = navigationServices.values().next().value ?? null;
+                const remaining = deadline-clock.nowMs();
+                if (nav && remaining>1000 && zoneAllows(anchor)
+                  && isShorePickupCell(anchor,await sample([anchor]))) {
+                  rescueAttempted=true;
+                  try {
+                    await nav.goto({target:{kind:'position',...center(anchor)},range:0.35,
+                      timeoutMs:Math.min(3500,remaining-200),allowBreak:false,allowPlace:false,
+                      allowWater:true,emergencyEscape:true},ctx);
+                  } catch { assertContext('shorePickup.escape',ctx,clock); }
+                  finalState=await awaitLanding(await state());
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    finalState = await awaitLanding(await state());
+    const after = await readInventoryCounts(ctx);
+    const pickedUp: Record<string,number> = {};
+    let withdrawn=0,totalPickedUp=0;
+    for(const [item,count] of Object.entries(after.counts)) {
+      const gained=count-(before.counts[item]??0);
+      if(gained<=0)continue;
+      pickedUp[item]=gained;totalPickedUp+=gained;
+      if(item===wanted) withdrawn+=gained;
+    }
+    const escaped = dry(finalState) && !landing.unconfirmed;
+    const finalShore = escaped && safe(finalState) ? { ...floor(finalState.position), wet: false } : null;
+    const safeOnShore = !landing.safetyFailed && finalShore !== null && zoneAllows(finalShore) && isShorePickupCell(finalShore, await sample([finalShore]));
+    const ok = withdrawn>=requested && safeOnShore;
+    const remainingDrops=(await list()).drops;
+    return { ok,action:'get',from:'drops',item:wanted,requested,withdrawn,verified:withdrawn>0,pickedUp,totalPickedUp,
+      mode:'shallow_water',safe:safeOnShore,escaped,steps,rescueAttempted,anchor,
+      state:{position:finalState?.position??null,inWater:finalState?.inWater??null,headInWater:finalState?.raw['headInWater']??null,
+        oxygen:finalState?.oxygen??null,onGround:finalState?.onGround??null},
+      remainingDrops,skippedDrops:remainingDrops.filter(d=>d.inWater || d.inLava).map(d=>({entityId:d.entityId,item:d.item,position:d.position,
+        reason:d.inLava?'IN_LAVA':'WATER_DROP_REMAINING'})),
+      ...(failure.reason!==null?{movementStopped:failure.reason}:{}),
+      ...(!ok?{reason:steps===0 && withdrawn===0?failure.reason??reason:!escaped?'PICKUP_SHORE_NOT_REACHED':!safeOnShore?'PICKUP_UNSAFE_STATE':withdrawn>0?'QUANTITY_SHORTFALL':failure.reason??reason,
+        message:!escaped?'Stop collecting; use mc_survival_escape_to_shore to regain confirmed dry ground.':!safeOnShore?'Stopped on dry ground but health or state is unsafe; recover before collecting again.':`Picked up ${withdrawn} of ${requested}; ${failure.reason??reason}`}:{}),
+    };
+  };
+
   const collectDropsImpl = async (
-    request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number },
+    request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number; readonly allowWaterPickup?: boolean },
     ctx: ActionContext,
   ): Promise<Record<string, unknown>> => {
     assertContext('collect_drops', ctx, clock);
+    if (request.allowWaterPickup === true) return await collectShallowWaterDrops(request, ctx);
     const wanted = request.item !== undefined && request.item.trim() !== ''
       ? normalizeItemName(request.item)
       : null;
