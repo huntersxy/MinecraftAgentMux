@@ -174,6 +174,7 @@ export function mapGotoArgs(args: GotoToolArgs): GotoArgs {
     allowBreak: args.allowBreak,
     allowPlace: args.allowPlace,
     allowWater: args.allowWater,
+    dryOnly: args.dryOnly,
     background: args.background,
     ...(args.emergencyEscape !== undefined ? { emergencyEscape: args.emergencyEscape } : {}),
   };
