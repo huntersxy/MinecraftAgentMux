@@ -2131,36 +2131,57 @@ export function createSessionBackendAdapter(
         // before and after the one original click. Do not mistake a
         // pre-existing block, a packet acknowledgement or item loss alone
         // for a newly placed block.
-        interface PlacementSnapshot { readonly block: string | null; readonly stateId: number | null; readonly itemCount: number | null }
+        interface PlacementSnapshot {
+          readonly block: string | null;
+          readonly stateId: number | null;
+          readonly itemCount: number | null;
+          readonly blockError?: string;
+          readonly inventoryError?: string;
+        }
         const placementItem = expectedPlacement !== null ? normalizeItemName(blockTargetItem) : null;
         const placementPosition = offsetByBlockFace(targetPos, target.face);
+        // The inventory backend can spend up to 2s synchronizing its window.
+        // Do not discard an observed block when its inventory read times out.
         const readPlacement = async (readCtx: ActionContext): Promise<PlacementSnapshot> => {
-          const blocksAt = raw.blocksAt;
-          let block: string | null = null;
-          let stateId: number | null = null;
-          if (blocksAt !== undefined) {
-            const rows = extractBlockRows(await runWithContext('use.placement.block', readCtx, clock,
-              () => blocksAt.call(raw, { positions: [placementPosition] })), 'use.placement.block');
-            const row = rows.find(r => {
-              const pos = normalizeBlockRecord(r);
-              return pos?.x === placementPosition.x && pos.y === placementPosition.y && pos.z === placementPosition.z;
-            });
-            const normalized = normalizeBlockRecord(row);
-            if (normalized?.known && isRecord(row)
-              && typeof (row['name'] ?? row['block'] ?? row['type']) === 'string') {
-              block = normalized.name;
-              stateId = readFiniteNumber(row, 'stateId');
+          const blockRead = async (): Promise<Pick<PlacementSnapshot, 'block' | 'stateId' | 'blockError'>> => {
+            const blocksAt = raw.blocksAt;
+            if (blocksAt === undefined) return { block: null, stateId: null, blockError: 'BLOCK_OBSERVATION_UNAVAILABLE' };
+            try {
+              const rows = extractBlockRows(await runWithContext('use.placement.block', readCtx, clock,
+                () => blocksAt.call(raw, { positions: [placementPosition] })), 'use.placement.block');
+              const row = rows.find(r => {
+                const pos = normalizeBlockRecord(r);
+                return pos?.x === placementPosition.x && pos.y === placementPosition.y && pos.z === placementPosition.z;
+              });
+              const normalized = normalizeBlockRecord(row);
+              if (normalized?.known && isRecord(row) && typeof (row['name'] ?? row['block'] ?? row['type']) === 'string') {
+                return { block: normalized.name, stateId: readFiniteNumber(row, 'stateId') };
+              }
+              return { block: null, stateId: null, blockError: 'BLOCK_OBSERVATION_UNAVAILABLE' };
+            } catch (error) {
+              return { block: null, stateId: null, blockError: errorMessageOf(error) };
             }
-          }
-          const inventory = await readInventoryCounts(readCtx);
-          const countsKnown = isRecord(inventory.snapshot)
-            && (isRecord(inventory.snapshot['counts']) || Array.isArray(inventory.snapshot['items']));
-          return {
-            block, stateId,
-            itemCount: placementItem !== null && countsKnown ? inventory.counts[placementItem] ?? 0 : null,
           };
+          const inventoryRead = async (): Promise<Pick<PlacementSnapshot, 'itemCount' | 'inventoryError'>> => {
+            try {
+              const inventory = await readInventoryCounts(readCtx);
+              const countsKnown = isRecord(inventory.snapshot)
+                && (isRecord(inventory.snapshot['counts']) || Array.isArray(inventory.snapshot['items']));
+              return placementItem !== null && countsKnown
+                ? { itemCount: inventory.counts[placementItem] ?? 0 }
+                : { itemCount: null, inventoryError: 'INVENTORY_OBSERVATION_UNAVAILABLE' };
+            } catch (error) {
+              return { itemCount: null, inventoryError: errorMessageOf(error) };
+            }
+          };
+          const [block, inventory] = await Promise.all([blockRead(), inventoryRead()]);
+          return { ...block, ...inventory };
         };
-        const placement = { before: null as PlacementSnapshot | null, after: null as PlacementSnapshot | null };
+        const placement = {
+          before: null as PlacementSnapshot | null, after: null as PlacementSnapshot | null,
+          lastKnownBlock: null as Pick<PlacementSnapshot, 'block' | 'stateId'> | null,
+          lastKnownInventory: null as number | null,
+        };
         const placementEvidence = (): Record<string, unknown> => {
           const before = placement.before;
           const after = placement.after;
@@ -2168,17 +2189,25 @@ export function createSessionBackendAdapter(
             && after?.itemCount !== null && after?.itemCount !== undefined ? before.itemCount - after.itemCount : null;
           const changed = before?.block !== null && before?.block !== undefined
             && after?.block !== null && after?.block !== undefined ? before.block !== after.block : null;
+          const blockMatchesExpected = after?.block !== null && after?.block !== undefined
+            ? after.block === expectedPlacement : null;
+          const consumptionConfirmed = consumed !== null ? consumed > 0 : null;
           return {
             expectedBlock: expectedPlacement, item: placementItem, position: placementPosition,
-            before, after, blockChanged: changed, consumed,
-            verified: changed === true && after?.block === expectedPlacement && consumed !== null && consumed > 0,
+            before, after, blockChanged: changed, consumed, blockMatchesExpected, consumptionConfirmed,
+            ...(after?.block === null && placement.lastKnownBlock !== null ? { lastKnownBlock: placement.lastKnownBlock } : {}),
+            ...(after?.itemCount === null && placement.lastKnownInventory !== null ? { lastKnownItemCount: placement.lastKnownInventory } : {}),
+            // Last-known fields are diagnostic only: both observations
+            // must be available in the same post-click sample to verify.
+            verified: changed === true && blockMatchesExpected === true && consumptionConfirmed === true,
           };
         };
         const placementFailure = (reason: string, message: string): AgentError =>
           new AgentError(CODES.ACTION_FAILED, message, { reason, placement: placementEvidence(), ...(approach !== null ? { approach } : {}) });
         if (expectedPlacement !== null) {
           try {
-            placement.before = await readPlacement({ ...ctx, deadlineMs: Math.min(clock.nowMs() + 1000, ctx.deadlineMs ?? Number.POSITIVE_INFINITY) });
+            placement.before = await readPlacement({ ...ctx, deadlineMs: Math.min(clock.nowMs() + 3000, ctx.deadlineMs ?? Number.POSITIVE_INFINITY) });
+            assertContext('use.placement.before', ctx, clock);
           } catch {
             assertContext('use.placement.before', ctx, clock);
             throw placementFailure('USE_PLACEMENT_STATE_UNAVAILABLE', 'Cannot observe destination and inventory before placement; no click sent');
@@ -2191,11 +2220,14 @@ export function createSessionBackendAdapter(
           }
         }
         const verifyPlacement = async (): Promise<void> => {
-          const until = Math.min(clock.nowMs() + 1000, ctx.deadlineMs ?? Number.POSITIVE_INFINITY);
+          const until = Math.min(clock.nowMs() + 4800, ctx.deadlineMs ?? Number.POSITIVE_INFINITY);
           const observationCtx: ActionContext = { ...ctx, deadlineMs: until };
           for (let i = 0; i < 7 && clock.nowMs() < until; i += 1) {
             try {
               placement.after = await readPlacement(observationCtx);
+              assertContext('use.placement.verify', ctx, clock);
+              if (placement.after.block !== null) placement.lastKnownBlock = { block: placement.after.block, stateId: placement.after.stateId };
+              if (placement.after.itemCount !== null) placement.lastKnownInventory = placement.after.itemCount;
               if (placementEvidence()['verified'] === true) return;
               if (clock.nowMs() + 100 >= until) break;
               await pause(100, observationCtx, 'use.placement.verify');
