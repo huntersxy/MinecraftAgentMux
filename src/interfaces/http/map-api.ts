@@ -400,7 +400,18 @@ async function handleImage(
   const jsonMode = parseImageMode(url.searchParams);
   const resolved = await resolveScopedMapService(scopeKey, services);
   const scene = resolved.service.scene(sceneRequest);
-  const image = renderMapImage(scene);
+  const assetCache = services.getAssetCache?.() ?? null;
+  if (assetCache !== null && scene.terrain !== undefined && scene.terrain.cells.length > 0) {
+    const blocks = new Set<string>();
+    for (const cell of scene.terrain.cells) {
+      blocks.add(cell.blockName ?? cell.kind);
+      if (blocks.size >= 220) break;
+    }
+    await assetCache.ensureAssets({ blocks: [...blocks] });
+  }
+  const image = renderMapImage(scene, {
+    ...(assetCache !== null ? { assetCache } : {}),
+  });
   if (jsonMode) {
     const body: MapApiImageMetaResponse = { ok: true, scopeKey, image };
     return jsonResponse(200, body);

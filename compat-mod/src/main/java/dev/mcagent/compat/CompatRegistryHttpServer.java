@@ -128,8 +128,12 @@ public final class CompatRegistryHttpServer {
             http.createContext("/knowledge/v1/status", CompatKnowledgeService::handleStatus);
             http.createContext("/knowledge/v1/changes", CompatKnowledgeService::handleChanges);
             http.createContext("/knowledge/v1/push", CompatKnowledgeService::handlePush);
+            http.createContext("/assets/v1/status", CompatAssetsService::handleStatus);
+            http.createContext("/assets/v1/texture", CompatAssetsService::handleTexture);
+            http.createContext("/assets/v1/resolve", CompatAssetsService::handleResolve);
             CompatContextService.start(mcServer);
             CompatKnowledgeService.start(mcServer);
+            CompatAssetsService.start(mcServer);
             executor = Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "mcagent-registry-http");
                 t.setDaemon(true);
@@ -157,6 +161,7 @@ public final class CompatRegistryHttpServer {
         boundPort = -1;
         CompatContextService.stop();
         CompatKnowledgeService.stop();
+        CompatAssetsService.stop();
         ServerLuaEngine.shutdownShared();
         if (scripts != null) {
             try { scripts.close(); } catch (IOException e) { LOG.warn("Lua cleanup failed", e); }
@@ -186,6 +191,7 @@ public final class CompatRegistryHttpServer {
         body.put("registry", statusInfo());
         body.put("context", CompatContextService.statusInfo());
         body.put("knowledge", CompatKnowledgeService.statusInfo());
+        body.put("assets", CompatAssetsService.statusInfo());
         sendJson(ex, 200, body);
     }
 

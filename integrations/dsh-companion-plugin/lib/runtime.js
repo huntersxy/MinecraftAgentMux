@@ -261,7 +261,10 @@ export function buildGuides(config) {
       '## 一、工具怎么叫、用什么（先记清名字）',
       mcpNameRule(t.prefix, t.load),
       `- 以下核心工具**已经预加载在工具列表里**（前缀 \`${t.prefix}\`），**不要**为了找它们去调 \`load_tools\`：`,
-      `  - 观察/三视图：\`${t.observe}\`（周围方块/实体/坐标）。**看不清地形、卡住、NO_PATH 时主动看三视图**：调 \`${t.observe}\` \`{"action":"drone_image","radius":10}\`（返回四格图：左上/右上斜看、左下正俯视上北下南、右下剖开头顶岩层看洞穴，按返回里的 legend 读图）；若你是纯文字模型或图片显示 \`[image unavailable]\`，改调 \`${t.observe}\` \`{"action":"slices","radius":10}\`（直接返回俯视+东西竖剖+南北竖剖字符图）。\`${t.prefix}mc_inventory\`（背包/吃饭：\`{action:"eat"}\`）`,
+      `  - **观察、RTS 全域 3D 视图与 2D 地图（强烈善用！）**：\`${t.observe}\`：`,
+      `    * **RTS 全域带贴图 3D 视图（建造/布局/机械动力/远处复盘首选！）**：\`{"action":"rts_image","radius":24,"preset":"rts_se","hideLeaves":true,"showGrid":true}\`。不受当前视距限制，传任意已走过的 \`center\`/\`bounds\`/\`zone\` 就能渲染（查已走区域用 \`{"action":"explored_areas"}\`），加载适配器 mod 真实贴图，精准渲染**机械动力水车/齿轮/传动轴/传送带/石磨/压片机/搅拌器/工作盆与 3D 实体**！支持自由旋转 \`yaw\`、俯仰 \`pitch\`、缩放特写 \`zoom\`(0.25..8)、四向全景 \`preset:"orbit_quad"\`、低角度立面 \`preset:"low_hero"\`、剖切 \`cutawayY\`/\`hideRoof:true\`/\`sliceAxis\`、只看建筑 \`structuresOnly:true\`、专看机械动力 \`onlyBlocks:["create:*","water","chest"]\`、去水 \`hideWater:true\`、高亮 \`highlightBlocks\`！`,
+      `    * **精致 2D 地图**：\`{"action":"map_image","radius":64}\`（真实方块贴图+浮雕阴影+水岸线+坐标刻度+指南针+比例尺）。`,
+      `    * **近身脱困三视图**：卡地形/找不到路/矿道堵死时用 \`{"action":"drone_image","radius":10}\`（四格 PNG）；纯文字模型或 \`[image unavailable]\` 改调 \`{"action":"slices","radius":10}\`。\`${t.prefix}mc_inventory\`（背包/吃饭：\`{action:"eat"}\`）`,
       `  - 移动：\`${t.prefix}mc_goto\`、\`${t.prefix}mc_follow\`、\`${t.prefix}mc_move\`、\`${t.prefix}mc_look\`。低血被拦（DANGER_LOW_HEALTH）时撤退回安全处用 mc_goto 加 emergencyEscape:true，不要开环盲走`,
       `  - 干活：\`${t.prefix}mc_dig\`（挖方块）、\`${t.prefix}mc_use\` / \`${t.prefix}mc_click\`（交互/点容器，关窗用 \`mc_click\` 的 \`{mode:"close"}\`）`,
       `  - 合成/烧制/战斗：\`${t.prefix}mc_craft\`、\`${t.prefix}mc_smelt\`、\`${t.prefix}mc_attack\``,
@@ -298,6 +301,13 @@ export function buildGuides(config) {
       '- **绝不聊天/绝不碰连接**：禁止调用 `mc_chat`（`mc_chat` 会被插件拦截报错）、禁止传 `announce`、禁止发 `/` 命令；禁止调用 `mc_connect` / `mc_disconnect`。掉线了不要自己重连，用 `mc_worker_report` 报 `status:"blocked"` 后结束回合，等 Chat 或主人处理。',
       '- **新任务是新子代理**：每个任务用独立 Worker 子代理（同任务的后续 wakeup 会进同一个子代理），换任务后不要假设自己记得上一个无关任务的细节。不要重开服务器已关闭的闲置模式。',
       '- 不读仓库源码、不改 DSH 文件、不调 HTTP 接口、不调服务端控制工具。安全 reflex（逃跑/吃食物等）服务器会自动跑，配合即可。',
+    ].join('\n'),
+    [
+      '## 五、建筑、机械动力与农田审美铁律（严禁建出杂乱反面教材）',
+      '- **建前-建中-建后必用 `rts_image` 审图**：开工前先看 `rts_image(hideLeaves:true, showGrid:true)` 规划统一地基标高与分区；施工中随时旋转 `yaw`/调整 `pitch` 和 `zoom`/用 `cutawayY` 检查对齐；完工后必用 `preset:"orbit_quad"` 与 `low_hero` 自检，发现乱搭、浮空、溢水、材质冲突或乱插火把立即整改！',
+      '- **建筑整体审美**：先整地定统一地基标高（或规整台阶梯田），绝不在坑洼草坡上见缝插针堆方块；色板克制统一（2–3 种主材 + 1 种点缀，如石砖基座 + 原木柱框 + 统一木板内缩墙 + 楼梯半砖挑檐屋顶），严禁圆石/泥土/杂木打补丁；墙面做柱框凹凸与窗洞细节（拒绝火柴盒平墙），走道宽 ≥2 格；布光克制有节律（灯柱/灯笼/固定 5–6 格间距，严禁满地插满火把）。',
+      '- **机械动力（Create）流水线审美**：统一工业地板标高，所有动力干线/传送带/机器严格沿 X/Z 正交轴线成排对齐，严禁石磨/箱子高高低低悬空和“意大利面条式”乱拉轴与齿轮箱；水车放进**规整石砖/木构水渠动力槽**（明晰进水/挡水/排水，多水车同轴串联），用地下动力沟或靠墙竖井+安山/黄铜机壳隐藏杂乱传动，严禁圆石乱块包水和溢水；原料→加工→传送带/置物台→成品箱流向清晰，建完后用 `rts_image(onlyBlocks:["create:*","water","chest","barrel"], zoom:2.0, showGrid:true)` 专项验收！',
+      '- **工作区与农田审美**：工作台/熔炉/分类箱柜/营火独立成区、靠墙整齐排成工坊操作台，绝不悬空压在机器上或散落草坑；农田必须建成**整块规整几何田畦**（如 9×9 单心水源方田或对称条田，中心水盖半砖/睡莲防踩塌，原木/石砖收边 + 步道 + 灯柱），**严禁把几块零散耕地东抠西抠塞进工作台、机器和乱石堆里**！',
     ].join('\n'),
   ].join('\n\n');
 

@@ -1,17 +1,17 @@
 /**
- * PNG renderer adapter for perception map scenes.
+ * High-craft cartographic PNG renderer for 2D perception map scenes.
  *
- * This file lives outside the `perception` domain module because it depends on
- * Node's zlib (the domain service stays zero-I/O). It renders a `MapScene` (in
- * particular an `AtlasMapScene` from `MapService`) into a real RGBA PNG using a
- * minimal built-in PNG encoder, a deterministic bitmap digit font for marker
- * numbers, and no third-party dependencies.
- *
- * Rendering is stateless and deterministic: identical scene + options produce
- * byte-identical PNG output.
+ * Features:
+ *  - Real block top textures sampled from `CompatAssetCache` (streamed from
+ *    `compat-mod`) when zoomed in, or accurate texture average colors with
+ *    biome tinting when zoomed out;
+ *  - Directional NW->SE hillshading & elevation drop shadows from cell heights;
+ *  - Crisp water shoreline highlights & subtle depth shading;
+ *  - Structure / Create-machine contrast accents so bases and factories pop;
+ *  - World-coordinate axis ticks & labels, chunk grid, North compass rose,
+ *    dynamic scale bar, header HUD ribbon, and facing cone for the player;
+ *  - Zero third-party dependencies (reuses `encodePngRgba` from `png-codec.ts`).
  */
-import { deflateSync } from 'node:zlib';
-
 import {
   COVERAGE_EXPLORED_COLOR,
   COVERAGE_UNEXPLORED_COLOR,
@@ -38,6 +38,7 @@ import {
 import type {
   AtlasHotspotIndexEntry,
   AtlasMapScene,
+  MapResolvedTerrainCell,
 } from '../../modules/perception/map-service.ts';
 import type {
   Bounds3D,
@@ -47,6 +48,10 @@ import type {
   MapTransform,
   Vec2,
 } from '../../modules/perception/types.ts';
+import type { CompatAssetCache, DecodedTexture } from './asset-cache.ts';
+import { encodePngRgba } from './png-codec.ts';
+
+export { encodePngRgba };
 
 export interface RenderMapPngOptions {
   /** Override canvas width (clamped to 128..2048). */
@@ -61,16 +66,32 @@ export interface RenderMapPngOptions {
   readonly gridColor?: string;
   /** Frame and coordinate tick color. */
   readonly axisColor?: string;
-  /** Background color (default `#10151c`). */
+  /** Background color (default `#0d131c`). */
   readonly backgroundColor?: string;
   /** Draw resolved terrain cells when the scene carries them (default true). */
   readonly showTerrain?: boolean;
+  /** Draw directional hillshading & cliff contours from cell height (default true). */
+  readonly showRelief?: boolean;
+  /** Use compat-mod block textures when cached (default true). */
+  readonly showTextures?: boolean;
+  /** Optional compat-mod texture/model cache for real block textures. */
+  readonly assetCache?: CompatAssetCache | null;
   /** Draw coverage cells when the scene carries them (default true). */
   readonly showCoverage?: boolean;
   /** Draw hotspot footprints/shapes (default true). */
   readonly showHotspots?: boolean;
   /** Draw numbered marker badges (default true). */
   readonly showMarkers?: boolean;
+  /** Draw world coordinate labels along top & left borders (default true). */
+  readonly showCoordinates?: boolean;
+  /** Draw North compass rose in top-right (default true). */
+  readonly showCompass?: boolean;
+  /** Draw world-block scale bar in bottom-left (default true). */
+  readonly showScaleBar?: boolean;
+  /** Draw top cartographic header HUD bar (default true). */
+  readonly showHeader?: boolean;
+  /** Optional header title override. */
+  readonly title?: string;
   /** Additional layer allowlist applied at render time (aliases accepted). */
   readonly layers?: readonly MapLayerSelector[];
   /** Maximum number of numbered badges drawn (default 64, clamped 0..512). */
@@ -84,9 +105,7 @@ export type MapMarkerSkipReason = 'layer' | 'hidden' | 'outside-canvas' | 'limit
 export interface MapMarkerPlacement {
   readonly marker: number;
   readonly id: string;
-  /** Badge center x in canvas pixels; always within `[0, width - 1]`. */
   readonly x: number;
-  /** Badge center y in canvas pixels; always within `[0, height - 1]`. */
   readonly y: number;
   readonly drawn: boolean;
   readonly reason?: MapMarkerSkipReason;
@@ -96,14 +115,12 @@ export interface RenderMapPngResult {
   readonly png: Buffer;
   readonly width: number;
   readonly height: number;
-  /** One entry per scene hotspot in marker order, including skipped markers. */
   readonly markerIndex: readonly MapMarkerPlacement[];
   readonly transform: MapPixelTransform;
   readonly worldBounds: Bounds3D;
   readonly drawnMarkers: number;
 }
 
-/** AI/WebUI-friendly image payload: base64 PNG plus legend/index/transform. */
 export interface MapImageResult {
   readonly imageBase64: string;
   readonly mimeType: 'image/png';
@@ -130,106 +147,80 @@ interface PixelBuffer {
   readonly data: Uint8Array;
 }
 
-const PNG_SIGNATURE: Buffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-const DEFAULT_BACKGROUND: RgbaColor = { r: 0x10, g: 0x15, b: 0x1c, a: 255 };
-const DEFAULT_GRID_COLOR: RgbaColor = { r: 255, g: 255, b: 255, a: 24 };
-const DEFAULT_AXIS_COLOR: RgbaColor = { r: 147, g: 197, b: 253, a: 190 };
+const DEFAULT_BACKGROUND: RgbaColor = { r: 0x0d, g: 0x13, b: 0x1c, a: 255 };
+const DEFAULT_GRID_COLOR: RgbaColor = { r: 226, g: 238, b: 255, a: 26 };
+const CHUNK_GRID_COLOR: RgbaColor = { r: 148, g: 197, b: 255, a: 46 };
+const DEFAULT_AXIS_COLOR: RgbaColor = { r: 147, g: 197, b: 253, a: 210 };
 const DEFAULT_HOTSPOT_COLOR: RgbaColor = { r: 148, g: 163, b: 184, a: 255 };
 const BADGE_BORDER_COLOR: RgbaColor = { r: 9, g: 13, b: 22, a: 255 };
 const BADGE_TEXT_DARK: RgbaColor = { r: 11, g: 18, b: 32, a: 255 };
 const BADGE_TEXT_LIGHT: RgbaColor = { r: 255, g: 255, b: 255, a: 255 };
+const HUD_BG: RgbaColor = { r: 10, g: 15, b: 24, a: 216 };
+const HUD_BORDER: RgbaColor = { r: 51, g: 65, b: 85, a: 230 };
+const HUD_TEXT: RgbaColor = { r: 226, g: 232, b: 240, a: 255 };
+const HUD_ACCENT: RgbaColor = { r: 56, g: 189, b: 248, a: 255 };
+const SHORELINE_TINT: RgbaColor = { r: 118, g: 182, b: 238, a: 115 };
+const CREATE_ACCENT: RgbaColor = { r: 245, g: 185, b: 66, a: 165 };
+const STRUCTURE_OUTLINE: RgbaColor = { r: 15, g: 23, b: 42, a: 110 };
+
 const DEFAULT_MAX_MARKERS = 64;
 const MAX_RENDER_MARKERS = 512;
 
 const GLYPH_WIDTH = 5;
 const GLYPH_HEIGHT = 7;
-/** 5×7 bitmap digits 0..9 (rows top→bottom, '1' = filled). */
-const DIGIT_GLYPHS: readonly (readonly string[])[] = [
-  ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
-  ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
-  ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
-  ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
-  ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
-  ['11111', '10000', '10000', '11110', '00001', '00001', '11110'],
-  ['01110', '10000', '10000', '11110', '10001', '10001', '01110'],
-  ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
-  ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
-  ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
-];
 
-function buildCrcTable(): Uint32Array {
-  const table = new Uint32Array(256);
-  for (let entry = 0; entry < 256; entry += 1) {
-    let value = entry;
-    for (let bit = 0; bit < 8; bit += 1) {
-      value = (value & 1) !== 0 ? 0xed_b8_83_20 ^ (value >>> 1) : value >>> 1;
-    }
-    table[entry] = value >>> 0;
-  }
-  return table;
-}
+const FONT_5X7: Readonly<Record<string, readonly string[]>> = {
+  '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '10000', '11110', '00001', '00001', '11110'],
+  '6': ['01110', '10000', '10000', '11110', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  D: ['11100', '10010', '10001', '10001', '10001', '10010', '11100'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '10010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '+': ['00000', '00100', '00100', '11111', '00100', '00100', '00000'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
+  ',': ['00000', '00000', '00000', '00000', '00110', '00100', '01000'],
+  ':': ['00000', '01100', '01100', '00000', '01100', '01100', '00000'],
+  '/': ['00001', '00010', '00010', '00100', '01000', '01000', '10000'],
+  '|': ['00100', '00100', '00100', '00100', '00100', '00100', '00100'],
+  '=': ['00000', '00000', '11111', '00000', '11111', '00000', '00000'],
+  '(': ['00010', '00100', '01000', '01000', '01000', '00100', '00010'],
+  ')': ['01000', '00100', '00010', '00010', '00010', '00100', '01000'],
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+};
 
-const CRC_TABLE: Uint32Array = buildCrcTable();
-
-function crc32Bytes(bytes: Uint8Array): number {
-  let crc = 0xff_ff_ff_ff;
-  for (const value of bytes) {
-    const tableEntry = CRC_TABLE[(crc ^ value) & 0xff] ?? 0;
-    crc = tableEntry ^ (crc >>> 8);
-  }
-  return (crc ^ 0xff_ff_ff_ff) >>> 0;
-}
-
-function pngChunk(type: string, data: Uint8Array): Buffer {
-  const chunk = Buffer.alloc(12 + data.length);
-  chunk.writeUInt32BE(data.length, 0);
-  chunk.write(type, 4, 4, 'ascii');
-  chunk.set(data, 8);
-  const crc = crc32Bytes(chunk.subarray(4, 8 + data.length));
-  chunk.writeUInt32BE(crc, 8 + data.length);
-  return chunk;
-}
-
-function encodeIhdr(width: number, height: number): Buffer {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-  return ihdr;
-}
-
-/**
- * Minimal PNG encoder: 8-bit RGBA (color type 6), filter 0 scanlines, one IDAT
- * chunk compressed with zlib. Throws `RangeError` on invalid dimensions/data.
- */
-export function encodePngRgba(width: number, height: number, rgba: Uint8Array): Buffer {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
-    throw new RangeError('encodePngRgba: width and height must be positive integers');
-  }
-  const expected = width * height * 4;
-  if (rgba.length < expected) {
-    throw new RangeError(`encodePngRgba: expected ${expected} bytes, got ${rgba.length}`);
-  }
-  const stride = width * 4;
-  const raw = new Uint8Array((stride + 1) * height);
-  for (let y = 0; y < height; y += 1) {
-    const rowStart = y * (stride + 1);
-    raw[rowStart] = 0;
-    const sourceStart = y * stride;
-    raw.set(rgba.subarray(sourceStart, sourceStart + stride), rowStart + 1);
-  }
-  const idat = deflateSync(raw, { level: 6 });
-  return Buffer.concat([
-    PNG_SIGNATURE,
-    pngChunk('IHDR', encodeIhdr(width, height)),
-    pngChunk('IDAT', idat),
-    pngChunk('IEND', new Uint8Array(0)),
-  ]);
+function clampByte(n: number): number {
+  return n < 0 ? 0 : n > 255 ? 255 : Math.round(n);
 }
 
 function parseHexColor(value: string): RgbaColor | null {
@@ -256,9 +247,25 @@ function parseColor(value: string | undefined, fallback: RgbaColor): RgbaColor {
 }
 
 function multiplyAlpha(color: RgbaColor, factor: number): RgbaColor {
-  const scaled = Math.round(color.a * factor);
-  const alpha = scaled < 0 ? 0 : scaled > 255 ? 255 : scaled;
-  return { r: color.r, g: color.g, b: color.b, a: alpha };
+  return { r: color.r, g: color.g, b: color.b, a: clampByte(color.a * factor) };
+}
+
+function scaleColor(color: RgbaColor, factor: number): RgbaColor {
+  return {
+    r: clampByte(color.r * factor),
+    g: clampByte(color.g * factor),
+    b: clampByte(color.b * factor),
+    a: color.a,
+  };
+}
+
+function tintColor(color: RgbaColor, tr: number, tg: number, tb: number): RgbaColor {
+  return {
+    r: clampByte((color.r * tr) / 255),
+    g: clampByte((color.g * tg) / 255),
+    b: clampByte((color.b * tb) / 255),
+    a: color.a,
+  };
 }
 
 function contrastTextColor(fill: RgbaColor): RgbaColor {
@@ -271,16 +278,22 @@ function createPixelBuffer(width: number, height: number): PixelBuffer {
 }
 
 function fillBackground(buffer: PixelBuffer, color: RgbaColor): void {
-  const { data } = buffer;
-  for (let index = 0; index < data.length; index += 4) {
-    data[index] = color.r;
-    data[index + 1] = color.g;
-    data[index + 2] = color.b;
-    data[index + 3] = 255;
+  const { data, width, height } = buffer;
+  // Subtle cartographic dot-grid dark canvas for unexplored void.
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width * 4;
+    const isDotY = (y & 7) === 0;
+    for (let x = 0; x < width; x += 1) {
+      const i = row + x * 4;
+      const dot = isDotY && (x & 7) === 0 ? 7 : 0;
+      data[i] = clampByte(color.r + dot);
+      data[i + 1] = clampByte(color.g + dot);
+      data[i + 2] = clampByte(color.b + dot + (dot > 0 ? 4 : 0));
+      data[i + 3] = 255;
+    }
   }
 }
 
-/** Alpha-composites one pixel over the (always opaque) buffer. */
 function blendPixel(buffer: PixelBuffer, x: number, y: number, color: RgbaColor): void {
   if (x < 0 || y < 0 || x >= buffer.width || y >= buffer.height) return;
   const index = (y * buffer.width + x) * 4;
@@ -309,13 +322,45 @@ function fillSolidRect(
   y1: number,
   color: RgbaColor,
 ): void {
-  const minX = Math.max(0, x0);
-  const maxX = Math.min(buffer.width - 1, x1);
-  const minY = Math.max(0, y0);
-  const maxY = Math.min(buffer.height - 1, y1);
+  const minX = Math.max(0, Math.floor(x0));
+  const maxX = Math.min(buffer.width - 1, Math.floor(x1));
+  const minY = Math.max(0, Math.floor(y0));
+  const maxY = Math.min(buffer.height - 1, Math.floor(y1));
   for (let y = minY; y <= maxY; y += 1) {
     for (let x = minX; x <= maxX; x += 1) blendPixel(buffer, x, y, color);
   }
+}
+
+function drawText(
+  buffer: PixelBuffer,
+  x: number,
+  y: number,
+  text: string,
+  color: RgbaColor,
+  scale = 1,
+): void {
+  const upper = text.toUpperCase();
+  let cx = Math.round(x);
+  const cy = Math.round(y);
+  for (let i = 0; i < upper.length; i += 1) {
+    const glyph = FONT_5X7[upper.charAt(i)] ?? FONT_5X7[' '];
+    if (glyph !== undefined) {
+      for (let row = 0; row < GLYPH_HEIGHT; row += 1) {
+        const line = glyph[row] ?? '';
+        for (let col = 0; col < GLYPH_WIDTH; col += 1) {
+          if (line.charAt(col) === '1') {
+            fillSolidRect(buffer, cx + col * scale, cy + row * scale, cx + (col + 1) * scale - 1, cy + (row + 1) * scale - 1, color);
+          }
+        }
+      }
+    }
+    cx += (GLYPH_WIDTH + 1) * scale;
+  }
+}
+
+function measureTextWidth(text: string, scale = 1): number {
+  if (text.length === 0) return 0;
+  return (text.length * (GLYPH_WIDTH + 1) - 1) * scale;
 }
 
 interface ClippedSegment {
@@ -325,7 +370,6 @@ interface ClippedSegment {
   readonly y1: number;
 }
 
-/** Liang–Barsky clip of a segment to the integer pixel grid. */
 function clipSegment(
   x0: number,
   y0: number,
@@ -406,7 +450,6 @@ function drawLine(
   }
 }
 
-/** Scanline even-odd fill of a polygon in pixel coordinates. */
 function fillPolygon(buffer: PixelBuffer, points: readonly PixelPoint[], color: RgbaColor): void {
   if (points.length < 3) return;
   let minY = Number.POSITIVE_INFINITY;
@@ -484,6 +527,25 @@ function fillCircle(
   }
 }
 
+function strokeCircle(
+  buffer: PixelBuffer,
+  centerX: number,
+  centerY: number,
+  radius: number,
+  color: RgbaColor,
+): void {
+  const minX = Math.max(0, Math.floor(centerX - radius - 1));
+  const maxX = Math.min(buffer.width - 1, Math.ceil(centerX + radius + 1));
+  const minY = Math.max(0, Math.floor(centerY - radius - 1));
+  const maxY = Math.min(buffer.height - 1, Math.ceil(centerY + radius + 1));
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      const dist = Math.hypot(x - centerX, y - centerY);
+      if (Math.abs(dist - radius) <= 0.8) blendPixel(buffer, x, y, color);
+    }
+  }
+}
+
 function drawPointShape(
   buffer: PixelBuffer,
   icon: MapMarkerIcon,
@@ -504,6 +566,7 @@ function drawPointShape(
       return;
     }
     case 'circle': {
+      fillCircle(buffer, x, y, r + 2, BADGE_BORDER_COLOR);
       fillCircle(buffer, x, y, r, color);
       return;
     }
@@ -605,6 +668,17 @@ function fillWorldRect(
   sizeZ: number,
   color: RgbaColor,
 ): void {
+  if ((transform.rotationDeg ?? 0) === 0) {
+    const p0 = worldToPixel(transform, { x, z });
+    const p1 = worldToPixel(transform, { x: x + sizeX, z: z + sizeZ });
+    const x0 = Math.max(0, Math.floor(Math.min(p0.x, p1.x)));
+    const x1 = Math.min(buffer.width - 1, Math.ceil(Math.max(p0.x, p1.x)) - 1);
+    const y0 = Math.max(0, Math.floor(Math.min(p0.y, p1.y)));
+    const y1 = Math.min(buffer.height - 1, Math.ceil(Math.max(p0.y, p1.y)) - 1);
+    if (x1 < x0 || y1 < y0) return;
+    fillSolidRect(buffer, x0, y0, x1, y1, color);
+    return;
+  }
   fillPolygon(buffer, [
     worldToPixel(transform, { x, z }),
     worldToPixel(transform, { x: x + sizeX, z }),
@@ -616,11 +690,251 @@ function fillWorldRect(
 function niceGridStep(span: number): number {
   const rough = span / 8;
   if (!Number.isFinite(rough) || rough <= 0) return 1;
+  if (span <= 40) return 4;
+  if (span <= 96) return 8;
+  if (span <= 200) return 16;
   const exponent = Math.floor(Math.log10(rough));
   const base = 10 ** exponent;
   const fraction = rough / base;
   const magnitude = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
   return magnitude * base;
+}
+
+function isWaterBlock(kind: string): boolean {
+  const k = kind.toLowerCase();
+  return k === 'water' || k.endsWith(':water') || k.includes('flowing_water') || k.includes('seagrass') || k.includes('kelp');
+}
+
+function isBiomeGrassBlock(kind: string): boolean {
+  const k = kind.toLowerCase();
+  return k.includes('grass_block') || k === 'short_grass' || k === 'tall_grass' || k === 'fern' || k === 'large_fern' || k.includes('grass_sprouts');
+}
+
+function isBiomeLeavesBlock(kind: string): boolean {
+  const k = kind.toLowerCase();
+  return k.includes('leaves') && !k.includes('golden') && !k.includes('cherry') && !k.includes('azalea');
+}
+
+function isCreateMachineBlock(kind: string): boolean {
+  return kind.toLowerCase().startsWith('create:');
+}
+
+function isStructureBlock(kind: string): boolean {
+  const k = kind.toLowerCase();
+  return k.includes('planks') || k.includes('brick') || k.includes('cobblestone')
+    || k.includes('stairs') || k.includes('slab') || k.includes('chest')
+    || k.includes('crafting_table') || k.includes('furnace') || k.includes('barrel')
+    || k.includes('bed') || k.includes('door') || k.includes('trapdoor')
+    || k.includes('fence') || k.includes('farmland') || k.includes('wheat')
+    || k.startsWith('create:');
+}
+
+function applyBiomeTint(kind: string, r: number, g: number, b: number): RgbaColor {
+  if (isWaterBlock(kind)) {
+    return tintColor({ r, g, b, a: 255 }, 68, 132, 224);
+  }
+  if (isBiomeGrassBlock(kind)) {
+    return tintColor({ r, g, b, a: 255 }, 138, 198, 98);
+  }
+  if (isBiomeLeavesBlock(kind)) {
+    const k = kind.toLowerCase();
+    if (k.includes('spruce') || k.includes('pine')) {
+      return tintColor({ r, g, b, a: 255 }, 96, 148, 102);
+    }
+    if (k.includes('birch')) {
+      return tintColor({ r, g, b, a: 255 }, 132, 184, 96);
+    }
+    return tintColor({ r, g, b, a: 255 }, 104, 174, 86);
+  }
+  return { r, g, b, a: 255 };
+}
+
+function drawTexturedTerrainCell(
+  buffer: PixelBuffer,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  tex: DecodedTexture,
+  kind: string,
+  shade: number,
+): void {
+  const tw = tex.width;
+  const th = tex.height;
+  const spanX = Math.max(1, x1 - x0 + 1);
+  const spanY = Math.max(1, y1 - y0 + 1);
+  const tint = isWaterBlock(kind)
+    ? [68, 132, 224]
+    : isBiomeGrassBlock(kind)
+      ? [138, 198, 98]
+      : isBiomeLeavesBlock(kind)
+        ? [104, 174, 86]
+        : null;
+
+  for (let py = y0; py <= y1; py += 1) {
+    const v = Math.min(th - 1, Math.floor(((py - y0 + 0.5) / spanY) * th));
+    const dstRow = py * buffer.width * 4;
+    const srcRow = v * tw * 4;
+    for (let px = x0; px <= x1; px += 1) {
+      const u = Math.min(tw - 1, Math.floor(((px - x0 + 0.5) / spanX) * tw));
+      const si = srcRow + u * 4;
+      const a = tex.rgba[si + 3] ?? 255;
+      if (a < 32) continue;
+      let r = tex.rgba[si] ?? 0;
+      let g = tex.rgba[si + 1] ?? 0;
+      let b = tex.rgba[si + 2] ?? 0;
+      if (tint !== null) {
+        r = (r * (tint[0] ?? 255)) / 255;
+        g = (g * (tint[1] ?? 255)) / 255;
+        b = (b * (tint[2] ?? 255)) / 255;
+      }
+      const di = dstRow + px * 4;
+      buffer.data[di] = clampByte(r * shade);
+      buffer.data[di + 1] = clampByte(g * shade);
+      buffer.data[di + 2] = clampByte(b * shade);
+      buffer.data[di + 3] = 255;
+    }
+  }
+}
+
+function drawTerrain(
+  buffer: PixelBuffer,
+  layout: MapLayout,
+  scene: AtlasMapScene,
+  options: RenderMapPngOptions,
+): void {
+  const terrain = scene.terrain;
+  if (terrain === undefined || terrain.cells.length === 0) return;
+
+  const cellSize = terrain.cellSize;
+  const showRelief = options.showRelief !== false;
+  const showTextures = options.showTextures !== false;
+  const assetCache = options.assetCache ?? null;
+  const ppb = layout.pixelsPerBlock * cellSize;
+  const axisAligned = (layout.transform.rotationDeg ?? 0) === 0;
+
+  // Build spatial lookup for fast relief hillshade & shoreline detection.
+  const cellGrid = new Map<string, MapResolvedTerrainCell>();
+  let minH = Infinity;
+  let maxH = -Infinity;
+  for (const cell of terrain.cells) {
+    cellGrid.set(`${String(cell.x)},${String(cell.z)}`, cell);
+    if (cell.height !== undefined) {
+      if (cell.height < minH) minH = cell.height;
+      if (cell.height > maxH) maxH = cell.height;
+    }
+  }
+  const hasHeights = Number.isFinite(minH) && Number.isFinite(maxH);
+  const hSpan = hasHeights ? Math.max(1, maxH - minH) : 1;
+
+  for (const cell of terrain.cells) {
+    const kind = cell.blockName ?? cell.kind;
+    const water = isWaterBlock(kind);
+    const height = cell.height;
+
+    // 1. Directional NW -> SE hillshading + subtle elevation brightness.
+    let shade = 1.0;
+    let northDrop = 0;
+    let westDrop = 0;
+    let touchesLand = false;
+    if (showRelief && height !== undefined) {
+      const north = cellGrid.get(`${String(cell.x)},${String(cell.z - cellSize)}`);
+      const south = cellGrid.get(`${String(cell.x)},${String(cell.z + cellSize)}`);
+      const west = cellGrid.get(`${String(cell.x - cellSize)},${String(cell.z)}`);
+      const east = cellGrid.get(`${String(cell.x + cellSize)},${String(cell.z)}`);
+
+      if (water) {
+        touchesLand = (north !== undefined && !isWaterBlock(north.blockName ?? north.kind))
+          || (south !== undefined && !isWaterBlock(south.blockName ?? south.kind))
+          || (west !== undefined && !isWaterBlock(west.blockName ?? west.kind))
+          || (east !== undefined && !isWaterBlock(east.blockName ?? east.kind));
+      } else {
+        const dhN = north?.height !== undefined ? height - north.height : 0;
+        const dhW = west?.height !== undefined ? height - west.height : 0;
+        const dhS = south?.height !== undefined ? south.height - height : 0;
+        const dhE = east?.height !== undefined ? east.height - height : 0;
+        northDrop = north?.height !== undefined ? north.height - height : 0;
+        westDrop = west?.height !== undefined ? west.height - height : 0;
+
+        // Positive slope facing NW light brightens; shadow behind higher N/W cliff darkens.
+        const slope = (dhN * 0.55 + dhW * 0.45) - (dhS * 0.2 + dhE * 0.15);
+        const clampedSlope = Math.max(-3.5, Math.min(3.5, slope));
+        const elevBoost = ((height - minH) / hSpan - 0.5) * 0.12;
+        shade = Math.max(0.68, Math.min(1.24, 1.0 + clampedSlope * 0.068 + elevBoost));
+      }
+    }
+
+    // 2. Resolve base color or real texture from compat-mod asset cache.
+    const tex = showTextures && assetCache !== null ? assetCache.getBlockFaceTexture(kind, 'up') : null;
+    if (axisAligned) {
+      const p0 = worldToPixel(layout.transform, { x: cell.x, z: cell.z });
+      const p1 = worldToPixel(layout.transform, { x: cell.x + cellSize, z: cell.z + cellSize });
+      const x0 = Math.max(0, Math.floor(Math.min(p0.x, p1.x)));
+      const x1 = Math.min(buffer.width - 1, Math.ceil(Math.max(p0.x, p1.x)) - 1);
+      const y0 = Math.max(0, Math.floor(Math.min(p0.y, p1.y)));
+      const y1 = Math.min(buffer.height - 1, Math.ceil(Math.max(p0.y, p1.y)) - 1);
+      if (x1 < x0 || y1 < y0) continue;
+
+      if (tex !== null && ppb >= 4) {
+        drawTexturedTerrainCell(buffer, x0, y0, x1, y1, tex, kind, shade);
+      } else {
+        let baseColor = parseColor(cell.color, DEFAULT_HOTSPOT_COLOR);
+        if (tex !== null) {
+          baseColor = applyBiomeTint(kind, tex.avgColor.r, tex.avgColor.g, tex.avgColor.b);
+        }
+        const shaded = scaleColor(baseColor, shade);
+        fillSolidRect(buffer, x0, y0, x1, y1, shaded);
+      }
+
+      // 3. Shoreline & cliff/structure crisp edge accents.
+      if (water && touchesLand) {
+        fillSolidRect(buffer, x0, y0, x1, y1, SHORELINE_TINT);
+      } else if (showRelief && !water && ppb >= 3) {
+        // Cast crisp 1px drop shadow along top/left edges when a tall neighbor sits N or W.
+        if (northDrop >= 2) {
+          fillSolidRect(buffer, x0, y0, x1, Math.min(y1, y0 + (ppb >= 8 ? 1 : 0)), { r: 8, g: 12, b: 20, a: 115 });
+        }
+        if (westDrop >= 2) {
+          fillSolidRect(buffer, x0, y0, Math.min(x1, x0 + (ppb >= 8 ? 1 : 0)), y1, { r: 8, g: 12, b: 20, a: 95 });
+        }
+      }
+
+      // 4. Crisp outline for Create machinery & player structures when zoomed in.
+      if (ppb >= 5 && isCreateMachineBlock(kind)) {
+        drawLine(buffer, x0, y0, x1, y0, CREATE_ACCENT, 1);
+        drawLine(buffer, x0, y1, x1, y1, CREATE_ACCENT, 1);
+        drawLine(buffer, x0, y0, x0, y1, CREATE_ACCENT, 1);
+        drawLine(buffer, x1, y0, x1, y1, CREATE_ACCENT, 1);
+      } else if (ppb >= 7 && isStructureBlock(kind)) {
+        drawLine(buffer, x0, y0, x1, y0, STRUCTURE_OUTLINE, 1);
+        drawLine(buffer, x0, y0, x0, y1, STRUCTURE_OUTLINE, 1);
+      }
+    } else {
+      let baseColor = parseColor(cell.color, DEFAULT_HOTSPOT_COLOR);
+      if (tex !== null) {
+        baseColor = applyBiomeTint(kind, tex.avgColor.r, tex.avgColor.g, tex.avgColor.b);
+      }
+      fillWorldRect(buffer, layout.transform, cell.x, cell.z, cellSize, cellSize, scaleColor(baseColor, shade));
+    }
+  }
+}
+
+function drawCoverage(buffer: PixelBuffer, layout: MapLayout, scene: AtlasMapScene): void {
+  const coverage = scene.coverage;
+  if (coverage === undefined) return;
+  const exploredColor = multiplyAlpha(parseColor(COVERAGE_EXPLORED_COLOR, DEFAULT_HOTSPOT_COLOR), 0.08);
+  const unexploredColor = multiplyAlpha(parseColor(COVERAGE_UNEXPLORED_COLOR, DEFAULT_HOTSPOT_COLOR), 0.52);
+  for (const cell of coverage.cells) {
+    fillWorldRect(
+      buffer,
+      layout.transform,
+      cell.x,
+      cell.z,
+      coverage.cellSize,
+      coverage.cellSize,
+      cell.explored ? exploredColor : unexploredColor,
+    );
+  }
 }
 
 function drawGridAndFrame(
@@ -639,39 +953,47 @@ function drawGridAndFrame(
     : niceGridStep(Math.max(width, depth));
   const minimumStep = Math.max(width, depth) / 128;
   if (minimumStep > 0 && step < minimumStep) step = minimumStep;
-  const tickLength = Math.max(4, Math.min(10, Math.round(Math.min(buffer.width, buffer.height) / 128)));
+  const tickLength = Math.max(5, Math.min(10, Math.round(Math.min(buffer.width, buffer.height) / 110)));
+  const showCoords = options.showCoordinates !== false;
+  const topOffset = options.showHeader !== false ? 26 : 0;
 
   const firstX = Math.ceil(bounds.min.x / step - 1e-9) * step;
   const columns = Math.floor((bounds.max.x - firstX) / step + 1e-9);
+  let lastLabelX = -1000;
   for (let index = 0; index <= columns; index += 1) {
     const gridX = firstX + index * step;
     const top = worldToPixel(transform, { x: gridX, z: bounds.min.z });
     const bottom = worldToPixel(transform, { x: gridX, z: bounds.max.z });
-    drawLine(buffer, top.x, top.y, bottom.x, bottom.y, gridColor, 1);
+    const isChunkLine = Math.abs(gridX % 16) < 1e-6;
+    drawLine(buffer, top.x, top.y, bottom.x, bottom.y, isChunkLine ? CHUNK_GRID_COLOR : gridColor, 1);
     if (!isPixelInCanvas(top, buffer.width, buffer.height)) continue;
-    const inward = worldToPixel(transform, { x: gridX, z: bounds.min.z + step });
-    const dx = inward.x - top.x;
-    const dy = inward.y - top.y;
-    const length = Math.hypot(dx, dy);
-    if (length > 1e-9) {
-      drawLine(buffer, top.x, top.y, top.x + (dx / length) * tickLength, top.y + (dy / length) * tickLength, axisColor, 1);
+    drawLine(buffer, top.x, topOffset, top.x, topOffset + tickLength, axisColor, 1);
+    if (showCoords && top.x > 46 && top.x < buffer.width - 78 && top.x - lastLabelX >= 52) {
+      const lbl = String(Math.round(gridX));
+      const lw = measureTextWidth(lbl, 1);
+      fillSolidRect(buffer, top.x - lw / 2 - 3, topOffset + 2, top.x + lw / 2 + 3, topOffset + 12, HUD_BG);
+      drawText(buffer, top.x - lw / 2, topOffset + 4, lbl, axisColor, 1);
+      lastLabelX = top.x;
     }
   }
 
   const firstZ = Math.ceil(bounds.min.z / step - 1e-9) * step;
   const rows = Math.floor((bounds.max.z - firstZ) / step + 1e-9);
+  let lastLabelY = -1000;
   for (let index = 0; index <= rows; index += 1) {
     const gridZ = firstZ + index * step;
     const left = worldToPixel(transform, { x: bounds.min.x, z: gridZ });
     const right = worldToPixel(transform, { x: bounds.max.x, z: gridZ });
-    drawLine(buffer, left.x, left.y, right.x, right.y, gridColor, 1);
+    const isChunkLine = Math.abs(gridZ % 16) < 1e-6;
+    drawLine(buffer, left.x, left.y, right.x, right.y, isChunkLine ? CHUNK_GRID_COLOR : gridColor, 1);
     if (!isPixelInCanvas(left, buffer.width, buffer.height)) continue;
-    const inward = worldToPixel(transform, { x: bounds.min.x + step, z: gridZ });
-    const dx = inward.x - left.x;
-    const dy = inward.y - left.y;
-    const length = Math.hypot(dx, dy);
-    if (length > 1e-9) {
-      drawLine(buffer, left.x, left.y, left.x + (dx / length) * tickLength, left.y + (dy / length) * tickLength, axisColor, 1);
+    drawLine(buffer, 0, left.y, tickLength, left.y, axisColor, 1);
+    if (showCoords && left.y > topOffset + 18 && left.y < buffer.height - 34 && left.y - lastLabelY >= 36) {
+      const lbl = String(Math.round(gridZ));
+      const lw = measureTextWidth(lbl, 1);
+      fillSolidRect(buffer, 3, left.y - 5, 3 + lw + 6, left.y + 5, HUD_BG);
+      drawText(buffer, 6, left.y - 3, lbl, axisColor, 1);
+      lastLabelY = left.y;
     }
   }
 
@@ -679,38 +1001,115 @@ function drawGridAndFrame(
   strokePolyline(buffer, frame, true, axisColor, 1);
 }
 
-function drawTerrain(buffer: PixelBuffer, layout: MapLayout, scene: AtlasMapScene): void {
-  const terrain = scene.terrain;
-  if (terrain === undefined) return;
-  for (const cell of terrain.cells) {
-    const color = parseColor(cell.color, DEFAULT_HOTSPOT_COLOR);
-    fillWorldRect(buffer, layout.transform, cell.x, cell.z, terrain.cellSize, terrain.cellSize, color);
-  }
+function drawCompassRose(buffer: PixelBuffer, topOffset: number): void {
+  const cx = buffer.width - 36;
+  const cy = topOffset + 38;
+  const r = 22;
+  fillCircle(buffer, cx, cy, r + 4, HUD_BG);
+  strokeCircle(buffer, cx, cy, r + 4, HUD_BORDER);
+  // North red-accent arrow
+  fillPolygon(buffer, [
+    { x: cx, y: cy - r + 4 },
+    { x: cx + 5, y: cy + 2 },
+    { x: cx, y: cy - 2 },
+  ], { r: 239, g: 68, b: 68, a: 255 });
+  fillPolygon(buffer, [
+    { x: cx, y: cy - r + 4 },
+    { x: cx - 5, y: cy + 2 },
+    { x: cx, y: cy - 2 },
+  ], { r: 248, g: 113, b: 113, a: 255 });
+  // South subtle arrow
+  fillPolygon(buffer, [
+    { x: cx, y: cy + r - 6 },
+    { x: cx + 4, y: cy + 2 },
+    { x: cx - 4, y: cy + 2 },
+  ], { r: 148, g: 163, b: 184, a: 210 });
+  drawText(buffer, cx - 2, cy - r - 2, 'N', { r: 248, g: 113, b: 113, a: 255 }, 1);
+  drawText(buffer, cx + r - 5, cy - 3, 'E', HUD_TEXT, 1);
+  drawText(buffer, cx - r + 1, cy - 3, 'W', HUD_TEXT, 1);
 }
 
-function drawCoverage(buffer: PixelBuffer, layout: MapLayout, scene: AtlasMapScene): void {
-  const coverage = scene.coverage;
-  if (coverage === undefined) return;
-  const exploredColor = multiplyAlpha(parseColor(COVERAGE_EXPLORED_COLOR, DEFAULT_HOTSPOT_COLOR), 0.14);
-  const unexploredColor = multiplyAlpha(parseColor(COVERAGE_UNEXPLORED_COLOR, DEFAULT_HOTSPOT_COLOR), 0.62);
-  for (const cell of coverage.cells) {
-    fillWorldRect(
-      buffer,
-      layout.transform,
-      cell.x,
-      cell.z,
-      coverage.cellSize,
-      coverage.cellSize,
-      cell.explored ? exploredColor : unexploredColor,
-    );
+function drawScaleBar(buffer: PixelBuffer, pixelsPerBlock: number): void {
+  if (!Number.isFinite(pixelsPerBlock) || pixelsPerBlock <= 0) return;
+  const candidates = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+  let chosen = 16;
+  for (const c of candidates) {
+    const px = c * pixelsPerBlock;
+    if (px >= 48 && px <= 170) {
+      chosen = c;
+      break;
+    }
+    if (px < 48) chosen = c;
   }
+  const barPx = Math.max(24, Math.min(200, Math.round(chosen * pixelsPerBlock)));
+  const x0 = 14;
+  const y0 = buffer.height - 26;
+  const label = `${String(chosen)} BLOCKS`;
+  const boxW = Math.max(barPx + 16, measureTextWidth(label, 1) + 16);
+  fillSolidRect(buffer, x0 - 4, y0 - 12, x0 + boxW, y0 + 14, HUD_BG);
+  strokePolyline(buffer, [
+    { x: x0 - 4, y: y0 - 12 },
+    { x: x0 + boxW, y: y0 - 12 },
+    { x: x0 + boxW, y: y0 + 14 },
+    { x: x0 - 4, y: y0 + 14 },
+  ], true, HUD_BORDER, 1);
+  drawText(buffer, x0 + 4, y0 - 8, label, HUD_TEXT, 1);
+  // Alternating scale bar ticks
+  const half = Math.floor(barPx / 2);
+  fillSolidRect(buffer, x0 + 4, y0 + 3, x0 + 4 + half, y0 + 7, HUD_ACCENT);
+  fillSolidRect(buffer, x0 + 4 + half, y0 + 3, x0 + 4 + barPx, y0 + 7, HUD_TEXT);
+  drawLine(buffer, x0 + 4, y0 + 1, x0 + 4, y0 + 9, HUD_TEXT, 1);
+  drawLine(buffer, x0 + 4 + barPx, y0 + 1, x0 + 4 + barPx, y0 + 9, HUD_TEXT, 1);
+}
+
+function drawHeaderBar(
+  buffer: PixelBuffer,
+  layout: MapLayout,
+  options: RenderMapPngOptions,
+  hasTextures: boolean,
+): void {
+  const h = 24;
+  fillSolidRect(buffer, 0, 0, buffer.width - 1, h - 1, HUD_BG);
+  drawLine(buffer, 0, h, buffer.width - 1, h, HUD_BORDER, 1);
+  const cx = Math.round(layout.transform.worldOrigin.x);
+  const cz = Math.round(layout.transform.worldOrigin.z);
+  const spanX = Math.round(layout.bounds.max.x - layout.bounds.min.x);
+  const spanZ = Math.round(layout.bounds.max.z - layout.bounds.min.z);
+  const title = options.title ?? '2D MAP';
+  const modeTag = hasTextures ? 'TEX+RELIEF' : 'RELIEF';
+  const hud = `${title} | CTR ${String(cx)},${String(cz)} | SPAN ${String(spanX)}X${String(spanZ)} | ${modeTag} | N=-Z E=+X`;
+  drawText(buffer, 10, 8, hud, HUD_TEXT, 1);
+}
+
+function drawSelfHeadingCone(
+  buffer: PixelBuffer,
+  pixel: PixelPoint,
+  yawDeg: number,
+): void {
+  // Minecraft yaw: 0 = South (+Z = down on map), 90 = West (-X = left), -90 = East (+X = right), 180 = North (-Z = up).
+  const rad = (yawDeg * Math.PI) / 180;
+  const dirX = -Math.sin(rad);
+  const dirY = Math.cos(rad);
+  const len = 24;
+  const spread = 0.42;
+  const lx = -Math.sin(rad - spread);
+  const ly = Math.cos(rad - spread);
+  const rx = -Math.sin(rad + spread);
+  const ry = Math.cos(rad + spread);
+  fillPolygon(buffer, [
+    { x: pixel.x, y: pixel.y },
+    { x: pixel.x + lx * len, y: pixel.y + ly * len },
+    { x: pixel.x + dirX * (len + 4), y: pixel.y + dirY * (len + 4) },
+    { x: pixel.x + rx * len, y: pixel.y + ry * len },
+  ], { r: 34, g: 211, b: 238, a: 85 });
+  strokeCircle(buffer, pixel.x, pixel.y, 11, { r: 34, g: 211, b: 238, a: 220 });
 }
 
 function resolveMarkerScale(width: number, height: number, override: number | undefined): number {
   if (override !== undefined && Number.isFinite(override)) {
     return Math.max(1, Math.min(4, Math.round(override)));
   }
-  return Math.max(1, Math.min(3, Math.floor(Math.min(width, height) / 256)));
+  return Math.max(1, Math.min(3, Math.floor(Math.min(width, height) / 360)));
 }
 
 interface BadgeMetrics {
@@ -725,8 +1124,8 @@ function badgeMetrics(marker: number, scale: number): BadgeMetrics {
   const padding = 2 * scale;
   return {
     scale,
-    width: textWidth + padding * 2 + 2,
-    height: GLYPH_HEIGHT * scale + padding * 2 + 2,
+    width: textWidth + padding * 2 + 4,
+    height: GLYPH_HEIGHT * scale + padding * 2 + 4,
   };
 }
 
@@ -742,36 +1141,14 @@ function drawMarkerBadge(
   if (metrics.width > buffer.width || metrics.height > buffer.height) return null;
   const left = Math.max(0, Math.min(buffer.width - metrics.width, Math.round(anchorX - metrics.width / 2)));
   const top = Math.max(0, Math.min(buffer.height - metrics.height, Math.round(anchorY - metrics.height / 2)));
+  // Drop shadow + crisp dark border + white inner rim
+  fillSolidRect(buffer, left + 2, top + 2, left + metrics.width + 1, top + metrics.height + 1, { r: 0, g: 0, b: 0, a: 120 });
   fillSolidRect(buffer, left, top, left + metrics.width - 1, top + metrics.height - 1, BADGE_BORDER_COLOR);
-  fillSolidRect(buffer, left + 1, top + 1, left + metrics.width - 2, top + metrics.height - 2, fill);
+  fillSolidRect(buffer, left + 1, top + 1, left + metrics.width - 2, top + metrics.height - 2, { r: 255, g: 255, b: 255, a: 185 });
+  fillSolidRect(buffer, left + 2, top + 2, left + metrics.width - 3, top + metrics.height - 3, fill);
   const textColor = contrastTextColor(fill);
-  const padding = 2 * metrics.scale + 1;
-  const textTop = top + padding;
-  let cursorX = left + padding;
-  const text = String(marker);
-  for (const character of text) {
-    const glyph = DIGIT_GLYPHS[character.charCodeAt(0) - 48];
-    if (glyph !== undefined) {
-      for (let row = 0; row < GLYPH_HEIGHT; row += 1) {
-        const rowPattern = glyph[row];
-        if (rowPattern === undefined) continue;
-        for (let column = 0; column < GLYPH_WIDTH; column += 1) {
-          if (rowPattern.charAt(column) !== '1') continue;
-          const pixelX = cursorX + column * metrics.scale;
-          const pixelY = textTop + row * metrics.scale;
-          fillSolidRect(
-            buffer,
-            pixelX,
-            pixelY,
-            pixelX + metrics.scale - 1,
-            pixelY + metrics.scale - 1,
-            textColor,
-          );
-        }
-      }
-    }
-    cursorX += (GLYPH_WIDTH + 1) * metrics.scale;
-  }
+  const padding = 2 * metrics.scale + 2;
+  drawText(buffer, left + padding, top + padding, String(marker), textColor, metrics.scale);
   return { x: Math.floor(left + metrics.width / 2), y: Math.floor(top + metrics.height / 2) };
 }
 
@@ -842,15 +1219,6 @@ function collectSceneHotspots(scene: MapScene): readonly SceneHotspotEntry[] {
   return entries;
 }
 
-/**
- * Renders a `MapScene` to PNG.
- *
- * Scene bounds/zoom determine the default canvas and transform; `options.width`
- * / `options.height` resize the canvas (re-fitting the same world bounds).
- * `markerIndex` always has one entry per scene hotspot and its `marker` numbers
- * match the badges drawn on the image (numbers beyond `maxMarkers`, hidden
- * layers or outside the canvas are listed with `drawn: false`).
- */
 export function renderMapPng(
   scene: MapScene,
   options: RenderMapPngOptions = {},
@@ -863,7 +1231,7 @@ export function renderMapPng(
   const allowedLayers = resolveRenderLayers(options.layers);
 
   if (ext !== null && options.showTerrain !== false && layerMatches(allowedLayers, 'terrain')) {
-    drawTerrain(buffer, layout, ext);
+    drawTerrain(buffer, layout, ext, options);
   }
   if (ext !== null && options.showCoverage !== false && layerMatches(allowedLayers, 'coverage')) {
     drawCoverage(buffer, layout, ext);
@@ -873,7 +1241,7 @@ export function renderMapPng(
   const entries = collectSceneHotspots(scene);
   const showHotspots = options.showHotspots !== false;
   const showMarkers = options.showMarkers !== false;
-  const shapeRadius = Math.max(3, Math.min(6, Math.round(Math.min(width, height) / 256)));
+  const shapeRadius = Math.max(3, Math.min(6, Math.round(Math.min(width, height) / 220)));
   const markerScale = resolveMarkerScale(width, height, options.markerScale);
 
   if (showHotspots) {
@@ -887,21 +1255,29 @@ export function renderMapPng(
           .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.z))
           .map((point) => worldToPixel(transform, point));
         if (points.length >= 3) {
-          fillPolygon(buffer, points, multiplyAlpha(color, 70 / 255));
-          strokePolyline(buffer, points, true, multiplyAlpha(color, 230 / 255), 2);
+          fillPolygon(buffer, points, multiplyAlpha(color, 52 / 255));
+          strokePolyline(buffer, points, true, BADGE_BORDER_COLOR, 3);
+          strokePolyline(buffer, points, true, multiplyAlpha(color, 235 / 255), 2);
           continue;
         }
       }
       const boundsValue = normalizeBounds3D(hotspot.bounds);
       if (boundsValue !== null) {
         const corners = worldBoundsCorners(boundsValue).map((corner) => worldToPixel(transform, corner));
-        fillPolygon(buffer, corners, multiplyAlpha(color, 46 / 255));
+        fillPolygon(buffer, corners, multiplyAlpha(color, 36 / 255));
+        strokePolyline(buffer, corners, true, multiplyAlpha(BADGE_BORDER_COLOR, 0.7), 3);
         strokePolyline(buffer, corners, true, color, 2);
         continue;
       }
       const center = hotspotCenter(hotspot);
       if (center === null) continue;
       const pixel = worldToPixel(transform, center);
+      if (hotspot.subtype === 'self') {
+        const rawYaw = hotspot.metadata?.['yawDeg'];
+        if (typeof rawYaw === 'number' && Number.isFinite(rawYaw)) {
+          drawSelfHeadingCone(buffer, pixel, rawYaw);
+        }
+      }
       drawPointShape(buffer, style.icon, pixel.x, pixel.y, shapeRadius, color);
     }
   }
@@ -948,6 +1324,18 @@ export function renderMapPng(
       });
   }
 
+  // Cartographic HUD overlays (drawn last so they stay crisp & unobstructed).
+  const topOffset = options.showHeader !== false ? 25 : 0;
+  if (options.showHeader !== false && width >= 256) {
+    drawHeaderBar(buffer, layout, options, (options.assetCache?.getStats().textures ?? 0) > 0 && options.showTextures !== false);
+  }
+  if (options.showCompass !== false && width >= 256 && height >= 256) {
+    drawCompassRose(buffer, topOffset);
+  }
+  if (options.showScaleBar !== false && width >= 256 && height >= 200) {
+    drawScaleBar(buffer, layout.pixelsPerBlock);
+  }
+
   const png = encodePngRgba(width, height, buffer.data);
   return {
     png,
@@ -965,10 +1353,6 @@ export function renderMapPng(
   };
 }
 
-/**
- * Builds the marker→hotspot index against the *rendered* transform so
- * pixel coordinates stay correct even when options resize the canvas.
- */
 function buildImageHotspotIndex(
   scene: MapScene,
   result: RenderMapPngResult,
@@ -1013,13 +1397,6 @@ function buildImageHotspotIndex(
   return entries;
 }
 
-/**
- * Convenience wrapper for AI/UI consumers: renders the PNG and returns the
- * base64 payload together with legend, marker→hotspot index, transform and
- * world bounds. `hotspotIndex` carries the same markers/labels/colors as the
- * scene but its `pixel`/`inCanvas` fields are recomputed against the rendered
- * transform (so they stay correct when options resize the canvas).
- */
 export function renderMapImage(
   scene: MapScene,
   options: RenderMapPngOptions = {},

@@ -28,6 +28,12 @@ import type {
 import { AgentError, CODES } from '../shared/errors.ts';
 import type { DroneVoxelSnapshot } from '../runtime/render/drone-png.ts';
 import { DroneReplayRecorder } from '../runtime/render/drone-replay.ts';
+import { CompatAssetCache } from '../runtime/render/asset-cache.ts';
+import {
+  VoxelChunkStore,
+  type LiveChunkCaptureResult,
+  type StoredVoxelEntity,
+} from '../runtime/adapters/voxel-chunk-store.ts';
 import { AsyncPathPlanner } from '../runtime/navigation/async-path-planner.ts';
 import type {
   PresetExecutionDeps,
@@ -392,6 +398,8 @@ export interface SessionRuntime {
   readonly worldModel: WorldModel;
   readonly mapService: MapService;
   readonly zoneManager: ZoneManager;
+  readonly assetCache: CompatAssetCache;
+  readonly voxelChunkStore: VoxelChunkStore;
   /** Triggers an immediate passive building scan around the current position (or center). */
   scanZones(options?: { readonly center?: Vec3; readonly radius?: number }): Promise<PassiveIngestResult>;
   readonly passiveRuntime: PassivePerceptionRuntime | null;
@@ -838,14 +846,70 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     navigation = null;
   }
 
-  /* 2. Map service (live world + persisted atlas hotspots). */
+  /* 2. Map service (live world + persisted atlas hotspots) + asset cache + 3D chunk store. */
+  const assetCache = new CompatAssetCache({
+    resolveBridgeUrl: resolveKnowledgeBridgeUrl,
+    ...(logger !== undefined ? { logger } : {}),
+  });
+  const voxelChunkStore = new VoxelChunkStore({
+    atlas: atlasRepository,
+    scopeKey,
+    clock,
+    ...(logger !== undefined ? { logger } : {}),
+  });
   const atlasTerrainWriter = atlasRepository !== null
     ? createAtlasTerrainWriter({ atlas: atlasRepository, scopeKey, clock, ...(logger !== undefined ? { logger } : {}) })
     : null;
   const persistedAtlasMap = await loadPersistedAtlasMapData(atlasRepository, scopeKey, logger);
   // Zone hotspots are owned live by zoneManager -> worldModel so mark/update/delete apply immediately.
   const persistedHotspots = (persistedAtlasMap?.hotspots ?? []).filter((h) => !h.id.startsWith('zone:') && !h.subtype?.startsWith('zone:'));
-  let liveSurfaceTerrain: MapTerrainInput | undefined;
+  const liveSurfaceCells = new Map<string, MapTerrainInput['cells'][number]>();
+  const captureLiveChunkColumn = (cx: number, cz: number, minY: number, maxY: number): LiveChunkCaptureResult | null => {
+    if (rawBackend === null) return null;
+    const fn = (rawBackend as { captureChunkColumn?: unknown }).captureChunkColumn;
+    if (typeof fn !== 'function') return null;
+    try {
+      const raw = (fn as (args?: Record<string, unknown>) => unknown).call(rawBackend, {
+        chunkX: cx,
+        chunkZ: cz,
+        minY,
+        maxY,
+      });
+      if (typeof raw !== 'object' || raw === null) return null;
+      return raw as LiveChunkCaptureResult;
+    } catch {
+      return null;
+    }
+  };
+  const listLiveEntitiesForRender = (): readonly StoredVoxelEntity[] => {
+    if (rawBackend === null) return [];
+    const fn = (rawBackend as { listLiveEntitiesForRender?: unknown }).listLiveEntitiesForRender;
+    if (typeof fn !== 'function') return [];
+    try {
+      const raw = (fn as () => unknown).call(rawBackend);
+      return Array.isArray(raw) ? (raw as readonly StoredVoxelEntity[]) : [];
+    } catch {
+      return [];
+    }
+  };
+  const sweepLoadedVoxelChunks = async (chunkRadius = 4): Promise<number> => {
+    if (rawBackend === null) return 0;
+    const fn = (rawBackend as { captureLoadedChunks?: unknown }).captureLoadedChunks;
+    if (typeof fn !== 'function') return 0;
+    try {
+      const raw = (fn as (args?: Record<string, unknown>) => unknown).call(rawBackend, {
+        chunkRadius,
+        maxChunks: 49,
+      });
+      if (!Array.isArray(raw) || raw.length === 0) return 0;
+      return await voxelChunkStore.ingestLiveChunks(raw as readonly LiveChunkCaptureResult[], {
+        minIntervalMs: 25_000,
+      });
+    } catch (error: unknown) {
+      logDebug(logger, 'session-runtime: loaded chunk sweep failed', { error: errorMessage(error) });
+      return 0;
+    }
+  };
   const refreshSurfaceMap = (): number => {
     if (rawBackend === null) return 0;
     const fn = (rawBackend as { surfaceMap?: unknown }).surfaceMap;
@@ -856,15 +920,25 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       const record = raw as Record<string, unknown>;
       const cellsRaw = record['cells'];
       if (!Array.isArray(cellsRaw) || cellsRaw.length === 0) return 0;
-      const cellSizeRaw = record['cellSize'];
-      const cellSize = typeof cellSizeRaw === 'number' && Number.isFinite(cellSizeRaw) && cellSizeRaw > 0
-        ? cellSizeRaw
-        : 1;
-      liveSurfaceTerrain = {
-        cells: cellsRaw as MapTerrainInput['cells'],
-        cellSize,
-      };
-      return cellsRaw.length;
+      const cells = cellsRaw as MapTerrainInput['cells'];
+      for (const cell of cells) {
+        liveSurfaceCells.set(`${String(cell.x)},${String(cell.z)}`, cell);
+      }
+      if (atlasTerrainWriter !== null) {
+        const samples: BlockSample[] = [];
+        for (const cell of cells) {
+          const name = cell.blockName ?? cell.kind;
+          if (!name) continue;
+          samples.push({
+            position: { x: cell.x, y: cell.height ?? 64, z: cell.z },
+            name,
+          });
+        }
+        if (samples.length > 0) {
+          void atlasTerrainWriter.recordBlockSamples(samples).catch(() => undefined);
+        }
+      }
+      return cells.length;
     } catch (error: unknown) {
       logWarning(logger, 'session-runtime: surface map scan failed', { error: errorMessage(error) });
       return 0;
@@ -874,6 +948,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
   let droneTimer: ReturnType<typeof setInterval> | null = null;
   let zoneScanTimer: ReturnType<typeof setInterval> | null = null;
   let surfaceMapTimer: ReturnType<typeof setInterval> | null = null;
+  let voxelSweepTimer: ReturnType<typeof setInterval> | null = null;
   let lastSurfaceMapAt = 0;
   const captureDroneSnapshot = (options?: {
     readonly radius?: number;
@@ -1014,17 +1089,21 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     };
   };
   const sessionTerrain = (): MapTerrainInput | undefined => {
-    if (liveSurfaceTerrain !== undefined) return liveSurfaceTerrain;
     const base = persistedAtlasMap?.terrain;
-    const live = atlasTerrainWriter?.terrainSnapshot();
-    if (live === undefined) return base;
-    if (base === undefined) return live;
-    const merged = new Map(base.cells.map((cell) => [`${String(cell.x)},${String(cell.z)}`, cell]));
-    for (const cell of live.cells) merged.set(`${String(cell.x)},${String(cell.z)}`, cell);
+    const writerLive = atlasTerrainWriter?.terrainSnapshot();
+    if (liveSurfaceCells.size === 0 && writerLive === undefined) return base;
+    const merged = new Map<string, MapTerrainInput['cells'][number]>();
+    if (base !== undefined) {
+      for (const cell of base.cells) merged.set(`${String(cell.x)},${String(cell.z)}`, cell);
+    }
+    if (writerLive !== undefined) {
+      for (const cell of writerLive.cells) merged.set(`${String(cell.x)},${String(cell.z)}`, cell);
+    }
+    for (const [k, cell] of liveSurfaceCells) merged.set(k, cell);
     return {
-      ...base,
+      ...(base ?? {}),
       cells: [...merged.values()],
-      ...(live.cellSize !== undefined ? { cellSize: live.cellSize } : {}),
+      cellSize: 1,
     };
   };
   const mapService = createMapService({
@@ -1486,6 +1565,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       world: worldModel,
       mapService,
       zoneManager,
+      assetCache,
+      voxelChunkStore,
+      captureLiveChunk: captureLiveChunkColumn,
+      listLiveEntities: listLiveEntitiesForRender,
       ...(atlasRepository !== null ? { atlas: atlasRepository } : {}),
       clock,
       ...(typeof (rawBackend as { voxelRegion?: unknown } | null)?.voxelRegion === 'function'
@@ -1680,6 +1763,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clearInterval(surfaceMapTimer);
       surfaceMapTimer = null;
     }
+    if (voxelSweepTimer !== null) {
+      clearInterval(voxelSweepTimer);
+      voxelSweepTimer = null;
+    }
     if (knowledgeSyncTimer !== null) {
       clearInterval(knowledgeSyncTimer);
       knowledgeSyncTimer = null;
@@ -1783,6 +1870,10 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       clearInterval(surfaceMapTimer);
       surfaceMapTimer = null;
     }
+    if (voxelSweepTimer !== null) {
+      clearInterval(voxelSweepTimer);
+      voxelSweepTimer = null;
+    }
     if (knowledgeSyncTimer !== null) {
       clearInterval(knowledgeSyncTimer);
       knowledgeSyncTimer = null;
@@ -1863,6 +1954,7 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
       setTimeout(() => {
         if (!disposed) {
           refreshSurfaceMap();
+          void sweepLoadedVoxelChunks(4).catch(() => undefined);
           void scanZones({ radius: 18 }).catch((error: unknown) => {
             logDebug(logger, 'session-runtime: initial passive zone scan failed', { error: errorMessage(error) });
           });
@@ -1889,12 +1981,19 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         surfaceMapTimer = setInterval(() => {
           if (disposed) return;
           const now = Date.now();
-          const needFast = liveSurfaceTerrain === undefined || liveSurfaceTerrain.cells.length < 500;
+          const needFast = liveSurfaceCells.size < 500;
           if (!needFast && now - lastSurfaceMapAt < 30_000) return;
           lastSurfaceMapAt = now;
           refreshSurfaceMap();
         }, 5_000);
         surfaceMapTimer.unref();
+      }
+      if (voxelSweepTimer === null) {
+        voxelSweepTimer = setInterval(() => {
+          if (disposed) return;
+          void sweepLoadedVoxelChunks(4).catch(() => undefined);
+        }, 20_000);
+        voxelSweepTimer.unref();
       }
     }
     if (knowledgeSyncClient !== null) {
@@ -2023,6 +2122,8 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
     worldModel,
     mapService,
     zoneManager,
+    assetCache,
+    voxelChunkStore,
     scanZones,
     passiveRuntime,
     protocolPerceptionBridge,

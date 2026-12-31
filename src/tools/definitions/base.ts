@@ -389,26 +389,86 @@ export const screenTool = defineTool({
 export const observeTool = defineTool({
   name: 'observe',
   category: 'base',
-  title: 'Observe the world, terrain views and map',
+  title: 'Observe the world, RTS 3D view, terrain views and 2D map',
   description:
-    '只读环境感知与三视图工具。看图识路：卡住/找不到路/看不清矿道洞穴时调 {"action":"drone_image","radius":10}（四格三视图 PNG：俯视+双斜视角+看穿地表的剖切面）；不支持看图的模型改调 {"action":"slices","radius":10}（纯文字三视图：俯视层+东西竖剖+南北竖剖 ASCII）。'
-    + '其他常用 action：scene（默认概览+状态）、entities（附近生物/敌对怪）、blocks（按 blockTypes 找方块坐标，radius≤32）、drops（地上掉落物）、state（详细状态）、map_image（2D地图）。装兼容服时 modVitals 带服务端真实口渴 thirst(满分20)/quenched 和动态营养 nutrition（查口渴/缺水优先看它，不用猜 HUD）。',
+    '只读环境感知、RTS 3D 全域视图、精细 2D 地图与三视图工具。\n'
+    + '★【RTS 视角渲染 rts_image（强烈推荐，建造/规划/勘察/机械动力流水线检查首选！）】：\n'
+    + '  - 与四视图 drone_image 不同，rts_image 可以渲染**已走过的任意区域**（不受当前视距限制，传 center 或 bounds 或 placeId/zone 即可回看远处基地/矿区/农田！），并直接加载适配器 mod 传输的真实方块贴图，精准渲染**机械动力（水车/齿轮/大齿轮/传动轴/传送带/石磨/压片机/搅拌器/工作盆/置物台/齿轮箱/漏斗/流体管道）等不规则结构与 3D 实体**！\n'
+    + '  - 极其灵活的视角与剔除参数：preset(rts_se/rts_sw/rts_ne/rts_nw/top_down/front_n/s/e/w/low_hero/cinematic/factory_inspect/underground/orbit_quad)、yaw(0..360 旋转)、pitch(-60..90 俯仰)、zoom(0.25..8 放大/缩小特写)、projection(isometric|perspective)、cutawayY(水平剖切)、sliceAxis+sliceMin+sliceMax(任意轴切片)、hideLeaves/hideTrees/hideWater/waterOpacity/hideFoliage/hideRoof/structuresOnly(仅显示人工建筑与机械动力)/hideBlocks/onlyBlocks/highlightBlocks/xrayBlocks/showGrid/showZones/showEntities/lighting。\n'
+    + '  - 建造房屋、农田、工作区或 Create 流水线时，**务必在开工前看全景、施工中多角度旋转/剖切核对、完工后用 orbit_quad 或对角 RTS 视角自检美观度与对齐度**！\n'
+    + '★【2D 精细地图 map_image】：带真实贴图采样、西北-东南地形浮雕阴影、水岸线、世界坐标刻度、指南针与比例尺的高清 2D 区域地图（支持 center/radius/bounds/zoom/layers/showRelief/showTextures/grid）。\n'
+    + '★【实时近身三视图】：卡住/找不到路/看不清矿道时调 {"action":"drone_image","radius":10}（四格 PNG）；纯文字模型用 {"action":"slices","radius":10}。\n'
+    + '★ 其他 action：scene（默认概览+状态）、explored_areas（查已探索可 RTS 渲染的持久化区块范围）、entities（附近生物/敌对怪）、blocks（按 blockTypes 找方块坐标，radius≤32）、drops（地上掉落物）、state（详细状态）、views（列出所有视图）。装兼容服时 modVitals 带服务端真实口渴 thirst(满分20)/quenched 和动态营养 nutrition。',
   inputSchema: z.object({
-    action: z.enum(['state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend', 'map_image', 'views', 'drone', 'drone_image', 'slices', 'three_view', 'entities']).optional().default('scene')
-      .describe('drone_image(四格三视图PNG，识路首选) | slices/three_view(纯文字ASCII三视图，无需看图能力) | scene(默认概览) | entities(附近生物) | blocks(找方块配blockTypes) | drops(掉落物) | state(状态) | map_image(2D地图)'),
-    radius: z.number().min(1).max(256).optional().describe('观察半径（格）：drone_image 建议 8~14（默认14），slices 建议 6~12（默认10），blocks 上限 32'),
-    center: positionSchema.optional().describe('Query center; defaults to the player position'),
+    action: z.enum([
+      'state', 'scene', 'drops', 'features', 'blocks', 'hotspots', 'inspect', 'legend',
+      'map_image', 'rts_image', 'explored_areas', 'views', 'drone', 'drone_image', 'slices', 'three_view', 'entities',
+    ]).optional().default('scene')
+      .describe('rts_image(RTS全域贴图3D视角，不受视距限制、支持机械动力/实体/旋转缩放剔除，建筑与规划首选!) | map_image(精致浮雕+贴图2D地图) | drone_image(近身四格三视图PNG) | slices/three_view(纯文字ASCII三视图) | explored_areas(已持久化可RTS查看的区域) | scene(默认概览) | entities | blocks | drops | state | views'),
+    radius: z.number().min(1).max(256).optional().describe('观察半径（格）：rts_image 建议 12~48（上限 96，可放大缩小看全局或特写），map_image 建议 32~128，drone_image 建议 8~14，blocks 上限 32'),
+    center: positionSchema.optional().describe('目标世界坐标中心 {x,y,z}（默认玩家位置；rts_image/map_image 可传已走过的任意远处坐标，不受视距限制！）'),
     bounds: z.object({
       min: positionSchema,
       max: positionSchema,
-    }).optional().describe('Axis-aligned world bounds for map/blocks queries'),
+    }).optional().describe('精确世界包围盒 {min:{x,y,z}, max:{x,y,z}}，用于 rts_image / map_image / blocks'),
+    zone: z.string().min(1).optional().describe('rts_image 快捷定位：按区域/地点名称或 ID（如 "研究站"、"Workbuddy 的家"）自动对准该区域中心与范围'),
+    yMin: z.number().int().min(-64).max(319).optional().describe('rts_image 垂直渲染下界 Y'),
+    yMax: z.number().int().min(-64).max(319).optional().describe('rts_image 垂直渲染上界 Y'),
+    yBelow: z.number().int().min(1).max(128).optional().describe('rts_image 相对 center.y 向下包含的格数（默认 10）'),
+    yAbove: z.number().int().min(1).max(128).optional().describe('rts_image 相对 center.y 向上包含的格数（默认 22）'),
+    // RTS camera controls
+    preset: z.enum([
+      'rts_se', 'rts_sw', 'rts_ne', 'rts_nw', 'top_down',
+      'front_n', 'front_s', 'front_e', 'front_w',
+      'low_hero', 'cinematic', 'factory_inspect', 'underground', 'orbit_quad',
+    ]).optional().describe('rts_image 视角预设：rts_se/sw/ne/nw(经典RTS四向等轴) | orbit_quad(四向RTS拼接审图) | low_hero/cinematic(低角度透视建筑立面审美) | factory_inspect(机械动力产线检查) | top_down | front_n/s/e/w(正立面) | underground'),
+    yaw: z.number().min(-360).max(360).optional().describe('rts_image 水平旋转角（度）：0=南看北, 45=东南RTS, 90=东看西, 135=东北, 180=北看南, 225=西北, 270=西看东, 315=西南'),
+    pitch: z.number().min(-60).max(90).optional().describe('rts_image 俯仰角（度）：90=正俯视, 35~45=经典RTS斜俯视, 12~25=低角度建筑立面, 0=平视, 负值=仰视'),
+    zoom: z.number().min(0.1).max(16).optional().describe('缩放倍率（rts_image 支持 0.25~8：>1 放大局部特写看机械动力细节，<1 拉远看全域；map_image 支持缩放）'),
+    projection: z.enum(['isometric', 'perspective']).optional().describe('rts_image 投影模式：isometric(正交RTS，网格对齐精准) | perspective(透视，适合建筑外观审美)'),
+    fov: z.number().min(20).max(85).optional().describe('rts_image 透视视场角（度，默认 46）'),
+    width: z.number().int().min(256).max(1920).optional().describe('输出图片宽度像素（默认 1024）'),
+    height: z.number().int().min(192).max(1440).optional().describe('输出图片高度像素（默认 rts_image=768, map_image=1024）'),
+    // RTS culling & slicing controls
+    cutawayY: z.number().int().min(-64).max(319).nullable().optional().describe('rts_image 水平剖切高度：隐藏 y > cutawayY 的方块，看清屋顶下方/地下室/矿井'),
+    sliceAxis: z.enum(['x', 'y', 'z']).optional().describe('rts_image 任意轴向切片轴（配合 sliceMin / sliceMax 切开建筑剖面）'),
+    sliceMin: z.number().int().optional().describe('rts_image 切片范围下界（含）'),
+    sliceMax: z.number().int().optional().describe('rts_image 切片范围上界（含）'),
+    hideLeaves: z.boolean().optional().describe('rts_image 剔除所有树叶，看清树冠下方建筑、农田与机械动力'),
+    hideTrees: z.boolean().optional().describe('rts_image 同时剔除树叶与自然原木'),
+    hideWater: z.boolean().optional().describe('rts_image 剔除水体，看清水槽/河底/水车下方结构'),
+    waterOpacity: z.number().min(0).max(1).optional().describe('rts_image 水体透明度 0..1（默认 0.58）'),
+    hideFoliage: z.boolean().optional().describe('rts_image 剔除杂草/花/蕨等植被'),
+    hideRoof: z.boolean().optional().describe('rts_image 自动剔除建筑屋顶层，露出室内布局'),
+    structuresOnly: z.boolean().optional().describe('rts_image 仅保留人工建筑、工作方块、农田与机械动力（剔除自然泥土/石头/草/树叶）'),
+    surfaceOnly: z.boolean().optional().describe('rts_image 仅渲染地表附近薄层，加速大范围全景渲染'),
+    hideBlocks: z.array(z.string().min(1)).optional().describe('rts_image 自定义剔除方块列表（支持通配符 *，如 ["*leaves*","dirt","stone"]）'),
+    onlyBlocks: z.array(z.string().min(1)).optional().describe('rts_image 仅渲染指定方块白名单（如 ["create:*","water","chest","barrel"] 专看机械动力与物流）'),
+    highlightBlocks: z.array(z.string().min(1)).optional().describe('rts_image 高亮强调指定方块并压暗其余方块（如 ["create:*"] 或 ["torch","lantern"]）'),
+    xrayBlocks: z.array(z.string().min(1)).optional().describe('rts_image 透视穿透显示指定方块（如 ["*ore*","chest","create:millstone"]）'),
+    // Visual & overlay controls
+    useTextures: z.boolean().optional().describe('是否使用从适配器 mod 传输的真实方块贴图（默认 true）'),
+    lighting: z.enum(['day', 'noon', 'golden_hour', 'night', 'flat', 'studio']).optional().describe('rts_image 光照风格（day/noon/golden_hour/night/flat/studio）'),
+    ambientOcclusion: z.boolean().optional().describe('rts_image 环境光遮蔽 AO（默认 true）'),
+    shadows: z.boolean().optional().describe('rts_image 太阳投影（默认半径<=56时开启）'),
+    blockEdges: z.boolean().optional().describe('rts_image 显示方块边缘线（便于精确数格对齐）'),
+    background: z.enum(['sky', 'dark', 'blueprint', 'studio']).optional().describe('rts_image 背景样式（sky/dark/blueprint/studio）'),
+    showGrid: z.boolean().optional().describe('显示世界坐标网格（map_image 默认 true，rts_image 可选开启）'),
+    gridStep: z.number().min(2).max(64).optional().describe('世界网格间距（格）'),
+    showCoords: z.boolean().optional().describe('显示世界坐标刻度标签（默认 true）'),
+    showZones: z.boolean().optional().describe('rts_image 在 3D 空间叠加区域/保护区边界框'),
+    showEntities: z.boolean().optional().describe('rts_image 渲染 3D 实体（玩家/生物/掉落物/机械动力实体，默认 true）'),
+    entityLabels: z.boolean().optional().describe('rts_image 显示实体头顶名称标签（默认 true）'),
+    showRelief: z.boolean().optional().describe('map_image 启用地形浮雕阴影与水岸高光（默认 true）'),
+    showTextures: z.boolean().optional().describe('map_image 放大时使用真实方块顶部贴图（默认 true）'),
+    // Existing observe parameters
     level: z.number().int().min(0).max(4).optional().describe('Semantic LOD level for features/map queries (0 overview .. 4 detail)'),
-    placeId: z.string().min(1).optional().describe('Hotspot/place id to inspect (action="inspect")'),
+    placeId: z.string().min(1).optional().describe('Hotspot/place id to inspect (action="inspect") or target for rts_image'),
     layers: z.array(z.string().min(1)).optional().describe('Map layer names for map_image (e.g. terrain, hotspots, players)'),
     blockTypes: z.array(z.string().min(1)).optional().describe('Block names to filter in blocks queries'),
     hotspotTypes: z.array(z.string().min(1)).optional().describe('Hotspot types to filter in hotspots queries'),
     limit: z.number().int().min(1).max(500).optional().describe('Maximum entries to return'),
-      includeStale: z.boolean().optional().describe('Include previously observed atlas records even when not recently seen; map cache never expires by time'),
+    includeStale: z.boolean().optional().describe('Include previously observed atlas records even when not recently seen; map cache never expires by time'),
     dimension: z.string().min(1).optional().describe('Dimension scope to query; defaults to the current dimension'),
   }).superRefine((value, ctx) => {
     if (value.action === 'inspect' && value.placeId === undefined) {

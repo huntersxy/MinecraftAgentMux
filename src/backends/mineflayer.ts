@@ -2207,13 +2207,13 @@ export class MineflayerBackend extends EventEmitter {
     const serverVd = typeof serverVdRaw === 'number' && Number.isFinite(serverVdRaw) && serverVdRaw > 0
       ? Math.floor(serverVdRaw)
       : 8;
-    const serverRadius = Math.max(16, Math.min(256, serverVd * 16));
+    const serverRadius = Math.max(16, Math.min(144, serverVd * 16));
     const reqRadius = typeof args['radius'] === 'number' && Number.isFinite(args['radius']) && args['radius'] > 0
       ? Math.floor(args['radius'])
-      : serverRadius;
-    // Always respect the server's view-distance limit.
+      : Math.min(128, serverRadius);
+    // Always respect the server's view-distance limit and keep 1x1 block precision (no checkerboard gaps).
     const radius = Math.max(8, Math.min(reqRadius, serverRadius));
-    const maxColumns = clampInt(args['maxColumns'], 64, 120_000, 80_000);
+    const maxColumns = clampInt(args['maxColumns'], 64, 120_000, 100_000);
     const step = Math.max(1, Math.ceil(Math.sqrt((radius * 2 + 1) * (radius * 2 + 1) / maxColumns)));
     const ox = Math.floor(entity.position.x);
     const oy = Math.floor(entity.position.y);
@@ -2436,6 +2436,189 @@ export class MineflayerBackend extends EventEmitter {
       lastDeath: this._lastDeath,
       actionBar: this._lastActionBar?.text ?? null,
     };
+  }
+
+  captureChunkColumn(args: UnknownRecord = {}): UnknownRecord | null {
+    const { bot, entity } = this._requireInWorld();
+    const cx = Math.floor(Number(args['chunkX']));
+    const cz = Math.floor(Number(args['chunkZ']));
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) return null;
+    const getColumn = bot.world?.getColumn;
+    if (typeof getColumn === 'function') {
+      const col = getColumn.call(bot.world, cx, cz);
+      if (col === null || col === undefined) return null;
+    }
+    const oy = Math.floor(entity.position.y);
+    const yMin = Math.max(-64, Math.floor(typeof args['minY'] === 'number' && Number.isFinite(args['minY']) ? args['minY'] : oy - 24));
+    const yMax = Math.min(319, Math.floor(typeof args['maxY'] === 'number' && Number.isFinite(args['maxY']) ? args['maxY'] : oy + 40));
+    if (yMax < yMin) return null;
+
+    const height = yMax - yMin + 1;
+    const indices = new Uint16Array(height * 256);
+    const palette: { readonly name: string; readonly stateId?: number; readonly props?: Readonly<Record<string, string>> }[] = [
+      { name: 'air' },
+    ];
+    const paletteMap = new Map<string, number>();
+    const probe = new Vec3(0, 0, 0);
+    const baseX = cx * 16;
+    const baseZ = cz * 16;
+
+    for (let lx = 0; lx < 16; lx += 1) {
+      probe.x = baseX + lx;
+      for (let lz = 0; lz < 16; lz += 1) {
+        probe.z = baseZ + lz;
+        for (let y = yMin; y <= yMax; y += 1) {
+          probe.y = y;
+          const b = bot.blockAt(probe, false);
+          if (!b?.name || isAirBlockName(b.name)) continue;
+          const bRec = b as unknown as Record<string, unknown>;
+          const clean = normalizeItemName(b.name);
+          const rawSid = bRec['stateId'];
+          const sid = typeof rawSid === 'number' && Number.isInteger(rawSid) ? rawSid : undefined;
+          let key = sid !== undefined ? `${clean}#${String(sid)}` : clean;
+          let pi = paletteMap.get(key);
+          if (pi === undefined) {
+            let props: Record<string, string> | undefined;
+            try {
+              const getPropsFn = bRec['getProperties'];
+              const rawProps = typeof getPropsFn === 'function'
+                ? (getPropsFn as () => unknown).call(b)
+                : bRec['_properties'];
+              if (rawProps && typeof rawProps === 'object') {
+                const entries = Object.entries(rawProps as Record<string, unknown>)
+                  .filter(([, v]) => v !== undefined && v !== null)
+                  .map(([k, v]) => [k, String(v)] as const);
+                if (entries.length > 0) props = Object.fromEntries(entries);
+              }
+            } catch {
+              // Modded block properties resolved via compat-mod stateId lookup
+            }
+            if (sid === undefined && props !== undefined) {
+              key = `${clean}[${Object.entries(props).sort(([a], [c]) => a.localeCompare(c)).map(([k, v]) => `${k}=${v}`).join(',')}]`;
+              pi = paletteMap.get(key);
+            }
+            if (pi === undefined) {
+              pi = palette.length;
+              palette.push({
+                name: clean,
+                ...(sid !== undefined ? { stateId: sid } : {}),
+                ...(props !== undefined ? { props } : {}),
+              });
+              paletteMap.set(key, pi);
+            }
+          }
+          indices[(y - yMin) * 256 + lz * 16 + lx] = pi;
+        }
+      }
+    }
+
+    const now = Date.now();
+    const entities: UnknownRecord[] = [];
+    for (const e of Object.values(bot.entities ?? {})) {
+      const ent = e as {
+        id?: number;
+        name?: string;
+        type?: string;
+        username?: string;
+        position?: Vec3Like;
+        yaw?: number;
+      } | undefined;
+      if (!ent?.position || ent === entity) continue;
+      if (Math.floor(ent.position.x / 16) !== cx || Math.floor(ent.position.z / 16) !== cz) continue;
+      const entName = normalizeItemName(ent.name ?? ent.username ?? ent.type ?? 'entity');
+      const entType = (ent.type ?? '').toLowerCase();
+      const observedHostile = (typeof ent.id === 'number' && this._observedHostileIds.has(ent.id))
+        || this._observedHostileNames.has(entName);
+      const isHostile = observedHostile
+        || entType === 'hostile'
+        || /zombie|skeleton|creeper|spider|pillager|vindicator|evoker|witch|enderman|phantom|drowned|husk|stray|blaze|ghast|slime|piglin/i.test(entName);
+      entities.push({
+        id: typeof ent.id === 'number' ? ent.id : null,
+        name: ent.username ?? entName,
+        type: entType || 'other',
+        x: r3(ent.position.x),
+        y: r3(ent.position.y),
+        z: r3(ent.position.z),
+        yawDeg: typeof ent.yaw === 'number' ? r3((-ent.yaw * 180) / Math.PI) : 0,
+        isHostile,
+        isPlayer: entType === 'player',
+        observedAt: now,
+        live: true,
+      });
+    }
+
+    return {
+      chunkX: cx,
+      chunkZ: cz,
+      yMin,
+      yMax,
+      palette,
+      indices,
+      entities,
+    };
+  }
+
+  captureLoadedChunks(args: UnknownRecord = {}): UnknownRecord[] {
+    const { entity } = this._requireInWorld();
+    const ox = Math.floor(entity.position.x / 16);
+    const oz = Math.floor(entity.position.z / 16);
+    const chunkRadius = clampInt(args['chunkRadius'], 1, 8, 4);
+    const minY = typeof args['minY'] === 'number' && Number.isFinite(args['minY'])
+      ? Math.floor(args['minY'])
+      : Math.max(-64, Math.floor(entity.position.y) - 24);
+    const maxY = typeof args['maxY'] === 'number' && Number.isFinite(args['maxY'])
+      ? Math.floor(args['maxY'])
+      : Math.min(319, Math.floor(entity.position.y) + 40);
+    const maxChunks = clampInt(args['maxChunks'], 1, 121, 49);
+    const out: UnknownRecord[] = [];
+    for (let ring = 0; ring <= chunkRadius && out.length < maxChunks; ring += 1) {
+      for (let dx = -ring; dx <= ring && out.length < maxChunks; dx += 1) {
+        for (let dz = -ring; dz <= ring && out.length < maxChunks; dz += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+          const col = this.captureChunkColumn({ chunkX: ox + dx, chunkZ: oz + dz, minY, maxY });
+          if (col !== null) out.push(col);
+        }
+      }
+    }
+    return out;
+  }
+
+  listLiveEntitiesForRender(): UnknownRecord[] {
+    const { bot, entity } = this._requireInWorld();
+    const now = Date.now();
+    const out: UnknownRecord[] = [];
+    for (const e of Object.values(bot.entities ?? {})) {
+      const ent = e as {
+        id?: number;
+        name?: string;
+        type?: string;
+        username?: string;
+        position?: Vec3Like;
+        yaw?: number;
+      } | undefined;
+      if (!ent?.position || ent === entity) continue;
+      const entName = normalizeItemName(ent.name ?? ent.username ?? ent.type ?? 'entity');
+      const entType = (ent.type ?? '').toLowerCase();
+      const observedHostile = (typeof ent.id === 'number' && this._observedHostileIds.has(ent.id))
+        || this._observedHostileNames.has(entName);
+      const isHostile = observedHostile
+        || entType === 'hostile'
+        || /zombie|skeleton|creeper|spider|pillager|vindicator|evoker|witch|enderman|phantom|drowned|husk|stray|blaze|ghast|slime|piglin/i.test(entName);
+      out.push({
+        id: typeof ent.id === 'number' ? ent.id : null,
+        name: ent.username ?? entName,
+        type: entType || 'other',
+        x: r3(ent.position.x),
+        y: r3(ent.position.y),
+        z: r3(ent.position.z),
+        yawDeg: typeof ent.yaw === 'number' ? r3((-ent.yaw * 180) / Math.PI) : 0,
+        isHostile,
+        isPlayer: entType === 'player',
+        observedAt: now,
+        live: true,
+      });
+    }
+    return out;
   }
 
   async findBlocks(args: UnknownRecord = {}): Promise<UnknownRecord> {

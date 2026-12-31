@@ -32,6 +32,7 @@ import type {
   Vec3,
 } from '../../modules/perception/index.ts';
 import type { MapImageResult } from '../../runtime/render/map-png.ts';
+import type { CompatAssetCache } from '../../runtime/render/asset-cache.ts';
 
 /**
  * Minimal read-only atlas surface used by the HTTP layer. A full
@@ -152,6 +153,8 @@ export interface MapApiServices {
    * live map service); wins over `mapService` when it returns a service.
    */
   readonly getMapService?: () => MapService | undefined;
+  /** Optional compat-mod texture cache for textured 2D map PNG rendering. */
+  readonly getAssetCache?: () => CompatAssetCache | null | undefined;
   readonly clock: ClockPort;
   readonly logger?: LoggerPort;
   readonly session?: MapApiSession;

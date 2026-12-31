@@ -52,9 +52,27 @@ import {
   type ZoneManager,
 } from '../../modules/perception/index.ts';
 import type { ToolCallContext, ToolCallResult } from '../../tools/core/index.ts';
-import type { MapImageResult } from '../render/map-png.ts';
+import type { MapImageResult, RenderMapPngOptions } from '../render/map-png.ts';
 import { renderMapImage } from '../render/map-png.ts';
 import { renderDronePng, type DroneVoxelSnapshot } from '../render/drone-png.ts';
+import type { CompatAssetCache } from '../render/asset-cache.ts';
+import type {
+  RenderRtsOptions,
+  RtsBackground,
+  RtsLighting,
+  RtsPreset,
+  RtsProjection,
+  RtsSceneData,
+  RtsSelfMarker,
+  RtsZoneOverlay,
+} from '../render/rts-renderer.ts';
+import { renderRtsPng } from '../render/rts-renderer.ts';
+import type {
+  ExploredChunkSummary,
+  LiveChunkCaptureResult,
+  StoredVoxelEntity,
+  VoxelChunkStore,
+} from '../adapters/voxel-chunk-store.ts';
 import type { HostObserveArgs, SessionToolHost } from './session-tool-host.ts';
 import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
 
@@ -62,13 +80,73 @@ import { bindingUnavailable, toActionContext } from './session-tool-host.ts';
 /* Public types                                                               */
 /* -------------------------------------------------------------------------- */
 
-export type ObserveAction = 'state' | 'scene' | 'drops' | 'features' | 'blocks' | 'hotspots' | 'inspect' | 'map_image' | 'legend' | 'views' | 'drone' | 'drone_image' | 'slices' | 'three_view' | 'entities';
+export type ObserveAction =
+  | 'state'
+  | 'scene'
+  | 'drops'
+  | 'features'
+  | 'blocks'
+  | 'hotspots'
+  | 'inspect'
+  | 'map_image'
+  | 'rts_image'
+  | 'explored_areas'
+  | 'legend'
+  | 'views'
+  | 'drone'
+  | 'drone_image'
+  | 'slices'
+  | 'three_view'
+  | 'entities';
 
 export interface ObserveArgs {
   readonly action?: ObserveAction;
   readonly radius?: number;
   readonly center?: Vec3;
   readonly bounds?: Bounds3D;
+  readonly zone?: string;
+  readonly yMin?: number;
+  readonly yMax?: number;
+  readonly yBelow?: number;
+  readonly yAbove?: number;
+  readonly preset?: RtsPreset;
+  readonly yaw?: number;
+  readonly pitch?: number;
+  readonly zoom?: number;
+  readonly projection?: RtsProjection;
+  readonly fov?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly cutawayY?: number | null;
+  readonly sliceAxis?: 'x' | 'y' | 'z';
+  readonly sliceMin?: number;
+  readonly sliceMax?: number;
+  readonly hideLeaves?: boolean;
+  readonly hideTrees?: boolean;
+  readonly hideWater?: boolean;
+  readonly waterOpacity?: number;
+  readonly hideFoliage?: boolean;
+  readonly hideRoof?: boolean;
+  readonly structuresOnly?: boolean;
+  readonly surfaceOnly?: boolean;
+  readonly hideBlocks?: readonly string[];
+  readonly onlyBlocks?: readonly string[];
+  readonly highlightBlocks?: readonly string[];
+  readonly xrayBlocks?: readonly string[];
+  readonly useTextures?: boolean;
+  readonly lighting?: RtsLighting;
+  readonly ambientOcclusion?: boolean;
+  readonly shadows?: boolean;
+  readonly blockEdges?: boolean;
+  readonly background?: RtsBackground;
+  readonly showGrid?: boolean;
+  readonly gridStep?: number;
+  readonly showCoords?: boolean;
+  readonly showZones?: boolean;
+  readonly showEntities?: boolean;
+  readonly entityLabels?: boolean;
+  readonly showRelief?: boolean;
+  readonly showTextures?: boolean;
   readonly level?: number;
   readonly placeId?: string;
   readonly layers?: readonly string[];
@@ -82,7 +160,7 @@ export interface ObserveArgs {
 /** Narrow persistence view of `AtlasRepository` needed by `mc_observe`. */
 export type ObserveAtlasPort = Pick<AtlasRepository, 'listHotspots' | 'getHotspot'>;
 
-export type ObserveRenderer = (scene: MapScene) => MapImageResult;
+export type ObserveRenderer = (scene: MapScene, options?: RenderMapPngOptions) => MapImageResult;
 
 /** Services injected by `bindToolRuntime` (`observe` option). */
 export interface ObserveToolOptions {
@@ -94,7 +172,24 @@ export interface ObserveToolOptions {
   /** Optional renderer override (defaults to the real PNG renderer). */
   readonly renderer?: ObserveRenderer;
   /** Optional live 3D voxel source. */
-  readonly captureDrone?: (options?: { readonly radius?: number; readonly yBelow?: number; readonly yAbove?: number; readonly label?: string; readonly includeInterior?: boolean }) => DroneVoxelSnapshot | null;
+  readonly captureDrone?: (options?: {
+    readonly radius?: number;
+    readonly yBelow?: number;
+    readonly yAbove?: number;
+    readonly label?: string;
+    readonly includeInterior?: boolean;
+    readonly x?: number;
+    readonly y?: number;
+    readonly z?: number;
+  }) => DroneVoxelSnapshot | null;
+  /** Optional compat-mod texture & model cache for textured 2D map & RTS views. */
+  readonly assetCache?: CompatAssetCache | null;
+  /** Optional persistent 3D voxel chunk store for arbitrary-region RTS views. */
+  readonly voxelChunkStore?: VoxelChunkStore | null;
+  /** Optional live chunk column capturer feeding `VoxelChunkStore`. */
+  readonly captureLiveChunk?: (cx: number, cz: number, minY: number, maxY: number) => LiveChunkCaptureResult | null;
+  /** Optional live entity list reader for RTS views. */
+  readonly listLiveEntities?: () => readonly StoredVoxelEntity[];
   /** Optional session zone manager exposing discovered signs and marked zones. */
   readonly zoneManager?: ZoneManager | null;
 }
@@ -334,7 +429,9 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     ?? (world !== undefined
       ? createMapService({ clock: { nowMs }, source: world })
       : undefined);
-  const renderer: ObserveRenderer = deps.renderer ?? ((scene: MapScene): MapImageResult => renderMapImage(scene));
+  const renderer: ObserveRenderer = deps.renderer ?? ((scene: MapScene, opts?: RenderMapPngOptions): MapImageResult => renderMapImage(scene, opts));
+  const assetCache = deps.assetCache ?? null;
+  const voxelChunkStore = deps.voxelChunkStore ?? null;
   const fallbackIdentity = deps.fallbackIdentity;
 
   async function handleState(args: ObserveArgs, ctx: ActionContextView): Promise<unknown> {
@@ -577,8 +674,37 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
       throw bindingUnavailable('mc_observe.map_image', 'map service (or world model to build one)');
     }
     const defaultCenter = await resolveDefaultCenter(args, ctx);
-    const scene = mapService.scene(sceneRequestFromArgs(args, defaultCenter));
-    const rendered = renderer(scene);
+    const reqBase = sceneRequestFromArgs(args, defaultCenter);
+    const scene = mapService.scene({
+      ...reqBase,
+      ...(args.width !== undefined ? { width: args.width } : {}),
+      ...(args.height !== undefined ? { height: args.height } : {}),
+      ...(args.zoom !== undefined ? { zoom: args.zoom } : {}),
+    });
+
+    // Hydrate compat-mod textures for visible terrain blocks before rendering!
+    const useTextures = args.showTextures !== false && args.useTextures !== false;
+    if (useTextures && assetCache !== null && scene.terrain !== undefined && scene.terrain.cells.length > 0) {
+      const uniqueBlocks = new Set<string>();
+      for (const cell of scene.terrain.cells) {
+        uniqueBlocks.add(cell.blockName ?? cell.kind);
+        if (uniqueBlocks.size >= 220) break;
+      }
+      await assetCache.ensureAssets({ blocks: [...uniqueBlocks] });
+    }
+
+    const renderOpts: RenderMapPngOptions = {
+      ...(args.width !== undefined ? { width: args.width } : {}),
+      ...(args.height !== undefined ? { height: args.height } : {}),
+      ...(args.showGrid !== undefined ? { grid: args.showGrid } : {}),
+      ...(args.gridStep !== undefined ? { gridStep: args.gridStep } : {}),
+      ...(args.showRelief !== undefined ? { showRelief: args.showRelief } : {}),
+      showTextures: useTextures,
+      ...(args.showCoords !== undefined ? { showCoordinates: args.showCoords } : {}),
+      ...(assetCache !== null ? { assetCache } : {}),
+      title: `2D MAP (${normalizeDimensionText(ctx.identity.dimension).toUpperCase()})`,
+    };
+    const rendered = renderer(scene, renderOpts);
     const metadata: Record<string, unknown> = {
       ok: true,
       action: 'map_image',
@@ -598,6 +724,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
       markerIndex: rendered.markerIndex,
       generatedAt: rendered.generatedAt,
       truncated: scene.truncated,
+      textured: useTextures && (assetCache?.getStats().textures ?? 0) > 0,
       layers: scene.layers.map((layer) => ({
         id: layer.id,
         kind: layer.kind,
@@ -605,11 +732,322 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
         hotspotCount: layer.hotspots.length,
       })),
       metadata: scene.metadata,
+      howToUse: '2D 地图已含 NW→SE 地形浮雕阴影、真实贴图采样、水岸线、世界坐标轴刻度、指南针与比例尺。要 3D 审视建筑外观/机械动力流水线/农田工作区或旋转剖切，直接改调 mc_observe({"action":"rts_image","center":...,"radius":24})！',
     };
     return {
       content: [
         { type: 'text', text: JSON.stringify(metadata) },
         { type: 'image', data: rendered.imageBase64, mimeType: rendered.mimeType },
+      ],
+      structured: metadata,
+    };
+  }
+
+  async function resolveSelfMarker(ctx: ActionContextView): Promise<RtsSelfMarker | null> {
+    if (world !== undefined) {
+      const signals = world.signals(nowMs());
+      for (let i = signals.length - 1; i >= 0; i -= 1) {
+        const s = signals[i];
+        if (s?.kind !== 'player-state' || typeof s.payload !== 'object' || s.payload === null) continue;
+        const rec = s.payload as Record<string, unknown>;
+        const pos = rec['position'];
+        if (typeof pos === 'object' && pos !== null) {
+          const p = pos as Record<string, unknown>;
+          const x = Number(p['x']);
+          const y = Number(p['y']);
+          const z = Number(p['z']);
+          if ([x, y, z].every(Number.isFinite)) {
+            const yaw = typeof rec['yawDeg'] === 'number' && Number.isFinite(rec['yawDeg']) ? rec['yawDeg'] : undefined;
+            const raw = rec['raw'] as Record<string, unknown> | undefined;
+            const name = typeof raw?.['playerName'] === 'string' ? raw['playerName'] : 'Self';
+            return { name, x, y, z, ...(yaw !== undefined ? { yawDeg: yaw } : {}) };
+          }
+        }
+      }
+    }
+    if (host !== null) {
+      try {
+        const raw = await host.observe({ action: 'state' }, ctx.action);
+        if (typeof raw === 'object' && raw !== null) {
+          const rec = raw as Record<string, unknown>;
+          const st = (typeof rec['state'] === 'object' && rec['state'] !== null ? rec['state'] : rec) as Record<string, unknown>;
+          const pos = st['position'] as Record<string, unknown> | undefined;
+          const x = Number(pos?.['x']);
+          const y = Number(pos?.['y']);
+          const z = Number(pos?.['z']);
+          if ([x, y, z].every(Number.isFinite)) {
+            const yaw = typeof st['yawDeg'] === 'number' && Number.isFinite(st['yawDeg']) ? st['yawDeg'] : undefined;
+            const name = typeof st['playerName'] === 'string' ? st['playerName'] : 'Self';
+            return { name, x, y, z, ...(yaw !== undefined ? { yawDeg: yaw } : {}) };
+          }
+        }
+      } catch {
+        // best effort
+      }
+    }
+    return null;
+  }
+
+  async function handleExploredAreas(args: ObserveArgs, ctx: ActionContextView): Promise<unknown> {
+    if (voxelChunkStore === null) {
+      return {
+        ok: false,
+        action: 'explored_areas',
+        reason: 'VOXEL_STORE_UNAVAILABLE',
+        message: '持久化 3D 体素区块缓存尚未启用。',
+      };
+    }
+    const summary: ExploredChunkSummary = await voxelChunkStore.listExploredChunks(args.limit ?? 500);
+    const zones = deps.zoneManager?.listZones().map((z) => ({
+      id: z.id,
+      label: z.label,
+      kind: z.kind,
+      centroid: z.centroid,
+      bounds: z.bounds,
+    })) ?? [];
+    return {
+      ok: true,
+      action: 'explored_areas',
+      dimension: normalizeDimensionText(ctx.identity.dimension),
+      totalChunks: summary.totalChunks,
+      chunkSpan: summary.totalChunks > 0
+        ? { minChunkX: summary.minChunkX, maxChunkX: summary.maxChunkX, minChunkZ: summary.minChunkZ, maxChunkZ: summary.maxChunkZ }
+        : null,
+      worldBounds: summary.worldBounds,
+      zones,
+      tip: '以上 worldBounds 内已走过的任意坐标，或任意 zones 名称，都可直接传给 mc_observe({"action":"rts_image","zone":"区域名"}) 或 {"action":"rts_image","center":{x,y,z},"radius":24} 进行不受视距限制的 3D RTS 渲染！',
+    };
+  }
+
+  async function handleRtsImage(args: ObserveArgs, ctx: ActionContextView): Promise<ToolCallResult> {
+    if (voxelChunkStore === null) {
+      throw bindingUnavailable(
+        'mc_observe.rts_image',
+        'persistent voxel chunk store',
+        '当前会话未挂载 3D 持久化区块缓存，暂不可用 rts_image；可改用 drone_image 或 map_image。',
+      );
+    }
+
+    const selfMarker = await resolveSelfMarker(ctx);
+    const allZones = deps.zoneManager?.listZones() ?? [];
+    const zoneOverlays: RtsZoneOverlay[] = allZones.map((z) => ({
+      id: z.id,
+      label: z.label,
+      kind: z.kind,
+      bounds: z.bounds,
+    }));
+
+    // Resolve target bounds / center: zone/placeId lookup -> explicit bounds -> explicit center -> self position.
+    let targetCenter: Vec3 | null = args.center ? { ...args.center } : null;
+    let targetBounds: Bounds3D | null = normalizeBounds3D(args.bounds);
+    let matchedZoneLabel: string | undefined;
+
+    const zoneNeedle = (args.zone ?? args.placeId)?.trim().toLowerCase();
+    if (zoneNeedle && targetBounds === null && targetCenter === null) {
+      const matched = allZones.find((z) => z.id.toLowerCase() === zoneNeedle)
+        ?? allZones.find((z) => z.label.toLowerCase().includes(zoneNeedle))
+        ?? allZones.find((z) => z.id.toLowerCase().includes(zoneNeedle));
+      if (matched) {
+        matchedZoneLabel = matched.label;
+        targetCenter = { ...matched.centroid };
+        if (args.radius === undefined) {
+          const pad = 4;
+          targetBounds = {
+            min: { x: matched.bounds.min.x - pad, y: matched.bounds.min.y - 3, z: matched.bounds.min.z - pad },
+            max: { x: matched.bounds.max.x + pad, y: matched.bounds.max.y + 8, z: matched.bounds.max.z + pad },
+          };
+        }
+      }
+    }
+
+    if (targetCenter === null && targetBounds !== null) {
+      targetCenter = {
+        x: Math.round((targetBounds.min.x + targetBounds.max.x) / 2),
+        y: Math.round((targetBounds.min.y + targetBounds.max.y) / 2),
+        z: Math.round((targetBounds.min.z + targetBounds.max.z) / 2),
+      };
+    }
+    if (targetCenter === null && selfMarker !== null) {
+      targetCenter = { x: Math.floor(selfMarker.x), y: Math.floor(selfMarker.y), z: Math.floor(selfMarker.z) };
+    }
+    if (targetCenter === null) {
+      throw new AgentError(
+        CODES.INVALID_ARGS,
+        'mc_observe action="rts_image" 需要 center、bounds、zone 或在线玩家位置',
+        { action: 'rts_image' },
+      );
+    }
+
+    const radius = Math.max(4, Math.min(96, Math.round(args.radius ?? 22)));
+    const yBelow = Math.max(1, Math.min(128, Math.round(args.yBelow ?? 10)));
+    const yAbove = Math.max(1, Math.min(128, Math.round(args.yAbove ?? 22)));
+    const minX = targetBounds ? Math.floor(targetBounds.min.x) : Math.floor(targetCenter.x) - radius;
+    const maxX = targetBounds ? Math.floor(targetBounds.max.x) : Math.floor(targetCenter.x) + radius;
+    const minZ = targetBounds ? Math.floor(targetBounds.min.z) : Math.floor(targetCenter.z) - radius;
+    const maxZ = targetBounds ? Math.floor(targetBounds.max.z) : Math.floor(targetCenter.z) + radius;
+    const minY = args.yMin ?? (targetBounds ? Math.floor(targetBounds.min.y) : Math.floor(targetCenter.y) - yBelow);
+    const maxY = args.yMax ?? (targetBounds ? Math.floor(targetBounds.max.y) : Math.floor(targetCenter.y) + yAbove);
+
+    // Clamp overly large volumes to keep render responsive.
+    const clampedMinX = Math.max(Math.floor(targetCenter.x) - 96, minX);
+    const clampedMaxX = Math.min(Math.floor(targetCenter.x) + 96, maxX);
+    const clampedMinZ = Math.max(Math.floor(targetCenter.z) - 96, minZ);
+    const clampedMaxZ = Math.min(Math.floor(targetCenter.z) + 96, maxZ);
+
+    let liveEntities: readonly StoredVoxelEntity[] = [];
+    try {
+      liveEntities = deps.listLiveEntities?.() ?? [];
+    } catch {
+      liveEntities = [];
+    }
+
+    const volume = await voxelChunkStore.readVolume(
+      {
+        minX: clampedMinX,
+        maxX: clampedMaxX,
+        minY: Math.max(-64, minY),
+        maxY: Math.min(319, maxY),
+        minZ: clampedMinZ,
+        maxZ: clampedMaxZ,
+      },
+      {
+        ...(deps.captureLiveChunk !== undefined ? { captureLiveChunk: deps.captureLiveChunk } : {}),
+        liveEntities,
+      },
+    );
+
+    // Fetch textures, blockstate properties & models from compat-mod for all observed blocks + Create essentials!
+    const useTextures = args.useTextures !== false;
+    let assetSummary = null;
+    if (useTextures && assetCache !== null) {
+      const blocksToEnsure = new Set<string>();
+      const stateIdsToEnsure = new Set<number>();
+      let hasCreate = false;
+      for (const pe of volume.palette) {
+        if (!pe.name || pe.name === 'air') continue;
+        blocksToEnsure.add(pe.name);
+        if (pe.name.startsWith('create:')) hasCreate = true;
+        if (pe.stateId !== undefined && Number.isInteger(pe.stateId)) {
+          stateIdsToEnsure.add(pe.stateId);
+        }
+      }
+      const extraTex: string[] = hasCreate
+        ? [
+            'create:block/andesite_casing',
+            'create:block/brass_casing',
+            'create:block/copper_casing',
+            'create:block/belt',
+            'create:block/millstone',
+            'minecraft:block/polished_andesite',
+            'minecraft:block/spruce_planks',
+            'minecraft:block/dark_oak_planks',
+          ]
+        : [];
+      const entityTypes = [...new Set(volume.entities.map((e) => e.name).filter((n) => n !== ''))];
+      assetSummary = await assetCache.ensureAssets({
+        blocks: [...blocksToEnsure],
+        stateIds: [...stateIdsToEnsure],
+        entities: entityTypes,
+        textures: extraTex,
+      });
+    }
+
+    const rtsScene: RtsSceneData = {
+      dimension: normalizeDimensionText(ctx.identity.dimension),
+      bounds: volume.bounds,
+      center: targetCenter,
+      palette: volume.palette,
+      voxels: volume.voxels,
+      entities: volume.entities,
+      self: selfMarker,
+      zones: zoneOverlays,
+      dataSource: volume.dataSource,
+      liveChunks: volume.liveChunks,
+      cachedChunks: volume.cachedChunks,
+      missingChunks: volume.missingChunks,
+    };
+
+    const renderOpts: RenderRtsOptions = {
+      ...(args.preset !== undefined ? { preset: args.preset } : {}),
+      ...(args.yaw !== undefined ? { yaw: args.yaw } : {}),
+      ...(args.pitch !== undefined ? { pitch: args.pitch } : {}),
+      ...(args.zoom !== undefined ? { zoom: args.zoom } : {}),
+      ...(args.projection !== undefined ? { projection: args.projection } : {}),
+      ...(args.fov !== undefined ? { fov: args.fov } : {}),
+      ...(args.width !== undefined ? { width: args.width } : {}),
+      ...(args.height !== undefined ? { height: args.height } : {}),
+      center: targetCenter,
+      ...(args.cutawayY !== undefined ? { cutawayY: args.cutawayY } : {}),
+      ...(args.sliceAxis !== undefined ? { sliceAxis: args.sliceAxis } : {}),
+      ...(args.sliceMin !== undefined ? { sliceMin: args.sliceMin } : {}),
+      ...(args.sliceMax !== undefined ? { sliceMax: args.sliceMax } : {}),
+      ...(args.hideLeaves !== undefined ? { hideLeaves: args.hideLeaves } : {}),
+      ...(args.hideTrees !== undefined ? { hideTrees: args.hideTrees } : {}),
+      ...(args.hideWater !== undefined ? { hideWater: args.hideWater } : {}),
+      ...(args.waterOpacity !== undefined ? { waterOpacity: args.waterOpacity } : {}),
+      ...(args.hideFoliage !== undefined ? { hideFoliage: args.hideFoliage } : {}),
+      ...(args.hideRoof !== undefined ? { hideRoof: args.hideRoof } : {}),
+      ...(args.structuresOnly !== undefined ? { structuresOnly: args.structuresOnly } : {}),
+      ...(args.surfaceOnly !== undefined ? { surfaceOnly: args.surfaceOnly } : {}),
+      ...(args.hideBlocks !== undefined ? { hideBlocks: args.hideBlocks } : {}),
+      ...(args.onlyBlocks !== undefined ? { onlyBlocks: args.onlyBlocks } : {}),
+      ...(args.highlightBlocks !== undefined ? { highlightBlocks: args.highlightBlocks } : {}),
+      ...(args.xrayBlocks !== undefined ? { xrayBlocks: args.xrayBlocks } : {}),
+      useTextures,
+      assetCache,
+      ...(args.lighting !== undefined ? { lighting: args.lighting } : {}),
+      ...(args.ambientOcclusion !== undefined ? { ambientOcclusion: args.ambientOcclusion } : {}),
+      ...(args.shadows !== undefined ? { shadows: args.shadows } : {}),
+      ...(args.blockEdges !== undefined ? { blockEdges: args.blockEdges } : {}),
+      ...(args.background !== undefined ? { background: args.background } : {}),
+      ...(args.showGrid !== undefined ? { showGrid: args.showGrid } : {}),
+      ...(args.gridStep !== undefined ? { gridStep: args.gridStep } : {}),
+      ...(args.showCoords !== undefined ? { showCoords: args.showCoords } : {}),
+      ...(args.showZones !== undefined ? { showZones: args.showZones } : {}),
+      ...(args.showEntities !== undefined ? { showEntities: args.showEntities } : {}),
+      ...(args.entityLabels !== undefined ? { entityLabels: args.entityLabels } : {}),
+      title: matchedZoneLabel ? `RTS: ${matchedZoneLabel.slice(0, 18)}` : 'RTS VIEW',
+    };
+
+    const rendered = renderRtsPng(rtsScene, renderOpts);
+    const metadata: Record<string, unknown> = {
+      ok: true,
+      action: 'rts_image',
+      title: 'RTS 全域带贴图 3D 视角渲染（支持任意已走过区域、机械动力与实体）',
+      dimension: rtsScene.dimension,
+      center: targetCenter,
+      bounds: volume.bounds,
+      ...(matchedZoneLabel !== undefined ? { zone: matchedZoneLabel } : {}),
+      camera: {
+        preset: rendered.preset,
+        projection: rendered.projection,
+        yaw: rendered.yaw,
+        pitch: rendered.pitch,
+        zoom: rendered.zoom,
+        width: rendered.width,
+        height: rendered.height,
+      },
+      dataSource: volume.dataSource,
+      chunks: {
+        live: volume.liveChunks,
+        cached: volume.cachedChunks,
+        missing: volume.missingChunks,
+      },
+      stats: {
+        renderedVoxels: rendered.renderedVoxels,
+        culledVoxels: rendered.culledVoxels,
+        renderedEntities: rendered.renderedEntities,
+        texturedBlocks: rendered.texturedBlocks,
+        paletteCount: volume.palette.length,
+        renderMs: rendered.durationMs,
+      },
+      ...(assetSummary !== null ? { assets: assetSummary } : {}),
+      howToUse: '调整参数多角度审视：旋转 yaw(0/45/135/225/315)、俯仰 pitch(15~88)、放大特写 zoom(1.5~4)、四向全景 preset:"orbit_quad"、剔除树冠 hideLeaves:true、仅看建筑与机械 structuresOnly:true、专看Create产线 onlyBlocks:["create:*","water","chest"]、剖切室内 cutawayY 或 hideRoof:true、叠加网格 showGrid:true。可传已走过的任意远处 center/zone！',
+    };
+    return {
+      content: [
+        { type: 'text', text: JSON.stringify(metadata, null, 2) },
+        { type: 'image', data: rendered.png.toString('base64'), mimeType: 'image/png' },
       ],
       structured: metadata,
     };
@@ -630,20 +1068,38 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
 
   function availableViews(): readonly Record<string, unknown>[] {
     const hasVoxels = deps.captureDrone !== undefined;
+    const hasRts = voxelChunkStore !== null;
     return [
       {
+        id: 'rts_3d', available: hasRts, action: 'rts_image',
+        name: 'RTS 全域带贴图 3D 视角（建造/机械动力/大范围勘察首选！）',
+        purpose: '不受视距限制渲染已走过的任意区域，支持适配器 mod 真实贴图、机械动力水车/齿轮/传送带/石磨等不规则结构与 3D 实体，支持任意旋转/俯仰/缩放/四向全景(orbit_quad)/去树叶/去屋顶/只看建筑(structuresOnly)/自定义方块剔除与高亮',
+        call: 'mc_observe({"action":"rts_image","radius":22,"preset":"rts_se","hideLeaves":true,"showGrid":true})',
+      },
+      {
+        id: 'map_2d', available: mapService !== undefined, action: 'map_image',
+        name: '2D 精致浮雕+贴图区域地图 PNG',
+        purpose: '宏观选址、地形高低差、水系与区域保护边界一览（带浮雕阴影、坐标刻度、指南针、比例尺与真实方块贴图）',
+        call: 'mc_observe({"action":"map_image","radius":64})',
+      },
+      {
         id: 'drone_quad', available: hasVoxels, action: 'drone_image',
-        name: '无人机四格三视图（PNG）',
-        purpose: '卡地形、找不到路、看不清洞穴/矿道走向时首选；返回俯视+双斜视角+水平剖切图片',
+        name: '无人机近身四格三视图（PNG）',
+        purpose: '卡地形、找不到路、看不清近身洞穴/矿道走向时快速排查',
         call: 'mc_observe({"action":"drone_image","radius":10})',
       },
       {
         id: 'ascii_slices', available: hasVoxels, action: 'slices',
         name: '纯文字三视图（ASCII 正交剖面）',
-        purpose: '模型不支持看图或图片显示 [image unavailable] 时使用；返回俯视层+东西竖剖+南北竖剖三张字符图',
+        purpose: '模型不支持看图或图片显示 [image unavailable] 时使用',
         call: 'mc_observe({"action":"slices","radius":10})',
       },
-      { id: 'map_2d', available: mapService !== undefined, action: 'map_image', name: '2D 区域地图 PNG', call: 'mc_observe({"action":"map_image"})' },
+      {
+        id: 'explored_areas', available: hasRts, action: 'explored_areas',
+        name: '已探索持久化区域索引',
+        purpose: '查询已走过且可随时用 rts_image 渲染的所有区块范围与已标记区域',
+        call: 'mc_observe({"action":"explored_areas"})',
+      },
       { id: 'world_3d', available: hasVoxels, action: 'drone', name: '原始体素 JSON（数据量大，非必要不调）', call: 'mc_observe({"action":"drone","radius":8})' },
     ];
   }
@@ -660,6 +1116,7 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
     const radius = args.radius ?? extra?.defaultRadius;
     const droneArgs = {
       ...(radius !== undefined ? { radius } : {}),
+      ...(args.center !== undefined ? { x: args.center.x, y: args.center.y, z: args.center.z } : {}),
       ...(extra?.yBelow !== undefined ? { yBelow: extra.yBelow } : {}),
       ...(extra?.yAbove !== undefined ? { yAbove: extra.yAbove } : {}),
       ...(extra?.includeInterior !== undefined ? { includeInterior: extra.includeInterior } : {}),
@@ -878,6 +1335,10 @@ export function createObserveHandler(deps: ObserveHandlerDependencies = {}): Obs
         return await handleInspect(args, view);
       case 'map_image':
         return await handleMapImage(args, view);
+      case 'rts_image':
+        return await handleRtsImage(args, view);
+      case 'explored_areas':
+        return await handleExploredAreas(args, view);
       case 'legend':
         return handleLegend(args, view);
       case 'views':
