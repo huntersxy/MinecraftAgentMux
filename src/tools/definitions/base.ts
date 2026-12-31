@@ -274,7 +274,7 @@ export const useTool = defineTool({
     offhand: z.boolean().optional().describe('Use the offhand item instead of the main hand'),
     slot: z.number().int().min(0).max(45).optional().describe('Inventory/hotbar slot to use as the item source'),
     sneak: z.boolean().optional().describe('右键方块时按住潜行（Shift），用于对漏斗/箱子/工作台/熔炉等带 GUI 的方块贴面放置方块而不是打开界面'),
-    waitForBite: z.boolean().optional().describe('钓鱼模式：手持鱼竿时自动瞄准附近水面抛竿、通过粒子+浮漂下沉双检测咬钩并自动收竿返回渔获'),
+    waitForBite: z.boolean().optional().describe('钓鱼模式：手持鱼竿时自动瞄准附近水面抛竿、只跟踪自己的新浮漂，按协议咬钩状态（旧版本严格粒子）收竿，须检查 caught 和实际渔获，超时不是成功收获'),
     allowWaterApproach: z.boolean().optional().describe('普通 block 右键需要自动靠近时，明确允许涉水；默认只自动走已确认干路，不自动搭路。已触及的点击不受影响。'),
   }).superRefine((value, ctx) => {
     if (value.target?.kind === 'block' && value.target.expectedBlock !== undefined

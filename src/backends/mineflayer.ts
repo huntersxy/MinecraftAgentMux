@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import mineflayerImport from 'mineflayer';
+import minecraftDataImport from 'minecraft-data';
 import Vec3Import from 'vec3';
 import type { LoggerPort } from '../ports/index.ts';
 import { nodePlatform } from '../runtime/platform/node.ts';
@@ -4389,167 +4390,218 @@ export class MineflayerBackend extends EventEmitter {
         const xpBefore = typeof bot.experience?.points === 'number' && Number.isFinite(bot.experience.points)
           ? bot.experience.points
           : null;
-        const invBefore = this._inventoryItemCounts(bot);
+        const signal = args['signal'] instanceof AbortSignal ? args['signal'] : undefined;
+        const cancelled = (): boolean => signal?.aborted === true;
+        const rawDeadline = args['deadlineMs'];
+        const deadline = typeof rawDeadline === 'number' && Number.isFinite(rawDeadline)
+          ? rawDeadline : Number.POSITIVE_INFINITY;
+        const castSpawnCount = this.spawnCount;
+        const sameLife = (): boolean => this.bot === bot && this.connected && this.inWorld
+          && this.spawnCount === castSpawnCount && (typeof bot.health !== 'number' || bot.health > 0);
+        const rodStillHeld = (): boolean => normalizeItemName(
+          (offhand ? bot.inventory?.slots?.[45] : bot.heldItem)?.name ?? '',
+        ) === 'fishing_rod';
 
-        // Aim at nearest visible open-air water surface so the bobber actually lands in water.
         const waterCandidates = this._nearbyWaterSources(bot, 10, 8);
         const targetWater = waterCandidates.find((w) => w.openAbove && w.visibleNow)
           ?? waterCandidates.find((w) => w.openAbove)
           ?? waterCandidates[0]
           ?? null;
         if (targetWater !== null) {
-          await bot.lookAt(new Vec3(targetWater.x + 0.5, targetWater.y + 0.85, targetWater.z + 0.5), true).catch((): void => undefined);
-          await this._waitTicks(2).catch((): void => undefined);
+          if (cancelled() || Date.now() >= deadline || !sameLife()) {
+            return { backend: 'mineflayer', action: 'fish', ok: false, bite: false, caught: false,
+              caughtItems: [], reason: 'FISH_INTERRUPTED', state: this.state() };
+          }
+          const aimed = await finishWithin(
+            bot.lookAt(new Vec3(targetWater.x + 0.5, targetWater.y + 0.85, targetWater.z + 0.5), true),
+            Math.min(1500, Math.max(1, deadline - Date.now())),
+          ).catch((): boolean => false);
+          if (!aimed) {
+            return { backend: 'mineflayer', action: 'fish', ok: false, bite: false, caught: false,
+              caughtItems: [], reason: 'FISH_AIM_UNCONFIRMED', state: this.state() };
+          }
+          await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
         }
 
-        const regEntitiesByName = bot.registry ? asRecord(asRecord(bot.registry)['entitiesByName']) : {};
-        const bobberTypeDef = isRecord(regEntitiesByName['fishing_bobber']) ? regEntitiesByName['fishing_bobber'] : null;
-        const bobberTypeId = typeof bobberTypeDef?.['id'] === 'number' ? bobberTypeDef['id'] : 90;
-        const isBobberEntity = (ent: MineflayerEntityLike | undefined): ent is MineflayerEntityLike => {
-          if (!ent?.position) return false;
-          const n = normalizeItemName(ent.name ?? '');
-          return n === 'fishing_bobber' || n.endsWith(':fishing_bobber') || ent.type === 'fishing_bobber';
+        const registry = asRecord(bot.registry);
+        const regEntitiesByName = asRecord(registry['entitiesByName']);
+        const bobberDef = asRecord(regEntitiesByName['fishing_bobber']);
+        const bobberTypeId = bobberDef['id'];
+        if (typeof bobberTypeId !== 'number' || !Number.isInteger(bobberTypeId)) {
+          return { backend: 'mineflayer', action: 'fish', ok: false, bite: false, caught: false,
+            caughtItems: [], reason: 'FISHING_BOBBER_TYPE_UNKNOWN', state: this.state() };
+        }
+        const ownerId = entity.id;
+        // Modded registries can replace a vanilla entity definition's network
+        // ID and omit metadataKeys. Recover only the vanilla bobber schema
+        // from the exact negotiated Minecraft version, not a guessed index.
+        let bitingIndex = Array.isArray(bobberDef['metadataKeys'])
+          ? bobberDef['metadataKeys'].indexOf('biting') : -1;
+        let biteSchema = bitingIndex >= 0 ? 'registry' : 'particle-fallback';
+        let versionData: UnknownRecord = {};
+        if (bitingIndex < 0 && typeof bot.version === 'string') {
+          try {
+            const lookup = minecraftDataImport as unknown as (version: string) => unknown;
+            versionData = asRecord(lookup(bot.version));
+            if (asRecord(versionData['version'])['minecraftVersion'] !== bot.version) versionData = {};
+            const vanilla = asRecord(asRecord(versionData['entitiesByName'])['fishing_bobber']);
+            if (Array.isArray(vanilla['metadataKeys'])) {
+              bitingIndex = vanilla['metadataKeys'].indexOf('biting');
+              if (bitingIndex >= 0) biteSchema = 'minecraft-data-version';
+            }
+          } catch { /* No named schema: use only the strict particle fallback. */ }
+        }
+        const particleTable = asRecord(registry['particlesByName'] ?? versionData['particlesByName']);
+        const fishParticleIds = new Set(['fishing', 'bubble']
+          .map((name) => asRecord(particleTable[name])['id'])
+          .filter((id): id is number => typeof id === 'number' && Number.isInteger(id)));
+        type FishEnd = 'metadata' | 'particle' | 'timeout' | 'destroyed' | 'unconfirmed' | 'interrupted';
+        const hook = {
+          id: null as number | null,
+          gone: false,
+          biteBy: null as FishEnd | null,
+          position: null as Vec3Like | null,
+          settled: 0,
+          inWater: false,
         };
-
-        const startedAt = Date.now();
-        let bobber: MineflayerEntityLike | null = null;
-        let biteBy: 'metadata' | 'particle' | 'dip' | 'timeout' | 'destroyed' | null = null;
-        const readBiteBy = (): 'metadata' | 'particle' | 'dip' | 'timeout' | 'destroyed' | null => biteBy;
-        const isBobberBitingMeta = (ent: MineflayerEntityLike | null): boolean => {
-          if (!ent) return false;
-          const meta = asRecord(ent)['metadata'];
-          return Array.isArray(meta) && meta[9] === true;
-        };
+        const readBite = (): FishEnd | null => hook.biteBy;
+        const ownBobber = (): MineflayerEntityLike | undefined => hook.id !== null && !hook.gone
+          ? bot.entities?.[String(hook.id)] : undefined;
+        let castIssued = false;
+        let reelAttempted = false;
         let reeled = false;
-        const seenEntityIds = new Set<number>(
-          Object.values(bot.entities ?? {})
-            .map((e) => Number(e?.id))
-            .filter((id) => Number.isFinite(id)),
-        );
+        const didReel = (): boolean => reeled;
+        let invBeforeReel = this._inventoryItemCounts(bot);
+        const seenEntityIds = new Set(Object.values(bot.entities ?? {}).flatMap((e) => e ? [e.id] : []));
+        const startedAt = Date.now();
+        const waitUntil = Math.min(startedAt + timeoutMs, deadline);
 
         const onSpawnEntity = (packet: unknown): void => {
-          if (bobber !== null || !isRecord(packet)) return;
-          const pType = Number(packet['type']);
-          const eid = Number(packet['entityId']);
-          if (pType === bobberTypeId && Number.isFinite(eid) && !seenEntityIds.has(eid)) {
-            const spawned = bot.entities?.[eid];
-            if (spawned) bobber = spawned;
+          if (!castIssued || hook.id !== null || !isRecord(packet)) return;
+          const eid = packet['entityId'];
+          // A fishing hook spawn carries its owner entity ID in objectData.
+          // Do not bind any other player's new hook or a pre-existing entity.
+          if (packet['type'] === bobberTypeId && packet['objectData'] === ownerId
+            && typeof eid === 'number' && Number.isInteger(eid) && !seenEntityIds.has(eid)) {
+            hook.id = eid;
           }
+        };
+        const onEntityMetadata = (packet: unknown): void => {
+          if (Date.now() >= waitUntil || cancelled() || bitingIndex < 0 || hook.id === null || hook.gone || hook.biteBy !== null
+            || !isRecord(packet) || packet['entityId'] !== hook.id || !Array.isArray(packet['metadata'])) return;
+          if (packet['metadata'].some((entry: unknown) => isRecord(entry)
+            && entry['key'] === bitingIndex && entry['value'] === true)) hook.biteBy = 'metadata';
         };
         const onWorldParticles = (packet: unknown): void => {
-          if (biteBy !== null || bobber === null || !bobber.position || !isRecord(packet)) return;
-          const particleObj = isRecord(packet['particle']) ? packet['particle'] : null;
-          const rawPType = particleObj?.['type'] ?? packet['particleId'] ?? packet['particleName'];
-          const pType = typeof rawPType === 'string' ? rawPType.toLowerCase() : '';
-          const pId = typeof rawPType === 'number' ? rawPType : Number.NaN;
-          const isFishParticle = pType === 'fishing'
-            || pType === 'bubble'
-            || pType.endsWith(':fishing')
-            || pType.endsWith(':bubble')
-            || pId === 30
-            || pId === 3;
-          if (!isFishParticle) return;
-          const amount = Number(packet['amount'] ?? packet['particles'] ?? 0);
-          if (!Number.isFinite(amount) || amount < 4) return;
-          const px = Number(packet['x']);
-          const py = Number(packet['y']);
-          const pz = Number(packet['z']);
-          if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
-          const dx = px - bobber.position.x;
-          const dy = py - bobber.position.y;
-          const dz = pz - bobber.position.z;
-          if (dx * dx + dy * dy + dz * dz <= 1.6 * 1.6) {
-            biteBy = 'particle';
-          }
+          if (Date.now() >= waitUntil || cancelled() || bitingIndex >= 0 || hook.biteBy !== null || !hook.inWater || hook.settled < 3 || !isRecord(packet)) return;
+          const bobber = ownBobber();
+          if (!bobber?.position) return;
+          const particleObj = asRecord(packet['particle']);
+          const rawType = particleObj['type'] ?? packet['particleId'] ?? packet['particleName'];
+          const pType = typeof rawType === 'string' ? normalizeItemName(rawType) : '';
+          if (pType !== 'fishing' && pType !== 'bubble'
+            && !(typeof rawType === 'number' && fishParticleIds.has(rawType))) return;
+          // Exact Mineflayer upstream fishing splash signature, not an
+          // arbitrary nearby particle burst. Modern named metadata wins.
+          if ((packet['amount'] ?? packet['particles']) !== 6) return;
+          const px = packet['x'];
+          const pz = packet['z'];
+          if (typeof px !== 'number' || typeof pz !== 'number') return;
+          if (Math.hypot(px - bobber.position.x, pz - bobber.position.z) <= 1.23) hook.biteBy = 'particle';
         };
         const onEntityDestroy = (packet: unknown): void => {
-          if (bobber === null || biteBy !== null || !isRecord(packet)) return;
-          const ids = packet['entityIds'];
-          if (Array.isArray(ids) && ids.some((id) => Number(id) === Number(bobber?.id))) {
-            biteBy = 'destroyed';
+          if (hook.id === null || !isRecord(packet) || !Array.isArray(packet['entityIds'])) return;
+          if (packet['entityIds'].includes(hook.id)) {
+            hook.gone = true;
+            if (!reelAttempted) hook.biteBy = 'destroyed';
           }
+        };
+        const observeHook = (): void => {
+          const bobber = ownBobber();
+          if (!bobber) return;
+          const prior = hook.position;
+          hook.position = bobber.position;
+          const meta = asRecord(bobber)['metadata'];
+          if (bitingIndex >= 0 && Array.isArray(meta) && meta[bitingIndex] === true) {
+            hook.biteBy ??= 'metadata';
+          }
+          if (bitingIndex < 0) {
+            const cell = bot.blockAt(new Vec3(Math.floor(bobber.position.x), Math.floor(bobber.position.y), Math.floor(bobber.position.z)), false);
+            hook.inWater = cell !== null && isWaterBlockName(cell.name);
+            hook.settled = hook.inWater && prior !== null && Math.abs(prior.y - bobber.position.y) <= 0.06
+              && Math.hypot(prior.x - bobber.position.x, prior.z - bobber.position.z) <= 0.06
+              ? hook.settled + 1 : 0;
+          }
+          // Mineflayer mutates entity position objects in place.
+          hook.position = new Vec3(bobber.position.x, bobber.position.y, bobber.position.z);
+        };
+        const reelOwnHook = (): void => {
+          if (reelAttempted || !sameLife() || !rodStillHeld() || ownBobber() === undefined) return;
+          observeHook();
+          reelAttempted = true;
+          invBeforeReel = this._inventoryItemCounts(bot);
+          bot.activateItem(offhand);
+          reeled = true;
         };
 
         bot._client.on('spawn_entity', onSpawnEntity);
+        bot._client.on('entity_metadata', onEntityMetadata);
         bot._client.on('world_particles', onWorldParticles);
         bot._client.on('entity_destroy', onEntityDestroy);
-
         try {
-          // Cast fishing line.
-          bot.activateItem(offhand);
-          let baseY: number | null = null;
-          let settleSamples = 0;
-
-          while (biteBy === null && Date.now() - startedAt < timeoutMs) {
-            if (this.taskRuntime) await this.taskRuntime.checkpoint();
-            await this._waitTicks(2);
-            if (bobber === null) {
-              for (const ent of Object.values(bot.entities ?? {})) {
-                const eid = Number(ent?.id);
-                if (!Number.isFinite(eid) || seenEntityIds.has(eid)) continue;
-                if (isBobberEntity(ent)) {
-                  bobber = ent;
-                  break;
-                }
-              }
-            }
-            if (bobber !== null && isBobberBitingMeta(bobber)) {
-              biteBy = 'metadata';
-              break;
-            }
-            if (bobber?.position && Date.now() - startedAt >= 1200) {
-              const vy = bobber.velocity?.y ?? 0;
-              if (baseY === null) {
-                if (Math.abs(vy) < 0.04) {
-                  baseY = bobber.position.y;
-                  settleSamples = 1;
-                }
-              } else {
-                if (bobber.position.y <= baseY - 0.16 || vy < -0.075) {
-                  biteBy = 'dip';
-                  break;
-                }
-                if (settleSamples < 5 && Math.abs(vy) < 0.04) {
-                  baseY = (baseY * settleSamples + bobber.position.y) / (settleSamples + 1);
-                  settleSamples += 1;
-                }
-              }
-            }
-          }
-          const resolvedBite = readBiteBy() ?? 'timeout';
-          biteBy = resolvedBite;
-          // Reel in unless bobber was already destroyed by the server.
-          if (resolvedBite !== 'destroyed') {
+          if (!sameLife() || !rodStillHeld() || cancelled() || Date.now() >= waitUntil) {
+            hook.biteBy = 'interrupted';
+          } else {
+            castIssued = true;
             bot.activateItem(offhand);
-            reeled = true;
+            while (readBite() === null && Date.now() < waitUntil) {
+              if (!sameLife() || !rodStillHeld() || cancelled()) {
+                hook.biteBy = 'interrupted';
+                break;
+              }
+              if (this.taskRuntime) await this.taskRuntime.checkpoint();
+              if (!sameLife() || !rodStillHeld() || cancelled()) { hook.biteBy = 'interrupted'; break; }
+              observeHook();
+              if (readBite() === null) await sleep(Math.min(100, Math.max(1, waitUntil - Date.now())));
+            }
+            hook.biteBy ??= hook.id === null ? 'unconfirmed' : 'timeout';
           }
+          // A timeout is a valid completed attempt, not a bite. Recover only
+          // our known currently live hook and never toggle the rod twice.
+          reelOwnHook();
         } finally {
+          try { reelOwnHook(); } catch { /* Do not retry a failed toggle. */ }
           bot._client.off?.('spawn_entity', onSpawnEntity);
+          bot._client.off?.('entity_metadata', onEntityMetadata);
           bot._client.off?.('world_particles', onWorldParticles);
           bot._client.off?.('entity_destroy', onEntityDestroy);
-          if (!reeled && readBiteBy() !== 'destroyed') {
-            try {
-              bot.activateItem(offhand);
-            } catch {
-              /* ignore cleanup reel error */
-            }
-          }
         }
 
-        const finalBiteBy = readBiteBy();
-        const didBite = finalBiteBy === 'metadata' || finalBiteBy === 'particle' || finalBiteBy === 'dip';
-        // Caught fish/items fly in a parabolic arc from bobberPos to the player (typically 12-35 ticks).
-        // Poll up to 40 ticks (2s) on a real bite and stop as soon as the inventory diff shows the catch.
-        const maxWaitTicks = didBite ? 40 : 10;
-        let diff = this._diffInventoryCounts(invBefore, this._inventoryItemCounts(bot));
-        for (let waited = 0; waited < maxWaitTicks; waited += 4) {
-          await this._waitTicks(4).catch((): void => undefined);
-          if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
-            await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+        const finalBiteBy = readBite();
+        const reelSent = didReel();
+        const didBite = finalBiteBy === 'metadata' || finalBiteBy === 'particle';
+        // Measure inventory after the confirmed reel, not across the entire
+        // wait (unrelated pickups during casting are not a catch).
+        const lootUntil = Math.min(deadline, Date.now() + (didBite && reelSent ? 3000 : 500));
+        const hookRemoved = (): boolean => reelSent && hook.id !== null && sameLife()
+          && (hook.gone || (bot.entities !== undefined && bot.entities[String(hook.id)] === undefined));
+        let diff = this._diffInventoryCounts(invBeforeReel, this._inventoryItemCounts(bot));
+        if (reelSent) {
+          let synced = false;
+          const syncAt = Date.now() + 1200;
+          while ((!hookRemoved() || (didBite && diff.added.length === 0))
+            && sameLife() && !cancelled() && Date.now() < lootUntil) {
+            await sleep(Math.min(100, Math.max(1, lootUntil - Date.now())));
+            if (didBite && !synced && diff.added.length === 0 && Date.now() >= syncAt
+              && Date.now() < lootUntil && !cancelled() && sameLife()
+              && !bot.currentWindow && bot._syncWindow && bot.inventory) {
+              synced = true;
+              await finishWithin(bot._syncWindow(bot.inventory), Math.min(800, Math.max(1, lootUntil - Date.now()))).catch((): void => undefined);
+            }
+            diff = this._diffInventoryCounts(invBeforeReel, this._inventoryItemCounts(bot));
           }
-          diff = this._diffInventoryCounts(invBefore, this._inventoryItemCounts(bot));
-          if (diff.added.length > 0) break;
         }
+        const reelConfirmed = hookRemoved();
         const afterSlot = offhand ? bot.inventory?.slots?.[45] : bot.heldItem;
         const rawDurAfter = afterSlot ? asRecord(afterSlot)['durabilityUsed'] : undefined;
         const durabilityAfter = typeof rawDurAfter === 'number' && Number.isFinite(rawDurAfter) ? rawDurAfter : null;
@@ -4558,20 +4610,27 @@ export class MineflayerBackend extends EventEmitter {
           ? bot.experience.points
           : null;
         const xpDelta = xpBefore !== null && xpAfter !== null ? xpAfter - xpBefore : null;
-        const caught = diff.added.length > 0;
-        const bobberPos = bobber?.position ? posObj(bobber.position) : null;
+        const caught = didBite && reelConfirmed && diff.added.length > 0;
         return {
           backend: 'mineflayer',
           action: 'fish',
-          ok: true,
+          ok: reelSent && (didBite || finalBiteBy === 'timeout'),
           caught,
           bite: didBite,
           biteBy: finalBiteBy,
-          caughtItems: diff.added,
-          removedItems: diff.removed,
+          biteSchema,
+          ownBobberConfirmed: hook.id !== null,
+          bobberId: hook.id,
+          reeled: reelSent,
+          reelConfirmed,
+          reason: caught ? null : reelSent && !reelConfirmed ? 'FISH_REEL_UNCONFIRMED' : didBite ? 'FISH_CATCH_UNCONFIRMED'
+            : finalBiteBy === 'timeout' ? 'FISH_TIMEOUT'
+              : finalBiteBy === 'unconfirmed' ? 'FISH_BOBBER_UNCONFIRMED' : 'FISH_INTERRUPTED',
+          caughtItems: caught ? diff.added : [],
+          removedItems: reelSent ? diff.removed : [],
           elapsedMs: Date.now() - startedAt,
           targetWater: targetWater ? { x: targetWater.x, y: targetWater.y, z: targetWater.z, distance: targetWater.distance } : null,
-          bobberPos,
+          bobberPos: posObj(hook.position),
           durabilityBefore,
           durabilityAfter,
           durabilityDelta,
