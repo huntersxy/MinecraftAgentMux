@@ -118,6 +118,9 @@ export interface WithdrawPlanEntry {
 }
 
 export interface SubCraftStep {
+  readonly recipeId?: string | undefined;
+  readonly resultCount?: number | undefined;
+  readonly materialsPerOperation?: readonly MaterialUse[] | undefined;
   readonly preferredIngredients?: readonly string[];
   readonly item: string;
   readonly craftOps: number;
@@ -257,7 +260,11 @@ export interface AcquirePlan {
   readonly options: AcquireOption[];
 }
 
+export type CraftRecipeProvider = (item: string) => Promise<RecipeLookup | null | undefined>;
+
 export interface BuildAcquirePlanInput {
+  readonly recipeProvider?: CraftRecipeProvider | undefined;
+  readonly prioritizeRecipeIndex?: number | undefined;
   readonly recipeIndex?: number | undefined;
   readonly allowDirectCombination?: boolean | undefined;
   readonly item: string;

@@ -32,6 +32,7 @@ import {
   inventorySnapshot,
   isRecord,
   parseInventory,
+  parseRecipeLookup,
   parseWithdrawn,
   parseWorkstationName,
   parseWorkstationPosition,
@@ -267,7 +268,7 @@ class DefaultCraftService implements CraftService {
     );
     this.assertActive(ctx);
 
-    const plan = buildAcquirePlan({
+    const planInput = {
       item: targetItem,
       count,
       recipeIndex,
@@ -278,9 +279,29 @@ class DefaultCraftService implements CraftService {
       craftingRecipes: craftCtx.recRes.crafting ?? [],
       smeltingRecipes: craftCtx.recRes.smelting ?? [],
       nearbyWorkstations: craftCtx.nearbyWorkstations,
-      allowSubCraft,
       allowPlaceCraftingTable,
-    });
+    };
+    let plan = await buildAcquirePlan({ ...planInput, allowSubCraft: false });
+    const directReady = plan.options.some((option) => option.feasible && !option.partial
+      && (option.id === 'craft_direct' || option.id === 'withdraw_and_craft'
+          || (recipeIndex === undefined && option.id === 'take_ready')));
+    if (allowSubCraft && !directReady && (strategy === 'auto' || strategy === 'craft_direct' || strategy === 'withdraw_and_craft')) {
+      plan = await buildAcquirePlan({
+        ...planInput, allowSubCraft: true, prioritizeRecipeIndex: plan.bestRecipe?.recipeIndex,
+        recipeProvider: async (item) => {
+          this.assertActive(ctx);
+          try {
+            const lookup = parseRecipeLookup(await this.deps.backend.recipes({item}, ctx));
+            this.assertActive(ctx);
+            return lookup;
+          } catch (error) {
+            this.assertActive(ctx);
+            this.deps.logger?.debug('acquisition: sub-recipe lookup failed', {item, message:errorMessageOf(error)});
+            return null;
+          }
+        },
+      });
+    }
 
     if (recipeIndex !== undefined && plan.bestRecipe === null) {
       throw new AgentError(CODES.INVALID_ARGS, `Unknown recipeIndex ${recipeIndex} for ${targetItem}`);
@@ -488,9 +509,12 @@ class DefaultCraftService implements CraftService {
           CODES.ACTION_FAILED,
           plan.combinationSearchLimited
             ? `Direct combination search reached its bound; selected single recipe lacks ${missingText}`
-            : `Missing materials for ${targetItem}: ${missingText}`,
+            : recipe.subCraftSearchLimited
+              ? `Sub-craft search reached its bound; unresolved materials for ${targetItem}: ${missingText}`
+              : `Missing materials for ${targetItem}: ${missingText}`,
           {
-            reason: plan.combinationSearchLimited ? 'COMBINATION_SEARCH_LIMITED' : 'MISSING_MATERIALS',
+            reason: plan.combinationSearchLimited ? 'COMBINATION_SEARCH_LIMITED'
+              : recipe.subCraftSearchLimited ? 'SUB_CRAFT_SEARCH_LIMITED' : 'MISSING_MATERIALS',
             item: targetItem,
             missingMaterials: recipe.missingMaterials,
             recipe: recipeLabel(recipe),
@@ -576,6 +600,7 @@ class DefaultCraftService implements CraftService {
         strictAllocation?: {
           readonly perOp: readonly MaterialUse[];
           readonly remaining: Map<string, number>;
+          readonly batchLabel?: string | undefined;
         },
       ): Promise<CraftOpOutcome> => {
         const requestedOps = Math.max(1, craftOps > 0 ? craftOps : 1);
@@ -650,7 +675,7 @@ class DefaultCraftService implements CraftService {
             for (const [name, need] of strictAllocation.remaining) {
               if (inventoryCount(batchBefore, name) < need) {
                 throw new AgentError(CODES.ACTION_FAILED, `Reserved combination materials changed: ${name}`, {
-                  reason: 'COMBINATION_STOCK_CHANGED', item: name, need,
+                  reason: strictAllocation.batchLabel === 'sub_craft_batch' ? 'SUB_CRAFT_STOCK_CHANGED' : 'COMBINATION_STOCK_CHANGED', item: name, need,
                   have: inventoryCount(batchBefore, name), recipeId,
                 });
               }
@@ -725,12 +750,12 @@ class DefaultCraftService implements CraftService {
               && readRecordField(lastResult, 'recipeId') === recipeId
               && readOk(lastResult) !== false;
             steps.push({
-              step: 'combination_batch', item: craftItem, recipeId, requestedOps: batchOps,
+              step: strictAllocation.batchLabel ?? 'combination_batch', item: craftItem, recipeId, requestedOps: batchOps,
               actualOps: batchCompleted, craftedCount: actualOutput, materialDeltas, verified: valid,
             });
             if (!valid) {
               throw new AgentError(CODES.ACTION_FAILED, 'Combination craft did not match the reserved recipe allocation', {
-                reason: 'COMBINATION_RECIPE_MISMATCH', recipeId, expectedResultCount: yieldCount, actualOutput, materialDeltas,
+                reason: strictAllocation.batchLabel === 'sub_craft_batch' ? 'SUB_CRAFT_RECIPE_MISMATCH' : 'COMBINATION_RECIPE_MISMATCH', recipeId, expectedResultCount: yieldCount, actualOutput, materialDeltas,
               });
             }
             // This ledger represents required stock for *future* operations,
@@ -818,65 +843,97 @@ class DefaultCraftService implements CraftService {
         };
       }
       if (!recipe) throw new AgentError(CODES.ACTION_FAILED, 'No selected crafting recipe');
-      for (const sub of recipe.subCraftSteps) {
-        const subYield = Math.max(
-          1,
-          Math.ceil(
-            (sub.produces > 0 ? sub.produces : 1)
-              / Math.max(1, sub.craftOps > 0 ? sub.craftOps : 1),
-          ),
-        );
-        const subResult = await executeCraftOp(
-          sub.item,
-          sub.craftOps,
-          sub.requiresTable,
-          null,
-          sub.produces,
-          subYield,
-          sub.preferredIngredients,
+      const exactSubsteps = recipe.subCraftSteps.some((step) => step.recipeId !== undefined);
+      let activeSub: typeof recipe.subCraftSteps[number] | null = null;
+      let activeBefore: ParsedInventoryView | null = null;
+      try {
+        for (const sub of recipe.subCraftSteps) {
+          activeSub = sub;
+          activeBefore = sub.recipeId !== undefined ? await this.readInventory(ctx) : null;
+          const subYield = Math.max(
+            1,
+            Math.ceil(
+              (sub.produces > 0 ? sub.produces : 1)
+                / Math.max(1, sub.craftOps > 0 ? sub.craftOps : 1),
+            ),
+          );
+          const subResult = await executeCraftOp(
+            sub.item,
+            sub.craftOps,
+            sub.requiresTable,
+            sub.recipeId ?? null,
+            sub.produces,
+            sub.resultCount ?? subYield,
+            sub.preferredIngredients,
+            sub.recipeId !== undefined && sub.materialsPerOperation !== undefined
+              ? {perOp:sub.materialsPerOperation, remaining:new Map(sub.materialsPerOperation.map((m)=>[m.item,m.count*sub.craftOps])),
+                batchLabel:'sub_craft_batch'}
+              : undefined,
+          );
+          steps.push({
+            step: 'sub_craft',
+            recipeId: sub.recipeId ?? null,
+            item: sub.item,
+            ops: sub.craftOps,
+            actualOps: subResult.craftOperations,
+            craftedCount: subResult.craftedCount,
+            attempts: subResult.craftAttempts,
+          });
+          if (subResult.craftedCount < sub.produces || (sub.recipeId !== undefined && subResult.craftedCount !== sub.produces)) {
+            throw new AgentError(CODES.ACTION_FAILED, `Incomplete sub-craft of ${sub.item}`, {
+              steps,
+            });
+          }
+        }
+
+        activeSub = null;
+        activeBefore = null;
+        const mainPreferredIngredients = [...new Set(
+          recipe.ingredients
+            .flatMap((ing) => [ing.item, ...ing.choices])
+            .map((name) => normalizeItemName(name))
+            .filter((name) => name !== ''),
+        )];
+        const mainResult = await executeCraftOp(
+          targetItem,
+          recipe.craftOps,
+          recipe.requiresTable,
+          recipe.id,
+          Math.max(0, count),
+          recipe.resultCount || 1,
+          mainPreferredIngredients,
         );
         steps.push({
-          step: 'sub_craft',
-          item: sub.item,
-          ops: sub.craftOps,
-          actualOps: subResult.craftOperations,
-          craftedCount: subResult.craftedCount,
-          attempts: subResult.craftAttempts,
+          step: 'craft',
+          item: targetItem,
+          recipeId: recipe.id,
+          expectedResultCount: recipe.resultCount || 1,
+          ops: recipe.craftOps,
+          actualOps: mainResult.craftOperations,
+          craftedCount: mainResult.craftedCount,
+          attempts: mainResult.craftAttempts,
+          tablePos: recipe.requiresTable ? tablePos : null,
         });
-        if (subResult.craftedCount < sub.produces) {
-          throw new AgentError(CODES.ACTION_FAILED, `Incomplete sub-craft of ${sub.item}`, {
-            steps,
-          });
-        }
+
+      } catch (error) {
+        if (!exactSubsteps) throw error;
+        const message = errorMessageOf(error);
+        let observed: ParsedInventoryView;
+        try { observed = await this.readInventory(ctx); }
+        catch { throw new AgentError(CODES.ACTION_FAILED, message, {reason:'SUB_CRAFT_INVENTORY_UNVERIFIED',steps}); }
+        const afterCount = inventoryCount(observed,targetItem);
+        const acquiredCount=Math.max(0,afterCount-beforeCount);
+        const shortfall=Math.max(0,count-acquiredCount);
+        const started = activeBefore;
+        steps.push({step:'sub_craft_stopped',reason:message,recipeId:activeSub?.recipeId ?? recipe.id,
+          craftedCount:started !== null && activeSub !== null ? inventoryCount(observed,activeSub.item)-inventoryCount(started,activeSub.item) : null,
+          materialDeltas:started === null ? null : [...new Set([...Object.keys(started.counts),...Object.keys(observed.counts)])]
+            .flatMap((item)=>{const count=inventoryCount(observed,item)-inventoryCount(started,item); return count===0?[]:[{item,count}];}),
+        });
+        return {ok:false,action:'execute',mode:'execute',strategy:chosenStrategy,item:targetItem,
+          requestedCount:count,beforeCount,afterCount,acquiredCount,remaining:shortfall,shortfall,
+          steps,inventory:inventorySnapshot(observed),plan,message};
       }
-
-      const mainPreferredIngredients = [...new Set(
-        recipe.ingredients
-          .flatMap((ing) => [ing.item, ...ing.choices])
-          .map((name) => normalizeItemName(name))
-          .filter((name) => name !== ''),
-      )];
-      const mainResult = await executeCraftOp(
-        targetItem,
-        recipe.craftOps,
-        recipe.requiresTable,
-        recipe.id,
-        Math.max(0, count),
-        recipe.resultCount || 1,
-        mainPreferredIngredients,
-      );
-      steps.push({
-        step: 'craft',
-        item: targetItem,
-        recipeId: recipe.id,
-        expectedResultCount: recipe.resultCount || 1,
-        ops: recipe.craftOps,
-        actualOps: mainResult.craftOperations,
-        craftedCount: mainResult.craftedCount,
-        attempts: mainResult.craftAttempts,
-        tablePos: recipe.requiresTable ? tablePos : null,
-      });
-
       const afterInv = await this.readInventory(ctx);
       const afterCount = inventoryCount(afterInv, targetItem);
       const acquiredCount = Math.max(0, afterCount - beforeCount);
