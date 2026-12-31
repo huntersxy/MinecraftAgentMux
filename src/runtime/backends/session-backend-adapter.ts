@@ -2241,6 +2241,26 @@ export function createSessionBackendAdapter(
         // Let the actual backend perform its normal reach/LOS check once, from
         // the observed safe position. Preserve the approach evidence on error.
         let value: RawBackendResult;
+        // The raw backend identifies the actual main-hand item after travel.
+        // Do not infer its water-pour authorization from a stale inventory
+        // snapshot or from the offhand selector. Only that native branch uses
+        // these fresh placement decisions, which fail closed. The server
+        // may raycast a different outline than local collision, even against
+        // the same clicked block; authorize all six neighbouring cells.
+        const waterPourPermissions = { target: zoneGuard === null, adjacent: zoneGuard === null, allAdjacent: zoneGuard === null };
+        if (!fluidFill && zoneGuard !== null) {
+          try {
+            const permit = (pos: Vec3): boolean => zoneGuard.checkAction(pos, 'place', { itemName: 'water_bucket' }).allowed;
+            waterPourPermissions.target = permit(targetPos);
+            waterPourPermissions.adjacent = permit(adjacent);
+            waterPourPermissions.allAdjacent = (['up', 'down', 'north', 'south', 'east', 'west'] as const)
+              .every((face) => permit(offsetByBlockFace(targetPos, face)));
+          } catch {
+            waterPourPermissions.target = false;
+            waterPourPermissions.adjacent = false;
+            waterPourPermissions.allAdjacent = false;
+          }
+        }
         if (approach !== null) approach['clickAttempted'] = true;
         try {
           value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
@@ -2250,6 +2270,7 @@ export function createSessionBackendAdapter(
           z: target.z,
           ...(target.face !== undefined ? { face: target.face } : {}),
           ...(args.sneak === true ? { sneak: true } : {}),
+          ...(!fluidFill ? { waterPourPermissions, ...(args.offhand === true ? { offhand: true } : {}) } : {}),
           ...(fluidFill ? {
             offhand: args.offhand === true,
             holdTicks: Math.min(20, Math.max(2, Math.round((args.holdMs ?? 350) / 50))),
