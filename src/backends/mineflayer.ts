@@ -59,6 +59,7 @@ import {
 } from '../modules/navigation/index.ts';
 import { normalizeBounds3D } from '../modules/perception/index.ts';
 import { minecraftAngles, movement, slotClick, waitDuration } from './controls.ts';
+import { CompatBlockStateCache } from './compat-block-state-cache.ts';
 import {
   installKeepAliveWatchdog,
   installCraftingSlotTimeoutFix,
@@ -125,6 +126,7 @@ interface MineflayerBlockLike {
   isAir?: boolean;
   properties?: UnknownRecord;
   _properties?: UnknownRecord;
+  _mcAgentStateProperties?: Readonly<Record<string, string>>;
   getProperties?: () => UnknownRecord;
 }
 
@@ -509,6 +511,7 @@ function stableJsonValue(value: unknown): unknown {
 
 function readBlockProperties(block: MineflayerBlockLike | null | undefined): UnknownRecord | null {
   if (!block) return null;
+  if (block._mcAgentStateProperties !== undefined) return { ...block._mcAgentStateProperties };
   try {
     const props = typeof block.getProperties === 'function' ? block.getProperties() : (block.properties ?? block._properties);
     return isRecord(props) ? props : null;
@@ -560,6 +563,7 @@ export class MineflayerBackend extends EventEmitter {
   private _customPayloadCounts: Map<string, number> | undefined;
   private _waterSourceCache: { at: number; key: string; sources: WaterSourceInfo[] } | null = null;
   private _bridgeHttpOrigin: string | null = null;
+  private _compatBlockStates: CompatBlockStateCache | null = null;
   private _serverModVitals: { at: number; data: UnknownRecord | null } | null = null;
   private _serverModVitalsInflight: Promise<void> | null = null;
   private _serverDigSpeedCache: Map<string, { at: number; info: UnknownRecord }> | undefined;
@@ -693,6 +697,9 @@ export class MineflayerBackend extends EventEmitter {
         this.logger.warn('modded registry fetch failed (continuing without it)', errorMessage(e));
       }
     }
+    this._compatBlockStates?.dispose();
+    this._compatBlockStates = null;
+    this._bridgeHttpOrigin = null;
     if (fetchedModReg?.url && /^https?:\/\//.test(fetchedModReg.url)) {
       try {
         this._bridgeHttpOrigin = new URL(fetchedModReg.url).origin;
@@ -990,7 +997,10 @@ export class MineflayerBackend extends EventEmitter {
       this.lastError = null;
       this.recipeBypass = activeBot._mcAgentRecipeBypass ?? null;
       this._attachPersistentListeners();
-      installModdedBlockCompat(activeBot);
+      if (this._bridgeHttpOrigin !== null && (this.moddedRegistry as ModdedRegistryHandle | null) !== null) {
+        this._compatBlockStates = new CompatBlockStateCache(this._bridgeHttpOrigin);
+      }
+      installModdedBlockCompat(activeBot, this._compatBlockStates ?? undefined);
       installCraftingSlotTimeoutFix(activeBot);
       installVehiclePassengerReconcileFix(activeBot);
       try {
@@ -1034,6 +1044,8 @@ export class MineflayerBackend extends EventEmitter {
       } catch {
         /* ignore cleanup errors */
       }
+      this._compatBlockStates?.dispose();
+      this._compatBlockStates = null;
       (this.protocolDiagnostics as ProtocolDiagnosticsHandle | null)?.dispose();
       this.protocolDiagnostics = null;
       (this.keepAliveWatchdog as KeepAliveWatchdogHandle | null)?.dispose();
@@ -1134,6 +1146,10 @@ export class MineflayerBackend extends EventEmitter {
       this.connected = false;
       this.inWorld = false;
       this._readyWindow = null;
+      if (this.bot === bot) {
+        this._compatBlockStates?.dispose();
+        this._compatBlockStates = null;
+      }
       const reasonText = typeof reason === 'string' ? reason : '';
       this.logger.info('mineflayer bot connection ended', reasonText);
       this.emit('disconnected', { reason: reasonText });
@@ -1788,7 +1804,38 @@ export class MineflayerBackend extends EventEmitter {
         await sleep(150);
         nearbyBlocks = this._scanNearbyBlocks(radius, blockQuery);
       }
-      out['nearbyBlocks'] = nearbyBlocks;
+      if (blockQuery && isRecord(blockQuery['bounds']) && nearbyBlocks.scanned <= 64) {
+        // Small explicit precise bounds only: avoid expanding normal radius
+        // observations and every navigation sample with block metadata.
+        const targets = nearbyBlocks.positions.flatMap((p) => {
+          const b = bot.blockAt(new Vec3(p.x, p.y, p.z), false);
+          return b?.name === p.name && b.stateId !== undefined ? [{ stateId: b.stateId, name: p.name }] : [];
+        });
+        await this._compatBlockStates?.ensureMany(targets);
+        // Re-read only the returned positions, not the entire scan. The cache
+        // already queues distinct IDs during sampling; this is a snapshot of
+        // current wire IDs and available properties, not texture geometry.
+        const exact = nearbyBlocks.positions.map((p) => {
+          const b = bot.blockAt(new Vec3(p.x, p.y, p.z), false);
+          if (b?.name !== p.name) return p;
+          const shapes = asRecord(b)['shapes'];
+          return {
+            ...p,
+            stateId: b.stateId ?? null,
+            properties: readBlockProperties(b),
+            propertiesSource: b._mcAgentStateProperties !== undefined ? 'compat_wire_state'
+              : p.name.includes(':') && !p.name.startsWith('minecraft:') ? 'unresolved_compat_state' : 'native_registry',
+            boundingBox: b.boundingBox ?? null,
+            // Only observed client-side collision, not authoritative server
+            // voxel geometry. Cap uncommon multi-box shapes in tool output.
+            ...(Array.isArray(shapes) ? {
+              clientCollisionShapes: shapes.slice(0, 16),
+              clientCollisionShapesTruncated: shapes.length > 16,
+            } : {}),
+          };
+        });
+        out['nearbyBlocks'] = { ...nearbyBlocks, positions: exact };
+      } else out['nearbyBlocks'] = nearbyBlocks;
     }
     let nearbyEntities: { entities: { name: string | null; zhName?: string; distance: number }[] } | null = null;
     if (includeEntities) {
@@ -4490,6 +4537,8 @@ export class MineflayerBackend extends EventEmitter {
         const target = this._blockVec(args['x'], args['y'], args['z']);
         const block = bot.blockAt(target);
         if (!block) throw new AgentError(CODES.ACTION_FAILED, `Block at ${target.toString()} is not loaded`);
+        const beforeStateId = block.stateId ?? null;
+        const openable = isOpenableBlock(block);
         const faceMap: Readonly<Record<string, Vec3Like>> = {
           up: new Vec3(0, 1, 0),
           down: new Vec3(0, -1, 0),
@@ -4807,8 +4856,26 @@ export class MineflayerBackend extends EventEmitter {
             },
           );
         }
-        const after = bot.blockAt(target);
+        let after = bot.blockAt(target);
+        if (openable && after?.stateId === beforeStateId) {
+          // A successful activation packet is not evidence of an open/closed
+          // transition. Wait briefly for a server block update, never toggle twice.
+          for (let attempt = 0; attempt < 3 && after?.stateId === beforeStateId; attempt++) {
+            await this._waitTicks(2).catch((): void => undefined);
+            after = bot.blockAt(target);
+          }
+        }
+        if (after?.stateId !== undefined && after.name !== undefined) {
+          await this._compatBlockStates?.ensure(after.stateId, after.name);
+          // The request resolves immutable IDs, not positions. Re-read after
+          // it to avoid claiming an old state if a second update arrived.
+          after = bot.blockAt(target);
+        }
         const afterProperties = readBlockProperties(after);
+        const moddedAfter = typeof after?.name === 'string'
+          && after.name.includes(':') && !after.name.startsWith('minecraft:');
+        const openValue = after?.name === block.name && (!moddedAfter || after?._mcAgentStateProperties !== undefined)
+          ? afterProperties?.['open'] : undefined;
         const adjacentTarget = faceVec
           ? target.offset(faceVec.x, faceVec.y, faceVec.z)
           : null;
@@ -4829,8 +4896,17 @@ export class MineflayerBackend extends EventEmitter {
               }
             : {}),
           properties: afterProperties,
-          ...(isOpenableBlock(block)
-            ? { opened: afterProperties?.['open'] === true || afterProperties?.['open'] === 'true' }
+          stateId: after?.stateId ?? null,
+          ...(after?._mcAgentStateProperties !== undefined ? { propertiesSource: 'compat_wire_state' }
+            : moddedAfter ? { propertiesSource: 'unresolved_compat_state' } : {}),
+          ...(openable
+            ? {
+                opened: openValue === true || openValue === 'true'
+                  ? true : openValue === false || openValue === 'false' ? false : null,
+                previousStateId: beforeStateId,
+                stateChanged: beforeStateId !== null && after?.stateId !== undefined
+                  ? beforeStateId !== after.stateId : null,
+              }
             : {}),
           ...(fillingContainer
             ? {
@@ -5468,6 +5544,8 @@ export class MineflayerBackend extends EventEmitter {
   }
 
   async disconnect(): Promise<UnknownRecord> {
+    this._compatBlockStates?.dispose();
+    this._compatBlockStates = null;
     const bot = this.bot;
     if (!bot) {
       this.connected = false;

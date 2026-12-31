@@ -94,6 +94,10 @@ type FollowTarget =
 
 Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实时扫描半径默认 8 格，限制在 1–16 格。扫描中心取 `center` 所在方块，省略时取 `bounds` 中点或玩家所在方块。指定 `bounds` 后只统计球形范围与边界框的交集。先按 `blockTypes` 过滤，再按数量降序取最多 `limit` 种方块（默认 40）。`counts`、`nearest` 和可用的 `labels` 使用同一组类型，`scanned` 与 `nonAir` 表示过滤前的扫描量。`unloaded` 是未加载而无法读取的方块位置数，`complete` 仅在扫描范围内的位置全部已加载时为 `true`；空的 `counts` 且 `complete: false` 表示结果不完整。
 
+Mineflayer 的显式小范围方块详情（`action:"blocks"`，指定 `bounds`，实际扫描至多 64 格）还返回位置的 `stateId`、`properties`、`propertiesSource`、`boundingBox` 和有界 `clientCollisionShapes`。常规半径扫描及大范围查询保持原输出。适配模式通过现有 compat 资产接口按真实 wire state ID 批量补齐模组方块属性；`compat_wire_state` 表示由桥确认的属性，`unresolved_compat_state` 表示桥无可用结果，不能推断开关状态。碰撞盒为客户端当前使用的数据，**不等价于服务端精确物理形状**。
+
+`mc_use` 右键可开合方块时，`used:true` 表示已发起交互，不保证开关发生变化。返回观察到的 `previousStateId`、`stateId` 和 `stateChanged`；`opened` 为已确认的开合值，无法确认时为 `null`（不是 `false`）。旧桥无法提供属性时保持已有保守碰撞，不猜测门已经打开；对已确认打开的门和栅栏门复用既有通行兼容规则，活板门及其他复杂模组形状不擅自清空。
+
 > `includeStale` 仅是查询过滤命名（是否包含较早观测的记录）；缓存本身**不会因 `observedAt` 过期被删除**。`atlas_cells` 的 terrain 投影已由 `runtime/adapters/atlas-map-source.ts` 接入 `MapService`（仍需真实写入端数据）。
 
 ---
