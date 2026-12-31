@@ -4170,6 +4170,54 @@ export class MineflayerBackend extends EventEmitter {
     return placed;
   }
 
+  private async _ensureExplicitDigTool(
+    bot: MineflayerBotLike,
+    block: MineflayerBlockLike,
+    requested: string,
+    harvest: boolean,
+  ): Promise<{ tool: string; restoreQuickBarSlot: null }> {
+    const heldName = (): string => normalizeItemName(bot.heldItem?.name);
+    const stack = heldName() === requested ? bot.heldItem
+      : bot.inventory?.items?.().find((item) => normalizeItemName(item.name) === requested);
+    if (!stack || stack.count <= 0) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Requested digging tool is not in inventory', {
+        reason: 'TOOL_NOT_FOUND', item: requested, block: block.name,
+      });
+    }
+    // Preferred material speed is not a drop requirement.
+    const required = asRecord(block)['harvestTools'];
+    if (harvest && isRecord(required) && required[String(stack.type)] !== true) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Requested tool does not meet the block harvest requirement', {
+        reason: 'MISSING_HARVEST_TOOL', item: requested, block: block.name,
+      });
+    }
+    if (heldName() !== requested) {
+      try {
+        await bot.equip(stack, 'hand');
+      } catch (error: unknown) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Could not equip requested digging tool', {
+          reason: 'EQUIP_FAILED', item: requested, block: block.name, cause: errorMessage(error),
+        });
+      }
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await this._waitTicks(1);
+        bot.updateHeldItem?.();
+        if (heldName() === requested) break;
+      }
+    }
+    if (heldName() !== requested) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Requested digging tool was not equipped', {
+        reason: 'EQUIP_NOT_CONFIRMED', requested, held: heldName() || null,
+      });
+    }
+    if (harvest && typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Requested held tool cannot harvest target', {
+        reason: 'MISSING_HARVEST_TOOL', item: requested, block: block.name,
+      });
+    }
+    return { tool: requested, restoreQuickBarSlot: null };
+  }
+
   private async _ensureAutoDigTool(
     bot: MineflayerBotLike,
     block: MineflayerBlockLike,
@@ -5168,6 +5216,8 @@ export class MineflayerBackend extends EventEmitter {
         let face: Vec3Like | undefined;
         let resolved = false;
         const harvest = args['harvest'] === true;
+        const explicitTool = args['tool'] === undefined ? null : normalizeItemName(args['tool']);
+        if (explicitTool === '') throw new AgentError(CODES.INVALID_ARGS, 'tool must be a non-empty item ID');
         const clearedOccluders = new Set<string>();
         let restoreQuickBarSlot: number | null = null;
         try {
@@ -5177,6 +5227,8 @@ export class MineflayerBackend extends EventEmitter {
               resolved = true;
               break;
             } catch (error: unknown) {
+              // Do not clear a different block or switch tools for explicit harvesting.
+              if (explicitTool !== null) throw error;
               const details = isRecord(error) ? asRecord(error['details']) : {};
               const blocker = isRecord(details['blocker']) ? details['blocker'] : null;
               if (!blocker || isStructureBlockName(blocker)) throw error;
@@ -5216,7 +5268,9 @@ export class MineflayerBackend extends EventEmitter {
               actual: block.name,
             });
           }
-          const toolChoice = await this._ensureAutoDigTool(bot, block, harvest);
+          const toolChoice = explicitTool !== null
+            ? await this._ensureExplicitDigTool(bot, block, explicitTool, harvest)
+            : await this._ensureAutoDigTool(bot, block, harvest);
           restoreQuickBarSlot = toolChoice?.restoreQuickBarSlot ?? null;
           const live = bot.blockAt(target);
           if (!live || live.name !== block.name) {
@@ -5232,6 +5286,11 @@ export class MineflayerBackend extends EventEmitter {
             await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
           }
           const srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
+          if (explicitTool !== null && normalizeItemName(bot.heldItem?.name) !== explicitTool) {
+            throw new AgentError(CODES.ACTION_FAILED, 'Requested digging tool changed before breaking target', {
+              reason: 'DIG_TOOL_CHANGED', requested: explicitTool, held: normalizeItemName(bot.heldItem?.name) || null,
+            });
+          }
           // Dig-speed was obtained for the currently equipped stack (cache
           // checks the held item). The server can impose state-specific or
           // modded drop requirements not represented by the local registry.
@@ -5308,6 +5367,7 @@ export class MineflayerBackend extends EventEmitter {
             elapsedMs: Date.now() - t0,
             clearedOccluders: clearedOccluders.size,
             tool: toolChoice?.tool ?? null,
+            ...(explicitTool !== null ? { toolSource: 'explicit' } : {}),
             digTimeMs: estimatedDigMs,
             digTimeSource,
             ...(srvDigInfo ? { serverDigSpeed: { preferredTool: srvDigInfo['preferredTool'] ?? null, canHarvestDrops: srvDigInfo['canHarvestDrops'] ?? null, hardness: srvDigInfo['hardness'] ?? null } } : {}),
