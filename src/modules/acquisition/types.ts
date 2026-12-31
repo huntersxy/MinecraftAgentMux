@@ -166,6 +166,25 @@ export interface EvaluatedRecipe extends RecipeEvaluation {
   readonly recipeIndex: number;
 }
 
+/** A fully funded inventory-only combination of explicit fixed grid recipes. */
+export interface CraftCombinationStep {
+  readonly recipeIndex: number;
+  readonly recipeId: string;
+  readonly resultCount: number;
+  readonly craftOps: number;
+  readonly produces: number;
+  readonly requiresTable: boolean;
+  readonly materialsPerOperation: readonly MaterialUse[];
+}
+
+export interface CraftCombinationPlan {
+  readonly craftOps: number;
+  readonly willProduce: number;
+  readonly requiresTable: boolean;
+  readonly steps: readonly CraftCombinationStep[];
+  readonly materials: readonly MaterialUse[];
+}
+
 export interface SmeltingOption {
   readonly station: string;
   readonly inputs: string[];
@@ -230,6 +249,8 @@ export interface AcquirePlan {
     readonly nearestFurnace: WorkstationRef | null;
   };
   readonly bestRecipe: EvaluatedRecipe | null;
+  readonly combinationPlan?: CraftCombinationPlan | undefined;
+  readonly combinationSearchLimited?: boolean | undefined;
   readonly recipes: EvaluatedRecipe[];
   readonly smeltPlan: SmeltingOption | null;
   readonly recommendedOption: string;
@@ -237,6 +258,8 @@ export interface AcquirePlan {
 }
 
 export interface BuildAcquirePlanInput {
+  readonly recipeIndex?: number | undefined;
+  readonly allowDirectCombination?: boolean | undefined;
   readonly item: string;
   readonly count?: number | null | undefined;
   readonly inventoryCounts?: CountMap | null | undefined;

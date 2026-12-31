@@ -163,6 +163,7 @@ export interface ModdedRegistryHandle extends ServerModInfo {
   smeltingByOutput: Record<string, ModdedMiningRecipe[]>;
   recipesByResult: Record<string, ModdedRecipe[]>;
   expandedRecipes: WeakSet<object>;
+  gridRecipeSources: ReadonlyMap<string, RawRecipe>;
   logs: string[];
   planks: string[];
   tags: Record<string, string[]>;
@@ -456,6 +457,154 @@ function buildHarvestTools(
   // before harvesting when live dig-speed data is available.
   for (const toolId of moddedToolsByKind[kind] ?? []) tools[String(toolId)] = true;
   return tools;
+}
+
+/** The native recipe shape consumed by Mineflayer's normal craft operation. */
+export interface ConcreteGridRecipe {
+  readonly result: { readonly id: number; readonly count: number; readonly metadata: null };
+  readonly inShape?: { id: number; metadata: null; count: number }[][];
+  readonly ingredients?: { id: number; metadata: null; count: number }[];
+  readonly delta: { id: number; count: number }[];
+  readonly requiresTable: boolean;
+}
+
+/**
+ * Match item-stock capacities to the original ≤9 grid cells using a small
+ * residual graph. Cell demand is the remaining number of craft operations.
+ * Choose one assignment from a feasible full allocation and materialize
+ * only that operation; the next call re-reads live stock. No Cartesian
+ * product of alternatives is needed. The server remains authoritative for
+ * metadata/component conditions not represented by ID-only snapshots.
+ */
+export function materializeGridRecipe(
+  source: RawRecipe,
+  stock: ReadonlyMap<number, number>,
+  operations: number,
+): ConcreteGridRecipe | null {
+  const resultId = Number(source.resultId);
+  const resultCount = Number(source.count);
+  if (!Number.isInteger(resultId) || resultId <= 0 || !Number.isInteger(resultCount) || resultCount <= 0
+    || !Number.isInteger(operations) || operations < 1 || operations > 64) return null;
+  const choices: number[][] = [];
+  const layout: number[][] = [];
+  const addCell = (raw: unknown, optionalEmpty: boolean): number | null => {
+    if (optionalEmpty && (raw === null || (isUnknownArray(raw) && raw.length === 0))) return -1;
+    if (!isUnknownArray(raw) || raw.length === 0) return null;
+    const ids = [...new Set(raw.filter((id): id is number =>
+      typeof id === 'number' && Number.isInteger(id) && id > 0 && (stock.get(id) ?? 0) > 0))];
+    if (ids.length === 0) return null;
+    const index = choices.length;
+    choices.push(ids);
+    return index;
+  };
+  if (source.type === 'shaped' && isUnknownArray(source.inShape)) {
+    if (source.inShape.length < 1 || source.inShape.length > 3) return null;
+    for (const row of source.inShape) {
+      if (!isUnknownArray(row) || row.length < 1 || row.length > 3) return null;
+      const cells: number[] = [];
+      for (const cell of row) {
+        const index = addCell(cell, true);
+        if (index === null) return null;
+        cells.push(index);
+      }
+      layout.push(cells);
+    }
+  } else if (source.type === 'shapeless' && isUnknownArray(source.ingredients)) {
+    if (source.ingredients.length < 1 || source.ingredients.length > 9) return null;
+    for (const cell of source.ingredients) {
+      if (addCell(cell, false) === null) return null;
+    }
+  } else return null;
+  if (choices.length === 0 || choices.length > 9) return null;
+
+  const ids = [...new Set(choices.flat())];
+  const itemNodes = new Map(ids.map((id, index) => [id, index + 1]));
+  const firstCell = ids.length + 1;
+  const sink = firstCell + choices.length;
+  interface Edge { to: number; rev: number; remaining: number }
+  const graph: Edge[][] = Array.from({ length: sink + 1 }, () => []);
+  const addEdge = (from: number, to: number, cap: number): Edge => {
+    const f: Edge = { to, rev: graph[to]?.length ?? 0, remaining: cap };
+    const r: Edge = { to: from, rev: graph[from]?.length ?? 0, remaining: 0 };
+    graph[from]?.push(f);
+    graph[to]?.push(r);
+    return f;
+  };
+  for (const [id, node] of itemNodes) addEdge(0, node, Math.min(stock.get(id) ?? 0, operations * choices.length));
+  const cellEdges = choices.map((idsForCell, cell) => {
+    addEdge(firstCell + cell, sink, operations);
+    return idsForCell.flatMap((id) => {
+      const node = itemNodes.get(id);
+      return node === undefined ? [] : [{ id, edge: addEdge(node, firstCell + cell, operations) }];
+    });
+  });
+  const demand = operations * choices.length;
+  let flow = 0;
+  while (flow < demand) {
+    const previous: number[] = Array.from({ length: graph.length }, () => -1);
+    const edgeIndex: number[] = Array.from({ length: graph.length }, () => -1);
+    previous[0] = 0;
+    const queue = [0];
+    for (let read = 0; read < queue.length && previous[sink] === -1; read++) {
+      const from = queue[read];
+      if (from === undefined) break;
+      for (const [i, edge] of (graph[from] ?? []).entries()) {
+        if (edge.remaining <= 0 || previous[edge.to] !== -1) continue;
+        previous[edge.to] = from;
+        edgeIndex[edge.to] = i;
+        queue.push(edge.to);
+      }
+    }
+    if (previous[sink] === -1) return null;
+    let amount = demand - flow;
+    for (let node = sink; node !== 0;) {
+      const from = previous[node];
+      const index = edgeIndex[node];
+      if (from === undefined || index === undefined) return null;
+      const edge = graph[from]?.[index];
+      if (!edge) return null;
+      amount = Math.min(amount, edge.remaining);
+      node = from;
+    }
+    for (let node = sink; node !== 0;) {
+      const from = previous[node];
+      const index = edgeIndex[node];
+      if (from === undefined || index === undefined) return null;
+      const edge = graph[from]?.[index];
+      const reverse = edge ? graph[node]?.[edge.rev] : undefined;
+      if (!edge || !reverse) return null;
+      edge.remaining -= amount;
+      reverse.remaining += amount;
+      node = from;
+    }
+    flow += amount;
+  }
+  const assigned: number[] = [];
+  for (const list of cellEdges) {
+    const picked = list.find(({ edge }) => edge.remaining < operations);
+    if (!picked) return null;
+    assigned.push(picked.id);
+  }
+  const consumed = new Map<number, number>();
+  for (const id of assigned) consumed.set(id, (consumed.get(id) ?? 0) + 1);
+  const delta = [...consumed].map(([id, count]) => ({ id, count: -count }));
+  const resultDelta = delta.find((entry) => entry.id === resultId);
+  if (resultDelta) resultDelta.count += resultCount;
+  else delta.push({ id: resultId, count: resultCount });
+  const result = { id: resultId, count: resultCount, metadata: null };
+  if (source.type === 'shaped') {
+    return {
+      result,
+      inShape: layout.map((row) => row.map((index) => ({
+        id: index === -1 ? -1 : assigned[index] ?? -1, metadata: null, count: 1,
+      }))),
+      delta, requiresTable: layout.length > 2 || layout.some((row) => row.length > 2),
+    };
+  }
+  return {
+    result, ingredients: assigned.map((id) => ({ id, metadata: null, count: -1 })),
+    delta, requiresTable: assigned.length > 4,
+  };
 }
 
 function resultOf(rec: RawRecipe): RecipeResult {
@@ -855,6 +1004,8 @@ export function applyModdedRegistry(
   let craftingRecipesInjected = 0;
   const recipesByResult: Record<string, ModdedRecipe[]> = {};
   const expandedRecipes = new WeakSet<object>();
+  // Reuse original snapshot references instead of duplicating tag combinations.
+  const gridRecipeSources = new Map<string, RawRecipe>();
   const idToName = (id: unknown): string | null => {
     const def = items[scalarText(id)];
     if (isRecord(def)) {
@@ -931,6 +1082,7 @@ export function applyModdedRegistry(
           ingredients: [...grouped.values()],
         };
         recipesByResult[resName] = [...recipeList, entry];
+        if (rec.type === 'shaped' || rec.type === 'shapeless') gridRecipeSources.set(entry.id, rec);
       }
     }
   }
@@ -1061,6 +1213,7 @@ export function applyModdedRegistry(
     smeltingByOutput,
     recipesByResult,
     expandedRecipes,
+    gridRecipeSources,
     logs: [...moddedLogs],
     planks: [...moddedPlanks],
     tags,

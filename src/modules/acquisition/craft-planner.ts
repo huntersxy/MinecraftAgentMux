@@ -14,6 +14,7 @@ import {
   normalizeItemName,
 } from '../knowledge/index.ts';
 import { isAutomaticSmeltRecipe } from './smelt-plan.ts';
+import { findDirectCombination } from './direct-combination.ts';
 import type {
   AcquirePlan,
   AcquireOption,
@@ -320,6 +321,9 @@ function expandRecipeWoodChoices(
   allPlanks: readonly string[],
   allLogs: readonly string[],
 ): CraftingRecipe {
+  // A real backend recipe describes actual choices; do not infer tag
+  // membership from an item name when a concrete recipe ID is present.
+  if (recipe.id?.startsWith('modded:') || recipe.id?.startsWith('mineflayer:')) return recipe;
   const rawIngredients = recipe.ingredients;
   if (!isRecipeIngredientArray(rawIngredients)) return recipe;
   const expanded = rawIngredients.map((ing) => expandIngredientWoodChoices(ing, allPlanks, allLogs));
@@ -676,7 +680,14 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
       || Number(a.requiresTable) - Number(b.requiresTable);
   });
 
-  const bestRecipe = evaluatedRecipes[0] ?? null;
+  const bestRecipe = input.recipeIndex === undefined
+    ? evaluatedRecipes[0] ?? null
+    : evaluatedRecipes.find((entry) => entry.recipeIndex === input.recipeIndex) ?? null;
+  const combination = input.recipeIndex === undefined && input.allowDirectCombination !== false
+    ? findDirectCombination(craftingRecipes, targetItem, desiredCount, inv, nearestCraftingTable !== null,
+      evaluatedRecipes.filter((entry) => ready(entry) && entry.canCraftFromInventory && entry.subCraftSteps.length === 0))
+    : { plan: null, searchLimited: false };
+  const combinationPlan = combination.plan;
 
   // 4) Evaluate smelting availability
   const smeltPlan = evaluateSmelting(
@@ -720,7 +731,18 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
       summary: 'Machine processing required. Inspect the station and mod guide before handling ingredients.',
     });
   }
-  if (bestRecipe?.canCraftFromInventory && !bestRecipe.processing) {
+  if (combinationPlan !== null) {
+    options.push({
+      id: 'craft_direct',
+      label: `Combine ${combinationPlan.steps.length} stocked recipes to craft ${desiredCount}x ${targetItem}`,
+      feasible: true,
+      summary: `Inventory-only shared allocation: ${combinationPlan.craftOps} operation(s), producing ${combinationPlan.willProduce}x ${targetItem}.`,
+      suggestedCall: {
+        tool: 'mc_craft',
+        args: { item: targetItem, count: desiredCount, mode: 'execute', strategy: 'craft_direct' },
+      },
+    });
+  } else if (bestRecipe?.canCraftFromInventory && !bestRecipe.processing) {
     const tableReady = ready(bestRecipe);
     const summary = bestRecipe.requiresTable
       ? (nearestCraftingTable
@@ -747,7 +769,7 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     });
   }
 
-  if (bestRecipe?.canCraftWithContainers && !bestRecipe.canCraftFromInventory && !bestRecipe.processing) {
+  if (combinationPlan === null && bestRecipe?.canCraftWithContainers && !bestRecipe.canCraftFromInventory && !bestRecipe.processing) {
     const tableReady = ready(bestRecipe);
     const tableSuffix = bestRecipe.requiresTable
       ? (nearestCraftingTable
@@ -803,7 +825,7 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     });
   }
 
-  if (bestRecipe && !bestRecipe.canCraftWithContainers) {
+  if (combinationPlan === null && bestRecipe && !bestRecipe.canCraftWithContainers) {
     const missingSummary = bestRecipe.missingMaterials.map((m) => `${m.missing}x ${m.item}`).join(', ');
     const firstMissing = bestRecipe.missingMaterials[0];
     let suggestedCall: AcquireOption['suggestedCall'] = null;
@@ -819,9 +841,11 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
         ? `Resolve unplanned materials (${missingSummary})`
         : `Gather missing materials (${missingSummary})`,
       feasible: true,
-      summary: bestRecipe.subCraftSearchLimited
-        ? `Could not plan ${missingSummary} within the sub-craft search bounds. A different recipe or explicit intermediate craft may be feasible.`
-        : `Missing ${missingSummary}. Follow gatherHints (mine / smelt / collect) then re-run mc_craft.`,
+      summary: combination.searchLimited
+        ? `Direct combination search reached its bound. The selected single recipe lacks ${missingSummary}; this does not rule out another combination.`
+        : bestRecipe.subCraftSearchLimited
+          ? `Could not plan ${missingSummary} within the sub-craft search bounds. A different recipe or explicit intermediate craft may be feasible.`
+          : `Missing ${missingSummary}. Follow gatherHints (mine / smelt / collect) then re-run mc_craft.`,
       missingMaterials: bestRecipe.missingMaterials,
       suggestedCall,
     });
@@ -835,11 +859,12 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     suggestedCall: null,
   });
 
-  const recommended = options.find(
-    (option) => option.feasible && !option.partial && option.id !== 'cancel' && option.id !== 'gather_missing',
-  )?.id
-    ?? options.find((option) => option.feasible && option.id !== 'cancel')?.id
-    ?? 'cancel';
+  const recommended = input.recipeIndex !== undefined
+    ? options.find((option) => option.feasible && (option.id === 'craft_direct' || option.id === 'withdraw_and_craft'))?.id
+      ?? options.find((option) => option.id === 'gather_missing')?.id ?? 'cancel'
+    : options.find(
+      (option) => option.feasible && !option.partial && option.id !== 'cancel' && option.id !== 'gather_missing',
+    )?.id ?? options.find((option) => option.feasible && option.id !== 'cancel')?.id ?? 'cancel';
 
   return {
     ok: true,
@@ -864,7 +889,11 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
       nearestFurnace,
     },
     bestRecipe,
-    recipes: evaluatedRecipes.slice(0, 5),
+    ...(combinationPlan === null ? {} : { combinationPlan }),
+    ...(combination.searchLimited ? { combinationSearchLimited: true } : {}),
+    recipes: bestRecipe !== null && !evaluatedRecipes.slice(0, 5).includes(bestRecipe)
+      ? [...evaluatedRecipes.slice(0, 4), bestRecipe]
+      : evaluatedRecipes.slice(0, 5),
     smeltPlan,
     recommendedOption: recommended,
     options,
