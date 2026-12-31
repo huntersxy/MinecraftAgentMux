@@ -403,6 +403,8 @@ interface PlannerGoal {
   readonly z: number;
   readonly range: number;
   readonly intermediate?: boolean;
+  /** Position targets are measured at the actual feet, or by cell for range zero. */
+  readonly positionTarget?: boolean;
 }
 
 interface ResolvedNavigationTarget {
@@ -435,6 +437,7 @@ type FindEntityResult =
   | { readonly ok: false; readonly reason: string; readonly message: string; readonly code: string };
 
 interface RunToGoalOptions {
+  readonly excludedGoalNodes?: ReadonlySet<string>;
   readonly allowBreak: boolean;
   readonly allowPlace: boolean;
   readonly allowWater?: boolean | undefined;
@@ -852,12 +855,28 @@ function describeSelector(selector: EntitySelector): string {
 function positionSatisfies(position: NavigationPosition, goal: PlannerGoal): boolean {
   switch (goal.kind) {
     case 'near':
+      if (goal.positionTarget === true) {
+        if (goal.range === 0) return blockKey(position.x, position.y, position.z) === blockKey(goal.x, goal.y, goal.z);
+        return distance3D(position, goal) <= goal.range;
+      }
+      // Keep the established interaction tolerance for block/entity/place/waypoint targets.
       return distance3D(position, goal) <= goal.range + 0.55;
     case 'follow':
       return horizontalDistance(position, goal) <= goal.range;
     case 'xz':
       return horizontalDistance(position, goal) <= goal.range + 0.45;
   }
+}
+
+function acceptancePosition(state: NavigationWorldState, goal: PlannerGoal): NavigationPosition | null | undefined {
+  return goal.positionTarget === true && goal.range > 0
+    ? state.actualPosition ?? state.position
+    : state.position;
+}
+
+function stateSatisfies(state: NavigationWorldState, goal: PlannerGoal): boolean {
+  const position = acceptancePosition(state, goal);
+  return position ? positionSatisfies(position, goal) : false;
 }
 
 function goalDistance(position: NavigationPosition, goal: PlannerGoal): number {
@@ -1580,7 +1599,7 @@ export class NavigationService {
     if (!raw || raw.inWorld === false) return null;
     const position = normalizePosition(raw.position, false);
     if (!position) return null;
-    return gridState(raw, position);
+    return { ...gridState(raw, position), actualPosition: position };
   }
 
   private async readState(): Promise<NavigationWorldState | null> {
@@ -2083,6 +2102,7 @@ export class NavigationService {
       y: target.position.y,
       z: target.position.z,
       range: target.range,
+      positionTarget: target.kind === 'position',
     };
     const result = await this.runToGoal(task, goal, {
       allowBreak,
@@ -2482,15 +2502,32 @@ export class NavigationService {
         }
         : {}),
     };
+    // The planner targets cell-centers while the executor verifies live feet.
+    // A zero-range position explicitly means the containing voxel, which is
+    // also how the building service asks for a specific standing cell.
+    const plannerGoal = segment.kind === 'near' && segment.positionTarget === true && segment.range === 0
+      ? { kind: 'cell', x: Math.floor(segment.x), y: Math.floor(segment.y), z: Math.floor(segment.z), range: 0 }
+      : {
+        kind: segment.kind,
+        x: segment.x,
+        y: segment.y,
+        z: segment.z,
+        range: segment.kind === 'near' && segment.positionTarget !== true && segment.intermediate !== true
+          ? segment.range + 0.55
+          : segment.range,
+      };
     const planWith = async (config: PathfinderConfigInput): Promise<PathResult> => {
       const planOptions: PlanUnifiedPathOptions = {
         start: current,
-        goal: { kind: segment.kind, x: segment.x, y: segment.y, z: segment.z, range: segment.range },
+        goal: plannerGoal,
         blocks: region.blocks,
         entities: region.entities,
         config,
         bounds: region.bounds,
         blockedNodes: region.blockedNodes,
+        ...(segment.intermediate !== true && options.excludedGoalNodes !== undefined
+          ? { excludedGoalNodes: new Set(options.excludedGoalNodes) }
+          : {}),
         clock: this.deps.clock,
       };
       if (this.deps.planner !== undefined) return await this.deps.planner.plan(planOptions, signal);
@@ -2561,6 +2598,8 @@ export class NavigationService {
     let stalledReplans = 0;
     let buoyancyPulses = 0;
     const cellVisits = new Map<string, { count: number; lastAt: number }>();
+    const excludedGoalNodes = new Set<string>();
+    const planningOptions = { ...options, excludedGoalNodes };
     for (;;) {
       if (!this.checkpoint(task)) return null;
       if (this.deps.clock.nowMs() >= limit) {
@@ -2604,16 +2643,17 @@ export class NavigationService {
           ...(state.position ? { position: state.position } : {}),
         };
       }
-      if (state.position && positionSatisfies(state.position, goal)) {
-        const distance = goalDistance(state.position, goal);
-        task.position = state.position;
+      const arrivalPosition = acceptancePosition(state, goal);
+      if (arrivalPosition && positionSatisfies(arrivalPosition, goal)) {
+        const distance = goalDistance(arrivalPosition, goal);
+        task.position = arrivalPosition;
         task.distance = distance;
         return {
           ok: true,
           arrived: true,
           reason: NAV_REASONS.ARRIVED,
           message: 'Arrived at target',
-          position: state.position,
+          position: arrivalPosition,
           distance,
         };
       }
@@ -2667,7 +2707,7 @@ export class NavigationService {
         await this.deps.sleep(50);
         continue;
       }
-      const planned = await this.planSegment(task, current, goal, options);
+      const planned = await this.planSegment(task, current, goal, planningOptions);
       if (planned === null) return null;
       const { result } = planned;
       if (!result.ok) {
@@ -2741,6 +2781,28 @@ export class NavigationService {
         || (result.startOpenPositions?.length ?? 0) > 0
         || result.startPlace !== undefined;
       if (result.path.length <= 1 && !hasStartRecovery) {
+        // The standable center can satisfy the goal even when the live player
+        // is near an edge of that cell. Re-sampling the same cell cannot fix
+        // that discrepancy; take a short, guarded in-cell centering step.
+        if (result.reason === 'ARRIVED' && planned.segment.intermediate !== true
+          && goal.kind === 'near' && stalledReplans < 3 && result.path[0] !== undefined) {
+          const centered = await this.centerInGoalCell(task, result.path[0], goal);
+          if (centered === null) return null;
+          if (centered) {
+            stalledReplans += 1;
+            continue;
+          }
+        }
+        // A standable grid node can have a different physical surface height
+        // (slab/stair/snow etc.). When centering cannot bring the actual feet
+        // into tolerance, let A* search a different endpoint, not merely the
+        // same one-node path. Do not blacklist this cell for traversal.
+        if (result.reason === 'ARRIVED' && planned.segment.intermediate !== true
+          && goal.positionTarget === true && result.path[0] !== undefined) {
+          const node = result.path[0];
+          excludedGoalNodes.add(blockKey(node.x, node.y, node.z));
+          task.planAhead = null;
+        }
         stalledReplans += 1;
         if (stalledReplans > 6) {
           return {
@@ -2788,7 +2850,7 @@ export class NavigationService {
         await this.deps.sleep(50);
         continue;
       }
-      this.planAheadFromPath(task, result, goal, options);
+      this.planAheadFromPath(task, result, goal, planningOptions);
       const executed = await this.executePath(task, result.path, goal, options);
       if (executed === null) return null;
       if (!executed.ok) {
@@ -2814,7 +2876,7 @@ export class NavigationService {
         };
       }
       if (executed.arrived) {
-        const finalPosition = executed.state.position ?? current;
+        const finalPosition = acceptancePosition(executed.state, goal) ?? current;
         const distance = goalDistance(finalPosition, goal);
         task.position = finalPosition;
         task.distance = distance;
@@ -2828,6 +2890,53 @@ export class NavigationService {
         };
       }
     }
+  }
+
+  private async centerInGoalCell(task: TaskRecord, cell: PathPosition, goal: PlannerGoal): Promise<boolean | null> {
+    const state = await this.readState();
+    const position = state?.position;
+    if (!position || state.onGround !== true || state.inWater === true || state.inLava === true
+      || state.flying === true || state.dead === true) return false;
+    if (Math.floor(position.x) !== cell.x || Math.floor(position.z) !== cell.z) return false;
+    const center = { x: cell.x + 0.5, y: acceptancePosition(state, goal)?.y ?? position.y, z: cell.z + 0.5 };
+    if (!positionSatisfies(center, goal) || this.deps.checkEnter?.(center)?.allowed === false) return false;
+    const cells = await this.readBlocksNormalized([
+      { x: cell.x, y: cell.y - 1, z: cell.z },
+      { x: cell.x, y: cell.y, z: cell.z },
+      { x: cell.x, y: cell.y + 1, z: cell.z },
+    ]);
+    const support = cells.find((block) => block.y === cell.y - 1);
+    const feet = cells.find((block) => block.y === cell.y);
+    const head = cells.find((block) => block.y === cell.y + 1);
+    // Be intentionally conservative for this extra movement. Uncertain or
+    // obstructed cells should be handled by normal navigation/recovery.
+    if (!support?.known || !isSolidSupportBlock(support)
+      || !feet?.known || !feet.isAir || !head?.known || !head.isAir) return false;
+    const surfaceY = support.y + (support.standingHeight ?? 1);
+    if (Math.abs((state.actualPosition ?? position).y - surfaceY) > 0.125) return false;
+    const safety = await this.checkSafety(task, state);
+    if (safety.danger) return false;
+    const dx = center.x - position.x;
+    const dz = center.z - position.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < 0.08) return false;
+    if (!this.checkpoint(task)) return null;
+    await this.deps.mover.look({ yaw: yawForDirection(dx, dz), pitch: 0 });
+    if (!this.checkpoint(task)) return null;
+    // Sneaking avoids a ledge fall and keeps the corrective move inside the
+    // sampled standable cell. Never dig, place, jump or traverse another cell.
+    const moved = await this.deps.mover.move({
+      forward: 1,
+      sneak: true,
+      sprint: false,
+      durationMs: Math.max(50, Math.min(250, Math.floor(distance / 1.3 * 1000))),
+      allowWater: false,
+      signal: task.controller.signal,
+    });
+    task.moves += 1;
+    if (moved?.ok === false) return false;
+    await this.deps.sleep(100);
+    return this.checkpoint(task) ? true : null;
   }
 
   private async groundedState(task: TaskRecord, initial: NavigationWorldState): Promise<NavigationWorldState | null> {
@@ -2903,7 +3012,7 @@ export class NavigationService {
       if (!exactMatch && !snappedStartMatch) {
         return {
           ok: true,
-          arrived: positionSatisfies(prevPosition, goal),
+          arrived: stateSatisfies(currentState, goal),
           state: currentState,
           replanned: true,
         };
@@ -2935,7 +3044,7 @@ export class NavigationService {
         currentState = postPillar;
         task.position = postPillar.position;
         task.moves += 1;
-        if (positionSatisfies(postPillar.position, goal)) {
+        if (stateSatisfies(postPillar, goal)) {
           return { ok: true, arrived: true, state: currentState };
         }
         const postFloor = floorPosition(postPillar.position);
@@ -2995,7 +3104,7 @@ export class NavigationService {
         return { ok: false, reason: NAV_REASONS.DISCONNECTED, message: 'Player position unavailable after move', state: currentState };
       }
       task.position = actual;
-      if (positionSatisfies(actual, goal)) {
+      if (stateSatisfies(currentState, goal)) {
         return { ok: true, arrived: true, state: currentState };
       }
       const moved = horizontalDistance(actual, prevPosition);
@@ -3019,12 +3128,12 @@ export class NavigationService {
           && !(placedBridge.x === actualFloor.x && placedBridge.z === actualFloor.z && placedBridge.y === actualFloor.y - 1)) {
           await this.reclaimScaffoldBlock(task, placedBridge);
         }
-        return { ok: true, arrived: positionSatisfies(actual, goal), state: currentState, replanned: true };
+        return { ok: true, arrived: stateSatisfies(currentState, goal), state: currentState, replanned: true };
       }
     }
     return {
       ok: true,
-      arrived: currentState.position ? positionSatisfies(currentState.position, goal) : false,
+      arrived: stateSatisfies(currentState, goal),
       state: currentState,
     };
   }

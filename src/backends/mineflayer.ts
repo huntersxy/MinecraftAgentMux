@@ -121,6 +121,7 @@ interface MineflayerBlockLike {
   position: Vec3Like;
   stateId?: number;
   boundingBox?: string;
+  shapes?: readonly (readonly number[])[];
   solid?: boolean;
   isAir?: boolean;
   properties?: UnknownRecord;
@@ -2983,6 +2984,9 @@ export class MineflayerBackend extends EventEmitter {
     if (list.length === 0) {
       throw new AgentError(CODES.INVALID_ARGS, 'positions[] or x,y,z required');
     }
+    // Collision arrays may differ even for a nominal block state. Reuse
+    // geometry only by array identity within this synchronous sample.
+    const standingHeights = new WeakMap<readonly (readonly number[])[], number>();
     const blocks = list.map((p) => {
       const bx = Math.floor(Number(p['x']));
       const by = Math.floor(Number(p['y']));
@@ -2992,6 +2996,24 @@ export class MineflayerBackend extends EventEmitter {
       const isAir = !b || name === 'air' || name === 'cave_air' || name === 'void_air';
       const properties = readBlockProperties(b);
       const replaceable = isReplaceableBlock(b);
+      // Preserve a non-cubic standable height from the actual collision
+      // shapes, rather than guessing from slab/step block names. The player's
+      // horizontal footprint at the cell center spans [0.2, 0.8].
+      const shapes = b?.shapes;
+      let standingHeight = shapes === undefined ? 0 : standingHeights.get(shapes);
+      if (standingHeight === undefined) {
+        standingHeight = 0;
+        for (const shape of shapes ?? []) {
+          const [minX, , minZ, maxX, maxY, maxZ] = shape;
+          if (minX !== undefined && minZ !== undefined && maxX !== undefined
+            && maxY !== undefined && maxZ !== undefined
+            && minX < 0.8 && maxX > 0.2 && minZ < 0.8 && maxZ > 0.2
+            && Number.isFinite(maxY)) {
+            standingHeight = Math.max(standingHeight, maxY);
+          }
+        }
+        if (shapes !== undefined) standingHeights.set(shapes, standingHeight);
+      }
       return {
         x: bx,
         y: by,
@@ -3003,6 +3025,7 @@ export class MineflayerBackend extends EventEmitter {
         replaceable,
         solid: !isAir && !replaceable && b.boundingBox === 'block',
         ...(b?.boundingBox ? { boundingBox: b.boundingBox } : {}),
+        ...(standingHeight > 0 && standingHeight !== 1 ? { standingHeight } : {}),
         liquid: /(?:^|:)(?:water|flowing_water|lava|flowing_lava|bubble_column)$/.test(name.toLowerCase()),
         ...(properties && Object.keys(properties).length > 0 ? { properties } : {}),
         ...(typeof b?.stateId === 'number' && Number.isInteger(b.stateId) ? { stateId: b.stateId } : {}),

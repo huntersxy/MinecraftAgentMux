@@ -62,6 +62,7 @@ export interface NormalizedBlockRecord {
   readonly solid: boolean;
   readonly known: boolean;
   readonly properties: unknown;
+  readonly standingHeight?: number;
 }
 
 export type PathBlockMap = Map<string, NormalizedBlockRecord>;
@@ -188,6 +189,8 @@ export interface PlanUnifiedPathOptions {
   readonly config?: PathfinderConfigInput | null;
   readonly bounds?: unknown;
   readonly blockedNodes?: ReadonlySet<string> | null;
+  /** Cells that may be traversed but were rejected as live arrival endpoints. */
+  readonly excludedGoalNodes?: ReadonlySet<string> | null;
   /**
    * Time source for `durationMs` and `timeBudgetMs`. Defaults to a zero clock,
    * which keeps planning deterministic and never expires the time budget;
@@ -297,6 +300,7 @@ export function normalizeBlockRecord(record: unknown = {}): NormalizedBlockRecor
     || isSoftObstructionBlock(record);
   const rawSolid = readField(record, 'solid');
   const properties = readField(record, 'properties');
+  const standingHeight = finiteNumberFrom(readField(record, 'standingHeight'), null);
   const solid = isOpenDoorOrGate
     ? false
     : rawSolid === undefined
@@ -311,6 +315,7 @@ export function normalizeBlockRecord(record: unknown = {}): NormalizedBlockRecor
     solid,
     known,
     properties: firstTruthy(properties) ?? null,
+    ...(standingHeight !== null && standingHeight > 0 ? { standingHeight } : {}),
   };
 }
 
@@ -335,6 +340,13 @@ export function makeBlockMap(records: unknown = []): PathBlockMap {
 
 function pointDistance(a: PathPosition, b: PathPosition): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+/** A voxel node denotes a standable cell, not its northwest floor corner. */
+function standingDistance(node: PathPosition, target: PathPosition, blocks?: PathBlockMap): number {
+  const support = blocks?.get(blockKey(node.x, node.y - 1, node.z));
+  const y = support?.standingHeight !== undefined ? support.y + support.standingHeight : node.y;
+  return Math.hypot(node.x + 0.5 - target.x, y - target.y, node.z + 0.5 - target.z);
 }
 
 function entityHostile(entity: unknown): boolean {
@@ -449,7 +461,7 @@ function resolveGoal(goal: unknown, start: PathPosition): ResolvedGoal | null {
   };
 }
 
-function goalSatisfied(pos: PathPosition, goal: ResolvedGoal): boolean {
+function goalSatisfied(pos: PathPosition, goal: ResolvedGoal, blocks: PathBlockMap): boolean {
   if (goal.requiredY !== null && Math.abs(pos.y - goal.requiredY) > goal.verticalTolerance) return false;
   if (goal.avoidPositions.length > 0 && standingNodeOverlapsFootprint(pos, goal.avoidPositions)) return false;
   if (goal.maxReach !== null && eyeDistanceToBlock(pos, goal, { centered: true }) > goal.maxReach) return false;
@@ -466,14 +478,16 @@ function goalSatisfied(pos: PathPosition, goal: ResolvedGoal): boolean {
         : goal.range !== 0 ? goal.range : 8;
       return Math.hypot(pos.x - goal.x, pos.z - goal.z) >= Math.max(1, wanted);
     }
+    case 'cell':
+      return pos.x === goal.x && pos.y === goal.y && pos.z === goal.z;
     case 'near':
-      return pointDistance(pos, goal) <= goal.range;
+      return standingDistance(pos, goal, blocks) <= goal.range;
     default:
       return pointDistance(pos, goal) <= Math.max(0.5, goal.range);
   }
 }
 
-function goalDistance(pos: PathPosition, goal: ResolvedGoal): number {
+function goalDistance(pos: PathPosition, goal: ResolvedGoal, blocks: PathBlockMap): number {
   let base: number;
   switch (goal.kind) {
     case 'y':
@@ -492,6 +506,9 @@ function goalDistance(pos: PathPosition, goal: ResolvedGoal): number {
       base = Math.max(0, wanted - Math.hypot(pos.x - goal.x, pos.z - goal.z));
       break;
     }
+    case 'near':
+      base = Math.max(0, standingDistance(pos, goal, blocks) - goal.range);
+      break;
     default:
       base = Math.max(0, pointDistance(pos, goal) - (goal.range || 0));
       break;
@@ -924,7 +941,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
           bounds: box,
           sampled: map.size,
           closest: s,
-          closestDistance: goalDistance(s, g),
+          closestDistance: goalDistance(s, g, map),
         };
       }
       startBreakPositions.push({ x: block.x, y: block.y, z: block.z, name: block.name });
@@ -973,11 +990,13 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
         bounds: box,
         sampled: map.size,
         closest: s,
-        closestDistance: goalDistance(s, g),
+        closestDistance: goalDistance(s, g, map),
       };
     }
   }
-  if (goalSatisfied(s, g)) {
+  const isGoal = (node: PathPosition): boolean =>
+    !options.excludedGoalNodes?.has(blockKey(node.x, node.y, node.z)) && goalSatisfied(node, g, map);
+  if (isGoal(s)) {
     return {
       ok: true,
       reason: 'ARRIVED',
@@ -1000,9 +1019,9 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
   const gScore = new Map<string, number>([[startKey, 0]]);
   const cameFrom = new Map<string, CameFromEntry>([[startKey, { parent: null, node: s }]]);
   const closed = new Set<string>();
-  open.push({ priority: goalDistance(s, g), key: startKey, node: s });
+  open.push({ priority: goalDistance(s, g, map), key: startKey, node: s });
   let expanded = 0;
-  let best: BestNode = { key: startKey, node: s, heuristic: goalDistance(s, g) };
+  let best: BestNode = { key: startKey, node: s, heuristic: goalDistance(s, g, map) };
   const partialCandidates = PARTIAL_PATH_BACKOFF_COEFFICIENTS.map((coefficient) => ({
     coefficient,
     score: best.heuristic,
@@ -1024,7 +1043,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
     if (!current || closed.has(current.key)) continue;
     closed.add(current.key);
     expanded++;
-    const h = goalDistance(current.node, g);
+    const h = goalDistance(current.node, g, map);
     const currentScore = gScore.get(current.key) ?? 0;
     if (h < best.heuristic) best = { key: current.key, node: current.node, heuristic: h };
     const distanceFromStart = pathDistanceFrom(s, current.node);
@@ -1037,7 +1056,7 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
         }
       }
     }
-    if (goalSatisfied(current.node, g)) {
+    if (isGoal(current.node)) {
       const path = reconstruct(cameFrom, current.key, s);
       return {
         ok: true,
@@ -1069,13 +1088,13 @@ export function planUnifiedPath(options: PlanUnifiedPathOptions = {}): PathResul
           ...(edge.place ? { place: edge.place } : {}),
         },
       });
-      open.push({ priority: tentative + goalDistance(edge.node, g), key, node: edge.node });
+      open.push({ priority: tentative + goalDistance(edge.node, g, map), key, node: edge.node });
     }
   }
   // Baritone executes the best safe segment when the loaded-world or time
   // budget ends before a long-distance goal. Replan from that segment end.
   // Keep this opt-in so local callers still receive a precise no-path result.
-  if (Boolean(cfg.survey) && !Boolean(cfg.allowPartialPath) && goalDistance(s, g) - best.heuristic >= 2) {
+  if (Boolean(cfg.survey) && !Boolean(cfg.allowPartialPath) && goalDistance(s, g, map) - best.heuristic >= 2) {
     const path = reconstruct(cameFrom, best.key, s);
     return {
       ok: true,
@@ -1189,8 +1208,10 @@ export function goalIsSatisfied(position: unknown, goal: unknown): boolean {
         : range !== 0 ? range : 8;
       return Math.hypot(pos.x - goalX, pos.z - goalZ) >= Math.max(1, distance);
     }
+    case 'cell':
+      return pos.x === goalX && pos.y === goalY && pos.z === goalZ;
     case 'near':
-      return pointDistance(pos, point) <= range;
+      return standingDistance(pos, point) <= range;
     default:
       return pointDistance(pos, point) <= Math.max(0.5, range);
   }
