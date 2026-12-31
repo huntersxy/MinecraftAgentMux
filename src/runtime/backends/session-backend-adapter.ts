@@ -2447,6 +2447,7 @@ export function createSessionBackendAdapter(
           y: ty,
           z: tz,
           expectedBlock: blockName,
+          ...(args.tool !== undefined ? { tool: args.tool } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         }, derived)));
         const result = ensureHostResult('dig', rawValue);
@@ -2489,7 +2490,7 @@ export function createSessionBackendAdapter(
         if (navService === null) return false;
         for (const mode of [
           { allowBreak: false, allowPlace: false, timeoutMs: 8000 },
-          { allowBreak: true, allowPlace: true, timeoutMs: 12000 },
+          ...(args.tool === undefined ? [{ allowBreak: true, allowPlace: true, timeoutMs: 12000 }] : []),
         ]) {
           try {
             const go = await navService.goto({

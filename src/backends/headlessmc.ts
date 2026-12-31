@@ -1835,6 +1835,9 @@ export class HeadlessMcBackend extends EventEmitter {
   }
 
   async interact(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if ((args['action'] === 'dig_block' || args['action'] === 'break_block') && args['tool'] !== undefined) {
+      throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Explicit digging tool selection is not supported by HeadlessMC');
+    }
     if (args['action'] === 'fill_fluid') {
       throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Verified fluid filling is not supported by HeadlessMC');
     }

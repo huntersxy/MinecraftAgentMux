@@ -331,6 +331,7 @@ export const digTool = defineTool({
     '挖掉 1 个方块（自动走近、自动换对应工具：泥土/沙子/沙砾/草方块→铲子，木头→斧，石头/矿石→镐；自动捡掉落物）。背包没有铲子时会自动切换空手/非耐久物品挖土，不会拿镐子硬挖耗镐耐久。target 三选一：{kind:"block",x,y,z}、{kind:"nearest",block:"dirt",radius:16}、{kind:"look"}（默认）。批量用 mc_survival 预设。',
   inputSchema: z.object({
     target: digTargetSchema.optional().describe('Block to dig; omit for the block under the crosshair'),
+    tool: z.string().trim().min(1).optional().describe('明确使用的主手物品 ID，例如 minecraft:shears；须在背包中、满足真实采收要求，失败不自动换工具（仅协议后端）'),
     holdMs: z.number().int().min(0).max(300000).optional().describe('Maximum hold time per block in ms'),
     allowDrop: z.boolean().optional().describe('Leave drops on the ground instead of collecting them (default false: automatically collect safely reachable dry drops after digging; no automatic swimming)'),
   }),
