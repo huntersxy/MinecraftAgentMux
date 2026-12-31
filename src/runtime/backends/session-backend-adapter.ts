@@ -35,6 +35,7 @@ import { defaultCombatKnowledge } from '../../modules/combat/ports.ts';
 import { normalizeChatArgs } from '../../shared/text-encoding.ts';
 import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, foodCandidateNames, inventoryItems, summarizeItems } from '../../modules/inventory/index.ts';
 import {
+  isAirBlockName,
   isContainerWithLid,
   isLiquidBlockName,
   isOpenableBlock,
@@ -1942,6 +1943,9 @@ export function createSessionBackendAdapter(
       }
       if (target.kind === 'block') {
         const fluidFill = target.fluidFill === true;
+        if (fluidFill && args.allowWaterApproach === true) {
+          throw invalidArgs('Explicit fluidFill cannot automatically approach water', {});
+        }
         if (target.expectedItem !== undefined && !fluidFill) {
           throw new AgentError(CODES.INVALID_ARGS, 'expectedItem requires fluidFill:true');
         }
@@ -1949,6 +1953,11 @@ export function createSessionBackendAdapter(
           throw new AgentError(CODES.INVALID_ARGS, 'fluidFill requires the top surface and cannot be combined with sneak or fishing');
         }
         const blockTargetItem = 'item' in target && typeof target.item === 'string' ? target.item : undefined;
+        const expectedPlacement = target.expectedBlock !== undefined ? normalizeBlockName(target.expectedBlock) : null;
+        if (expectedPlacement !== null && (expectedPlacement === '' || isAirBlockName(expectedPlacement) || isLiquidBlockName(expectedPlacement)
+          || !blockTargetItem?.trim() || !target.face || fluidFill || args.offhand === true)) {
+          throw invalidArgs('expectedBlock requires a non-fluid block ID, explicit item and face in the main hand', {});
+        }
         if (blockTargetItem !== undefined && blockTargetItem.trim() !== '') {
           const equip = raw.equip;
           if (equip === undefined) throw unsupportedCapability('use.blockEquip', 'equip');
@@ -1976,6 +1985,10 @@ export function createSessionBackendAdapter(
             }
           }
           const targetInteractive = isInteractiveBlock(targetBlockRow) && args.sneak !== true;
+          if (expectedPlacement !== null && targetInteractive) {
+            throw new AgentError(CODES.ACTION_FAILED, 'Explicit placement against an interactive block requires sneak:true',
+              { reason: 'USE_PLACEMENT_REQUIRES_SNEAK', target: targetPos });
+          }
           let heldItemName: string | undefined;
           const rawInventoryFn = raw.inventory;
           if (!targetInteractive && rawInventoryFn !== undefined) {
@@ -2020,41 +2033,185 @@ export function createSessionBackendAdapter(
             recordedPlacementPos = placePos;
           }
         }
+        // A block click is not an instruction to swim or build temporary
+        // scaffolding. Measure the selected face rather than the block centre
+        // so a reachable face below a bank does not trigger an unnecessary move.
+        const adjacent = offsetByBlockFace(targetPos, target.face);
+        const hit = {
+          x: (targetPos.x + adjacent.x) / 2 + 0.5,
+          y: (targetPos.y + adjacent.y) / 2 + 0.5,
+          z: (targetPos.z + adjacent.z) / 2 + 0.5,
+        };
+        const eyeDistance = (st: BackendStateSnapshot | null): number | null => st?.position
+          ? Math.hypot(st.position.x - hit.x, st.position.y + 1.62 - hit.y, st.position.z - hit.z)
+          : null;
+        const observation = (st: BackendStateSnapshot | null): Record<string, unknown> => ({
+          position: st?.position ?? null,
+          eyeDistance: eyeDistance(st),
+          inWater: st?.inWater ?? null,
+          headInWater: toBoolean(st?.raw['headInWater']),
+          inLava: st?.inLava ?? null,
+          onGround: st?.onGround ?? null,
+          health: st?.health ?? null,
+        });
         const stateFn = raw.state;
-        if (!fluidFill && stateFn !== undefined) {
+        const readApproachState = async (): Promise<BackendStateSnapshot | null> => {
+          if (stateFn === undefined) return null;
           try {
-            const st = normalizeBackendState(await runWithContext('use.state', ctx, clock, () => stateFn.call(raw)), 'state');
-            if (st?.position) {
-              const eyeDist = Math.hypot(
-                st.position.x - (targetPos.x + 0.5),
-                st.position.y + 1.62 - (targetPos.y + 0.5),
-                st.position.z - (targetPos.z + 0.5),
-              );
-              if (eyeDist > 4.2) {
-                const navService = navigationServices.values().next().value ?? null;
-                if (navService !== null) {
-                  for (const allowPlace of [false, true]) {
-                    try {
-                      const go = await navService.goto({
-                        target: { kind: 'position', x: targetPos.x, y: targetPos.y, z: targetPos.z },
-                        range: 2.5,
-                        allowBreak: false,
-                        allowPlace,
-                        timeoutMs: 20000,
-                      }, ctx);
-                      if (go.ok) break;
-                    } catch {
-                      // Try next fallback mode.
-                    }
-                  }
+            return normalizeBackendState(await runWithContext('use.state', ctx, clock, () => stateFn.call(raw)), 'state');
+          } catch {
+            assertContext('use.state', ctx, clock);
+            return null;
+          }
+        };
+        const dryOnly = args.allowWaterApproach !== true;
+        const dry = (st: BackendStateSnapshot | null): boolean => st !== null && st.inWorld !== false && st.position !== null
+          && st.inWater === false && st.raw['headInWater'] !== true && st.inLava !== true && st.dead !== true;
+        let approach: Record<string, unknown> | null = null;
+        if (!fluidFill) {
+          const before = await readApproachState();
+          const distance = eyeDistance(before);
+          approach = {
+            policy: dryOnly ? 'dry_only' : 'water_allowed',
+            attempted: false, clickAttempted: false, threshold: 4.2, hitPoint: hit,
+            before: observation(before), after: observation(before),
+            reason: distance === null ? 'STATE_UNAVAILABLE' : distance <= 4.2 ? 'WITHIN_APPROACH_DISTANCE' : 'APPROACH_NOT_ATTEMPTED',
+          };
+          if (distance !== null && distance > 4.2) {
+            const navService = navigationServices.values().next().value ?? null;
+            if (before?.inWorld === false || before?.dead === true || before?.inLava === true) {
+              approach['reason'] = 'USE_APPROACH_UNSAFE_STATE';
+              throw new AgentError(CODES.ACTION_FAILED, 'Cannot approach a block from an unsafe or disconnected state', { reason: approach['reason'], approach });
+            } else if (dryOnly && !dry(before)) {
+              approach['reason'] = 'DRY_APPROACH_REQUIRES_KNOWN_DRY_START';
+            } else if (!navService) {
+              approach['reason'] = 'NAVIGATION_UNAVAILABLE';
+            } else {
+              approach['attempted'] = true;
+              let danger: string | undefined;
+              try {
+                const go = await navService.goto({
+                  target: { kind: 'position', ...hit },
+                  range: 2.5,
+                  allowBreak: false, allowPlace: false,
+                  allowWater: !dryOnly, dryOnly,
+                  timeoutMs: 20000,
+                }, ctx);
+                approach['navigation'] = {
+                  ok: go.ok, reason: go.reason ?? go.error?.reason ?? go.error?.code ?? null,
+                  message: go.message ?? null, distance: go.distance ?? null,
+                  ...(go.taskId !== undefined ? { taskId: go.taskId } : {}),
+                };
+                approach['reason'] = go.ok ? 'APPROACH_REACHED' : 'APPROACH_NAVIGATION_FAILED';
+                danger = [go.reason, go.error?.reason, go.error?.code]
+                  .find(reason => reason?.startsWith('DANGER_') === true || reason === 'DEATH');
+              } catch (error) {
+                assertContext('use.approach', ctx, clock);
+                approach['reason'] = 'APPROACH_NAVIGATION_FAILED';
+                approach['navigation'] = { ok: false, message: errorMessageOf(error) };
+                if (error instanceof AgentError && isRecord(error.details) && typeof error.details['reason'] === 'string') {
+                  const code = error.details['reason'];
+                  if (code.startsWith('DANGER_') || code === 'DEATH') danger = code;
                 }
               }
+              const after = await readApproachState();
+              approach['after'] = observation(after);
+              if (danger !== undefined || !after?.position || after.inWorld === false || after.inLava === true
+                || after.dead === true || (dryOnly && !dry(after))) {
+                const reason = danger ?? (!after?.position ? 'USE_APPROACH_STATE_UNAVAILABLE'
+                  : dryOnly && (after.inWater === true || after.raw['headInWater'] === true) ? 'USE_APPROACH_UNSAFE_WATER'
+                    : 'USE_APPROACH_UNSAFE_STATE');
+                approach['reason'] = reason;
+                throw new AgentError(CODES.ACTION_FAILED, 'Stopped before clicking: automatic approach did not preserve the required safe state', { reason, approach });
+              }
             }
-          } catch {
-            // Fall through to direct interact; backend will report reach errors if still too far.
           }
         }
-        const value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
+        // Explicit placement is observed at the destination immediately
+        // before and after the one original click. Do not mistake a
+        // pre-existing block, a packet acknowledgement or item loss alone
+        // for a newly placed block.
+        interface PlacementSnapshot { readonly block: string | null; readonly stateId: number | null; readonly itemCount: number | null }
+        const placementItem = expectedPlacement !== null ? normalizeItemName(blockTargetItem) : null;
+        const placementPosition = offsetByBlockFace(targetPos, target.face);
+        const readPlacement = async (readCtx: ActionContext): Promise<PlacementSnapshot> => {
+          const blocksAt = raw.blocksAt;
+          let block: string | null = null;
+          let stateId: number | null = null;
+          if (blocksAt !== undefined) {
+            const rows = extractBlockRows(await runWithContext('use.placement.block', readCtx, clock,
+              () => blocksAt.call(raw, { positions: [placementPosition] })), 'use.placement.block');
+            const row = rows.find(r => {
+              const pos = normalizeBlockRecord(r);
+              return pos?.x === placementPosition.x && pos.y === placementPosition.y && pos.z === placementPosition.z;
+            });
+            const normalized = normalizeBlockRecord(row);
+            if (normalized?.known && isRecord(row)
+              && typeof (row['name'] ?? row['block'] ?? row['type']) === 'string') {
+              block = normalized.name;
+              stateId = readFiniteNumber(row, 'stateId');
+            }
+          }
+          const inventory = await readInventoryCounts(readCtx);
+          const countsKnown = isRecord(inventory.snapshot)
+            && (isRecord(inventory.snapshot['counts']) || Array.isArray(inventory.snapshot['items']));
+          return {
+            block, stateId,
+            itemCount: placementItem !== null && countsKnown ? inventory.counts[placementItem] ?? 0 : null,
+          };
+        };
+        const placement = { before: null as PlacementSnapshot | null, after: null as PlacementSnapshot | null };
+        const placementEvidence = (): Record<string, unknown> => {
+          const before = placement.before;
+          const after = placement.after;
+          const consumed = before?.itemCount !== null && before?.itemCount !== undefined
+            && after?.itemCount !== null && after?.itemCount !== undefined ? before.itemCount - after.itemCount : null;
+          const changed = before?.block !== null && before?.block !== undefined
+            && after?.block !== null && after?.block !== undefined ? before.block !== after.block : null;
+          return {
+            expectedBlock: expectedPlacement, item: placementItem, position: placementPosition,
+            before, after, blockChanged: changed, consumed,
+            verified: changed === true && after?.block === expectedPlacement && consumed !== null && consumed > 0,
+          };
+        };
+        const placementFailure = (reason: string, message: string): AgentError =>
+          new AgentError(CODES.ACTION_FAILED, message, { reason, placement: placementEvidence(), ...(approach !== null ? { approach } : {}) });
+        if (expectedPlacement !== null) {
+          try {
+            placement.before = await readPlacement({ ...ctx, deadlineMs: Math.min(clock.nowMs() + 1000, ctx.deadlineMs ?? Number.POSITIVE_INFINITY) });
+          } catch {
+            assertContext('use.placement.before', ctx, clock);
+            throw placementFailure('USE_PLACEMENT_STATE_UNAVAILABLE', 'Cannot observe destination and inventory before placement; no click sent');
+          }
+          if (placement.before.block === null || placement.before.itemCount === null || placement.before.itemCount <= 0) {
+            throw placementFailure('USE_PLACEMENT_STATE_UNAVAILABLE', 'Cannot confirm destination and available item before placement; no click sent');
+          }
+          if (placement.before.block === expectedPlacement) {
+            throw placementFailure('USE_PLACEMENT_ALREADY_PRESENT', 'The destination already contains the expected block; no click sent');
+          }
+        }
+        const verifyPlacement = async (): Promise<void> => {
+          const until = Math.min(clock.nowMs() + 1000, ctx.deadlineMs ?? Number.POSITIVE_INFINITY);
+          const observationCtx: ActionContext = { ...ctx, deadlineMs: until };
+          for (let i = 0; i < 7 && clock.nowMs() < until; i += 1) {
+            try {
+              placement.after = await readPlacement(observationCtx);
+              if (placementEvidence()['verified'] === true) return;
+              if (clock.nowMs() + 100 >= until) break;
+              await pause(100, observationCtx, 'use.placement.verify');
+            } catch {
+              assertContext('use.placement.verify', ctx, clock);
+              return;
+            }
+          }
+        };
+        // A failed path does not prove that the selected face is unreachable.
+        // Let the actual backend perform its normal reach/LOS check once, from
+        // the observed safe position. Preserve the approach evidence on error.
+        let value: RawBackendResult;
+        if (approach !== null) approach['clickAttempted'] = true;
+        try {
+          value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
           action: fluidFill ? 'fill_fluid' : 'use_block',
           x: target.x,
           y: target.y,
@@ -2066,22 +2223,44 @@ export function createSessionBackendAdapter(
             holdTicks: Math.min(20, Math.max(2, Math.round((args.holdMs ?? 350) / 50))),
             ...(blockTargetItem !== undefined ? { item: blockTargetItem } : {}),
             ...(target.expectedItem !== undefined ? { expectedItem: target.expectedItem } : {}),
-          } : blockTargetItem !== undefined ? { verifyFluidEffect: true } : {}),
+          } : blockTargetItem !== undefined && expectedPlacement === null ? { verifyFluidEffect: true } : {}),
         }, derived)));
+        } catch (error) {
+          if (expectedPlacement !== null) await verifyPlacement();
+          if ((approach !== null || expectedPlacement !== null) && error instanceof AgentError) {
+            error.details = { ...(isRecord(error.details) ? error.details : error.details !== undefined ? { backendDetails: error.details } : {}),
+              ...(approach !== null ? { approach } : {}),
+              ...(expectedPlacement !== null ? { placement: placementEvidence() } : {}),
+            };
+          }
+          throw error;
+        }
         const hostResult = ensureHostResult('use', value);
+        if (expectedPlacement !== null) {
+          await verifyPlacement();
+          if (isRecord(hostResult) && hostResult['ok'] === false) {
+            throw placementFailure('USE_PLACEMENT_BACKEND_REJECTED', 'The backend reported a placement failure. Inspect the observed destination and inventory before retrying.');
+          }
+          if (placementEvidence()['verified'] !== true) {
+            throw placementFailure('USE_PLACEMENT_NOT_CONFIRMED', 'Click sent, but the expected new block and item consumption were not both confirmed. Inspect the actual destination before retrying.');
+          }
+          zoneGuard?.recordSelfPlacement?.(placementPosition);
+          return { ...(isRecord(hostResult) ? hostResult : { result: hostResult }), ok: true, placed: true,
+            placedPosition: placementPosition, placement: placementEvidence(), ...(approach !== null ? { approach } : {}) };
+        }
         if (isRecord(hostResult) && hostResult['ok'] !== false && !fluidFill) {
           const explicitPlaced = normalizeVec3(hostResult['placedPosition'])
             ?? (hostResult['placed'] === true ? normalizeVec3(hostResult['position']) : null);
           if (explicitPlaced !== null) {
             zoneGuard?.recordSelfPlacement?.(explicitPlaced);
           } else if (recordedPlacementPos !== null
-            && hostResult['filled'] !== true && hostResult['fluidEffect'] === undefined) {
+            && hostResult['filled'] !== true && hostResult['fluidEffect'] === undefined && hostResult['adjacentBlockChanged'] !== false) {
             zoneGuard?.recordSelfPlacement?.(recordedPlacementPos);
           } else if (hostResult['placed'] === true) {
             zoneGuard?.recordSelfPlacement?.(offsetByBlockFace(targetPos, target.face));
           }
         }
-        return hostResult;
+        return approach !== null && isRecord(hostResult) ? { ...hostResult, approach } : hostResult;
       }
 
       const offhand = args.offhand === true;
