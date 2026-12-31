@@ -9,6 +9,7 @@
  * Recipe packet decoding/bypass is shared with `src/runtime/session/compat.ts`.
  */
 import { errorMessage, isRecord, type UnknownRecord } from './util.ts';
+import type { CompatBlockStateCache } from './compat-block-state-cache.ts';
 
 export {
   declareRecipesPacketId,
@@ -119,7 +120,7 @@ interface ClientLike {
  * non-diggable cubes (preventing physics fall-through on modded servers) and
  * open doors are treated as passable.
  */
-export function installModdedBlockCompat(botValue: unknown): ModdedBlockCompatHandle | null {
+export function installModdedBlockCompat(botValue: unknown, stateCache?: CompatBlockStateCache): ModdedBlockCompatHandle | null {
   if (!isRecord(botValue)) return null;
   const bot = botValue as unknown as BotLikeForModdedCompat;
   if (typeof bot.blockAt !== 'function' || bot._mcAgentModdedBlockCompat !== undefined) return null;
@@ -146,6 +147,18 @@ export function installModdedBlockCompat(botValue: unknown): ModdedBlockCompatHa
       b['shapes'] = [[0, 0, 0, 1, 1, 1]];
     }
     const blockName = typeof b['name'] === 'string' ? b['name'] : '';
+    // The bridge resolves the exact wire ID, not the default block state.
+    // Only the already-supported openable family needs automatic discovery
+    // during physics. Arbitrary mod states resolve through explicit detailed
+    // observations and interactions; terrain scans never queue all their IDs.
+    const openable = /(?:_door|_fence_gate|_trapdoor)$/i.test(blockName);
+    const resolved = stateCache?.lookup(stateId, blockName, openable) ?? null;
+    if (resolved !== null) {
+      b['_properties'] = { ...resolved };
+      b['properties'] = resolved;
+      b['_mcAgentStateProperties'] = resolved;
+      if (resolved['waterlogged'] !== undefined) b['isWaterlogged'] = resolved['waterlogged'] === 'true';
+    }
     if (/(?:_door|_fence_gate)$/i.test(blockName)) {
       let properties: unknown = null;
       const getProps = b['getProperties'];
@@ -156,7 +169,11 @@ export function installModdedBlockCompat(botValue: unknown): ModdedBlockCompatHa
       } catch {
         properties = b['properties'];
       }
-      if (isRecord(properties) && (properties['open'] === true || properties['open'] === 'true')) {
+      // Modded properties must be authoritative; missing state data keeps the
+      // conservative collision. Preserve native decoded vanilla properties.
+      const modded = blockName.includes(':') && !blockName.startsWith('minecraft:');
+      const open = modded ? resolved?.['open'] : isRecord(properties) ? properties['open'] : undefined;
+      if (open === true || open === 'true') {
         b['boundingBox'] = 'empty';
         b['shapes'] = [];
         b['diggable'] = false;
