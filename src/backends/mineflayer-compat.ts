@@ -175,7 +175,10 @@ export function installModdedBlockCompat(botValue: unknown, stateCache?: CompatB
       const open = modded ? resolved?.['open'] : isRecord(properties) ? properties['open'] : undefined;
       if (open === true || open === 'true') {
         b['boundingBox'] = 'empty';
-        b['shapes'] = [];
+        // Vanilla doors retain their genuine thin open-leaf collision. A
+        // client pretending the swung leaf is empty can move along a line
+        // that the server rejects. Keep the existing modded gate fallback.
+        if (modded || !/_door$/i.test(blockName)) b['shapes'] = [];
         b['diggable'] = false;
       }
     }
