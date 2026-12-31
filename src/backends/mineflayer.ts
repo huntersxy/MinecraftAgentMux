@@ -4847,6 +4847,58 @@ export class MineflayerBackend extends EventEmitter {
         const adjacentNameBefore = adjacentBlockBefore?.name ?? null;
         const adjacentStateIdBefore = adjacentBlockBefore?.stateId ?? null;
         const interactiveTarget = !wantSneak && isSneakPlaceTargetBlock(block);
+        // A water bucket may fill the clicked block's own waterlogged state
+        // instead of placing a water block in the adjacent cell.
+        const verifyWaterPour = heldBefore === 'water_bucket' && !interactiveTarget;
+        interface WaterCell {
+          readonly name: string | null;
+          readonly stateId: number | null;
+          readonly waterlogged: boolean | null;
+          readonly level: number | null;
+        }
+        const readWaterCell = async (position: Vec3Like): Promise<WaterCell> => {
+          let live = bot.blockAt(position);
+          if (live?.name && typeof live.stateId === 'number' && live.name.includes(':') && !live.name.startsWith('minecraft:')) {
+            await finishWithin(this._compatBlockStates?.ensure(live.stateId, live.name), 700).catch((): boolean => false);
+            live = bot.blockAt(position);
+          }
+          const name = live?.name ? normalizeItemName(live.name) : null;
+          const modded = name?.includes(':') === true;
+          const stateId = typeof live?.stateId === 'number' && Number.isInteger(live.stateId) ? live.stateId : null;
+          const properties = !modded || live?._mcAgentStateProperties !== undefined ? readBlockProperties(live) : null;
+          const value = properties?.['waterlogged'];
+          const rawLevel = properties?.['level'];
+          const parsedLevel = typeof rawLevel === 'number' ? rawLevel : typeof rawLevel === 'string' && /^(?:[0-9]|1[0-5])$/.test(rawLevel) ? Number(rawLevel) : null;
+          const level = name === 'water' && parsedLevel !== null && Number.isInteger(parsedLevel) && parsedLevel >= 0 && parsedLevel <= 15 ? parsedLevel : null;
+          return { name, stateId, waterlogged: value === true || value === 'true' ? true : value === false || value === 'false' ? false : null, level };
+        };
+        const readWaterInventory = async (): Promise<{ waterBucket: number | null; emptyBucket: number | null; synchronized: boolean }> => {
+          const inventory = bot.inventory;
+          if (!inventory?.slots || bot.currentWindow) return { waterBucket: null, emptyBucket: null, synchronized: false };
+          const synchronized = bot._syncWindow ? await finishWithin(bot._syncWindow(inventory), 2000).catch((): boolean => false) : true;
+          const counts = this._inventoryItemCounts(bot);
+          return { waterBucket: counts.get('water_bucket') ?? 0, emptyBucket: counts.get('bucket') ?? 0, synchronized };
+        };
+        const readWaterPour = async (): Promise<{ target: WaterCell; adjacent: WaterCell; inventory: Awaited<ReturnType<typeof readWaterInventory>> }> => {
+          const [targetCell, adjacentCell, inventory] = await Promise.all([
+            readWaterCell(target),
+            adjacentForPillar ? readWaterCell(adjacentForPillar) : Promise.resolve({ name: null, stateId: null, waterlogged: null, level: null }),
+            readWaterInventory(),
+          ]);
+          return { target: targetCell, adjacent: adjacentCell, inventory };
+        };
+        const waterBefore = verifyWaterPour ? await readWaterPour() : null;
+        if (waterBefore !== null && (!adjacentForPillar || waterBefore.target.name === null || waterBefore.target.stateId === null
+          || waterBefore.adjacent.name === null || waterBefore.adjacent.stateId === null
+          || waterBefore.target.name !== normalizeItemName(block.name) || waterBefore.target.stateId !== beforeStateId
+          || waterBefore.adjacent.name !== normalizeItemName(adjacentNameBefore) || waterBefore.adjacent.stateId !== adjacentStateIdBefore
+          || !waterBefore.inventory.synchronized || waterBefore.inventory.waterBucket === null || waterBefore.inventory.waterBucket <= 0
+          || normalizeItemName(bot.heldItem?.name ?? '') !== heldBefore)) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Cannot verify water bucket destination and inventory before pouring; no click sent', {
+            reason: 'WATER_POUR_STATE_UNAVAILABLE', target: posObj(target), before: waterBefore,
+          });
+        }
+
         if (isFluidContainer && !interactiveTarget && !isCollectibleFluid) {
           const waterSources = this._nearbyWaterSources(bot, 10, 5);
           const nearest = waterSources[0] ?? null;
@@ -4981,7 +5033,7 @@ export class MineflayerBackend extends EventEmitter {
               ? 'powder_snow'
               : null;
         if (!pillared) await this._waitTicks(4);
-        if (fillingContainer || isFilledBucket || verifyFluidEffect) {
+        if (fillingContainer || (isFilledBucket && !verifyWaterPour) || verifyFluidEffect) {
           await this._syncUseInventory(bot);
         }
         const checkFillDelta = (): { added: { name: string; count: number }[]; removed: { name: string; count: number }[] } => invBeforeFill !== null
@@ -5013,7 +5065,47 @@ export class MineflayerBackend extends EventEmitter {
           return adjNow === expectedFluid;
         };
         const isBucketConsumed = (): boolean => isFilledBucket && normalizeItemName(bot.heldItem?.name ?? '') !== heldBefore;
-        if (isFilledBucket && !interactiveTarget && !isBucketAtTarget() && !isBucketConsumed()) {
+        let waterAfter = waterBefore !== null ? await readWaterPour() : null;
+        const firstWaterAfter = waterAfter;
+        const waterEvidence = (): UnknownRecord | null => {
+          if (waterBefore === null || waterAfter === null) return null;
+          const b = waterBefore;
+          const a = waterAfter;
+          const waterlogged = b.target.name !== null && b.target.name === a.target.name
+            && b.target.stateId !== null && a.target.stateId !== null && b.target.stateId !== a.target.stateId
+            && b.target.waterlogged === false && a.target.waterlogged === true;
+          // A bucket can replace existing flowing water with a source in
+          // the exact destination cell; existing sources or unknown levels
+          // are not evidence of a newly poured source.
+          const adjacentWater = b.adjacent.name !== null && a.adjacent.name === 'water' && a.adjacent.level === 0
+            && (b.adjacent.name !== 'water' || (b.adjacent.level !== null && b.adjacent.level > 0))
+            && b.adjacent.stateId !== null && a.adjacent.stateId !== null && b.adjacent.stateId !== a.adjacent.stateId;
+          const consumed = b.inventory.waterBucket !== null && a.inventory.waterBucket !== null ? b.inventory.waterBucket - a.inventory.waterBucket : null;
+          const emptyAdded = b.inventory.emptyBucket !== null && a.inventory.emptyBucket !== null ? a.inventory.emptyBucket - b.inventory.emptyBucket : null;
+          const verified = b.inventory.synchronized && a.inventory.synchronized && consumed !== null && consumed > 0 && emptyAdded !== null && emptyAdded > 0
+            && (waterlogged || adjacentWater);
+          return { before: b, after: a, ...(firstWaterAfter !== a ? { firstAfter: firstWaterAfter } : {}), waterlogged, adjacentWater, consumed, emptyAdded, verified };
+        };
+        const waterUnchanged = (): boolean => {
+          if (waterBefore === null || waterAfter === null) return false;
+          return waterBefore.inventory.synchronized && waterAfter.inventory.synchronized
+            && waterBefore.inventory.waterBucket !== null && waterBefore.inventory.waterBucket === waterAfter.inventory.waterBucket
+            && waterBefore.inventory.emptyBucket !== null && waterBefore.inventory.emptyBucket === waterAfter.inventory.emptyBucket
+            && waterBefore.target.name !== null && waterBefore.target.name === waterAfter.target.name
+            && waterBefore.target.stateId !== null && waterBefore.target.stateId === waterAfter.target.stateId
+            && waterBefore.adjacent.name !== null && waterBefore.adjacent.name === waterAfter.adjacent.name
+            && waterBefore.adjacent.stateId !== null && waterBefore.adjacent.stateId === waterAfter.adjacent.stateId
+            && normalizeItemName(bot.heldItem?.name ?? '') === heldBefore;
+        };
+        // Briefly allow delayed world/inventory packets to converge. A
+        // successful first observation is returned without any extra wait.
+        const firstWaterUnchanged = waterUnchanged();
+        if (waterBefore !== null && waterEvidence()?.['verified'] !== true) {
+          await finishWithin(this._waitTicks(2), 300).catch((): boolean => false);
+          waterAfter = await readWaterPour();
+        }
+        const canRetryBucket = verifyWaterPour ? firstWaterUnchanged && waterUnchanged() : !isBucketAtTarget() && !isBucketConsumed();
+        if (isFilledBucket && !interactiveTarget && canRetryBucket) {
           const eyePos = new Vec3(entity.position.x, entity.position.y + 1.62, entity.position.z);
           if (faceVec) {
             const dot = (eyePos.x - hitPoint.x) * faceVec.x
@@ -5044,11 +5136,21 @@ export class MineflayerBackend extends EventEmitter {
             /* ignore */
           }
           await this._waitTicks(2).catch((): void => undefined);
-          if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
+          if (verifyWaterPour) {
+            waterAfter = await readWaterPour();
+          } else if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
             await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
           }
         }
-        if (isFilledBucket && !interactiveTarget && !isBucketAtTarget()) {
+        const pouredWater = waterEvidence();
+        if (verifyWaterPour && pouredWater?.['verified'] !== true) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Water pour not confirmed: inspect destination and inventory before retrying', {
+            reason: 'WATER_POUR_NOT_CONFIRMED', target: posObj(target),
+            ...(adjacentForPillar ? { adjacentTarget: posObj(adjacentForPillar) } : {}),
+            waterPlacement: pouredWater,
+          });
+        }
+        if (isFilledBucket && !verifyWaterPour && !interactiveTarget && !isBucketAtTarget()) {
           if (isBucketConsumed()) {
             throw new AgentError(
               CODES.ACTION_FAILED,
@@ -5160,6 +5262,7 @@ export class MineflayerBackend extends EventEmitter {
           action,
           ok: true,
           used: true,
+          ...(pouredWater !== null ? { fluidEffect: 'block', waterPlacement: pouredWater } : {}),
           ...(verifyFluidEffect ? {
             fluidEffect: fluidTargetChanged || fluidAdjacentChanged ? 'block' : 'inventory',
             inventoryChanges: fluidChanges,

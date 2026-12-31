@@ -53,6 +53,8 @@
 
 **显式放置核验**：普通 `mc_use` 的 `used:true` 表示已发送右键交互，不保证新方块放置成功。对于确切的单个目的格，可以用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"dirt",expectedBlock:"dirt"}})`；必须指定物品、点击面、主手（与 fluidFill 互斥）。目的格为所点支撑方块的指定面相邻格（对交互容器贴面放置需 `sneak:true`）。实际点击前后检查目的块和背包物品；只有旧块不同、新块名称与预期匹配且物品真实净减才返回 `placed:true`，并记录此确证位置。已是预期块时直接返回 `USE_PLACEMENT_ALREADY_PRESENT`；无新方块、仅消耗物品、创意模式不消耗物品或观测不充分时返回 `USE_PLACEMENT_NOT_CONFIRMED` 或状态不可用错误，携带 `placement.before/after/consumed`。块与物品计数独立并行观察，点击前最多 3 秒、点击后最多 4.8 秒且最多 7 轮，受调用总截止时间限制；同轮双方证据齐全立即返回。若一侧观测失败，不丢弃另一侧已知值；`blockMatchesExpected`、`consumptionConfirmed` 分别报告确认状态（未知为 null），`lastKnownBlock/lastKnownItemCount` 仅供诊断，不能代替同轮证据。方块名称按实际 ID 精确核验，壁面/地面等变体不相互替代。底层原有触及、视线等错误仍保留，附核验信息。不自动重发点击；先观察再决定。多方块结构仅核验指定中心格和物品消耗，其他组成方块仍需独立观察。
 
+**普通水桶倒水（Mineflayer）**：`mc_use({target:{kind:"block",x,y,z,face:"up",item:"water_bucket"}})` 对非交互目标倒水须指定面。成功核验 `waterPlacement`：指定目标本体的真实 `waterlogged:false→true` 且同方块 ID、stateId 改变，或者指定面的相邻格出现新静止水源（可由非水方块变成 `water`、level=0，也可由已知 level>0 的流水变成 level=0；必须有实际 stateId 变化）；同时必须观察水桶净减少和空桶净增加。初次观察未确认时只做有界复核，只有两次均完整观测、目标和相邻格状态及两桶计数均未变且主手仍为水桶，才允许原有的一次物品使用备用动作。任一实际变化、超时或未知均不自动重试。返回前后状态、首次观察（如有复核）、消耗及空桶增量；未确认时返回 `WATER_POUR_NOT_CONFIRMED` 或前置状态不可用错误，请检查实际水源及背包再决定。此前已水浸、邻格既有静止水源、未知 level 或只消耗桶均不足以证明新的倒水效果。取水及其他液体容器保留原路径。
+
 **显式装液（Mineflayer / 协议适配模式）**：模组液体容器不一定走方块交互事件。使用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"容器ID",fluidFill:true,expectedItem:"预期装液后的物品ID"},holdMs:350})`。仅接受可达、无遮挡的静止水/岩浆源，不自动寻路或重复右键；支持已有 `offhand` 参数。发送一次视线物品使用，并同时核验输入物品净减少及另一物品净增加；`expectedItem` 可选，建议填写以排除无关拾取。未观察到转换则返回 `FLUID_FILL_NOT_CONFIRMED`（包含实际背包差值，先重新观察再决定下一步），同 ID 仅改变 NBT/组件等情况也不会被猜成成功。普通 `target: block` 仍使用原方块交互逻辑；协议端对液体明确指定物品却未观测到背包或方块效果时返回 `USE_FLUID_EFFECT_UNCONFIRMED`，不会自动执行额外的物品使用。HeadlessMC 暂不支持显式装液，返回能力错误。
 
 
