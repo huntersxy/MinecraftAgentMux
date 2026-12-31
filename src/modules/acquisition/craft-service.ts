@@ -711,6 +711,7 @@ class DefaultCraftService implements CraftService {
           null,
           sub.produces,
           subYield,
+          sub.preferredIngredients,
         );
         steps.push({
           step: 'sub_craft',

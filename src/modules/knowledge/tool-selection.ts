@@ -168,7 +168,7 @@ export function isDurabilityItem(item: unknown, ctx: ToolSelectionContext = {}):
 
 function requiredHarvestTools(block: unknown): Record<string, unknown> | null {
   const tools = lookup(block, 'harvestTools');
-  return tools && typeof tools === 'object' && Object.keys(tools).length ? (tools as Record<string, unknown>) : null;
+  return tools && typeof tools === 'object' ? (tools as Record<string, unknown>) : null;
 }
 
 function hasHarvestTool(required: Record<string, unknown> | null, itemId: unknown): boolean {

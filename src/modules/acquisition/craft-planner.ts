@@ -109,6 +109,7 @@ interface AllocationPlan {
   readonly subCraftSteps: SubCraftStep[];
   readonly ingredients: IngredientBreakdown[];
   readonly missingMaterials: MissingMaterial[];
+  readonly subCraftSearchLimited?: boolean;
 }
 
 interface EvaluateRecipeArgs {
@@ -277,9 +278,11 @@ function buildDynamicSubRecipes(
     ...BUILTIN_SUB_RECIPES,
     ...(subRecipesMap ?? {}),
   };
-  out['stick'] = [
-    { resultCount: 4, requiresTable: false, ingredients: [{ choices: planks, count: 2 }] },
-  ];
+  if (!subRecipesMap?.['stick']) {
+    out['stick'] = [
+      { resultCount: 4, requiresTable: false, ingredients: [{ choices: planks, count: 2 }] },
+    ];
+  }
   for (const p of planks) {
     if (!out[p] && p.endsWith('_planks')) {
       out[p] = [
@@ -323,6 +326,123 @@ function expandRecipeWoodChoices(
   return { ...recipe, ingredients: expanded.map((entry) => entry.ingredient) };
 }
 
+// Intermediate recipes are deliberately bounded: recipe graphs may contain
+// reversible compression recipes, and broad modded tags can branch widely.
+const MAX_SUB_CRAFT_DEPTH = 6;
+const MAX_SUB_CRAFT_TRIALS = 512;
+
+interface CraftAllocationState {
+  inv: Record<string, number>;
+  containers: WorkingContainer[];
+  readonly withdrawals: ContainerMaterialUse[];
+  readonly steps: SubCraftStep[];
+}
+
+interface RecursiveAllocation extends MaterialAllocation {
+  readonly selectedItems: string[];
+}
+
+function allocateWithSubCraft(
+  choices: readonly string[],
+  need: number,
+  state: CraftAllocationState,
+  recipes: SubRecipesMap | null | undefined,
+  allowSubCraft: boolean,
+  ancestors: ReadonlySet<string>,
+  budget: { remaining: number; limited: boolean },
+): RecursiveAllocation {
+  const direct = allocateMaterial(choices, need, state.inv, state.containers, state.withdrawals);
+  const selectedItems = [...direct.usedFromInv, ...direct.usedFromContainers].map((use) => use.item);
+  let missing = direct.remaining;
+  if (!allowSubCraft || missing <= 0) return { ...direct, selectedItems };
+  const hasCandidate = (choice: string): boolean => !ancestors.has(choice)
+    && (recipes?.[choice] ?? BUILTIN_SUB_RECIPES[choice] ?? []).length > 0;
+  if (ancestors.size > MAX_SUB_CRAFT_DEPTH || budget.remaining <= 0) {
+    if (choices.some(hasCandidate)) budget.limited = true;
+    return { ...direct, selectedItems };
+  }
+
+  for (const choice of choices) {
+    if (missing <= 0) break;
+    if (ancestors.has(choice)) continue;
+    if (budget.remaining <= 0) {
+      if (hasCandidate(choice)) budget.limited = true;
+      continue;
+    }
+    const nestedAncestors = new Set([...ancestors, choice]);
+    for (const sub of recipes?.[choice] ?? BUILTIN_SUB_RECIPES[choice] ?? []) {
+      if (missing <= 0) break;
+      if (!sub.ingredients?.length) continue;
+      if (budget.remaining <= 0) {
+        budget.limited = true;
+        break;
+      }
+      const yieldCount = Math.max(1, Number(sub.resultCount) || 1);
+      const subIngredients = sub.ingredients.map((ingredient) => ({
+        choices: [...new Set(ingredient.choices.map(normalizeItemName).filter(Boolean))],
+        count: Number(ingredient.count) || 1,
+      })).sort((a, b) => a.choices.length - b.choices.length);
+
+      const tryOps = (ops: number): boolean => {
+        if (budget.remaining <= 0) {
+          budget.limited = true;
+          return false;
+        }
+        budget.remaining -= 1;
+        const trial: CraftAllocationState = {
+          inv: cloneCounts(state.inv),
+          containers: cloneContainers(state.containers),
+          withdrawals: [],
+          steps: [],
+        };
+        const usedItems: string[] = [];
+        for (const ingredient of subIngredients) {
+          const allocated = allocateWithSubCraft(
+            ingredient.choices, ingredient.count * ops, trial, recipes,
+            allowSubCraft, nestedAncestors, budget,
+          );
+          if (allocated.remaining !== 0) return false;
+          usedItems.push(...allocated.selectedItems);
+        }
+        // Any dependency was appended first. Failed trials never consume
+        // stock, schedule a withdrawal, or leave an executable partial step.
+        state.inv = trial.inv;
+        state.containers = trial.containers;
+        state.withdrawals.push(...trial.withdrawals);
+        state.steps.push(...trial.steps);
+        const produces = ops * yieldCount;
+        state.steps.push({
+          item: choice,
+          craftOps: ops,
+          produces,
+          requiresTable: Boolean(sub.requiresTable),
+          preferredIngredients: [...new Set(usedItems)],
+        });
+        if (produces > missing) state.inv[choice] = (state.inv[choice] ?? 0) + produces - missing;
+        missing = Math.max(0, missing - produces);
+        selectedItems.push(choice);
+        return true;
+      };
+
+      // Try the complete recursive bill first. If it cannot be met, retain
+      // the previous direct-stock partial allocation rather than losing it.
+      const desiredOps = Math.ceil(missing / yieldCount);
+      if (tryOps(desiredOps)) continue;
+      let directOps = desiredOps;
+      for (const ingredient of subIngredients) {
+        let available = 0;
+        for (const key of ingredient.choices) {
+          available += state.inv[key] ?? 0;
+          for (const c of state.containers) available += c.counts[key] ?? 0;
+        }
+        directOps = Math.min(directOps, Math.floor(available / ingredient.count));
+      }
+      if (directOps > 0 && directOps !== desiredOps) tryOps(directOps);
+    }
+  }
+  return { ...direct, remaining: missing, selectedItems };
+}
+
 function evaluateOneRecipe({
   recipe,
   desiredCount,
@@ -342,73 +462,28 @@ function evaluateOneRecipe({
   ingredients.sort((a, b) => a.choices.length - b.choices.length);
 
   const allocate = (entries: readonly ContainerEntry[]): AllocationPlan => {
-    let inv = cloneCounts(inventoryCounts);
-    let containers = cloneContainers(entries);
-    const withdrawals: ContainerMaterialUse[] = [];
-    const subCraftSteps: SubCraftStep[] = [];
+    const state: CraftAllocationState = {
+      inv: cloneCounts(inventoryCounts),
+      containers: cloneContainers(entries),
+      withdrawals: [],
+      steps: [],
+    };
+    const budget = { remaining: MAX_SUB_CRAFT_TRIALS, limited: false };
+    const ancestors = new Set([normalizeItemName(recipe.result)]);
     const missingMaterials: MissingMaterial[] = [];
     const breakdown: IngredientBreakdown[] = [];
 
     for (const { index, choices, need } of ingredients) {
       // Flexible modded ingredients often list a namespaced substitute before
-      // the vanilla item. Report the choice that was actually available, then
-      // fall back to the vanilla-looking choice for a useful gather hint.
+      // the vanilla item. Report the choice actually allocated when possible.
       const item = choices.find((choice) => !choice.includes(':')) ?? choices[0] ?? 'unknown';
-      const alloc = allocateMaterial(choices, need, inv, containers, withdrawals);
-      let missing = alloc.remaining;
-      if (missing > 0 && allowSubCraft) {
-        for (const choice of choices) {
-          if (missing <= 0) break;
-          const subList = subRecipesMap?.[choice] ?? BUILTIN_SUB_RECIPES[choice] ?? [];
-          for (const sub of subList) {
-            if (missing <= 0) break;
-            const subIngredients = sub.ingredients;
-            if (!subIngredients?.length) break;
-            const yieldCount = Math.max(1, Number(sub.resultCount) || 1);
-            let ops = Math.ceil(missing / yieldCount);
-            // Bound the trial by available stock. Several wood types can
-            // contribute to one flexible ingredient without claiming the same log twice.
-            for (const si of subIngredients) {
-              let available = 0;
-              for (const key of si.choices.map(normalizeItemName)) {
-                available += inv[key] ?? 0;
-                for (const c of containers) available += c.counts[key] ?? 0;
-              }
-              ops = Math.min(ops, Math.floor(available / (Number(si.count) || 1)));
-              if (!ops) break;
-            }
-            if (!ops) continue;
-            const trial = cloneCounts(inv);
-            const chests = cloneContainers(containers);
-            const take: ContainerMaterialUse[] = [];
-            const possible = subIngredients.every((si) =>
-              allocateMaterial(
-                si.choices.map(normalizeItemName),
-                (Number(si.count) || 1) * ops,
-                trial,
-                chests,
-                take,
-              ).remaining === 0,
-            );
-            if (!possible) continue;
-            inv = trial;
-            containers = chests;
-            withdrawals.push(...take);
-            const produces = ops * yieldCount;
-            subCraftSteps.push({
-              item: choice,
-              craftOps: ops,
-              produces,
-              requiresTable: Boolean(sub.requiresTable),
-            });
-            if (produces > missing) inv[choice] = (inv[choice] ?? 0) + produces - missing;
-            missing = Math.max(0, missing - produces);
-          }
-        }
-      }
+      const alloc = allocateWithSubCraft(
+        choices, need, state, subRecipesMap, allowSubCraft, ancestors, budget,
+      );
+      const missing = alloc.remaining;
       const fromInventory = alloc.usedFromInv.reduce((sum, use) => sum + use.count, 0);
       const fromContainers = alloc.usedFromContainers.reduce((sum, use) => sum + use.count, 0);
-      const reportedItem = alloc.usedFromInv[0]?.item ?? alloc.usedFromContainers[0]?.item ?? item;
+      const reportedItem = alloc.selectedItems[0] ?? item;
       breakdown[index] = {
         item: reportedItem,
         choices,
@@ -430,10 +505,11 @@ function evaluateOneRecipe({
       }
     }
     return {
-      withdrawPlan: groupWithdrawals(withdrawals),
-      subCraftSteps,
+      withdrawPlan: groupWithdrawals(state.withdrawals),
+      subCraftSteps: state.steps,
       ingredients: breakdown,
       missingMaterials,
+      ...(missingMaterials.length > 0 && budget.limited ? { subCraftSearchLimited: true } : {}),
     };
   };
 
@@ -737,9 +813,13 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     }
     options.push({
       id: 'gather_missing',
-      label: `Gather missing materials (${missingSummary})`,
+      label: bestRecipe.subCraftSearchLimited
+        ? `Resolve unplanned materials (${missingSummary})`
+        : `Gather missing materials (${missingSummary})`,
       feasible: true,
-      summary: `Missing ${missingSummary}. Follow gatherHints (mine / smelt / collect) then re-run mc_craft.`,
+      summary: bestRecipe.subCraftSearchLimited
+        ? `Could not plan ${missingSummary} within the sub-craft search bounds. A different recipe or explicit intermediate craft may be feasible.`
+        : `Missing ${missingSummary}. Follow gatherHints (mine / smelt / collect) then re-run mc_craft.`,
       missingMaterials: bestRecipe.missingMaterials,
       suggestedCall,
     });

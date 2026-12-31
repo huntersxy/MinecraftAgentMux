@@ -4112,6 +4112,13 @@ export class MineflayerBackend extends EventEmitter {
     }
     if (harvest && (plan.missingHarvestTool
       || (typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)))) {
+      // A legacy registry cannot enumerate all modded harvest tools. If
+      // the server has confirmed the current stack can collect this exact
+      // block, keep that stack rather than attempting to unequip it.
+      if (srvInfo?.['canHarvestDrops'] === true
+          && normalizeItemName(srvInfo['block']) === normalizeItemName(block.name)) {
+        return { tool: plan.heldName ?? 'bare_hand', restoreQuickBarSlot: null };
+      }
       throw new AgentError(
         CODES.ACTION_FAILED,
         `No held or inventory tool can harvest ${block.name ?? 'block'}${plan.heldName ? ` (currently holding ${plan.heldName})` : ''}`,
@@ -4922,6 +4929,17 @@ export class MineflayerBackend extends EventEmitter {
             await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
           }
           const srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
+          // Dig-speed was obtained for the currently equipped stack (cache
+          // checks the held item). The server can impose state-specific or
+          // modded drop requirements not represented by the local registry.
+          if (harvest && srvDigInfo?.['canHarvestDrops'] === false
+              && normalizeItemName(srvDigInfo['block']) === normalizeItemName(block.name)) {
+            throw new AgentError(
+              CODES.ACTION_FAILED,
+              `Held tool cannot harvest ${block.name}; confirmed by server`,
+              { reason: 'MISSING_HARVEST_TOOL', block: block.name, tool: toolChoice?.tool ?? null },
+            );
+          }
           const rawSrvMs = srvDigInfo && typeof srvDigInfo['digTimeMs'] === 'number' ? srvDigInfo['digTimeMs'] : NaN;
           const serverDigMs = Number.isFinite(rawSrvMs) && rawSrvMs > 0 ? Math.ceil(rawSrvMs) : null;
           const digTimeSource = serverDigMs !== null ? 'server' : 'local';

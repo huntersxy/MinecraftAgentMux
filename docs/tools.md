@@ -47,6 +47,8 @@
 | `mc_goto` | `target`（必填，见下）、`range?`（0–32）、`timeoutMs?`（默认 180000）、`dimension?`、`allowBreak?`（默认 false）、`allowPlace?`（默认 false）、`background?`（默认 false） | 一次性到达并校验；`allowBreak:true` 时，默认建筑保护仍会在规划和实际破坏前检查方块。`background:true` 返回 `taskId`，不跨维度，目标过期或缺失时返回结构化失败 |
 | `mc_follow` | `target`（见下）、`distance?`（默认 3，1–64）、`range?`（默认 2，0.5–32）、`timeoutMs?`（默认 180000）、`background?` | 持续跟随移动目标直到停止条件/超时/丢失/`mc_stop`，返回终止原因；不要用循环 `mc_goto` 模拟 |
 
+当 `mc_craft` 的 `allowSubCraft=true` 时，规划器可为中间材料递归分解配方（如原木→木板→木棍）。同一规划共享背包/容器余量，执行按依赖顺序合成；`allowSubCraft=false` 不展开中间配方。中间配方搜索每个候选配方、每次库存来源分配（仅背包或背包加箱子）最多 6 层、512 次试配，避免循环配方与模组替代项组合无限扩张。未找到可执行计划且触及预算时返回 `subCraftSearchLimited: true`，表示未完成搜索，不证明材料不存在；可先显式合成中间材料再规划。现有内置/动态中间配方仍由真实后端核验，本规划不是对全部游戏配方的完备求解器。
+
 `mc_dig` 和 `mc_goto` 的建筑方块分类依据方块名称及后端可提供的方块信息。天然原木、石头和矿石保持可挖；使用这些材料建造且缺少其他保护信息的方块也可能通过检查。
 
 Mineflayer 在 Java 1.21/1.21.1 的背包或容器更新包解码失败后，将该窗口暂标为 `INVENTORY_UNSYNCED`（错误详情中的 `reason`），而不会把未知内容当成空背包或空箱。成功收到该窗口的完整快照后恢复读取。
