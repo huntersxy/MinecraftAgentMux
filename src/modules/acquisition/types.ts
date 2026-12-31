@@ -114,6 +114,7 @@ export interface WithdrawPlanEntry {
 }
 
 export interface SubCraftStep {
+  readonly preferredIngredients?: readonly string[];
   readonly item: string;
   readonly craftOps: number;
   readonly produces: number;
@@ -154,6 +155,7 @@ export interface RecipeEvaluation {
   readonly subCraftSteps: SubCraftStep[];
   readonly ingredients: IngredientBreakdown[];
   readonly missingMaterials: MissingMaterial[];
+  readonly subCraftSearchLimited?: boolean;
 }
 
 export interface EvaluatedRecipe extends RecipeEvaluation {

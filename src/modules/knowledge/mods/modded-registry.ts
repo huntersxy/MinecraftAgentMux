@@ -20,9 +20,6 @@ const VANILLA_PICKAXES_BY_TIER: Readonly<Record<string, readonly string[]>> = {
   iron: ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe'],
   diamond: ['diamond_pickaxe', 'netherite_pickaxe'],
 };
-const VANILLA_AXES: readonly string[] = ['wooden_axe', 'stone_axe', 'iron_axe', 'golden_axe', 'diamond_axe', 'netherite_axe'];
-const VANILLA_SHOVELS: readonly string[] = ['wooden_shovel', 'stone_shovel', 'iron_shovel', 'golden_shovel', 'diamond_shovel', 'netherite_shovel'];
-const VANILLA_HOES: readonly string[] = ['wooden_hoe', 'stone_hoe', 'iron_hoe', 'golden_hoe', 'diamond_hoe', 'netherite_hoe'];
 
 const MAX_RECIPE_VARIANTS = 128;
 
@@ -433,25 +430,26 @@ function buildHarvestTools(
   blockDef: RawBlock,
   moddedToolsByKind: Record<string, number[]>,
 ): Record<string, true> | undefined {
-  const material = blockDef.material ?? null;
-  const tier = blockDef.harvestTier ?? null;
-  if (!tier && !material) return undefined;
-  let tools: Record<string, true> = {};
-  if (material === 'mineable/pickaxe' || tier) {
-    const names = VANILLA_PICKAXES_BY_TIER[scalarText(tier ?? 'wood')] ?? VANILLA_PICKAXES_BY_TIER['wood'] ?? [];
-    tools = { ...resolveToolIdsByName(itemsByName, names) };
-    for (const toolId of moddedToolsByKind['pickaxe'] ?? []) tools[String(toolId)] = true;
-  } else if (material === 'mineable/axe') {
-    tools = { ...resolveToolIdsByName(itemsByName, VANILLA_AXES) };
-    for (const toolId of moddedToolsByKind['axe'] ?? []) tools[String(toolId)] = true;
-  } else if (material === 'mineable/shovel') {
-    tools = { ...resolveToolIdsByName(itemsByName, VANILLA_SHOVELS) };
-    for (const toolId of moddedToolsByKind['shovel'] ?? []) tools[String(toolId)] = true;
-  } else if (material === 'mineable/hoe') {
-    tools = { ...resolveToolIdsByName(itemsByName, VANILLA_HOES) };
-    for (const toolId of moddedToolsByKind['hoe'] ?? []) tools[String(toolId)] = true;
-  }
-  return Object.keys(tools).length ? tools : undefined;
+  // The Compat exporter emits harvestTier only for a required drop tool
+  // (NEEDS_*_TOOL or requiresCorrectToolForDrops). The mineable/* material
+  // tag describes break speed, not whether a bare hand can collect drops.
+  const tier = blockDef.harvestTier;
+  if (tier === undefined || tier === null || tier === '') return undefined;
+  const material = /^(?:mineable\/)(pickaxe|axe|shovel|hoe)$/.exec(scalarText(blockDef.material ?? ''));
+  const kind = material?.[1];
+  const tierKey = scalarText(tier);
+  const tierTools = Object.hasOwn(VANILLA_PICKAXES_BY_TIER, tierKey) ? VANILLA_PICKAXES_BY_TIER[tierKey] : undefined;
+  // An explicit requirement without a recognized category/tier is not a
+  // bare-hand block. An empty required-tool table fails closed rather than
+  // inventing a pickaxe requirement; live server evidence may resolve it.
+  if (!kind || !tierTools) return {};
+  const names = tierTools.map((name) => name.replace(/_pickaxe$/, '_' + kind));
+  const tools = resolveToolIdsByName(itemsByName, names);
+  // Legacy registry snapshots do not export modded tool tiers. Retain the
+  // existing kind-based candidates; the server checks the actual held tool
+  // before harvesting when live dig-speed data is available.
+  for (const toolId of moddedToolsByKind[kind] ?? []) tools[String(toolId)] = true;
+  return tools;
 }
 
 function resultOf(rec: RawRecipe): RecipeResult {
