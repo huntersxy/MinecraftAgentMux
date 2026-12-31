@@ -12,7 +12,9 @@
  */
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import mineflayerImport from 'mineflayer';
+import minecraftDataImport from 'minecraft-data';
 import Vec3Import from 'vec3';
 import type { LoggerPort } from '../ports/index.ts';
 import { nodePlatform } from '../runtime/platform/node.ts';
@@ -511,6 +513,65 @@ function stableJsonValue(value: unknown): unknown {
     );
   }
   return value;
+}
+
+/** Local comparison only; does not assert the server verified these item components. */
+function harvestStackSnapshot(bot: MineflayerBotLike): UnknownRecord | null {
+  const item = bot.heldItem;
+  const slot = bot.quickBarSlot;
+  if (!item || typeof slot !== 'number' || !Number.isInteger(slot)) return null;
+  const raw = asRecord(item);
+  const fields: UnknownRecord = {
+    slot,
+    itemSlot: item.slot,
+    type: item.type,
+    name: normalizeItemName(item.name),
+    count: item.count,
+    metadata: item.metadata,
+    durabilityUsed: item.durabilityUsed,
+    nbt: raw['nbt'],
+    components: raw['components'],
+    removedComponents: raw['removedComponents'],
+    componentMap: raw['componentMap'],
+  };
+  // Only the exceptional local-denial path pays the snapshot cost. Unknown
+  // shapes or excessive NBT/components cannot authorize a destructive action.
+  let nodes = 8192;
+  let bytes = 65536;
+  const active = new Set<object>();
+  const bounded = (value: unknown, depth: number): boolean => {
+    if (--nodes < 0 || depth > 24) return false;
+    if (value === null || value === undefined || typeof value === 'number'
+      || typeof value === 'boolean' || typeof value === 'bigint') return true;
+    if (typeof value === 'string') return (bytes -= value.length * 2) >= 0;
+    if (typeof value !== 'object' || active.has(value)) return false;
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return (bytes -= value.byteLength) >= 0;
+    active.add(value);
+    try {
+      if (Array.isArray(value)) return value.length <= nodes && value.every((entry: unknown) => bounded(entry, depth + 1));
+      if (value instanceof Map) {
+        if (value.size > nodes) return false;
+        for (const [key, entry] of value as Map<unknown, unknown>) {
+          if (!bounded(key, depth + 1) || !bounded(entry, depth + 1)) return false;
+        }
+        return true;
+      }
+      const prototype: unknown = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) return false;
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (!bounded(key, depth + 1) || !bounded((value as UnknownRecord)[key], depth + 1)) return false;
+      }
+      return true;
+    } finally {
+      active.delete(value);
+    }
+  };
+  try {
+    return bounded(fields, 0) ? structuredClone(fields) : null;
+  } catch {
+    return null;
+  }
 }
 
 function readBlockProperties(block: MineflayerBlockLike | null | undefined): UnknownRecord | null {
@@ -1656,6 +1717,55 @@ export class MineflayerBackend extends EventEmitter {
       }
     } catch {
       /* fall back to local digTime / local tool table */
+    }
+  }
+
+  /** Fresh, uncached proof for an explicitly requested tool denied by the client table. */
+  private async _queryExplicitHarvest(
+    bot: MineflayerBotLike,
+    target: Vec3Like,
+    blockName: string,
+    itemName: string,
+    signal: AbortSignal | undefined,
+    deadlineMs: number,
+  ): Promise<{ row: UnknownRecord | null; detail: string }> {
+    const base = this._bridgeHttpOrigin;
+    const playerName = bot.username;
+    const unavailable = (detail: string): { row: null; detail: string } => ({ row: null, detail });
+    if (!base || !playerName) return unavailable('SERVER_ENDPOINT_UNAVAILABLE');
+    const budget = Math.min(1500, Math.floor(deadlineMs - Date.now()));
+    if (budget <= 0 || signal?.aborted === true) return unavailable('SERVER_REQUEST_ABORTED');
+    const timeout = AbortSignal.timeout(budget);
+    const requestSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+    try {
+      const res = await fetch(`${base}/context/v1/players/${encodeURIComponent(playerName)}/dig-speed`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ positions: [{ x: target.x, y: target.y, z: target.z }] }),
+        signal: requestSignal,
+      });
+      if (!res.ok) return unavailable('SERVER_HTTP_ERROR');
+      const body = asRecord(await res.json());
+      if (body['ok'] !== true || body['source'] !== 'server' || !Array.isArray(body['entries'])) {
+        return unavailable('SERVER_RESPONSE_INVALID');
+      }
+      if (typeof body['heldItem'] !== 'string' || normalizeItemName(body['heldItem']) !== itemName) {
+        return unavailable('SERVER_HELD_MISMATCH');
+      }
+      const candidates = body['entries'].filter((entry: unknown): entry is UnknownRecord =>
+        isRecord(entry) && entry['x'] === target.x && entry['y'] === target.y && entry['z'] === target.z);
+      if (candidates.length !== 1) return unavailable('SERVER_TARGET_UNCONFIRMED');
+      const row = candidates[0];
+      if (row?.['loaded'] !== true) return unavailable('SERVER_TARGET_UNLOADED');
+      if (typeof row['block'] !== 'string' || normalizeItemName(row['block']) !== normalizeItemName(blockName)) {
+        return unavailable('SERVER_BLOCK_MISMATCH');
+      }
+      if (row['heldItem'] !== body['heldItem']) return unavailable('SERVER_HELD_MISMATCH');
+      if (row['canHarvestDrops'] === false) return { row, detail: 'SERVER_HARVEST_DENIED' };
+      if (row['canHarvestDrops'] !== true) return unavailable('SERVER_HARVEST_UNKNOWN');
+      return { row, detail: 'SERVER_HARVEST_CONFIRMED' };
+    } catch {
+      return unavailable(requestSignal.aborted ? 'SERVER_REQUEST_ABORTED' : 'SERVER_REQUEST_FAILED');
     }
   }
 
@@ -4184,9 +4294,11 @@ export class MineflayerBackend extends EventEmitter {
         reason: 'TOOL_NOT_FOUND', item: requested, block: block.name,
       });
     }
-    // Preferred material speed is not a drop requirement.
+    // Without a server capability retain the original fail-closed local
+    // check before equipping. With it, a local rejection is provisional until
+    // we can query the *actually equipped* stack against the actual block.
     const required = asRecord(block)['harvestTools'];
-    if (harvest && isRecord(required) && required[String(stack.type)] !== true) {
+    if (harvest && this._bridgeHttpOrigin === null && isRecord(required) && required[String(stack.type)] !== true) {
       throw new AgentError(CODES.ACTION_FAILED, 'Requested tool does not meet the block harvest requirement', {
         reason: 'MISSING_HARVEST_TOOL', item: requested, block: block.name,
       });
@@ -4210,7 +4322,7 @@ export class MineflayerBackend extends EventEmitter {
         reason: 'EQUIP_NOT_CONFIRMED', requested, held: heldName() || null,
       });
     }
-    if (harvest && typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)) {
+    if (harvest && this._bridgeHttpOrigin === null && typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)) {
       throw new AgentError(CODES.ACTION_FAILED, 'Requested held tool cannot harvest target', {
         reason: 'MISSING_HARVEST_TOOL', item: requested, block: block.name,
       });
@@ -5282,10 +5394,110 @@ export class MineflayerBackend extends EventEmitter {
           block = live;
           const t0 = Date.now();
           const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 300000, 30000);
-          if (!this._serverDigSpeedFresh(target.x, target.y, target.z, bot)) {
-            await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
+          const heldStack = bot.heldItem;
+          const required = asRecord(block)['harvestTools'];
+          const localHarvestDenied = explicitTool !== null && harvest && (
+            (isRecord(required) && (!heldStack || required[String(heldStack.type)] !== true))
+            || (typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)));
+          let serverHarvestOverride = false;
+          let srvDigInfo: UnknownRecord | null;
+          if (localHarvestDenied) {
+            // Vanilla harvestTools is an ID list from the negotiated client
+            // version, not an exhaustive list of server-side modded tools.
+            const scopedOrigin = this._bridgeHttpOrigin;
+            const connectedAt = this.connectedAt;
+            const spawnCount = this.spawnCount;
+            const dimension = bot.game?.dimension;
+            const worldId = this.worldIdentity?.id;
+            const actor = bot.username;
+            const entityId = bot.entity?.id;
+            const stateId = block.stateId;
+            const blockName = block.name;
+            const reject = (detail: string, canHarvestDrops: boolean | null = null): never => {
+              throw new AgentError(CODES.ACTION_FAILED,
+                canHarvestDrops === false ? `Held tool cannot harvest ${blockName}; confirmed by server`
+                  : 'Requested tool does not meet the local block harvest requirement; server confirmation unavailable',
+                { reason: 'MISSING_HARVEST_TOOL', validationDetail: detail, item: explicitTool, block: blockName, canHarvestDrops });
+            };
+            if (!scopedOrigin || !actor || !dimension || entityId === undefined) return reject('SESSION_UNCONFIRMED');
+            if (!blockName || !Number.isInteger(stateId)) return reject('LOCAL_STATE_UNCONFIRMED');
+            // The deployed endpoint confirms block ID and coordinates, not a
+            // server state ID. Restrict positive overrides to registry-known
+            // single-state blocks until richer state-specific proof exists.
+            const stateDef = asRecord(asRecord(asRecord(bot.registry)['blocksByStateId'])[String(stateId)]);
+            const normalizedBlock = normalizeItemName(blockName);
+            if (normalizeItemName(stateDef['name']) !== normalizedBlock
+              || stateDef['minStateId'] !== stateId || stateDef['maxStateId'] !== stateId) return reject('STATE_SPECIFIC_CONFIRMATION_REQUIRED');
+            const rawState = this.moddedRegistry?.blocks[normalizedBlock];
+            if (rawState !== undefined) {
+              // The compatibility injector can synthesize a maxStateId when
+              // it is absent. Require the raw, explicit server registry bounds.
+              if (rawState.minStateId !== stateId || rawState.maxStateId !== stateId
+                || (rawState.stateIds !== undefined && (!Array.isArray(rawState.stateIds)
+                  || rawState.stateIds.length !== 1 || rawState.stateIds[0] !== stateId))
+                || (rawState.defaultState !== undefined && rawState.defaultState !== stateId)) return reject('STATE_SPECIFIC_CONFIRMATION_REQUIRED');
+            } else {
+              // A native definition must really belong to this negotiated
+              // version. The live mapping may be realigned by the server,
+              // so compare the native state count, not its old numeric ID.
+              const version = bot.version;
+              let nativeSingleState = false;
+              if (typeof version === 'string') {
+                try {
+                  const lookup = minecraftDataImport as unknown as (version: string) => unknown;
+                  const data = asRecord(lookup(version));
+                  const info = asRecord(data['version']);
+                  const native = asRecord(asRecord(data['blocksByName'])[normalizedBlock]);
+                  nativeSingleState = info['minecraftVersion'] === version
+                    && (bot.protocolVersion === undefined || info['version'] === bot.protocolVersion)
+                    && typeof native['minStateId'] === 'number' && Number.isInteger(native['minStateId'])
+                    && native['minStateId'] === native['maxStateId']
+                    && normalizeItemName(native['name']) === normalizedBlock;
+                } catch { /* No trustworthy native version definition. */ }
+              }
+              if (!nativeSingleState) return reject('STATE_SPECIFIC_CONFIRMATION_REQUIRED');
+            }
+            const beforeStack = harvestStackSnapshot(bot);
+            if (beforeStack?.['name'] !== explicitTool) return reject('LOCAL_STACK_UNCONFIRMED');
+            const signal = args['signal'] instanceof AbortSignal ? args['signal'] : undefined;
+            const deadline = args['deadlineMs'];
+            const deadlineMs = typeof deadline === 'number' && Number.isFinite(deadline) ? deadline : Number.POSITIVE_INFINITY;
+            const assertHarvestTime = (): void => {
+              if (signal?.aborted === true) {
+                throw new AgentError(CODES.CANCELLED, 'Dig cancelled before server-confirmed harvest');
+              }
+              if (Date.now() >= deadlineMs) {
+                throw new AgentError(CODES.TIMEOUT, 'Dig deadline expired before server-confirmed harvest');
+              }
+            };
+            assertHarvestTime();
+            const fresh = await this._queryExplicitHarvest(bot, target, blockName, explicitTool, signal, deadlineMs);
+            // Cancellation/expiry wins even if the fetch fails or produces a
+            // mismatched row. This query never reads/writes the speed cache.
+            assertHarvestTime();
+            if (this.bot !== bot || !this.connected || !this.inWorld || this.connectedAt !== connectedAt
+              || this.spawnCount !== spawnCount || this._bridgeHttpOrigin !== scopedOrigin
+              || bot.game?.dimension !== dimension || this.worldIdentity?.id !== worldId
+              || bot.username !== actor || bot.entity?.id !== entityId
+              || typeof bot.health !== 'number' || bot.health <= 0) return reject('SESSION_CHANGED');
+            const current = bot.blockAt(target);
+            if (current?.name !== blockName || current.stateId !== stateId) return reject('LOCAL_STATE_CHANGED');
+            const afterStack = harvestStackSnapshot(bot);
+            if (afterStack === null || !isDeepStrictEqual(beforeStack, afterStack)) return reject('LOCAL_STACK_CHANGED');
+            const row = fresh.row;
+            if (row?.['canHarvestDrops'] !== true) return reject(fresh.detail, row?.['canHarvestDrops'] === false ? false : null);
+            // Recheck reach and visibility after the network round trip; do
+            // not clear occluders or relax the existing zone/target guards.
+            this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
+            face = this._digFace(bot, target);
+            srvDigInfo = row;
+            serverHarvestOverride = true;
+          } else {
+            if (!this._serverDigSpeedFresh(target.x, target.y, target.z, bot)) {
+              await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
+            }
+            srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
           }
-          const srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
           if (explicitTool !== null && normalizeItemName(bot.heldItem?.name) !== explicitTool) {
             throw new AgentError(CODES.ACTION_FAILED, 'Requested digging tool changed before breaking target', {
               reason: 'DIG_TOOL_CHANGED', requested: explicitTool, held: normalizeItemName(bot.heldItem?.name) || null,
@@ -5328,6 +5540,25 @@ export class MineflayerBackend extends EventEmitter {
           const timeoutMs = strictTimeout
             ? requestedTimeoutMs
             : Math.min(capMs, Math.max(requestedTimeoutMs, estimatedDigMs + 5000));
+          let completionTimeoutMs = timeoutMs;
+          const overrideSignal = serverHarvestOverride && args['signal'] instanceof AbortSignal ? args['signal'] : undefined;
+          if (serverHarvestOverride) {
+            if (overrideSignal?.aborted === true) throw new AgentError(CODES.CANCELLED, 'Dig cancelled before starting');
+            const deadline = args['deadlineMs'];
+            const remaining = typeof deadline === 'number' && Number.isFinite(deadline)
+              ? Math.floor(deadline - Date.now()) : Number.POSITIVE_INFINITY;
+            // Do not start an exceptional harvest unless the current server
+            // estimate plus a short positioning/packet margin fits the
+            // caller's remaining time and the dig's existing timeout.
+            completionTimeoutMs = Math.min(timeoutMs, remaining);
+            if (serverDigMs === null || completionTimeoutMs < serverDigMs + 250) {
+              throw new AgentError(CODES.TIMEOUT, 'Insufficient time to start server-confirmed harvest', {
+                reason: 'DIG_BUDGET_INSUFFICIENT', estimatedDigMs: serverDigMs,
+                remainingBudgetMs: Number.isFinite(remaining) ? remaining : null,
+                validationDetail: serverDigMs === null ? 'SERVER_DIG_TIME_UNCONFIRMED' : 'REMAINING_DIG_BUDGET',
+              });
+            }
+          }
           const origDigTime = bot.digTime;
           if (serverDigMs !== null && typeof origDigTime === 'function') {
             bot.digTime = (b: MineflayerBlockLike): number => {
@@ -5338,18 +5569,41 @@ export class MineflayerBackend extends EventEmitter {
               return origDigTime(b);
             };
           }
+          let cancelDig: (() => void) | undefined;
           try {
-            if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
+            const digBlock = block;
+            const operation = overrideSignal === undefined ? bot.dig(digBlock, true, face) : new Promise<void>((resolve, reject) => {
+              let issued = false;
+              cancelDig = (): void => {
+                if (issued) {
+                  try { bot.stopDigging?.(); } catch { /* Best effort; issued packets cannot be recalled. */ }
+                }
+                reject(new AgentError(CODES.CANCELLED, issued
+                  ? 'Dig cancelled after starting; block state may have changed' : 'Dig cancelled before starting', {
+                  reason: issued ? 'DIG_CANCELLED_AFTER_START' : 'DIG_CANCELLED_BEFORE_START',
+                  actionMayHaveChanged: issued,
+                }));
+              };
+              overrideSignal.addEventListener('abort', cancelDig, { once: true });
+              if (overrideSignal.aborted) cancelDig();
+              else {
+                issued = true;
+                void bot.dig(digBlock, true, face).then(resolve, reject);
+              }
+            });
+            if (!(await finishWithin(operation, completionTimeoutMs))) {
               bot.stopDigging?.();
-              throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
+              throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${completionTimeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
                 reason: 'DIG_TIMEOUT',
                 block: block.name,
                 estimatedDigMs,
                 digTimeSource,
                 tool: toolChoice?.tool ?? null,
+                ...(serverHarvestOverride ? { actionMayHaveChanged: true } : {}),
               });
             }
           } finally {
+            if (overrideSignal !== undefined && cancelDig !== undefined) overrideSignal.removeEventListener('abort', cancelDig);
             if (serverDigMs !== null && typeof origDigTime === 'function') bot.digTime = origDigTime;
           }
           await this._waitTicks(1).catch((): void => undefined);
@@ -5368,6 +5622,7 @@ export class MineflayerBackend extends EventEmitter {
             clearedOccluders: clearedOccluders.size,
             tool: toolChoice?.tool ?? null,
             ...(explicitTool !== null ? { toolSource: 'explicit' } : {}),
+            ...(serverHarvestOverride ? { harvestValidation: 'server' } : {}),
             digTimeMs: estimatedDigMs,
             digTimeSource,
             ...(srvDigInfo ? { serverDigSpeed: { preferredTool: srvDigInfo['preferredTool'] ?? null, canHarvestDrops: srvDigInfo['canHarvestDrops'] ?? null, hardness: srvDigInfo['hardness'] ?? null } } : {}),
