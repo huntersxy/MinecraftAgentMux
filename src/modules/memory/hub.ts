@@ -484,13 +484,33 @@ export class MemoryHub {
       const pos = toVec3(incident.position) ?? null;
       const message = truthyText(incident['message']);
       const id = incident.id || incident.at;
+      // A shared server-family search may be read by a different player.
+      // "self" belongs to the observer, not to the current reader.
+      const isDeath = incident.type === 'death';
+      const details = incident.details;
+      const observedDeath = isDeath && details?.['source'] === 'mineflayer-self-death'
+        && details['deathObserved'] === true && details['actorRole'] === 'self';
+      const rawActor = observedDeath ? details['actorName'] : null;
+      const actorName = typeof rawActor === 'string' && /^[a-zA-Z0-9_]{1,16}$/.test(rawActor)
+        ? rawActor : null;
+      const confidence = Number.isFinite(incident.confidence) && incident.confidence >= 0 && incident.confidence <= 1
+        ? incident.confidence : null;
+      const possibleCause = observedDeath && details['causeEvidence'] === 'recent_unconsumed_damage_packet'
+        && incident.sourceName !== 'unknown' && Boolean(incident.sourceName)
+        && confidence !== null && confidence > 0 && confidence <= 0.6;
+      const causeStatus = possibleCause ? 'possible' : observedDeath ? 'unknown' : 'unverified';
+      const deathSummary = `victim=${actorName ?? 'unknown'}; ${possibleCause
+        ? `causeConfidence=${String(confidence)}; possibleCause=${incident.sourceName}`
+        : observedDeath ? 'cause=unknown'
+          : `cause=unverified; reportedSource=${incident.sourceName || message || 'unknown'}`}`;
       const text = [
         incident.type,
         incident.sourceName,
         incident.sourceKind,
         message,
         incident.evidence,
-        incident.type === 'death' ? 'death died 死亡 死因' : 'damage hurt 受伤',
+        isDeath ? 'death died 死亡 死因' : 'damage hurt 受伤',
+        actorName,
       ].filter(Boolean).join(' ');
       docs.push({
         docId: `incident:ev:${id}`,
@@ -501,13 +521,19 @@ export class MemoryHub {
         updatedAt: incident.at || null,
         text,
         textHash: this.hash(text),
-        summary: `[incident/${incident.type || 'damage'}] ${incident.sourceName || message || 'unknown'}${posLabel(pos)}`,
+        summary: `[incident/${incident.type || 'damage'}] ${isDeath
+          ? deathSummary : incident.sourceName || message || 'unknown'}${posLabel(pos)}`,
         data: {
           kind: 'incident',
           type: incident.type,
           sourceName: incident.sourceName || null,
           sourceKind: incident.sourceKind || null,
           message: message || null,
+          ...(isDeath ? {
+            actorName,
+            causeStatus,
+            confidence: observedDeath ? (possibleCause ? confidence : 0) : null,
+          } : {}),
         },
       });
     }

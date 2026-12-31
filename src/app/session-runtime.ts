@@ -1441,6 +1441,18 @@ export async function createSessionRuntime(options: SessionRuntimeOptions): Prom
         clock,
         ...(logger !== undefined ? { logger } : {}),
         onEvent: async (event: GameEventEnvelope): Promise<void> => {
+          if (event.type === 'death' && memory !== null) {
+            try {
+              await memory.incidents.recordObservedSelfDeath(event.data, {
+                scope: normalizedScope,
+                ...(options.username !== undefined ? { username: options.username } : {}),
+              });
+            } catch (error: unknown) {
+              logWarning(logger, 'session-runtime: own death memory write failed', {
+                error: errorMessage(error),
+              });
+            }
+          }
           if (userOnEvent !== undefined) {
             try {
               await userOnEvent(event);

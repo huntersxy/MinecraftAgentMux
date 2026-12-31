@@ -698,6 +698,80 @@ export class IncidentMemory {
     return incident;
   }
 
+  /**
+   * Persist one backend-observed own-player death. Its event key and event
+   * scope are captured before asynchronous delivery; INSERT OR IGNORE makes
+   * repeat delivery idempotent. Do not learn site hazards or correlate this
+   * record against an old hit, other players, or arbitrary chat.
+   */
+  async recordObservedSelfDeath(
+    envelope: unknown,
+    options: { readonly scope: MemoryScope; readonly username?: string },
+  ): Promise<IncidentRecord | null> {
+    if (!isRecord(envelope)) return null;
+    const data = envelope['observedSelfDeath'];
+    if (!isRecord(data)) return null;
+    const name = truthyText(data['actorName']).trim();
+    const uuid = truthyText(data['actorUuid']).trim().toLowerCase();
+    const eventKey = truthyText(data['eventKey']).trim();
+    const dimension = truthyText(data['dimension']).trim();
+    const worldId = truthyText(data['worldId']).trim();
+    const atMs = data['at'];
+    const point = data['position'];
+    if (!name || !eventKey || !dimension || typeof atMs !== 'number' || !Number.isSafeInteger(atMs)
+      || atMs <= 0 || atMs > 8_640_000_000_000_000
+      || !isRecord(point)
+      || ![point['x'], point['y'], point['z']].every((v) => typeof v === 'number' && Number.isFinite(v))
+      || (options.username && name.toLowerCase() !== options.username.toLowerCase())) return null;
+    const position = toVec3(point);
+    if (position === null) return null;
+    const actualScope = normalizeScope({
+      serverKey: options.scope.serverKey,
+      dimension,
+      // Do not associate coordinates in a different unverified dimension with
+      // the old session's save identifier.
+      ...(worldId ? { worldId } : normalizeScope({ dimension }).dimension === options.scope.dimension && options.scope.worldId
+        ? { worldId: options.scope.worldId } : {}),
+    });
+    const actorKey = uuid ? `uuid:${uuid}` : `name:${name.toLowerCase()}`;
+    const causeAt = data['causeObservedAt'];
+    const hasCause = typeof causeAt === 'number' && Number.isFinite(causeAt) && causeAt <= atMs && atMs - causeAt <= 1500;
+    const attacker = hasCause && isRecord(data['attacker']) ? data['attacker'] : null;
+    const sourceName = ((attackerName(attacker) ?? (hasCause ? truthyText(data['damageType']).trim() : '')) || 'unknown').slice(0, 200);
+    const sourceKind = attacker !== null && attackerName(attacker) !== null
+      ? this.damage.isPlayerSource(attacker) ? 'player' : 'entity'
+      : 'unknown';
+    const incident: IncidentRecord = {
+      id: `observed-death:${encodeURIComponent(scopeKey(actualScope))}:${encodeURIComponent(actorKey)}:${encodeURIComponent(eventKey)}`,
+      at: new Date(atMs).toISOString(),
+      scope: actualScope,
+      type: 'death',
+      sourceName,
+      sourceKind,
+      // Confidence describes attribution, not whether death occurred. A
+      // recent packet alone must not pass the existing 0.65 hostility gate.
+      confidence: sourceName === 'unknown' ? 0 : 0.6,
+      position,
+      ...(sourceName !== 'unknown' ? { evidence: `Possible source: ${sourceName}; recent unconsumed damage packet, exact death cause unconfirmed` } : {}),
+      details: {
+        deathObserved: true,
+        actorRole: 'self',
+        actorName: name,
+        actorUuid: uuid || null,
+        eventKey,
+        source: 'mineflayer-self-death',
+        ...(hasCause ? {
+          causeObservedAt: new Date(causeAt).toISOString(),
+          damageType: truthyText(data['damageType']).slice(0, 200) || null,
+          causeEvidence: 'recent_unconsumed_damage_packet',
+        } : {}),
+      },
+    };
+    await this.repository.insertIncident(incident);
+    await this.repository.trimIncidents(this.incidentLimit);
+    return cloneValue(incident);
+  }
+
   async recordDeath(
     data: JsonRecord = {},
     options: { scope?: Partial<MemoryScope> | null } = {},
