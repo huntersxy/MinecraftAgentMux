@@ -91,6 +91,12 @@ export interface ModdedRecipe {
 export interface ModdedMiningRecipe {
   inputs: string[];
   station: string;
+  id?: string;
+  cookingTime?: number;
+  resultCount?: number;
+  source: 'compat-registry';
+  stationVerified: boolean;
+  stackStateDependent: boolean;
 }
 
 export interface ModdedArmorMeta {
@@ -1005,6 +1011,16 @@ export function applyModdedRegistry(
     const entry: ModdedMiningRecipe = {
       inputs,
       station: typeof rawStation === 'string' && rawStation ? rawStation : 'furnace',
+      ...(typeof raw['id'] === 'string' ? { id: raw['id'] } : {}),
+      ...(typeof raw['cookingTime'] === 'number' && Number.isFinite(raw['cookingTime']) && raw['cookingTime'] > 0
+        ? { cookingTime: raw['cookingTime'] } : {}),
+      ...(typeof raw['resultCount'] === 'number' && Number.isFinite(raw['resultCount']) && raw['resultCount'] > 0
+        ? { resultCount: raw['resultCount'] } : {}),
+      source: 'compat-registry',
+      // Old bridge only exports a name and treats unsupported cooking
+      // types as furnace. Retain it as a hint instead of claiming verified.
+      stationVerified: raw['stationVerified'] === true,
+      stackStateDependent: raw['stackStateDependent'] === true || inputs.includes(output),
     };
     smeltingByOutput[output] = [...(smeltingByOutput[output] ?? []), entry];
     const shortOutput = shortNameOf(output);

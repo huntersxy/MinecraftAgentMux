@@ -1835,6 +1835,9 @@ export class HeadlessMcBackend extends EventEmitter {
   }
 
   async interact(args: UnknownRecord = {}): Promise<UnknownRecord> {
+    if (args['action'] === 'fill_fluid') {
+      throw new AgentError(CODES.UNSUPPORTED_BY_MODE, 'Verified fluid filling is not supported by HeadlessMC');
+    }
     const br = await this._requireBridge('interact');
     const res = await br.interact(args);
     return { backend: 'headlessmc', mode: 'headlessmc', ...res };

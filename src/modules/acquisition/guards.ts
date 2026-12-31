@@ -301,6 +301,12 @@ function parseSmeltingRecipe(value: unknown): SmeltingRecipeInput | null {
     result: typeof rawResult === 'string' ? normalizeItemName(rawResult) : null,
     resultCount,
     id: typeof rawId === 'string' ? rawId : null,
+    ...(typeof value['cookingTime'] === 'number' && Number.isFinite(value['cookingTime']) && value['cookingTime'] > 0
+      ? { cookingTime: value['cookingTime'] } : {}),
+    ...(typeof value['source'] === 'string' ? { source: value['source'] } : {}),
+    ...(typeof value['stationVerified'] === 'boolean' ? { stationVerified: value['stationVerified'] } : {}),
+    stackStateDependent: value['stackStateDependent'] === true
+      || (typeof rawResult === 'string' && inputs.includes(normalizeItemName(rawResult))),
   };
 }
 

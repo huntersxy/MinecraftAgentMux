@@ -64,6 +64,11 @@ export interface SmeltingInputRecipe {
   inputs: readonly string[];
   station: string;
   resultCount?: number;
+  id?: string;
+  cookingTime?: number;
+  stackStateDependent?: boolean;
+  stationVerified?: boolean;
+  source?: 'compat-registry' | 'vanilla-static';
 }
 
 export interface SmeltingRecipe {
@@ -71,6 +76,11 @@ export interface SmeltingRecipe {
   resultCount: number;
   station: string;
   inputs: string[];
+  id?: string;
+  cookingTime?: number;
+  stackStateDependent?: boolean;
+  stationVerified?: boolean;
+  source?: 'compat-registry' | 'vanilla-static';
 }
 
 /** Standard Minecraft 1.21.1 smelting/cooking recipes (output -> [{ input, station }]) */
@@ -429,21 +439,27 @@ export function isHostileEntityName(name: unknown): boolean {
   return HOSTILE_MOBS.has(key) || DYNAMIC_MODDED.hostiles.has(key);
 }
 
-export function smeltingRecipesFor(item: unknown): SmeltingRecipe[] {
+export function smeltingRecipesFor(
+  item: unknown,
+  moddedByOutput: Readonly<Record<string, readonly SmeltingInputRecipe[]>> = DYNAMIC_MODDED.smeltingByOutput,
+): SmeltingRecipe[] {
   const key = normalizeItemName(item);
   const base = SMELTING_BY_OUTPUT[key] ?? [];
-  const modded = DYNAMIC_MODDED.smeltingByOutput[key] ?? [];
-  return [...base, ...modded].map((r) => {
-    let resultCount = 1;
-    const rawResultCount: unknown = r.resultCount;
-    if (rawResultCount) resultCount = Number(rawResultCount);
-    return {
-      result: key,
-      resultCount,
-      station: r.station,
-      inputs: [...r.inputs],
-    };
-  });
+  const modded = moddedByOutput[key] ?? [];
+  return [
+    ...base.map((recipe) => ({ ...recipe, source: 'vanilla-static' as const, stationVerified: true })),
+    ...modded,
+  ].map((recipe) => ({
+    result: key,
+    resultCount: recipe.resultCount ?? 1,
+    station: recipe.station,
+    inputs: [...recipe.inputs],
+    ...(recipe.id !== undefined ? { id: recipe.id } : {}),
+    ...(recipe.cookingTime !== undefined ? { cookingTime: recipe.cookingTime } : {}),
+    ...(recipe.source !== undefined ? { source: recipe.source } : {}),
+    ...(recipe.stationVerified !== undefined ? { stationVerified: recipe.stationVerified } : {}),
+    stackStateDependent: recipe.stackStateDependent === true || recipe.inputs.some((input) => normalizeItemName(input) === key),
+  }));
 }
 
 export function gatherHintFor(item: unknown): GatherHintResult {

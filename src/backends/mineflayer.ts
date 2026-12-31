@@ -1674,6 +1674,14 @@ export class MineflayerBackend extends EventEmitter {
     return this._serverDigSpeedCache?.get(`${fx},${fy},${fz}`)?.info ?? null;
   }
 
+  private async _syncUseInventory(bot: MineflayerBotLike): Promise<void> {
+    // Read the live window after the awaited action; do not reuse narrowing
+    // from before activation, which may have opened a screen meanwhile.
+    if (!bot.currentWindow && bot._syncWindow && bot.inventory) {
+      await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+    }
+  }
+
   private _inventoryItemCounts(bot: MineflayerBotLike): Map<string, number> {
     const counts = new Map<string, number>();
     for (const slot of bot.inventory?.slots ?? []) {
@@ -3382,7 +3390,7 @@ export class MineflayerBackend extends EventEmitter {
       backend: 'mineflayer',
       item: wanted,
       crafting,
-      smelting: smeltingRecipesFor(wanted),
+      smelting: smeltingRecipesFor(wanted, this.moddedRegistry?.smeltingByOutput ?? {}),
     });
   }
 
@@ -4555,6 +4563,99 @@ export class MineflayerBackend extends EventEmitter {
           state: this.state(),
         };
       }
+      case 'fill_fluid': {
+        const target = this._blockVec(args['x'], args['y'], args['z']);
+        const failure = (reason: string, message: string, details: UnknownRecord = {}): AgentError =>
+          new AgentError(CODES.ACTION_FAILED, message, { reason, target: posObj(target), ...details });
+        const source = bot.blockAt(target);
+        const sourceName = normalizeItemName(source?.name);
+        if (!source || (sourceName !== 'water' && sourceName !== 'lava')) {
+          throw failure('USE_FLUID_TARGET_NOT_FLUID', '目标不是已识别的水/岩浆源', { block: source?.name ?? null });
+        }
+        const level = readBlockProperties(source)?.['level'] ?? asRecord(source)['metadata'];
+        if (level !== 0 && level !== '0') {
+          throw failure('FLUID_SOURCE_UNCONFIRMED', '无法确认目标为静止液体源，请选取已观察的源方块', { level: level ?? null });
+        }
+        if (bot.currentWindow) {
+          throw failure('FLUID_INVENTORY_WINDOW_OPEN', '装液前请关闭容器窗口');
+        }
+        const offhand = args['offhand'] === true;
+        const held = (): MineflayerItemLike | null | undefined => offhand ? bot.inventory?.slots?.[45] : bot.heldItem;
+        const input = normalizeItemName(held()?.name);
+        const expectedInput = normalizeItemName(args['item']);
+        const expectedOutput = normalizeItemName(args['expectedItem']);
+        if (!input || (expectedInput && input !== expectedInput)) {
+          throw failure('FLUID_ITEM_MISMATCH', '当前手持容器与装液意图不一致', {
+            heldItem: input || null,
+          });
+        }
+        if (input === expectedOutput) {
+          throw failure('FLUID_FILL_NOT_CONFIRMED', '同 ID 的组件/NBT 转换无法用物品净增减确认，未发送右键', {
+            input, expectedItem: expectedOutput,
+          });
+        }
+        const aim = target.offset(0.5, 0.85, 0.5);
+        const validateRay = (): void => {
+          const eye = entity.position.offset(0, entity.eyeHeight ?? 1.62, 0);
+          const delta = aim.minus(eye);
+          const dist = delta.norm();
+          if (dist > MAX_REACH) {
+            throw failure('FLUID_TARGET_OUT_OF_REACH', '液体源超出手部触及距离', { distance: r3(dist) });
+          }
+          // Conservative path: do not raycast through another liquid source,
+          // unknown cells, vegetation or other potential interaction targets.
+          const steps = Math.max(1, Math.ceil(dist / 0.05));
+          for (let i = 0; i < steps; i++) {
+            const p = eye.plus(delta.scaled(i / steps));
+            const cell = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+            if (cell.equals(target)) break;
+            const blocker = bot.blockAt(cell, false);
+            if (!blocker?.name || !isAirBlockName(blocker.name)) {
+              throw failure('FLUID_LINE_OF_SIGHT_BLOCKED', '瞄准路径不是通往该液体源的开阔空气，请移动到无遮挡岸边', {
+                blocker: blocker?.name ?? null, blockerPosition: posObj(cell),
+              });
+            }
+          }
+        };
+        validateRay();
+        await bot.lookAt(aim, true);
+        await this._waitTicks(2);
+        validateRay();
+        const liveSource = bot.blockAt(target);
+        const liveLevel = liveSource ? readBlockProperties(liveSource)?.['level'] ?? asRecord(liveSource)['metadata'] : null;
+        if (!liveSource || normalizeItemName(liveSource.name) !== sourceName || (liveLevel !== 0 && liveLevel !== '0')
+          || normalizeItemName(held()?.name) !== input) {
+          throw failure('FLUID_TARGET_CHANGED', '装液前目标或手持容器已改变，请重新观察');
+        }
+        if (!bot.inventory?.slots) throw failure('FLUID_INVENTORY_UNAVAILABLE', '无法观察背包，拒绝未核验的装液操作');
+        const before = this._inventoryItemCounts(bot);
+        bot.activateItem(offhand);
+        try {
+          await this._waitTicks(clampInt(args['holdTicks'], 2, 20, 7));
+        } finally {
+          bot.deactivateItem();
+        }
+        await this._waitTicks(4);
+        await this._syncUseInventory(bot);
+        const changes = this._diffInventoryCounts(before, this._inventoryItemCounts(bot));
+        const removedInput = changes.removed.find((r) => r.name === input);
+        const outputCandidates = changes.added.filter((a) => a.name !== input);
+        const output = expectedOutput
+          ? outputCandidates.find((a) => a.name === expectedOutput)
+          : outputCandidates.length === 1 ? outputCandidates[0] : undefined;
+        if (!removedInput || !output) {
+          throw failure('FLUID_FILL_NOT_CONFIRMED', '已发送一次装液右键，但未核验输入减少和产物增加；先检查背包，不要盲目重试', {
+            input, expectedItem: expectedOutput || null, inventoryChanges: changes,
+            heldItem: itemObj(held(), bot.registry ?? null),
+          });
+        }
+        return {
+          backend: 'mineflayer', action, ok: true, used: true, filled: true, fluidEffect: 'inventory',
+          target: posObj(target), block: sourceName, input, filledWith: output.name,
+          itemAddedToInventory: output, inventoryChanges: changes,
+          blockAfter: bot.blockAt(target)?.name ?? null, state: this.state(),
+        };
+      }
       case 'use_block': {
         if (bot.currentWindow) {
           try {
@@ -4717,7 +4818,10 @@ export class MineflayerBackend extends EventEmitter {
           }
         }
         let pillared = false;
+        const verifyFluidEffect = args['verifyFluidEffect'] === true
+          && isLiquidBlockName(block.name) && !fillingContainer;
         const invBeforeFill = fillingContainer ? this._inventoryItemCounts(bot) : null;
+        const invBeforeFluidEffect = verifyFluidEffect ? this._inventoryItemCounts(bot) : null;
         try {
           if (shouldPillarInUseBlock) {
             pillared = await this._performPillarJumpPlace(bot, block, adjacentForPillar);
@@ -4766,8 +4870,8 @@ export class MineflayerBackend extends EventEmitter {
               ? 'powder_snow'
               : null;
         if (!pillared) await this._waitTicks(4);
-        if ((fillingContainer || isFilledBucket) && !bot.currentWindow && bot._syncWindow && bot.inventory) {
-          await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
+        if (fillingContainer || isFilledBucket || verifyFluidEffect) {
+          await this._syncUseInventory(bot);
         }
         const checkFillDelta = (): { added: { name: string; count: number }[]; removed: { name: string; count: number }[] } => invBeforeFill !== null
           ? this._diffInventoryCounts(invBeforeFill, this._inventoryItemCounts(bot))
@@ -4910,11 +5014,37 @@ export class MineflayerBackend extends EventEmitter {
           ? target.offset(faceVec.x, faceVec.y, faceVec.z)
           : null;
         const adjacentAfter = adjacentTarget ? bot.blockAt(adjacentTarget) : null;
+        const fluidChanges = invBeforeFluidEffect !== null
+          ? this._diffInventoryCounts(invBeforeFluidEffect, this._inventoryItemCounts(bot)) : null;
+        const fluidTargetChanged = after !== null
+          && (after.name !== block.name || (beforeStateId !== null && after.stateId !== undefined && beforeStateId !== after.stateId));
+        const fluidAdjacentChanged = adjacentBlockBefore !== null
+          && adjacentAfter !== null
+          && (adjacentBlockBefore.name !== adjacentAfter.name || (adjacentBlockBefore.stateId !== undefined && adjacentAfter.stateId !== undefined
+            && adjacentBlockBefore.stateId !== adjacentAfter.stateId));
+        const fluidInventoryChanged = fluidChanges?.removed.some((r) => r.name === heldBefore) === true;
+        const verifiedFluidPlacement = verifyFluidEffect && fluidInventoryChanged
+          ? (fluidAdjacentChanged && adjacentAfter.name && !isAirBlockName(adjacentAfter.name) && !isLiquidBlockName(adjacentAfter.name)
+            ? adjacentTarget
+            : fluidTargetChanged && after?.name && !isAirBlockName(after.name) && !isLiquidBlockName(after.name) ? target : null)
+          : null;
+        if (verifyFluidEffect && !fluidTargetChanged && !fluidAdjacentChanged && !fluidInventoryChanged) {
+          throw new AgentError(CODES.ACTION_FAILED,
+            '已对液体方块发送右键，但未观察到物品消耗或目标变化；若要装液，请明确传 target.fluidFill:true', {
+              reason: 'USE_FLUID_EFFECT_UNCONFIRMED', target: posObj(target), heldItem: heldBefore,
+              inventoryChanges: fluidChanges,
+            });
+        }
         return {
           backend: 'mineflayer',
           action,
           ok: true,
           used: true,
+          ...(verifyFluidEffect ? {
+            fluidEffect: fluidTargetChanged || fluidAdjacentChanged ? 'block' : 'inventory',
+            inventoryChanges: fluidChanges,
+            ...(verifiedFluidPlacement !== null ? { placed: true, placedPosition: posObj(verifiedFluidPlacement) } : {}),
+          } : {}),
           target: posObj(target),
           block: block.name,
           distance: r3(dist),
@@ -5449,7 +5579,7 @@ export class MineflayerBackend extends EventEmitter {
       default:
         throw new AgentError(
           CODES.INVALID_ARGS,
-          `Unknown interact action "${typeof rawAction === 'string' ? rawAction : ''}". Supported: use_item, use_block, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item, equip, fish`,
+          `Unknown interact action "${typeof rawAction === 'string' ? rawAction : ''}". Supported: use_item, use_block, fill_fluid, dig_block, place_block, attack_entity, switch_hotbar, respawn, drop_item, equip, fish`,
           { backend: 'mineflayer', action },
         );
     }

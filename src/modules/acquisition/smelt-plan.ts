@@ -19,6 +19,8 @@ export interface SmeltPlanResult {
   readonly nearestFurnace: WorkstationRef | null;
   readonly smeltingRecipes: readonly SmeltingRecipeInput[];
   readonly fuelsInInventory: SmeltInventoryFuel[];
+  readonly automaticRecipeCount: number;
+  readonly recipeHint?: string;
 }
 
 export interface BuildSmeltPlanInput {
@@ -52,6 +54,14 @@ export function selectSmeltRecipes(
   );
 }
 
+/** Name/count-only acquisition cannot choose a stateful stack or use a campfire menu. */
+export function isAutomaticSmeltRecipe(recipe: SmeltingRecipeInput): boolean {
+  const result = normalizeItemName(recipe.result);
+  return recipe.stackStateDependent !== true
+    && (!result || !(recipe.inputs ?? []).some((input) => normalizeItemName(input) === result))
+    && FURNACE_BLOCKS.includes(firstNonEmpty(recipe.station, 'furnace'));
+}
+
 /**
  * Stations compatible with the requested item/input; falls back to every
  * furnace-class block when no recipe narrows the selection.
@@ -60,7 +70,7 @@ export function smeltStations(
   recipes: RecipeLookup | null | undefined,
   input?: string | null,
 ): string[] {
-  const compatible = selectSmeltRecipes(recipes, input);
+  const compatible = selectSmeltRecipes(recipes, input).filter(isAutomaticSmeltRecipe);
   if (compatible.length > 0) {
     return [...new Set(compatible.map((recipe) => firstNonEmpty(recipe.station, 'furnace')))];
   }
@@ -73,7 +83,7 @@ export function smeltStations(
  */
 export function selectSmeltInput(args: SelectSmeltInputArgs): string | null {
   const explicit = normalizeItemName(args.input);
-  const compatible = selectSmeltRecipes(args.recipes, explicit);
+  const compatible = selectSmeltRecipes(args.recipes, explicit).filter(isAutomaticSmeltRecipe);
   const inputs = compatible
     .filter((recipe) => firstNonEmpty(recipe.station, 'furnace') === args.station)
     .flatMap((recipe) => (recipe.inputs ?? []).filter((value): value is string => typeof value === 'string'));
@@ -95,6 +105,12 @@ export function buildSmeltPlan(input: BuildSmeltPlanInput): SmeltPlanResult {
     const count = counts[fuel] ?? 0;
     if (count > 0) fuelsInInventory.push({ item: fuel, count });
   }
+  const automaticRecipeCount = filtered.filter(isAutomaticSmeltRecipe).length;
+  const recipeHint = filtered.length === 0
+    ? 'No indexed recipe. Server recipes may be unavailable; check the actual furnace menu.'
+    : automaticRecipeCount !== filtered.length
+      ? 'Some recipes require stack state/component selection or a non-furnace station. Item IDs alone cannot verify a transformation; use the appropriate actual menu and select the known input stack. Legacy compatibility data may not verify the station.'
+      : undefined;
   return {
     ok: true,
     action: 'plan',
@@ -102,6 +118,8 @@ export function buildSmeltPlan(input: BuildSmeltPlanInput): SmeltPlanResult {
     furnacesFound: furnaces.length,
     nearestFurnace: furnaces[0] ?? null,
     smeltingRecipes: filtered,
+    automaticRecipeCount,
+    ...(recipeHint !== undefined ? { recipeHint } : {}),
     fuelsInInventory,
   };
 }
