@@ -33,6 +33,7 @@ import type {
   PathfinderConfigInput,
 } from './pathfinder.ts';
 import { NAV_ENGINE, createNavConfig } from './config.ts';
+import { actualLandingPosition, assessLanding, deepWaterPreflightPositions, hasNoDryDeepWaterArrival, landingSamplePositions } from './arrival-safety.ts';
 import type { NavConfig, NavConfigPatch } from './config.ts';
 import {
   NAV_REASONS,
@@ -134,7 +135,7 @@ export interface GotoArgs {
   readonly allowPlace?: boolean;
   /** Allow swimming/wading through water pools instead of detouring or failing. */
   readonly allowWater?: boolean;
-  /** Internal pickup policy: require dry routes and stop on water contact. */
+  /** Strict dry routes and verified dry endpoints; stop on water contact. */
   readonly dryOnly?: boolean;
   /** Override configured hostile-mob avoidance for this call (e.g. false when engaging a mob in combat). */
   readonly avoidHostileMobs?: boolean;
@@ -2111,6 +2112,27 @@ export class NavigationService {
       range: target.range,
       positionTarget: target.kind === 'position',
     };
+    // The old distance-only acceptance could report arrival with the player's
+    // center above deep water, supported only by a neighboring shore edge.
+    // Where the small observed search region proves no support, fail before
+    // any movement, rather than walking onto that edge.
+    if (goal.positionTarget === true && !options.allowWater && !allowPlace) {
+      const samplesAt = deepWaterPreflightPositions(goal, goal.range);
+      if (samplesAt.length > 0) {
+        let samples: readonly NormalizedBlockRecord[] = [];
+        try { samples = await this.readBlocksNormalized(samplesAt); }
+        catch { /* A missing sample is not proof of an impossible goal. */ }
+        if (!this.checkpoint(task)) return null;
+        if (hasNoDryDeepWaterArrival(goal, samplesAt, samples)) {
+          return {
+            state: 'failed', reason: NAV_REASONS.UNSAFE_ARRIVAL,
+            message: 'No dry supported arrival within the requested range of the observed deep-water target',
+            errorDetails: { reason: 'DEEP_WATER_PREFLIGHT', range: goal.range, preflight: true },
+            arrived: false, verified: false, endedBy: 'failed',
+          };
+        }
+      }
+    }
     const result = await this.runToGoal(task, goal, {
       allowBreak,
       allowPlace,
@@ -2135,7 +2157,7 @@ export class NavigationService {
         ...(result.position !== undefined ? { position: result.position } : {}),
       };
     }
-    const arrival = result.position ?? task.position;
+    let arrival = result.position ?? task.position;
     if (!arrival) {
       return {
         state: 'failed',
@@ -2144,6 +2166,47 @@ export class NavigationService {
         arrived: false,
         endedBy: 'failed',
       };
+    }
+    // One final gate covers every runToGoal success path (including already
+    // in range, snapped starts, movement, door traversal and pillar-up).
+    // Water-authorized goals keep their existing swim semantics.
+    let verifiedDistance = result.distance;
+    if ((goal.positionTarget === true && !options.allowWater) || options.dryOnly) {
+      let landingState = await this.readState().catch(() => null);
+      if (landingState !== null) landingState = await this.groundedState(task, landingState);
+      if (!this.checkpoint(task)) return null;
+      const initialLanding = landingState === null ? null : actualLandingPosition(landingState);
+      let landing = landingState === null || initialLanding === null ? null
+        : assessLanding(landingState, await this.readBlocksNormalized(landingSamplePositions(initialLanding)).catch(() => []), options.dryOnly);
+      if (landing?.ok && landing.wetEdge && initialLanding !== null) {
+        // Movement controllers may have stopped before the physics engine
+        // completely settles. No extra movement: observe a short dry pause.
+        await this.deps.sleep(100);
+        if (!this.checkpoint(task)) return null;
+        const next = await this.readState().catch(() => null);
+        const nextPosition = next === null ? null : actualLandingPosition(next);
+        if (next !== null && nextPosition !== null && horizontalDistance(nextPosition, initialLanding) <= 0.05) {
+          landingState = next;
+          landing = assessLanding(next, await this.readBlocksNormalized(landingSamplePositions(nextPosition)).catch(() => []), options.dryOnly);
+        } else landing = { ok: false, wetEdge: true, reason: 'LANDING_DRIFT' };
+      }
+      if (!this.checkpoint(task)) return null;
+      const actual = landingState === null ? null : actualLandingPosition(landingState);
+      const acceptedPosition = landingState === null ? null : acceptancePosition(landingState, goal);
+      const accepted = acceptedPosition !== null && acceptedPosition !== undefined && positionSatisfies(acceptedPosition, goal);
+      if (!landing?.ok || !accepted || actual === null) {
+        return {
+          state: 'failed', reason: NAV_REASONS.UNSAFE_ARRIVAL,
+          message: 'Requested arrival has no verified stable supported endpoint',
+          errorDetails: { reason: landing?.reason ?? (accepted ? 'LANDING_UNVERIFIED' : 'RANGE_AFTER_SETTLE'), range: goal.range },
+          arrived: false, verified: false, endedBy: 'failed',
+          ...(actual !== null ? { position: actual, distance: goalDistance(actual, goal) } : {}),
+        };
+      }
+      arrival = acceptedPosition;
+      verifiedDistance = goalDistance(acceptedPosition, goal);
+      task.position = acceptedPosition;
+      task.distance = verifiedDistance;
     }
     const verification = await this.verifyArrival(target, arrival);
     if (task.state !== 'running') return null;
@@ -2157,7 +2220,7 @@ export class NavigationService {
         verified: false,
         endedBy: 'verification_failed',
         position: arrival,
-        ...(result.distance !== undefined ? { distance: result.distance } : {}),
+        ...(verifiedDistance !== undefined ? { distance: verifiedDistance } : {}),
       };
     }
     return {
@@ -2169,7 +2232,7 @@ export class NavigationService {
       verified: verification.verified,
       endedBy: 'arrived',
       position: arrival,
-      ...(result.distance !== undefined ? { distance: result.distance } : {}),
+      ...(verifiedDistance !== undefined ? { distance: verifiedDistance } : {}),
       ...(target.stale ? { stale: true } : {}),
     };
   }

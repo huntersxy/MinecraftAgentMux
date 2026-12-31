@@ -210,7 +210,8 @@ export const gotoTool = defineTool({
     dimension: z.string().min(1).optional().describe('Dimension the target belongs to; omit for the current dimension (no cross-dimension travel)'),
     allowBreak: z.boolean().optional().default(false).describe('Allow breaking blocks to open a route (default false)'),
     allowPlace: z.boolean().optional().default(false).describe('Allow placing temporary blocks to open a route (default false)'),
-    allowWater: z.boolean().optional().default(false).describe('Allow swimming/wading through water pools to reach the target (default false)'),
+    allowWater: z.boolean().optional().default(false).describe('Allow swimming through water pools (default false; ordinary shallow wading may still be used)'),
+    dryOnly: z.boolean().optional().default(false).describe('Require known dry path and verified dry arrival; never intentionally wade or swim (overrides allowWater)'),
     background: z.boolean().optional().default(false)
       .describe('Return immediately with a taskId instead of waiting for arrival (cancel with mc_stop)'),
     emergencyEscape: z.boolean().optional()
