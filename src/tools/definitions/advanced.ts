@@ -201,7 +201,7 @@ export const gotoTool = defineTool({
     + '需挖墙开路传 allowBreak:true，需自动垫方块传 allowPlace:true（默认均 false）。background:true 立即返回 taskId。寻路不会因低血锁死：残血也可直接寻路去食物箱/水源/安全屋回血或撤离（仍保护岩浆/溺水/死亡）。卡住/NO_PATH 时按返回的 nextToolCall 调 mc_observe({"action":"drone_image","radius":10}) 看三视图（不能看图的模型用 action:"slices"）。',
   inputSchema: z.object({
     target: gotoTargetSchema.describe('Destination: position | block | entity | place | waypoint'),
-    range: z.number().min(0).max(32).optional().describe('Arrival tolerance in blocks (default: navigation default)'),
+    range: z.number().min(0).max(32).optional().describe('Arrival tolerance in blocks; for position targets, positive values use actual feet distance, zero means the target voxel (default: navigation default)'),
     timeoutMs: z.number().int().min(1000).max(3600000).optional().describe('Fail with timeout after this many ms (default 180000)'),
     dimension: z.string().min(1).optional().describe('Dimension the target belongs to; omit for the current dimension (no cross-dimension travel)'),
     allowBreak: z.boolean().optional().default(false).describe('Allow breaking blocks to open a route (default false)'),

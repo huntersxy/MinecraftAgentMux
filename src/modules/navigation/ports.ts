@@ -21,6 +21,8 @@ export interface NavigationPosition {
 
 export interface NavigationWorldState {
   readonly position?: NavigationPosition | null;
+  /** Unsnapped feet coordinates retained by the navigation executor. */
+  readonly actualPosition?: NavigationPosition | null;
   readonly dimension?: string | null;
   readonly inWorld?: boolean | null;
   readonly health?: number | null;
