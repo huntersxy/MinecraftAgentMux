@@ -66,6 +66,10 @@ export interface SmeltingRecipeInput {
   readonly resultCount?: number | null | undefined;
   readonly result?: string | null | undefined;
   readonly id?: string | null | undefined;
+  readonly cookingTime?: number | undefined;
+  readonly stackStateDependent?: boolean | undefined;
+  readonly stationVerified?: boolean | undefined;
+  readonly source?: string | undefined;
 }
 
 /** Recipe lookup result (`crafting` and `smelting` lists are optional). */

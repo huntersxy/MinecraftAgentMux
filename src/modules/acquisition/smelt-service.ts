@@ -37,6 +37,7 @@ import type { SmeltDeps } from './ports.ts';
 import {
   buildSmeltPlan,
   selectSmeltRecipes,
+  isAutomaticSmeltRecipe,
   smeltStations,
   type SmeltPlanResult,
 } from './smelt-plan.ts';
@@ -214,8 +215,25 @@ class DefaultSmeltService implements SmeltService {
     let recipes: RecipeLookup | null = null;
     if (item && (action === 'start' || action === 'plan')) {
       recipes = parseRecipeLookup(await backend.recipes({ item }, ctx));
+    } else if (action === 'start' && input) {
+      // An explicit input-only request still cannot choose blindly between
+      // state variants if the server catalog describes a same-ID transform.
+      // Unknown recipes remain eligible for explicit staging as before.
+      try {
+        recipes = parseRecipeLookup(await backend.recipes({ item: input }, ctx));
+      } catch {
+        this.assertActive(ctx);
+      }
     }
-    const compatible = selectSmeltRecipes(recipes, input);
+    const knownRecipes = selectSmeltRecipes(recipes, input);
+    const compatible = knownRecipes.filter(isAutomaticSmeltRecipe);
+    if (action === 'start' && ((item !== null && input === item)
+      || (item === null && knownRecipes.some((recipe) => !isAutomaticSmeltRecipe(recipe)))
+      || (knownRecipes.length > 0 && compatible.length === 0))) {
+      throw new AgentError(CODES.ACTION_FAILED,
+        'Cannot safely start this recipe using item IDs alone; inspect the actual station menu and select the known input stack',
+        { reason: 'RECIPE_REQUIRES_MANUAL_SELECTION', recipes: knownRecipes });
+    }
     const stations = smeltStations(recipes, input);
 
     let foundBlocks: CraftContextBlock[];

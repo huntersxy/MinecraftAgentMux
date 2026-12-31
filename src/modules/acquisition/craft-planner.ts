@@ -13,6 +13,7 @@ import {
   getDynamicModdedPlanks,
   normalizeItemName,
 } from '../knowledge/index.ts';
+import { isAutomaticSmeltRecipe } from './smelt-plan.ts';
 import type {
   AcquirePlan,
   AcquireOption,
@@ -540,6 +541,7 @@ function evaluateSmelting(
 ): SmeltingOption | null {
   const options: SmeltingOption[] = [];
   for (const recipe of recipes ?? []) {
+    if (!isAutomaticSmeltRecipe(recipe)) continue;
     const inputs = [...new Set((recipe.inputs ?? []).map(normalizeItemName).filter(Boolean))];
     const station = truthyString(recipe.station, 'furnace');
     const nearestFurnace = furnaces.find((f) => truthyString(f.name, 'furnace') === station) ?? null;

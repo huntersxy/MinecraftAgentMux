@@ -47,6 +47,11 @@
 | `mc_goto` | `target`（必填，见下）、`range?`（0–32）、`timeoutMs?`（默认 180000）、`dimension?`、`allowBreak?`（默认 false）、`allowPlace?`（默认 false）、`background?`（默认 false） | 一次性到达并校验；position 目标的正数 range 按实际脚部三维距离判断，range=0 表示到达目标所在方格；`allowBreak:true` 时，默认建筑保护仍会在规划和实际破坏前检查方块。`background:true` 返回 `taskId`，不跨维度，目标过期或缺失时返回结构化失败 |
 | `mc_follow` | `target`（见下）、`distance?`（默认 3，1–64）、`range?`（默认 2，0.5–32）、`timeoutMs?`（默认 180000）、`background?` | 持续跟随移动目标直到停止条件/超时/丢失/`mc_stop`，返回终止原因；不要用循环 `mc_goto` 模拟 |
 
+**显式装液（Mineflayer / 协议适配模式）**：模组液体容器不一定走方块交互事件。使用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"容器ID",fluidFill:true,expectedItem:"预期装液后的物品ID"},holdMs:350})`。仅接受可达、无遮挡的静止水/岩浆源，不自动寻路或重复右键；支持已有 `offhand` 参数。发送一次视线物品使用，并同时核验输入物品净减少及另一物品净增加；`expectedItem` 可选，建议填写以排除无关拾取。未观察到转换则返回 `FLUID_FILL_NOT_CONFIRMED`（包含实际背包差值，先重新观察再决定下一步），同 ID 仅改变 NBT/组件等情况也不会被猜成成功。普通 `target: block` 仍使用原方块交互逻辑；协议端对液体明确指定物品却未观测到背包或方块效果时返回 `USE_FLUID_EFFECT_UNCONFIRMED`，不会自动执行额外的物品使用。HeadlessMC 暂不支持显式装液，返回能力错误。
+
+
+**模组熔炼配方**：Mineflayer 使用当前会话的服务端配方目录补充原版配方。`mc_smelt` 的 plan 会返回可见的配方、`automaticRecipeCount` 以及无法自动执行时的 `recipeHint`。兼容桥配方可包含 ID、烧制时间（游戏 tick）、来源和 `stationVerified`；旧版兼容桥未精确区分全部烹饪站类型，因此不应将 `stationVerified:false` 视为已确认炉型。同一物品 ID 的输入与产出可能仅由 NBT 或组件状态区分，此类配方标记 `stackStateDependent:true`，自动合成/获取规划不选用；`start` 无法可靠选择状态时返回 `RECIPE_REQUIRES_MANUAL_SELECTION`，请在实际可用的工作站菜单中明确选择输入槽中的物品。普通不同 ID 的配方仍可规划，实际装料不代表已烧成。
+
 当 `mc_craft` 的 `allowSubCraft=true` 时，规划器可为中间材料递归分解配方（如原木→木板→木棍）。同一规划共享背包/容器余量，执行按依赖顺序合成；`allowSubCraft=false` 不展开中间配方。中间配方搜索每个候选配方、每次库存来源分配（仅背包或背包加箱子）最多 6 层、512 次试配，避免循环配方与模组替代项组合无限扩张。未找到可执行计划且触及预算时返回 `subCraftSearchLimited: true`，表示未完成搜索，不证明材料不存在；可先显式合成中间材料再规划。现有内置/动态中间配方仍由真实后端核验，本规划不是对全部游戏配方的完备求解器。
 
 `mc_dig` 和 `mc_goto` 的建筑方块分类依据方块名称及后端可提供的方块信息。天然原木、石头和矿石保持可挖；使用这些材料建造且缺少其他保护信息的方块也可能通过检查。

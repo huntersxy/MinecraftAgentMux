@@ -16,6 +16,7 @@ import {
   normalizeItemName,
   smeltingRecipesFor,
 } from '../knowledge/index.ts';
+import { isAutomaticSmeltRecipe } from './smelt-plan.ts';
 import type {
   ContainerEntry,
   CountMap,
@@ -690,6 +691,7 @@ export async function buildObtainPlan(input: BuildObtainPlanInput = {}): Promise
       const stock = (itemName: string): number =>
         (inv[itemName] ?? 0) + containers.reduce((sum, c) => sum + (c.counts[itemName] ?? 0), 0);
       const smeltChoices: SmeltChoice[] = rec.smelting.flatMap((recipe): SmeltChoice[] => {
+        if (!isAutomaticSmeltRecipe(recipe)) return [];
         const station = firstNonEmpty(recipe.station, 'furnace');
         const existing = stations.find((f) => firstNonEmpty(f.name, 'furnace') === station);
         if (!existing && station !== 'furnace') return [];

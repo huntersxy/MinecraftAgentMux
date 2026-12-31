@@ -244,7 +244,9 @@ const useTargetSchema = z.discriminatedUnion('kind', [
     z: z.number().int(),
     face: blockFaceSchema.optional().describe('Clicked block face (default backend choice)'),
     item: z.string().min(1).optional().describe('右键方块前先自动从背包装备该物品到主手（如拿玻璃瓶/桶右键水源装水）'),
-  }).describe('Use/place against a block face'),
+    fluidFill: z.boolean().optional().describe('明确装液意图：对准可见水/岩浆源后使用指定容器，核验背包转换；不用于放置方块。仅协议后端支持'),
+    expectedItem: z.string().min(1).optional().describe('fluidFill 时可指定预期装液后的物品 ID，必须观察到其净增加'),
+  }).describe('Use/place against a block face or explicitly fill a fluid container'),
   z.object({
     kind: z.literal('entity'),
     entityId: z.number().int().optional(),
@@ -263,7 +265,7 @@ export const useTool = defineTool({
   category: 'base',
   title: 'Use (right-click primitive)',
   description:
-    '右键使用/交互：kind:block 右键方块（可传 item 字段自动装备指定物品再右键，如 {kind:"block",x,y,z,face:"up",item:"glass_bottle"} 对水源装水；对漏斗/箱子/熔炉/工作台等带 GUI 容器贴面放方块时加 sneak:true 潜行放置避免打开界面；对石头右键装水会报 USE_FLUID_TARGET_NOT_FLUID 并直接告诉你最近水源坐标）；kind:item 拿背包指定物品右键使用（钓鱼传 item:"fishing_rod", waitForBite:true, holdMs:30000 自动瞄准水面抛竿并检测浮漂咬钩收竿）；kind:held 用当前主手物品（拿玻璃瓶/桶时会自动在 4 格内找水源装水，找不到会报附近水源位置）。注意带饱食属性的食物/饮料在饱食满20时会被服务器拒吃，纯水瓶/水碗不受此限。',
+    '右键使用/交互：kind:block 右键方块（可传 item 字段自动装备指定物品再右键，如 {kind:"block",x,y,z,face:"up",item:"glass_bottle"} 对水源装水；对漏斗/箱子/熔炉/工作台等带 GUI 容器贴面放方块时加 sneak:true 潜行放置避免打开界面；模组容器装液明确传 fluidFill:true，可选 expectedItem 核验产物；普通液体交互没有观察到效果时返回未确认，不自动猜测或再次右键。对石头右键装水会报 USE_FLUID_TARGET_NOT_FLUID 并直接告诉你最近水源坐标）；kind:item 拿背包指定物品右键使用（钓鱼传 item:"fishing_rod", waitForBite:true, holdMs:30000 自动瞄准水面抛竿并检测浮漂咬钩收竿）；kind:held 用当前主手物品（拿玻璃瓶/桶时会自动在 4 格内找水源装水，找不到会报附近水源位置）。注意带饱食属性的食物/饮料在饱食满20时会被服务器拒吃，纯水瓶/水碗不受此限。',
   inputSchema: z.object({
     target: useTargetSchema.optional().describe('What to use; omit to use with the currently held item (same as kind="held")'),
     holdMs: z.number().int().min(0).max(60000).optional().describe('最大持握右键时间 ms（吃喝会自动在喝完瞬间松开；钓鱼 waitForBite:true 时为单次等咬超时，默认 30000ms）'),

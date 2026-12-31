@@ -36,6 +36,7 @@ import { normalizeChatArgs } from '../../shared/text-encoding.ts';
 import { ARMOR_SLOTS, bestEquipmentItem, equipmentCategoryOf, foodCandidateNames, inventoryItems, summarizeItems } from '../../modules/inventory/index.ts';
 import {
   isContainerWithLid,
+  isLiquidBlockName,
   isOpenableBlock,
   isSneakPlaceTargetBlock,
   isStructureBlockName,
@@ -1938,6 +1939,13 @@ export function createSessionBackendAdapter(
         );
       }
       if (target.kind === 'block') {
+        const fluidFill = target.fluidFill === true;
+        if (target.expectedItem !== undefined && !fluidFill) {
+          throw new AgentError(CODES.INVALID_ARGS, 'expectedItem requires fluidFill:true');
+        }
+        if (fluidFill && (args.sneak === true || args.waitForBite === true || (target.face !== undefined && target.face !== 'up'))) {
+          throw new AgentError(CODES.INVALID_ARGS, 'fluidFill requires the top surface and cannot be combined with sneak or fishing');
+        }
         const blockTargetItem = 'item' in target && typeof target.item === 'string' ? target.item : undefined;
         if (blockTargetItem !== undefined && blockTargetItem.trim() !== '') {
           const equip = raw.equip;
@@ -1981,13 +1989,24 @@ export function createSessionBackendAdapter(
               heldItemName = undefined;
             }
           }
-          if (targetInteractive) {
-            const blockName = normalizeBlockRecord(targetBlockRow)?.name;
+          const blockName = normalizeBlockRecord(targetBlockRow)?.name;
+          // Filling can consume a source block; enforce target permissions,
+          // not the unrelated adjacent placement coordinate.
+          const targetLiquid = blockName !== undefined && isLiquidBlockName(blockName);
+          if (fluidFill || (targetLiquid && blockTargetItem !== undefined)) {
+            for (const action of ['interact', 'break'] as const) {
+              const decision = zoneGuard.checkAction(targetPos, action, {
+                ...(blockName !== undefined ? { blockName } : {}),
+              });
+              if (!decision.allowed) throw zoneBlockedError('use', targetPos, decision);
+            }
+          }
+          if (!fluidFill && targetInteractive) {
             const decision = zoneGuard.checkAction(targetPos, 'interact', {
               ...(blockName !== undefined ? { blockName } : {}),
             });
             if (!decision.allowed) throw zoneBlockedError('use', targetPos, decision);
-          } else {
+          } else if (!fluidFill) {
             const placePos = offsetByBlockFace(targetPos, target.face);
             const actionKind = heldItemName !== undefined && isUtilityBlockItem(heldItemName)
               ? 'place_utility'
@@ -2000,7 +2019,7 @@ export function createSessionBackendAdapter(
           }
         }
         const stateFn = raw.state;
-        if (stateFn !== undefined) {
+        if (!fluidFill && stateFn !== undefined) {
           try {
             const st = normalizeBackendState(await runWithContext('use.state', ctx, clock, () => stateFn.call(raw)), 'state');
             if (st?.position) {
@@ -2034,20 +2053,27 @@ export function createSessionBackendAdapter(
           }
         }
         const value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
-          action: 'use_block',
+          action: fluidFill ? 'fill_fluid' : 'use_block',
           x: target.x,
           y: target.y,
           z: target.z,
           ...(target.face !== undefined ? { face: target.face } : {}),
           ...(args.sneak === true ? { sneak: true } : {}),
+          ...(fluidFill ? {
+            offhand: args.offhand === true,
+            holdTicks: Math.min(20, Math.max(2, Math.round((args.holdMs ?? 350) / 50))),
+            ...(blockTargetItem !== undefined ? { item: blockTargetItem } : {}),
+            ...(target.expectedItem !== undefined ? { expectedItem: target.expectedItem } : {}),
+          } : blockTargetItem !== undefined ? { verifyFluidEffect: true } : {}),
         }, derived)));
         const hostResult = ensureHostResult('use', value);
-        if (isRecord(hostResult) && hostResult['ok'] !== false) {
+        if (isRecord(hostResult) && hostResult['ok'] !== false && !fluidFill) {
           const explicitPlaced = normalizeVec3(hostResult['placedPosition'])
             ?? (hostResult['placed'] === true ? normalizeVec3(hostResult['position']) : null);
           if (explicitPlaced !== null) {
             zoneGuard?.recordSelfPlacement?.(explicitPlaced);
-          } else if (recordedPlacementPos !== null) {
+          } else if (recordedPlacementPos !== null
+            && hostResult['filled'] !== true && hostResult['fluidEffect'] === undefined) {
             zoneGuard?.recordSelfPlacement?.(recordedPlacementPos);
           } else if (hostResult['placed'] === true) {
             zoneGuard?.recordSelfPlacement?.(offsetByBlockFace(targetPos, target.face));
