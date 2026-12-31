@@ -47,6 +47,8 @@
 | `mc_goto` | `target`（必填，见下）、`range?`（0–32）、`timeoutMs?`（默认 180000）、`dimension?`、`allowBreak?`（默认 false）、`allowPlace?`（默认 false）、`background?`（默认 false） | 一次性到达并校验；position 目标的正数 range 按实际脚部三维距离判断，range=0 表示到达目标所在方格；`allowBreak:true` 时，默认建筑保护仍会在规划和实际破坏前检查方块。`background:true` 返回 `taskId`，不跨维度，目标过期或缺失时返回结构化失败 |
 | `mc_follow` | `target`（见下）、`distance?`（默认 3，1–64）、`range?`（默认 2，0.5–32）、`timeoutMs?`（默认 180000）、`background?` | 持续跟随移动目标直到停止条件/超时/丢失/`mc_stop`，返回终止原因；不要用循环 `mc_goto` 模拟 |
 
+**显式浅水拾取（Mineflayer）**：默认 `mc_dig` 自动拾取和 `mc_get({from:"drops"})` 均保持干地模式。用 `mc_get({from:"drops",item:"clay_ball",count:4,allowWaterPickup:true})` 明确允许一次浅水短程拾取；必须指定物品，不适用于容器、auto 或无目标全捡。从已观察干岸选择最多两格相邻、已确认安全底部且脚部仅一格静止水源、头部及上方为空气的站位；不要求站在掉落物正下方，也不进入挖掘留下的深坑。实时检查路线状态、低血量和已知低氧等风险；氧气不可观测时不假定满氧，仅在头部明确处于空气且已确认浅水地形时行动。尝试按原有界路线返岸，必要时向原岸点进行有界紧急导航；出水但未落地时短暂观察，不再为落地额外发送移动。仅实际干岸稳定且达到请求数量才报告成功。查看 `withdrawn`、`pickedUp`、`remainingDrops`、`safe`、`escaped`、`movementStopped`；未达到数量时仍返回已确认库存增量。若 `escaped:false`，停止继续收集并使用 `mc_survival({preset:"mc_survival_escape_to_shore"})`。这不是潜水采集功能；其他后端暂不支持。
+
 **显式装液（Mineflayer / 协议适配模式）**：模组液体容器不一定走方块交互事件。使用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"容器ID",fluidFill:true,expectedItem:"预期装液后的物品ID"},holdMs:350})`。仅接受可达、无遮挡的静止水/岩浆源，不自动寻路或重复右键；支持已有 `offhand` 参数。发送一次视线物品使用，并同时核验输入物品净减少及另一物品净增加；`expectedItem` 可选，建议填写以排除无关拾取。未观察到转换则返回 `FLUID_FILL_NOT_CONFIRMED`（包含实际背包差值，先重新观察再决定下一步），同 ID 仅改变 NBT/组件等情况也不会被猜成成功。普通 `target: block` 仍使用原方块交互逻辑；协议端对液体明确指定物品却未观测到背包或方块效果时返回 `USE_FLUID_EFFECT_UNCONFIRMED`，不会自动执行额外的物品使用。HeadlessMC 暂不支持显式装液，返回能力错误。
 
 

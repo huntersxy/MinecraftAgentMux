@@ -71,7 +71,7 @@ export const getTool = defineTool({
   category: 'advanced',
   title: 'Pick up nearby drops or take items from a container',
   description:
-    '把物品拿到背包里（自动校验数量变化）：① 捡地上掉落物 {"from":"drops","radius":16}（全捡附近安全干地掉落，不自动涉水）或加 item/count 筛选，如 {"from":"drops","item":"oak_log","count":16}；'
+    '把物品拿到背包里（自动校验数量变化）：① 捡地上掉落物 {"from":"drops","radius":16}（全捡附近安全干地掉落，不自动涉水）或加 item/count 筛选，如 {"from":"drops","item":"oak_log","count":16}；显式浅水拾取需 from:"drops"、item 和 allowWaterPickup:true，从已确认干岸短程往返，不潜水。'
     + '② 从容器拿物：优先传 mc_search 返回的 {"id":"结果id","count":16}，或传 item + from:"containers"。注意：from 不是 "drops" 时，id 和 item 至少要传一个。',
   inputSchema: z.object({
     id: z.union([z.string().min(1), z.number().int()]).optional().describe('Result id from mc_search (preferred for containers)'),
@@ -79,7 +79,11 @@ export const getTool = defineTool({
     count: z.number().int().min(1).max(2304).optional().default(1).describe('Quantity to take (default 1; ignored as a cap when from="drops" without item)'),
     from: getSourceSchema.optional().describe('Source: auto (default), drops (ground dropped items), containers, inventory, or a specific container position'),
     radius: z.number().min(1).max(48).optional().describe('Search radius in blocks when picking up nearby drops (default 16)'),
+    allowWaterPickup: z.boolean().optional().describe('Explicit opt-in for bounded shallow-water pickup from a dry shore; requires from=drops and item'),
   }).superRefine((value, ctx) => {
+    if (value.allowWaterPickup === true && (value.from !== 'drops' || value.item === undefined || value.id !== undefined)) {
+      ctx.addIssue({ code: 'custom', path: ['allowWaterPickup'], message: 'Explicit shallow-water pickup requires from=drops and item, without a container id' });
+    }
     if (value.from !== 'drops' && value.id === undefined && value.item === undefined) {
       ctx.addIssue({ code: 'custom', path: ['id'], message: 'id or item is required (unless from="drops")' });
     }
