@@ -8,7 +8,7 @@ import type { CraftingRecipe, CountMap, CraftCombinationPlan, CraftCombinationSt
 const MAX_CANDIDATES = 24;
 const MAX_STATES = 768;
 
-interface Candidate {
+export interface FixedGridCandidate {
   readonly recipeIndex: number;
   readonly recipeId: string;
   readonly resultCount: number;
@@ -27,7 +27,7 @@ function compareCost(a: Cost, b: Cost): number {
   return a.ops - b.ops || a.excess - b.excess || a.materials - b.materials;
 }
 
-function fixedCandidate(recipe: CraftingRecipe, recipeIndex: number, item: string, tableReady: boolean): Candidate | null {
+export function fixedCandidate(recipe: CraftingRecipe, recipeIndex: number, item: string, tableReady: boolean): FixedGridCandidate | null {
   const id = recipe.id;
   const yieldCount = recipe.resultCount;
   if (typeof id !== 'string'
@@ -52,7 +52,7 @@ function fixedCandidate(recipe: CraftingRecipe, recipeIndex: number, item: strin
   return { recipeIndex, recipeId: id, resultCount: yieldCount, requiresTable: recipe.requiresTable === true, materials, unitsPerOperation };
 }
 
-function maximumOps(candidate: Candidate, stock: ReadonlyMap<string, number>): number {
+function maximumOps(candidate: FixedGridCandidate, stock: ReadonlyMap<string, number>): number {
   let ops = Infinity;
   for (const { item, count } of candidate.materials) ops = Math.min(ops, Math.floor((stock.get(item) ?? 0) / count));
   return ops;

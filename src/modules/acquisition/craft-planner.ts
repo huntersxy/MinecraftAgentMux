@@ -14,7 +14,8 @@ import {
   normalizeItemName,
 } from '../knowledge/index.ts';
 import { isAutomaticSmeltRecipe } from './smelt-plan.ts';
-import { findDirectCombination } from './direct-combination.ts';
+import { findDirectCombination, type FixedGridCandidate } from './direct-combination.ts';
+import { MAX_REAL_SUB_RECIPE_CHOICES, MAX_REAL_SUB_RECIPES_PER_ITEM, RealSubRecipeResolver } from './real-subrecipes.ts';
 import type {
   AcquirePlan,
   AcquireOption,
@@ -121,6 +122,8 @@ interface EvaluateRecipeArgs {
   readonly containerEntries: readonly ContainerEntry[];
   readonly allowSubCraft: boolean;
   readonly subRecipesMap: SubRecipesMap | null | undefined;
+  readonly realResolver?: RealSubRecipeResolver | undefined;
+  readonly sharedBudget?: { remaining: number; limited: boolean } | undefined;
 }
 
 /** First truthy string, matching legacy `value || fallback` without coercing non-strings. */
@@ -448,14 +451,124 @@ function allocateWithSubCraft(
   return { ...direct, remaining: missing, selectedItems };
 }
 
-function evaluateOneRecipe({
+interface RealRoute {
+  item: string;
+  trial: CraftAllocationState;
+  used: number;
+  excess: number;
+  ops: number;
+  units: number;
+  index: number;
+}
+
+function stockFor(state: CraftAllocationState, item: string): number {
+  return (state.inv[item] ?? 0) + state.containers.reduce((n, c) => n + (c.counts[item] ?? 0), 0);
+}
+
+function fixedCapacity(candidate: FixedGridCandidate, state: CraftAllocationState): number {
+  return candidate.materials.reduce((n, m) => Math.min(n, Math.floor(stockFor(state, m.item) / m.count)), Infinity);
+}
+
+// Names only rank *already legal* choices for lookup; never infer membership.
+function rankRealChoices(choices: readonly string[], state: CraftAllocationState): string[] {
+  const family = (name: string): string => name.lastIndexOf('_') > 0 ? name.slice(0, name.lastIndexOf('_')) : name;
+  const affinity = new Map<string, number>();
+  for (const counts of [state.inv, ...state.containers.map((c) => c.counts)]) {
+    for (const [name, quantity] of Object.entries(counts)) {
+      if (quantity > 0) affinity.set(family(name), (affinity.get(family(name)) ?? 0) + quantity);
+    }
+  }
+  return [...new Set(choices)].map((item, index) => ({ item, index, score: affinity.get(family(item)) ?? 0 }))
+    .sort((a,b) => b.score - a.score || a.index - b.index).map((row) => row.item);
+}
+
+async function allocateWithRealSubCraft(
+  choices: readonly string[], need: number, state: CraftAllocationState, resolver: RealSubRecipeResolver,
+  ancestors: ReadonlySet<string>, budget: {remaining: number; limited: boolean},
+): Promise<RecursiveAllocation> {
+  const direct = allocateMaterial(choices, need, state.inv, state.containers, state.withdrawals);
+  const selectedItems = [...direct.usedFromInv, ...direct.usedFromContainers].map((m) => m.item);
+  let missing = direct.remaining;
+  if (missing <= 0) return { ...direct, selectedItems };
+  const ranked = rankRealChoices(choices.filter((choice) => !ancestors.has(choice)), state);
+  if (ancestors.size >= MAX_SUB_CRAFT_DEPTH || budget.remaining <= 0) {
+    if (ranked.length > 0) budget.limited = true;
+    return { ...direct, selectedItems };
+  }
+  if (ranked.length > MAX_REAL_SUB_RECIPE_CHOICES) budget.limited = true;
+  const candidates: {item: string; candidate: FixedGridCandidate}[] = [];
+  for (const item of ranked.slice(0, MAX_REAL_SUB_RECIPE_CHOICES)) {
+    const partlyAvailable = (candidate: FixedGridCandidate): number =>
+      candidate.materials.reduce((sum, material) => sum + Math.min(material.count, stockFor(state, material.item)), 0);
+    const found = [...await resolver.lookup(item)].sort((a,b) => fixedCapacity(b,state)-fixedCapacity(a,state)
+      || partlyAvailable(b)-partlyAvailable(a) || b.resultCount-a.resultCount || a.unitsPerOperation-b.unitsPerOperation || a.recipeIndex-b.recipeIndex);
+    if (found.length > MAX_REAL_SUB_RECIPES_PER_ITEM) budget.limited = true;
+    for (const candidate of found.slice(0, MAX_REAL_SUB_RECIPES_PER_ITEM)) {
+      if (!candidate.materials.some((m) => ancestors.has(m.item))) candidates.push({item,candidate});
+    }
+  }
+  const tryRoute = async (item: string, candidate: FixedGridCandidate, ops: number, recursive: boolean): Promise<RealRoute|null> => {
+    if (ops <= 0) return null;
+    if (budget.remaining <= 0) { budget.limited = true; return null; }
+    budget.remaining -= 1;
+    const trial: CraftAllocationState = { inv: cloneCounts(state.inv), containers: cloneContainers(state.containers), withdrawals: [], steps: [] };
+    const visiting = new Set([...ancestors,item]);
+    for (const m of candidate.materials) {
+      const allocation = recursive
+        ? await allocateWithRealSubCraft([m.item], m.count*ops, trial, resolver, visiting, budget)
+        : allocateMaterial([m.item], m.count*ops, trial.inv, trial.containers, trial.withdrawals);
+      if (allocation.remaining > 0) return null;
+    }
+    const produces = ops*candidate.resultCount;
+    const used = Math.min(missing,produces);
+    trial.steps.push({item, recipeId:candidate.recipeId, resultCount:candidate.resultCount, craftOps:ops, produces,
+      requiresTable:candidate.requiresTable, materialsPerOperation:candidate.materials, preferredIngredients:candidate.materials.map((m)=>m.item)});
+    const excess = produces-used;
+    if (excess>0) trial.inv[item]=(trial.inv[item]??0)+excess;
+    return {item,trial,used,excess,ops:trial.steps.reduce((n,step)=>n+step.craftOps,0),
+      units:trial.steps.reduce((n,step)=>n+(step.materialsPerOperation??[]).reduce((u,m)=>u+m.count*step.craftOps,0),0),
+      index:candidate.recipeIndex};
+  };
+  const compare = (a:RealRoute,b:RealRoute):number => b.used-a.used || a.ops-b.ops || a.excess-b.excess || a.units-b.units
+    || a.trial.withdrawals.length-b.trial.withdrawals.length || a.item.localeCompare(b.item) || a.index-b.index;
+  let parts = 0;
+  // Batch-count search, direct funded routes first; every trial is reversible.
+  while (missing>0 && candidates.length>0 && budget.remaining>0 && parts<MAX_REAL_SUB_RECIPE_CHOICES) {
+    let best:RealRoute|null=null;
+    for (const {item,candidate} of candidates) {
+      const cap=Math.min(Math.ceil(missing/candidate.resultCount),fixedCapacity(candidate,state));
+      if (cap<=0) continue;
+      const route=await tryRoute(item,candidate,cap,false);
+      if (route!==null && (best===null || compare(route,best)<0)) best=route;
+    }
+    if (best===null) {
+      for (const {item,candidate} of candidates) {
+        if (budget.remaining<=0) break;
+        const route=await tryRoute(item,candidate,Math.ceil(missing/candidate.resultCount),true);
+        if (route!==null && (best===null || compare(route,best)<0)) best=route;
+      }
+    }
+    if (best===null) break;
+    state.inv=best.trial.inv;
+    state.containers=best.trial.containers;
+    state.withdrawals.push(...best.trial.withdrawals);
+    state.steps.push(...best.trial.steps);
+    missing-=best.used;
+    selectedItems.push(best.item);
+    parts+=1;
+  }
+  if (missing>0 && (parts>0 || budget.remaining<=0)) budget.limited=true;
+  return {...direct,remaining:missing,selectedItems};
+}
+
+async function evaluateOneRecipe({
   recipe,
   desiredCount,
   inventoryCounts,
   containerEntries,
   allowSubCraft,
-  subRecipesMap,
-}: EvaluateRecipeArgs): RecipeEvaluation {
+  subRecipesMap, realResolver, sharedBudget,
+}: EvaluateRecipeArgs): Promise<RecipeEvaluation> {
   const resultCount = Math.max(1, Number(recipe.resultCount) || 1);
   const craftOps = Math.ceil(desiredCount / resultCount);
   const ingredients = (recipe.ingredients ?? []).map((ing, index) => ({
@@ -466,14 +579,14 @@ function evaluateOneRecipe({
   // Reserve constrained ingredients before flexible tags (e.g. oak + any planks).
   ingredients.sort((a, b) => a.choices.length - b.choices.length);
 
-  const allocate = (entries: readonly ContainerEntry[]): AllocationPlan => {
+  const allocate = async (entries: readonly ContainerEntry[]): Promise<AllocationPlan> => {
     const state: CraftAllocationState = {
       inv: cloneCounts(inventoryCounts),
       containers: cloneContainers(entries),
       withdrawals: [],
       steps: [],
     };
-    const budget = { remaining: MAX_SUB_CRAFT_TRIALS, limited: false };
+    const budget = realResolver !== undefined && sharedBudget !== undefined ? sharedBudget : { remaining: MAX_SUB_CRAFT_TRIALS, limited: false };
     const ancestors = new Set([normalizeItemName(recipe.result)]);
     const missingMaterials: MissingMaterial[] = [];
     const breakdown: IngredientBreakdown[] = [];
@@ -482,9 +595,9 @@ function evaluateOneRecipe({
       // Flexible modded ingredients often list a namespaced substitute before
       // the vanilla item. Report the choice actually allocated when possible.
       const item = choices.find((choice) => !choice.includes(':')) ?? choices[0] ?? 'unknown';
-      const alloc = allocateWithSubCraft(
-        choices, need, state, subRecipesMap, allowSubCraft, ancestors, budget,
-      );
+      const alloc = allowSubCraft && realResolver !== undefined
+        ? await allocateWithRealSubCraft(choices, need, state, realResolver, ancestors, budget)
+        : allocateWithSubCraft(choices, need, state, subRecipesMap, allowSubCraft, ancestors, budget);
       const missing = alloc.remaining;
       const fromInventory = alloc.usedFromInv.reduce((sum, use) => sum + use.count, 0);
       const fromContainers = alloc.usedFromContainers.reduce((sum, use) => sum + use.count, 0);
@@ -514,13 +627,13 @@ function evaluateOneRecipe({
       subCraftSteps: state.steps,
       ingredients: breakdown,
       missingMaterials,
-      ...(missingMaterials.length > 0 && budget.limited ? { subCraftSearchLimited: true } : {}),
+      ...(missingMaterials.length > 0 && (budget.limited || realResolver?.limited) ? { subCraftSearchLimited: true } : {}),
     };
   };
 
-  let plan = allocate([]);
+  let plan = await allocate([]);
   const canCraftFromInventory = ingredients.length > 0 && plan.missingMaterials.length === 0;
-  if (!canCraftFromInventory && containerEntries.length > 0) plan = allocate(containerEntries);
+  if (!canCraftFromInventory && containerEntries.length > 0) plan = await allocate(containerEntries);
   return {
     id: truthyTextOrNull(recipe.id),
     result: normalizeItemName(recipe.result),
@@ -591,7 +704,7 @@ function evaluateSmelting(
  * suppress the plan: asking for 64 planks while holding 128 planks still plans
  * and executes crafting 64 more instead of returning already_have.
  */
-export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
+export async function buildAcquirePlan(input: BuildAcquirePlanInput): Promise<AcquirePlan> {
   const targetItem = normalizeItemName(input.item);
   const desiredCount = Math.max(1, Math.floor((input.count ?? 1) || 1));
   const inv = cloneCounts(input.inventoryCounts);
@@ -637,20 +750,25 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     planks: allPlanks,
     logs: allLogs,
   } = buildDynamicSubRecipes(subRecipesMap, inv, containerEntries);
-  const evaluatedRecipes: EvaluatedRecipe[] = craftingRecipes.map((rawRecipe, index) => {
-    const recipe = expandRecipeWoodChoices(rawRecipe, allPlanks, allLogs);
-    return {
-      recipeIndex: index,
-      ...evaluateOneRecipe({
-        recipe,
-        desiredCount,
-        inventoryCounts: inv,
-        containerEntries,
-        allowSubCraft,
-        subRecipesMap: dynSubRecipes,
-      }),
-    };
-  });
+  const resolver = allowSubCraft && input.recipeProvider !== undefined
+    ? new RealSubRecipeResolver(input.recipeProvider, nearestCraftingTable !== null || (allowPlaceCraftingTable && hasCraftingTableInInventory))
+    : undefined;
+  const sharedBudget = { remaining: MAX_SUB_CRAFT_TRIALS, limited: false };
+  const exactRoot = craftingRecipes.some((recipe) => recipe.id?.startsWith('mineflayer:') === true || recipe.id?.startsWith('modded:') === true);
+  const prioritized = input.recipeIndex ?? input.prioritizeRecipeIndex;
+  const order = craftingRecipes.map((rawRecipe,index)=>({rawRecipe,index}));
+  if (prioritized !== undefined) order.sort((a,b)=>Number(b.index===prioritized)-Number(a.index===prioritized));
+  const evaluatedRecipes: EvaluatedRecipe[] = [];
+  for (const {rawRecipe,index} of order) {
+    const recipe=expandRecipeWoodChoices(rawRecipe,allPlanks,allLogs);
+    const isReal=recipe.id?.startsWith('mineflayer:')===true || recipe.id?.startsWith('modded:')===true;
+    evaluatedRecipes.push({recipeIndex:index,...await evaluateOneRecipe({
+      recipe,desiredCount,inventoryCounts:inv,containerEntries,
+      allowSubCraft:allowSubCraft && !recipe.processing && (resolver === undefined || !exactRoot || isReal)
+        && (input.recipeIndex===undefined || input.recipeIndex===index),
+      subRecipesMap:dynSubRecipes,realResolver:isReal ? resolver : undefined,sharedBudget,
+    })});
+  }
 
   const ready = (recipe: EvaluatedRecipe): boolean =>
     !recipe.processing
@@ -676,10 +794,17 @@ export function buildAcquirePlan(input: BuildAcquirePlanInput): AcquirePlan {
     if (heavyA !== heavyB) return heavyA ? 1 : -1;
     const wasteDiff = excessOutput(a) - excessOutput(b);
     if (wasteDiff !== 0) return wasteDiff;
-    return a.subCraftSteps.length - b.subCraftSteps.length
-      || Number(a.requiresTable) - Number(b.requiresTable);
+    return a.subCraftSteps.reduce((sum,step)=>sum+step.craftOps,0) - b.subCraftSteps.reduce((sum,step)=>sum+step.craftOps,0)
+      || a.subCraftSteps.length - b.subCraftSteps.length
+      || Number(a.requiresTable) - Number(b.requiresTable) || a.recipeIndex - b.recipeIndex;
   });
 
+  if (resolver?.limited || sharedBudget.limited) {
+    for (let i=0; i<evaluatedRecipes.length; i++) {
+      const row=evaluatedRecipes[i];
+      if(row && row.missingMaterials.length>0) evaluatedRecipes[i]={...row,subCraftSearchLimited:true};
+    }
+  }
   const bestRecipe = input.recipeIndex === undefined
     ? evaluatedRecipes[0] ?? null
     : evaluatedRecipes.find((entry) => entry.recipeIndex === input.recipeIndex) ?? null;
