@@ -44,6 +44,7 @@ import {
   isReplaceableBlock,
   isSneakPlaceTargetBlock,
   isStructureBlockName,
+  materializeGridRecipe,
   normalizeItemName,
   planDigTool,
   setDynamicModdedMetadata,
@@ -211,6 +212,7 @@ interface MineflayerBotLike {
       readonly [key: string]: unknown;
     }[]>>;
     expandedRecipes?: ReadonlySet<unknown>;
+    gridRecipeSources?: ModdedRegistryHandle['gridRecipeSources'];
   };
   version?: string;
   protocolVersion?: number;
@@ -3333,60 +3335,10 @@ export class MineflayerBackend extends EventEmitter {
         }
       }
 
-      const mergedPlankBuckets = new Map<string, SingleRecipe & { _plankIdx: number }>();
-      const nonPlank: SingleRecipe[] = [];
-      for (const rec of singleList) {
-        const plankIdx = rec.ingredients.findIndex(
-          (i): boolean => i.choices.length === 1 && (i.choices[0] ?? '').endsWith('_planks'),
-        );
-        if (plankIdx >= 0) {
-          const plankIng = rec.ingredients[plankIdx];
-          if (!plankIng) continue;
-          const otherSig = rec.ingredients
-            .filter((_, i): boolean => i !== plankIdx)
-            .map((i): string => `${i.choices.join('|')}*${i.count}`)
-            .sort((a, b): number => a.localeCompare(b))
-            .join('+');
-          const key = `${rec.resultCount}:${rec.requiresTable}:${plankIng.count}:${otherSig}`;
-          const existing = mergedPlankBuckets.get(key);
-          if (!existing) {
-            mergedPlankBuckets.set(key, {
-              id: `merged:${wanted}:planks:${mergedPlankBuckets.size}`,
-              result: wanted,
-              resultCount: rec.resultCount,
-              requiresTable: rec.requiresTable,
-              ingredients: rec.ingredients.map((i) => ({ choices: [...i.choices], count: i.count })),
-              _plankIdx: plankIdx,
-            });
-          } else {
-            const pName = plankIng.choices[0];
-            const bucketIng = existing.ingredients[existing._plankIdx];
-            if (pName && bucketIng && !bucketIng.choices.includes(pName)) {
-              bucketIng.choices.push(pName);
-            }
-          }
-        } else {
-          nonPlank.push(rec);
-        }
-      }
-      for (const b of mergedPlankBuckets.values()) {
-        crafting.push({
-          id: b.id,
-          result: b.result,
-          resultCount: b.resultCount,
-          requiresTable: b.requiresTable,
-          ingredients: b.ingredients,
-        });
-      }
-      for (const rec of nonPlank) {
-        crafting.push({
-          id: rec.id,
-          result: rec.result,
-          resultCount: rec.resultCount,
-          requiresTable: rec.requiresTable,
-          ingredients: rec.ingredients,
-        });
-      }
+      // Equal ingredient counts do not establish equal shape/slot
+      // legality. Keep concrete native recipes; the Compat recipes above
+      // provide the authoritative multi-choice templates when available.
+      for (const recipe of singleList) crafting.push({ ...recipe });
     }
 
     return Promise.resolve({
@@ -3531,11 +3483,33 @@ export class MineflayerBackend extends EventEmitter {
         )
       : null;
 
-    const recipesAll = bot.recipesAll(itemDef.id, null, true);
+    const gridSource = typeof recipeId === 'string' ? bot._moddedRegistry?.gridRecipeSources?.get(recipeId) : undefined;
+    if (gridSource !== undefined && (Number(gridSource.resultId) !== itemDef.id
+      || (expectedResultCount !== null && Number(gridSource.count) !== expectedResultCount))) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Selected grid recipe output no longer matches the plan', {
+        reason: 'RECIPE_OUTPUT_MISMATCH', recipeId, item: wanted,
+      });
+    }
+    const readStock = (): Map<number, number> => {
+      const stock = new Map<number, number>();
+      for (const stack of bot.inventory?.items?.() ?? []) {
+        if (stack.count > 0) stock.set(stack.type, (stock.get(stack.type) ?? 0) + stack.count);
+      }
+      return stock;
+    };
+    const gridCandidate = (operations: number): MineflayerRecipeLike | null => gridSource !== undefined
+      ? materializeGridRecipe(gridSource, readStock(), operations) : null;
+    if (typeof recipeId === 'string' && (recipeId.startsWith('merged:') || (recipeId.startsWith('modded:') && gridSource === undefined))) {
+      throw new AgentError(CODES.ACTION_FAILED, 'Selected grid recipe template is unavailable', {
+        reason: 'RECIPE_TEMPLATE_UNAVAILABLE', recipeId, item: wanted,
+      });
+    }
+
+    const recipesAll = gridSource === undefined ? bot.recipesAll(itemDef.id, null, true) : [];
     const selected = isExactRecipeId ? (recipesAll[Number(recipeId.slice(prefix.length))] ?? null) : null;
     const usableAtTable = (candidate: MineflayerRecipeLike | null | undefined): candidate is MineflayerRecipeLike =>
       Boolean(candidate && (!candidate.requiresTable || Boolean(tableBlock)));
-    const recipesFor = bot.recipesFor(itemDef.id, null, 1, tableBlock);
+    const recipesFor = gridSource === undefined ? bot.recipesFor(itemDef.id, null, 1, tableBlock) : [];
     const craftableSet = new Set<MineflayerRecipeLike>(recipesFor);
     const recipeCandidates: MineflayerRecipeLike[] = [];
     const addCandidate = (candidate: MineflayerRecipeLike | null | undefined): void => {
@@ -3589,22 +3563,39 @@ export class MineflayerBackend extends EventEmitter {
       .sort((a, b) => b.score - a.score || a.idx - b.idx)
       .map((entry) => entry.candidate);
 
-    const initialRecipe = rankedUsable[0];
-    if (!initialRecipe || (isExactRecipeId && !selected) || (initialRecipe.requiresTable && !tableBlock)) {
+    // Explicit recipe IDs are constraints, not score hints. A template
+    // may have many valid concrete assignments; a different same-output
+    // recipe is not an interchangeable fallback.
+    const initialRecipe = gridSource !== undefined ? gridCandidate(times)
+      : isExactRecipeId ? selected : rankedUsable[0];
+    if (!initialRecipe || (initialRecipe.requiresTable && !tableBlock)
+      || (expectedResultCount !== null && typeof recipeId === 'string'
+        && Math.max(1, initialRecipe.result?.count ?? 1) !== expectedResultCount)) {
       throw new AgentError(
         CODES.ACTION_FAILED,
         `No craftable recipe for "${wanted}" with current inventory${tableBlock ? '' : ' (may need a crafting_table or missing ingredients)'}`,
       );
     }
     let recipe: MineflayerRecipeLike = initialRecipe;
+    const initialStock = gridSource !== undefined || isExactRecipeId ? readStock() : null;
 
     let craftedOps = 0;
     let desyncRetries = 0;
     for (let i = 0; i < times; i++) {
-      const batch = tableBlock ? times : 1;
+      const batch = tableBlock && gridSource === undefined ? times : 1;
       let crafted = false;
       let lastCraftError: unknown = null;
-      const candidates: MineflayerRecipeLike[] = [recipe, ...rankedUsable.filter((c): boolean => c !== recipe)];
+      // Do not reuse yesterday's concrete choices: each operation is
+      // allocated from the live stock for the remaining demand.
+      const nextGrid = gridSource !== undefined ? i === 0 ? initialRecipe : gridCandidate(times - i) : null;
+      if (gridSource !== undefined && !nextGrid) {
+        throw new AgentError(CODES.ACTION_FAILED, 'Selected grid recipe no longer fits live inventory', {
+          reason: 'RECIPE_ALLOCATION_CHANGED', recipeId, item: wanted, craftedOperations: craftedOps,
+        });
+      }
+      const candidates: MineflayerRecipeLike[] = nextGrid ? [nextGrid] : isExactRecipeId ? [recipe]
+        : [recipe, ...rankedUsable.filter((c): boolean => c !== recipe)];
+      const stockBefore = nextGrid || isExactRecipeId ? readStock() : null;
       for (const candidate of candidates) {
         try {
           await bot.craft(candidate, batch, tableBlock);
@@ -3657,10 +3648,30 @@ export class MineflayerBackend extends EventEmitter {
         });
       }
       await clearInvCraftGrid();
+      const stockAfter = stockBefore !== null ? readStock() : null;
+      if (nextGrid && stockBefore !== null && stockAfter !== null) {
+        // Require the declared output's exact net delta. An input may be
+        // returned by the server as a crafting remainder (possibly with
+        // the same ID); reject overconsumption, not a legitimate return.
+        // Unexpected output/overconsumption may already have consumed
+        // resources: never silently retry or switch recipes.
+        const mismatches = (nextGrid.delta ?? []).flatMap(({ id, count }) => {
+          const observed = (stockAfter.get(id) ?? 0) - (stockBefore.get(id) ?? 0);
+          const matches = id === nextGrid.result?.id ? observed === count : observed >= count;
+          return matches ? [] : [{ id, expected: count, observed }];
+        });
+        if (mismatches.length > 0) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Native grid craft inventory delta differs from selected recipe; no retry performed', {
+            reason: 'CRAFT_DELTA_MISMATCH', recipeId, item: wanted, mismatches, craftedOperations: craftedOps,
+          });
+        }
+      }
+      const stockUnchanged = stockBefore === null || stockAfter === null
+        || (stockBefore.size === stockAfter.size && [...stockBefore].every(([id, count]) => stockAfter.get(id) === count));
       const produced = (this._inventorySnapshot().counts[wanted] ?? 0) - beforeCount;
       const resultCount = Math.max(1, recipe.result?.count ?? 1);
       craftedOps = Math.floor(Math.max(0, produced) / resultCount);
-      if (craftedOps < i + 1 && !tableBlock && desyncRetries < 1) {
+      if (craftedOps < i + 1 && gridSource === undefined && !tableBlock && desyncRetries < 1 && stockUnchanged) {
         // Recover from NeoForge/1.21.1 stateId desync right after a preceding sub-craft.
         desyncRetries += 1;
         await this._waitTicks(4);
@@ -3669,13 +3680,20 @@ export class MineflayerBackend extends EventEmitter {
         i -= 1;
         continue;
       }
-      if (tableBlock || craftedOps < i + 1) break;
+      if ((tableBlock && gridSource === undefined) || craftedOps < i + 1) break;
     }
 
     const inv = this._inventorySnapshot();
     const afterCount = inv.counts[wanted] ?? 0;
+    const actualStock = initialStock !== null ? readStock() : null;
+    const actualInventoryDelta = initialStock !== null && actualStock !== null
+      ? [...new Set([...initialStock.keys(), ...actualStock.keys()])].flatMap((id) => {
+          const count = (actualStock.get(id) ?? 0) - (initialStock.get(id) ?? 0);
+          return count === 0 ? [] : [{ id, item: bot.registry?.items?.[id]?.name ?? null, count }];
+        }) : null;
     return {
       ok: craftedOps >= times,
+      ...(actualInventoryDelta !== null ? { recipeId, actualInventoryDelta } : {}),
       backend: 'mineflayer',
       item: wanted,
       recipeResultCount: Math.max(1, recipe.result?.count ?? 1),

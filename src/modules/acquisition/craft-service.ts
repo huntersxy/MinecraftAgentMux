@@ -48,6 +48,7 @@ import type {
 import type {
   AcquirePlan,
   EvaluatedRecipe,
+  MaterialUse,
   Vec3,
 } from './types.ts';
 
@@ -219,6 +220,10 @@ class DefaultCraftService implements CraftService {
       );
     }
     const count = clampInt(raw['count'], 1, MAX_CRAFT_COUNT, 1);
+    const recipeIndex = raw['recipeIndex'] === undefined ? undefined : Number(raw['recipeIndex']);
+    if (recipeIndex !== undefined && (!Number.isSafeInteger(recipeIndex) || recipeIndex < 0)) {
+      throw new AgentError(CODES.INVALID_ARGS, 'recipeIndex must be a non-negative integer');
+    }
     const rawMode = textOf(raw['mode'], '');
     const mode = (
       rawMode
@@ -265,6 +270,8 @@ class DefaultCraftService implements CraftService {
     const plan = buildAcquirePlan({
       item: targetItem,
       count,
+      recipeIndex,
+      allowDirectCombination: strategy === 'auto' || strategy === 'craft_direct',
       inventoryCounts: craftCtx.inv.counts ?? {},
       containerEntries: craftCtx.knownContainers,
       unindexedContainers: craftCtx.unindexedContainers,
@@ -275,6 +282,9 @@ class DefaultCraftService implements CraftService {
       allowPlaceCraftingTable,
     });
 
+    if (recipeIndex !== undefined && plan.bestRecipe === null) {
+      throw new AgentError(CODES.INVALID_ARGS, `Unknown recipeIndex ${recipeIndex} for ${targetItem}`);
+    }
     if (mode === 'plan') {
       this.emit(
         { stage: 'plan', item: targetItem, recommendedOption: plan.recommendedOption },
@@ -287,7 +297,11 @@ class DefaultCraftService implements CraftService {
       };
     }
 
-    const chosenStrategy = strategy === 'auto' ? plan.recommendedOption : strategy;
+    const chosenStrategy = strategy === 'auto'
+      ? recipeIndex !== undefined
+        ? plan.bestRecipe?.withdrawPlan.length ? 'withdraw_and_craft' : 'craft_direct'
+        : plan.recommendedOption
+      : strategy;
     const initialInv = parseInventory(craftCtx.inv);
     const beforeCount = initialInv.counts[targetItem] ?? 0;
     const steps: CraftStepRecord[] = [];
@@ -445,18 +459,17 @@ class DefaultCraftService implements CraftService {
     }
 
     if (chosenStrategy === 'craft_direct' || chosenStrategy === 'withdraw_and_craft') {
-      const recipeIndexArg = raw['recipeIndex'];
-      const recipe = recipeIndexArg !== undefined
-        ? plan.recipes.find((entry) => entry.recipeIndex === Number(recipeIndexArg))
-        : plan.bestRecipe;
-      if (!recipe) {
+      const recipe = plan.bestRecipe;
+      const combination = chosenStrategy === 'craft_direct' && recipeIndex === undefined
+        ? plan.combinationPlan : undefined;
+      if (!recipe && !combination) {
         throw new AgentError(
           CODES.ACTION_FAILED,
           `No crafting recipe found for "${targetItem}"`,
           { plan },
         );
       }
-      if (recipe.processing) {
+      if (!combination && recipe?.processing) {
         throw new AgentError(
           CODES.ACTION_FAILED,
           `Recipe requires processing at ${recipe.station ?? 'a machine'}`,
@@ -467,15 +480,17 @@ class DefaultCraftService implements CraftService {
           },
         );
       }
-      if (recipe.missingMaterials.length > 0) {
+      if (!combination && recipe && recipe.missingMaterials.length > 0) {
         const missingText = recipe.missingMaterials
           .map((entry) => `${entry.item} x${String(entry.missing)}`)
           .join(', ');
         throw new AgentError(
           CODES.ACTION_FAILED,
-          `Missing materials for ${targetItem}: ${missingText}`,
+          plan.combinationSearchLimited
+            ? `Direct combination search reached its bound; selected single recipe lacks ${missingText}`
+            : `Missing materials for ${targetItem}: ${missingText}`,
           {
-            reason: 'MISSING_MATERIALS',
+            reason: plan.combinationSearchLimited ? 'COMBINATION_SEARCH_LIMITED' : 'MISSING_MATERIALS',
             item: targetItem,
             missingMaterials: recipe.missingMaterials,
             recipe: recipeLabel(recipe),
@@ -483,7 +498,7 @@ class DefaultCraftService implements CraftService {
           },
         );
       }
-      if (chosenStrategy === 'withdraw_and_craft' && recipe.withdrawPlan.length > 0) {
+      if (chosenStrategy === 'withdraw_and_craft' && recipe && recipe.withdrawPlan.length > 0) {
         const container = requireContainer(this.deps);
         for (const withdraw of recipe.withdrawPlan) {
           this.assertActive(ctx);
@@ -500,11 +515,11 @@ class DefaultCraftService implements CraftService {
         }
       }
 
-      const needsTable = recipe.requiresTable
-        || recipe.subCraftSteps.some((step) => step.requiresTable);
+      const needsTable = combination?.requiresTable ?? (recipe?.requiresTable === true
+        || recipe?.subCraftSteps.some((step) => step.requiresTable) === true);
       let tablePos: Vec3 | null = null;
       let tableCandidates: Vec3[] = [];
-      const wantsPlacement = needsTable
+      const wantsPlacement = combination === undefined && needsTable
         && allowPlaceCraftingTable
         && (initialInv.counts['crafting_table'] ?? 0) > 0;
       const workstationPort = this.deps.workstations;
@@ -558,6 +573,10 @@ class DefaultCraftService implements CraftService {
         outputTarget: number | null,
         yieldCount: number,
         preferredIngredients?: readonly string[],
+        strictAllocation?: {
+          readonly perOp: readonly MaterialUse[];
+          readonly remaining: Map<string, number>;
+        },
       ): Promise<CraftOpOutcome> => {
         const requestedOps = Math.max(1, craftOps > 0 ? craftOps : 1);
         const expectedOutput = outputTarget === null
@@ -598,7 +617,7 @@ class DefaultCraftService implements CraftService {
                   candidate,
                   {
                     reach: 3.8,
-                    allowPlace: true,
+                    allowPlace: strictAllocation === undefined,
                     scaffoldMin: 8,
                     scaffoldBudgetMs: 6000,
                   },
@@ -625,6 +644,18 @@ class DefaultCraftService implements CraftService {
               });
             }
           }
+          const batchOps = strictAllocation === undefined ? remainingOps : Math.min(64, remainingOps);
+          const batchBefore = strictAllocation === undefined ? null : await this.readInventory(ctx);
+          if (strictAllocation !== undefined && batchBefore !== null) {
+            for (const [name, need] of strictAllocation.remaining) {
+              if (inventoryCount(batchBefore, name) < need) {
+                throw new AgentError(CODES.ACTION_FAILED, `Reserved combination materials changed: ${name}`, {
+                  reason: 'COMBINATION_STOCK_CHANGED', item: name, need,
+                  have: inventoryCount(batchBefore, name), recipeId,
+                });
+              }
+            }
+          }
           const backend = this.deps.backend;
           if (
             needsTbl
@@ -645,7 +676,7 @@ class DefaultCraftService implements CraftService {
             const interact = async (): Promise<unknown> => await backend.craftAtMenu(
               {
                 item: craftItem,
-                count: remainingOps,
+                count: batchOps,
                 tablePos: tableForCall,
                 recipeId,
                 expectedResultCount: Math.max(1, yieldCount > 0 ? yieldCount : 1),
@@ -656,7 +687,7 @@ class DefaultCraftService implements CraftService {
               ctx,
             );
             const workstationPort = this.deps.workstations;
-            if (needsTbl && tableForCall !== null && workstationPort?.withLineOfSightRetry) {
+            if (strictAllocation === undefined && needsTbl && tableForCall !== null && workstationPort?.withLineOfSightRetry) {
               lastResult = await workstationPort.withLineOfSightRetry(
                 tableForCall,
                 interact,
@@ -677,6 +708,44 @@ class DefaultCraftService implements CraftService {
           const afterInv = await this.readInventory(ctx);
           const afterItemCount = inventoryCount(afterInv, craftItem);
           producedTotal = Math.max(0, afterItemCount - beforeItemCount);
+          if (strictAllocation !== undefined && batchBefore !== null) {
+            const actualOutput = afterItemCount - inventoryCount(batchBefore, craftItem);
+            const batchCompleted = actualOutput / yieldCount;
+            const monitored = new Set(strictAllocation.remaining.keys());
+            for (const name of Object.keys(batchBefore.counts)) {
+              if (name !== craftItem && inventoryCount(batchBefore, name) > inventoryCount(afterInv, name)) monitored.add(name);
+            }
+            const materialDeltas = [...monitored].map((name) => ({
+              item: name,
+              consumed: inventoryCount(batchBefore, name) - inventoryCount(afterInv, name),
+              reservedUpperBound: (strictAllocation.perOp.find((m) => m.item === name)?.count ?? 0) * batchCompleted,
+            }));
+            const valid = Number.isInteger(batchCompleted) && batchCompleted > 0 && batchCompleted <= batchOps
+              && materialDeltas.every((delta) => delta.consumed <= delta.reservedUpperBound)
+              && readRecordField(lastResult, 'recipeId') === recipeId
+              && readOk(lastResult) !== false;
+            steps.push({
+              step: 'combination_batch', item: craftItem, recipeId, requestedOps: batchOps,
+              actualOps: batchCompleted, craftedCount: actualOutput, materialDeltas, verified: valid,
+            });
+            if (!valid) {
+              throw new AgentError(CODES.ACTION_FAILED, 'Combination craft did not match the reserved recipe allocation', {
+                reason: 'COMBINATION_RECIPE_MISMATCH', recipeId, expectedResultCount: yieldCount, actualOutput, materialDeltas,
+              });
+            }
+            // This ledger represents required stock for *future* operations,
+            // not claimed consumption. Release the completed allotment; the
+            // actual next inventory read proves any remaining reservation.
+            // A same-item crafting remainder may reduce net consumption.
+            for (const material of strictAllocation.perOp) {
+              strictAllocation.remaining.set(material.item,
+                (strictAllocation.remaining.get(material.item) ?? 0) - material.count * batchCompleted);
+            }
+            actualOps += batchCompleted;
+            remainingOps -= batchCompleted;
+            attempts += 1;
+            continue;
+          }
           const reportedOps = readFiniteNumber(readRecordField(lastResult, 'craftOperations'));
           const observedOps = reportedOps !== null && reportedOps > 0
             ? Math.floor(reportedOps)
@@ -696,6 +765,59 @@ class DefaultCraftService implements CraftService {
         };
       };
 
+      if (combination !== undefined) {
+        const reserved = new Map(combination.materials.map((m) => [m.item, m.count]));
+        let failure: string | undefined;
+        for (const step of combination.steps) {
+          let beforeStep: ParsedInventoryView | null = null;
+          try {
+            beforeStep = await this.readInventory(ctx);
+            const result = await executeCraftOp(targetItem, step.craftOps, step.requiresTable, step.recipeId,
+              step.produces, step.resultCount, step.materialsPerOperation.map((m) => m.item),
+              { perOp: step.materialsPerOperation, remaining: reserved });
+            if (!result.craftComplete || result.craftedCount !== step.produces) {
+              throw new AgentError(CODES.ACTION_FAILED, 'Combination step did not complete exactly', {
+                reason: 'COMBINATION_STEP_INCOMPLETE', recipeId: step.recipeId, result,
+              });
+            }
+          } catch (error) {
+            failure = errorMessageOf(error);
+            // Never silently retry a different recipe or erase prior progress.
+            // Read the authoritative inventory even if the backend threw after
+            // completing some operations (a cancelled read may itself fail).
+            let observed: ParsedInventoryView;
+            try {
+              observed = await this.readInventory(ctx);
+            } catch {
+              throw new AgentError(CODES.ACTION_FAILED, failure, {
+                reason: 'COMBINATION_INVENTORY_UNVERIFIED', recipeId: step.recipeId, steps,
+              });
+            }
+            const start = beforeStep;
+            steps.push({
+              step: 'combination_stopped', recipeId: step.recipeId, reason: failure,
+              craftedCount: start === null ? null : inventoryCount(observed, targetItem) - inventoryCount(start, targetItem),
+              materialDeltas: start === null ? null : [...reserved.keys()].map((name) => ({
+                item: name,
+                consumed: inventoryCount(start, name) - inventoryCount(observed, name),
+              })),
+            });
+            break;
+          }
+        }
+        const afterInv = await this.readInventory(ctx);
+        const afterCount = inventoryCount(afterInv, targetItem);
+        const acquiredCount = Math.max(0, afterCount - beforeCount);
+        const shortfall = Math.max(0, count - acquiredCount);
+        return {
+          ok: failure === undefined && shortfall === 0,
+          action: 'execute', mode: 'execute', strategy: chosenStrategy, item: targetItem,
+          requestedCount: count, beforeCount, afterCount, acquiredCount, remaining: shortfall, shortfall,
+          steps, inventory: inventorySnapshot(afterInv), plan,
+          ...(failure !== undefined ? { message: failure } : {}),
+        };
+      }
+      if (!recipe) throw new AgentError(CODES.ACTION_FAILED, 'No selected crafting recipe');
       for (const sub of recipe.subCraftSteps) {
         const subYield = Math.max(
           1,
