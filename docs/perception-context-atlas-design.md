@@ -144,6 +144,8 @@ Minecraft 原版协议下，机器人只能可靠拿到自己的饱食度与完�
 
 已落地的记忆与地图表均由 `src/runtime/storage/sqlite-repositories.ts` 在启动时幂等创建（世界记忆、经历、经验、事故、危险点、候选方块、箱子、RAG 向量等）。
 
+自身死亡事故（Mineflayer）由真实本玩家死亡事件写入现有事故表，保存事件时间、玩家身份、当前实际维度、已知世界作用域和死亡位置，以稳定事件 ID 去重；无需等待工具调用或兼容层轮询。兼容层玩家死亡事件仍是带玩家归属的经历，不作为自身死亡事故重复写入。仅有近期未消费的真实伤害包时可保存低置信可能来源，否则死因未知；不从任意聊天、附近实体或旧死亡状态推断，也不自动生成地形危险或敌对学习。事故保留现有数量上限，不受经历的滚动淘汰影响。HeadlessMC 暂未接入此自动事故写入，旧死亡也不补录。共享检索明确显示记录中的死者名称及可能死因/归因置信度或死因未知，不将记录者的“自身”误当作当前查询者；旧事故无可靠死者身份时显示未知。
+
 地图/上下文建议新增迁移（`002_*`，名称实现时可调整）：
 
 - `atlas_hotspots`：`id`、`scope_key`、`type`、`subtype`、`label`、`affiliation`、`owner_ref`、`bounds jsonb`/中心点、`confidence`、`source`、`evidence jsonb`、`first_seen`、`last_seen`、`memory_ref`、`metadata jsonb`；按 `(scope_key, type)`、更新时间与包围盒索引；不保存 `expires_at`，热点仅由新观测覆写或显式删除（`004_map_cache_no_expiry.sql` 移除旧列与索引），`first_seen`/`last_seen`/`updated_at` 仅作新鲜度元数据；

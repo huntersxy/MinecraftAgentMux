@@ -7,7 +7,7 @@
  *
  *   - ownership evidence / place ownership changes -> world memory (placements
  *     and place ownership facts)
- *   - deaths -> incident memory (plus the episode ledger)
+ *   - compatibility player deaths -> actor-attributed episode ledger only
  *   - container openings -> world memory (container locations)
  *   - every significant event -> a deterministic episode (raw history kept out
  *     of RAG embeddings)
@@ -64,7 +64,7 @@ export interface PerceptionMemoryBackend {
 
 export interface PerceptionMemorySinkOptions {
   readonly memory?: PerceptionMemoryBackend | null;
-  /** Optional explicit incident store override (defaults to `memory.incidents`). */
+  /** @deprecated Own-player death incidents are captured from the raw backend; compatibility events only produce episodes. */
   readonly incidentMemory?: PerceptionMemoryIncidentsPort | null;
   readonly logger?: LoggerPort;
   /** Bound for the in-memory duplicate suppression set (default 4096). */
@@ -158,7 +158,6 @@ export function createPerceptionMemorySink(
   options: PerceptionMemorySinkOptions = {},
 ): MemorySinkPort {
   const memory = options.memory ?? null;
-  const incidents = options.incidentMemory ?? memory?.incidents ?? null;
   const logger = options.logger;
   const maxSeen = positiveLimit(options.maxSeenEvents, DEFAULT_MAX_SEEN_EVENTS);
   const seen = new Set<string>();
@@ -302,17 +301,6 @@ export function createPerceptionMemorySink(
           });
         }
       }
-    } else if (event.type === 'death' && incidents !== null) {
-      const data: JsonRecord = {
-        ...(position !== null ? { position } : {}),
-        ...(actorName !== null ? { playerName: actorName } : {}),
-        ...(actorRef !== null ? { playerId: actorRef } : {}),
-      };
-      const nearbyBlocks = payload?.['nearbyBlocks'];
-      if (Array.isArray(nearbyBlocks)) data['nearbyBlocks'] = nearbyBlocks;
-      const nearbyEntities = payload?.['nearbyEntities'];
-      if (Array.isArray(nearbyEntities)) data['nearbyEntities'] = nearbyEntities;
-      await incidents.recordDeath(data, { scope: scopeOption ?? null });
     } else if (event.type === 'container-opened' && world !== undefined && position !== null) {
       const floor = {
         x: Math.floor(position.x),

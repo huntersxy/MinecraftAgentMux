@@ -12,6 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import mineflayerImport from 'mineflayer';
 import minecraftDataImport from 'minecraft-data';
 import Vec3Import from 'vec3';
@@ -218,6 +219,7 @@ interface MineflayerBotLike {
   version?: string;
   protocolVersion?: number;
   supportFeature?: (feature: string) => boolean;
+  isAlive?: boolean;
   username?: string;
   entity?: MineflayerEntityLike;
   entities?: Record<string, MineflayerEntityLike | undefined>;
@@ -247,7 +249,7 @@ interface MineflayerBotLike {
   currentWindow?: MineflayerWindowLike | null;
   registry?: MineflayerRegistryLike;
   world?: {
-    raycast?: (origin: Vec3Like, direction: Vec3Like, range: number) => { position?: Vec3Like } | null;
+    raycast?: (origin: Vec3Like, direction: Vec3Like, range: number) => { position?: Vec3Like; face?: number; intersect?: Vec3Like } | null;
     getColumn?: (chunkX: number, chunkZ: number) => unknown;
   };
   on(event: string, listener: (...args: unknown[]) => void): void;
@@ -513,6 +515,65 @@ function stableJsonValue(value: unknown): unknown {
     );
   }
   return value;
+}
+
+/** Local comparison only; does not assert the server verified these item components. */
+function harvestStackSnapshot(bot: MineflayerBotLike): UnknownRecord | null {
+  const item = bot.heldItem;
+  const slot = bot.quickBarSlot;
+  if (!item || typeof slot !== 'number' || !Number.isInteger(slot)) return null;
+  const raw = asRecord(item);
+  const fields: UnknownRecord = {
+    slot,
+    itemSlot: item.slot,
+    type: item.type,
+    name: normalizeItemName(item.name),
+    count: item.count,
+    metadata: item.metadata,
+    durabilityUsed: item.durabilityUsed,
+    nbt: raw['nbt'],
+    components: raw['components'],
+    removedComponents: raw['removedComponents'],
+    componentMap: raw['componentMap'],
+  };
+  // Only the exceptional local-denial path pays the snapshot cost. Unknown
+  // shapes or excessive NBT/components cannot authorize a destructive action.
+  let nodes = 8192;
+  let bytes = 65536;
+  const active = new Set<object>();
+  const bounded = (value: unknown, depth: number): boolean => {
+    if (--nodes < 0 || depth > 24) return false;
+    if (value === null || value === undefined || typeof value === 'number'
+      || typeof value === 'boolean' || typeof value === 'bigint') return true;
+    if (typeof value === 'string') return (bytes -= value.length * 2) >= 0;
+    if (typeof value !== 'object' || active.has(value)) return false;
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return (bytes -= value.byteLength) >= 0;
+    active.add(value);
+    try {
+      if (Array.isArray(value)) return value.length <= nodes && value.every((entry: unknown) => bounded(entry, depth + 1));
+      if (value instanceof Map) {
+        if (value.size > nodes) return false;
+        for (const [key, entry] of value as Map<unknown, unknown>) {
+          if (!bounded(key, depth + 1) || !bounded(entry, depth + 1)) return false;
+        }
+        return true;
+      }
+      const prototype: unknown = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) return false;
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (!bounded(key, depth + 1) || !bounded((value as UnknownRecord)[key], depth + 1)) return false;
+      }
+      return true;
+    } finally {
+      active.delete(value);
+    }
+  };
+  try {
+    return bounded(fields, 0) ? structuredClone(fields) : null;
+  } catch {
+    return null;
+  }
 }
 
 function readBlockProperties(block: MineflayerBlockLike | null | undefined): UnknownRecord | null {
@@ -1131,6 +1192,13 @@ export class MineflayerBackend extends EventEmitter {
   private _attachPersistentListeners(): void {
     const bot = this.bot;
     if (!bot) return;
+    let source: {
+      at: number;
+      damageType: string | null;
+      attacker: UnknownRecord | null;
+      directEntity: UnknownRecord | null;
+      sourcePosition: { x: number; y: number; z: number } | null;
+    } | null = null;
     bot.on('error', (err: unknown): void => {
       const msg = errorMessage(err);
       this.lastError = msg;
@@ -1162,6 +1230,7 @@ export class MineflayerBackend extends EventEmitter {
     });
     bot.on('spawn', (): void => {
       this.spawnCount += 1;
+      source = null;
       this.inWorld = true;
       this._readyWindow = null;
       this.emit('gameEvent', { type: 'respawn', data: { spawnCount: this.spawnCount } });
@@ -1172,6 +1241,7 @@ export class MineflayerBackend extends EventEmitter {
     bot.on('windowClose', (): void => {
       this._readyWindow = null;
     });
+    let observedDeathSpawn: number | null = null;
     bot.on('death', (): void => {
       this.logger.info('mineflayer bot died');
       const now = Date.now();
@@ -1192,6 +1262,29 @@ export class MineflayerBackend extends EventEmitter {
         position: posObj(deathPosition),
       };
       this._pendingDeathMessage = null;
+      // A death callback identifies our own player; a chat broadcast does not.
+      // Use only an as-yet-unconsumed recent damage packet, not the previous
+      // non-fatal hit or nearby entities, to describe its possible cause.
+      const observedCause = source !== null && now >= source.at && now - source.at <= 1500 ? source : null;
+      const ownName = bot.username ?? this.username;
+      const ownPosition = posObj(deathPosition);
+      const dimension = bot.game?.dimension;
+      const observedDeath = this.bot === bot && observedDeathSpawn !== this.spawnCount
+        && ownName && dimension && ownPosition && this.connectedAt
+        ? {
+          eventKey: `${this.connectedAt}:${String(this.spawnCount)}:${String(now)}`,
+          at: now,
+          actorName: ownName,
+          actorUuid: bot.player?.uuid ?? null,
+          dimension,
+          worldId: this.worldIdentity?.hashedSeed !== null ? this.worldIdentity?.id ?? null : null,
+          position: ownPosition,
+          damageType: observedCause?.damageType ?? null,
+          attacker: observedCause?.attacker ?? null,
+          causeObservedAt: observedCause?.at ?? null,
+        }
+        : null;
+      if (observedDeath !== null) observedDeathSpawn = this.spawnCount;
       this.emit('gameEvent', {
         type: 'death',
         data: {
@@ -1201,18 +1294,12 @@ export class MineflayerBackend extends EventEmitter {
           attacker: recentDmg?.['attacker'] ?? null,
           directEntity: recentDmg?.['directEntity'] ?? null,
           ...context,
+          ...(observedDeath !== null ? { observedSelfDeath: observedDeath } : {}),
         },
       });
     });
 
     let prevHealth: number | null = typeof bot.health === 'number' ? bot.health : null;
-    let source: {
-      at: number;
-      damageType: string | null;
-      attacker: UnknownRecord | null;
-      directEntity: UnknownRecord | null;
-      sourcePosition: { x: number; y: number; z: number } | null;
-    } | null = null;
     const summarizeEntity = (e: MineflayerEntityLike | undefined): UnknownRecord | null => {
       if (!e || e === bot.entity) return null;
       return {
@@ -1658,6 +1745,55 @@ export class MineflayerBackend extends EventEmitter {
       }
     } catch {
       /* fall back to local digTime / local tool table */
+    }
+  }
+
+  /** Fresh, uncached proof for an explicitly requested tool denied by the client table. */
+  private async _queryExplicitHarvest(
+    bot: MineflayerBotLike,
+    target: Vec3Like,
+    blockName: string,
+    itemName: string,
+    signal: AbortSignal | undefined,
+    deadlineMs: number,
+  ): Promise<{ row: UnknownRecord | null; detail: string }> {
+    const base = this._bridgeHttpOrigin;
+    const playerName = bot.username;
+    const unavailable = (detail: string): { row: null; detail: string } => ({ row: null, detail });
+    if (!base || !playerName) return unavailable('SERVER_ENDPOINT_UNAVAILABLE');
+    const budget = Math.min(1500, Math.floor(deadlineMs - Date.now()));
+    if (budget <= 0 || signal?.aborted === true) return unavailable('SERVER_REQUEST_ABORTED');
+    const timeout = AbortSignal.timeout(budget);
+    const requestSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+    try {
+      const res = await fetch(`${base}/context/v1/players/${encodeURIComponent(playerName)}/dig-speed`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ positions: [{ x: target.x, y: target.y, z: target.z }] }),
+        signal: requestSignal,
+      });
+      if (!res.ok) return unavailable('SERVER_HTTP_ERROR');
+      const body = asRecord(await res.json());
+      if (body['ok'] !== true || body['source'] !== 'server' || !Array.isArray(body['entries'])) {
+        return unavailable('SERVER_RESPONSE_INVALID');
+      }
+      if (typeof body['heldItem'] !== 'string' || normalizeItemName(body['heldItem']) !== itemName) {
+        return unavailable('SERVER_HELD_MISMATCH');
+      }
+      const candidates = body['entries'].filter((entry: unknown): entry is UnknownRecord =>
+        isRecord(entry) && entry['x'] === target.x && entry['y'] === target.y && entry['z'] === target.z);
+      if (candidates.length !== 1) return unavailable('SERVER_TARGET_UNCONFIRMED');
+      const row = candidates[0];
+      if (row?.['loaded'] !== true) return unavailable('SERVER_TARGET_UNLOADED');
+      if (typeof row['block'] !== 'string' || normalizeItemName(row['block']) !== normalizeItemName(blockName)) {
+        return unavailable('SERVER_BLOCK_MISMATCH');
+      }
+      if (row['heldItem'] !== body['heldItem']) return unavailable('SERVER_HELD_MISMATCH');
+      if (row['canHarvestDrops'] === false) return { row, detail: 'SERVER_HARVEST_DENIED' };
+      if (row['canHarvestDrops'] !== true) return unavailable('SERVER_HARVEST_UNKNOWN');
+      return { row, detail: 'SERVER_HARVEST_CONFIRMED' };
+    } catch {
+      return unavailable(requestSignal.aborted ? 'SERVER_REQUEST_ABORTED' : 'SERVER_REQUEST_FAILED');
     }
   }
 
@@ -4186,9 +4322,11 @@ export class MineflayerBackend extends EventEmitter {
         reason: 'TOOL_NOT_FOUND', item: requested, block: block.name,
       });
     }
-    // Preferred material speed is not a drop requirement.
+    // Without a server capability retain the original fail-closed local
+    // check before equipping. With it, a local rejection is provisional until
+    // we can query the *actually equipped* stack against the actual block.
     const required = asRecord(block)['harvestTools'];
-    if (harvest && isRecord(required) && required[String(stack.type)] !== true) {
+    if (harvest && this._bridgeHttpOrigin === null && isRecord(required) && required[String(stack.type)] !== true) {
       throw new AgentError(CODES.ACTION_FAILED, 'Requested tool does not meet the block harvest requirement', {
         reason: 'MISSING_HARVEST_TOOL', item: requested, block: block.name,
       });
@@ -4212,7 +4350,7 @@ export class MineflayerBackend extends EventEmitter {
         reason: 'EQUIP_NOT_CONFIRMED', requested, held: heldName() || null,
       });
     }
-    if (harvest && typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)) {
+    if (harvest && this._bridgeHttpOrigin === null && typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)) {
       throw new AgentError(CODES.ACTION_FAILED, 'Requested held tool cannot harvest target', {
         reason: 'MISSING_HARVEST_TOOL', item: requested, block: block.name,
       });
@@ -4941,6 +5079,255 @@ export class MineflayerBackend extends EventEmitter {
         const adjacentNameBefore = adjacentBlockBefore?.name ?? null;
         const adjacentStateIdBefore = adjacentBlockBefore?.stateId ?? null;
         const interactiveTarget = !wantSneak && isSneakPlaceTargetBlock(block);
+        // A water bucket may fill the clicked block's own waterlogged state
+        // instead of placing a water block in the adjacent cell.
+        const verifyWaterPour = heldBefore === 'water_bucket' && !interactiveTarget;
+        if (args['offhand'] === true && (heldBefore === 'water_bucket'
+          || normalizeItemName(bot.inventory?.slots?.[45]?.name) === 'water_bucket')) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Block water-bucket use requires the main hand; no click sent', {
+            reason: 'WATER_POUR_MAIN_HAND_REQUIRED', target: posObj(target),
+          });
+        }
+        const waterPermissions = asRecord(args['waterPourPermissions']);
+        const waterFaceKnown = faceVec !== undefined && [
+          new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1),
+          new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0),
+        ].some((v) => v.equals(faceVec));
+        if (heldBefore === 'water_bucket' && (!waterFaceKnown
+          || waterPermissions['target'] !== true || waterPermissions['adjacent'] !== true || waterPermissions['allAdjacent'] !== true)) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Water bucket block interaction requires an explicit face and placement permission for the clicked cell and all six neighbours; no click sent', {
+            reason: 'WATER_POUR_TARGET_PROTECTED', target: posObj(target), permissions: waterPermissions,
+          });
+        }
+        const waterSignal = args['signal'] instanceof AbortSignal ? args['signal'] : null;
+        const waterDeadline = typeof args['deadlineMs'] === 'number' && Number.isFinite(args['deadlineMs'])
+          ? args['deadlineMs'] : Number.POSITIVE_INFINITY;
+        const waterLife = {
+          spawned: this.spawnCount, connected: this.connectedAt, dimension: bot.game?.dimension,
+          world: this.worldIdentity?.id, worldObject: bot.world, actor: bot.player?.uuid,
+          entityId: entity.id,
+        };
+        const sameWaterLife = (): boolean => this.bot === bot && this._isActive() && bot.entity === entity
+          && this.spawnCount === waterLife.spawned && this.connectedAt === waterLife.connected
+          && bot.game?.dimension === waterLife.dimension && this.worldIdentity?.id === waterLife.world
+          && bot.world === waterLife.worldObject && bot.player?.uuid === waterLife.actor && entity.id === waterLife.entityId
+          && bot.isAlive !== false && typeof bot.health === 'number' && bot.health > 0;
+        const waterActive = (): boolean => !waterSignal?.aborted && Date.now() < waterDeadline && sameWaterLife();
+        const waterBounded = async (operation: () => Promise<unknown>, ms: number): Promise<boolean> => {
+          if (!waterActive()) return false;
+          const budget = Math.min(ms, waterDeadline - Date.now());
+          if (budget <= 0) return false;
+          let abort: (() => void) | undefined;
+          try {
+            const interrupted = new Promise<boolean>((resolve) => {
+              abort = (): void => { resolve(false); };
+              waterSignal?.addEventListener('abort', abort, { once: true });
+              if (waterSignal?.aborted) abort();
+            });
+            return await Promise.race([finishWithin(operation(), budget), interrupted]) && waterActive();
+          } catch {
+            return false;
+          } finally {
+            if (abort) waterSignal?.removeEventListener('abort', abort);
+          }
+        };
+        interface WaterCell {
+          readonly name: string | null;
+          readonly stateId: number | null;
+          readonly waterlogged: boolean | null;
+          readonly level: number | null;
+        }
+        const unavailableWaterCell = (): WaterCell => ({ name: null, stateId: null, waterlogged: null, level: null });
+        const readWaterCell = async (position: Vec3Like): Promise<WaterCell> => {
+          if (!sameWaterLife()) return unavailableWaterCell();
+          let live = bot.blockAt(position);
+          if (live?.name && typeof live.stateId === 'number' && live.name.includes(':') && !live.name.startsWith('minecraft:')) {
+            const { stateId, name } = live;
+            await waterBounded(async () => this._compatBlockStates?.ensure(stateId, name), 700);
+            if (!sameWaterLife()) return unavailableWaterCell();
+            live = bot.blockAt(position);
+          }
+          const name = live?.name ? normalizeItemName(live.name) : null;
+          const modded = name?.includes(':') === true;
+          const stateId = typeof live?.stateId === 'number' && Number.isInteger(live.stateId) ? live.stateId : null;
+          const properties = !modded || live?._mcAgentStateProperties !== undefined ? readBlockProperties(live) : null;
+          const value = properties?.['waterlogged'];
+          const rawLevel = properties?.['level'];
+          const parsedLevel = typeof rawLevel === 'number' ? rawLevel : typeof rawLevel === 'string' && /^(?:[0-9]|1[0-5])$/.test(rawLevel) ? Number(rawLevel) : null;
+          const level = name === 'water' && parsedLevel !== null && Number.isInteger(parsedLevel) && parsedLevel >= 0 && parsedLevel <= 15 ? parsedLevel : null;
+          return { name, stateId, waterlogged: value === true || value === 'true' ? true : value === false || value === 'false' ? false : null, level };
+        };
+        const readWaterInventory = async (): Promise<{ waterBucket: number | null; emptyBucket: number | null; synchronized: boolean }> => {
+          const inventory = bot.inventory;
+          if (!sameWaterLife() || !inventory?.slots || bot.currentWindow) return { waterBucket: null, emptyBucket: null, synchronized: false };
+          const synchronized = bot._syncWindow ? await waterBounded(async () => bot._syncWindow?.(inventory), 2000) : waterActive();
+          if (!sameWaterLife()) return { waterBucket: null, emptyBucket: null, synchronized: false };
+          const counts = this._inventoryItemCounts(bot);
+          return { waterBucket: counts.get('water_bucket') ?? 0, emptyBucket: counts.get('bucket') ?? 0, synchronized };
+        };
+        const readWaterPour = async (): Promise<{ target: WaterCell; adjacent: WaterCell; inventory: Awaited<ReturnType<typeof readWaterInventory>> }> => {
+          const [targetCell, adjacentCell, inventory] = await Promise.all([
+            readWaterCell(target),
+            adjacentForPillar ? readWaterCell(adjacentForPillar) : Promise.resolve({ name: null, stateId: null, waterlogged: null, level: null }),
+            readWaterInventory(),
+          ]);
+          return { target: targetCell, adjacent: adjacentCell, inventory };
+        };
+        const waterBefore = verifyWaterPour ? await readWaterPour() : null;
+        if (waterBefore !== null && (!adjacentForPillar || waterBefore.target.name === null || waterBefore.target.stateId === null
+          || waterBefore.adjacent.name === null || waterBefore.adjacent.stateId === null
+          || waterBefore.target.name !== normalizeItemName(block.name) || waterBefore.target.stateId !== beforeStateId
+          || waterBefore.adjacent.name !== normalizeItemName(adjacentNameBefore) || waterBefore.adjacent.stateId !== adjacentStateIdBefore
+          || !waterBefore.inventory.synchronized || waterBefore.inventory.waterBucket === null || waterBefore.inventory.waterBucket <= 0
+          || normalizeItemName(bot.heldItem?.name ?? '') !== heldBefore)) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Cannot verify water bucket destination and inventory before pouring; no click sent', {
+            reason: 'WATER_POUR_STATE_UNAVAILABLE', target: posObj(target), before: waterBefore,
+          });
+        }
+
+        // A filled bucket uses an item raycast, not a fabricated block-place
+        // packet. Pick a point on a real local collision surface, then check the
+        // actual rotated ray immediately before the only use-item action.
+        let waterAimEvidence: UnknownRecord | null = null;
+        let waterActionAttempted = false;
+        let waterActionError: string | null = null;
+        const waterPourFailure = (reason: string, message: string, details: UnknownRecord = {}): AgentError =>
+          new AgentError(CODES.ACTION_FAILED, message, { reason, target: posObj(target),
+            ...(adjacentForPillar ? { adjacentTarget: posObj(adjacentForPillar) } : {}), ...details });
+        const pourWaterOnce = async (): Promise<void> => {
+          const raycast = bot.world?.raycast?.bind(bot.world);
+          const supportsItemUse = bot.supportFeature?.('useItemWithOwnPacket') === true
+            || bot.supportFeature?.('useItemWithBlockPlace') === true;
+          if (!supportsItemUse) {
+            throw waterPourFailure('WATER_POUR_PROTOCOL_UNCONFIRMED', 'This protocol has no recognized single item-use packet; no click sent');
+          }
+          const faceNumber = faceVec ? [
+            new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1),
+            new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0),
+          ].findIndex((v) => v.equals(faceVec)) : -1;
+          // Compatibility hydration may synthesize full-cube collision boxes
+          // for modded blocks. They are not evidence of the actual outline.
+          const nativeName = normalizeItemName(block.name);
+          if (!raycast || !faceVec || faceNumber < 0 || !block.shapes?.length
+            || nativeName.includes(':') || nativeName.startsWith('modded_block_') || !waterBefore || !adjacentForPillar) {
+            throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'Cannot prove water bucket ray hits the requested face; no click sent');
+          }
+          const eye = (): Vec3Like => entity.position.offset(0, entity.eyeHeight ?? 1.62, 0);
+          const exactHit = (direction: Vec3Like): Vec3Like | null => {
+            const origin = eye();
+            const hit = raycast(origin, direction, MAX_REACH);
+            if (!hit?.position?.equals(target) || hit.face !== faceNumber || !hit.intersect) return null;
+            const delta = hit.intersect.minus(origin);
+            const distance = delta.norm();
+            const along = delta.x * direction.x + delta.y * direction.y + delta.z * direction.z;
+            if (!Number.isFinite(distance) || distance <= 0.01 || distance > MAX_REACH || Math.abs(along - distance) > 1e-6) return null;
+            // BucketItem ignores liquid surfaces on emptying. Collision shape
+            // raycast can ignore outlines with no collision; traverse every
+            // crossed voxel instead of fixed-spaced samples. A tie checks all
+            // touching cells, including edge/corner cases, conservatively.
+            const cell = origin.floored();
+            const dx = Math.sign(direction.x), dy = Math.sign(direction.y), dz = Math.sign(direction.z);
+            const clearCell = (p: Vec3Like): boolean => {
+              if (p.equals(target)) return true;
+              const part = bot.blockAt(p, false);
+              return !!part?.name && (isAirBlockName(part.name) || normalizeItemName(part.name) === 'water');
+            };
+            if (!clearCell(cell)) return null;
+            if ((dx === 0 && Number.isInteger(origin.x)) || (dy === 0 && Number.isInteger(origin.y))
+              || (dz === 0 && Number.isInteger(origin.z))) return null;
+            const boundary = (position: number, coordinate: number, component: number, step: number): number =>
+              step === 0 ? Number.POSITIVE_INFINITY : (coordinate + (step > 0 ? 1 : 0) - position) / component;
+            let nextX = boundary(origin.x, cell.x, direction.x, dx);
+            let nextY = boundary(origin.y, cell.y, direction.y, dy);
+            let nextZ = boundary(origin.z, cell.z, direction.z, dz);
+            // Reach is at most 4.5 blocks; 32 boundary crossings exceeds
+            // the total achievable at unit direction even with supercover.
+            for (let i = 0; i < 32; i++) {
+              const next = Math.min(nextX, nextY, nextZ);
+              if (next > distance + 1e-8) return hit.intersect;
+              const sx = Math.abs(nextX - next) <= 1e-8 ? dx : 0;
+              const sy = Math.abs(nextY - next) <= 1e-8 ? dy : 0;
+              const sz = Math.abs(nextZ - next) <= 1e-8 ? dz : 0;
+              for (const x of sx === 0 ? [0] : [0, sx]) {
+                for (const y of sy === 0 ? [0] : [0, sy]) {
+                  for (const z of sz === 0 ? [0] : [0, sz]) {
+                    if ((x !== 0 || y !== 0 || z !== 0) && !clearCell(cell.offset(x, y, z))) return null;
+                  }
+                }
+              }
+              cell.x += sx; cell.y += sy; cell.z += sz;
+              if (sx !== 0) nextX += 1 / Math.abs(direction.x);
+              if (sy !== 0) nextY += 1 / Math.abs(direction.y);
+              if (sz !== 0) nextZ += 1 / Math.abs(direction.z);
+            }
+            return null;
+          };
+          const axis = faceVec.x !== 0 ? 0 : faceVec.y !== 0 ? 1 : 2;
+          const normal = axis === 0 ? faceVec.x : axis === 1 ? faceVec.y : faceVec.z;
+          const faceCoordinate = normal > 0 ? 1 : 0;
+          let aim: Vec3Like | null = null;
+          for (const shape of block.shapes.slice(0, 16)) {
+            const [x0, y0, z0, x1, y1, z1] = shape;
+            if (shape.length !== 6 || x0 === undefined || y0 === undefined || z0 === undefined
+              || x1 === undefined || y1 === undefined || z1 === undefined
+              || !shape.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
+              || x0 >= x1 || y0 >= y1 || z0 >= z1) continue;
+            // Try the centre first, plus inset points on the actual surface.
+            // Avoid exact edge rays and don't generalize to unknown shapes.
+            for (const [u, v] of [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]] as const) {
+              const tx = axis === 0 ? faceCoordinate : u;
+              const ty = axis === 1 ? faceCoordinate : axis === 0 ? u : v;
+              const tz = axis === 2 ? faceCoordinate : v;
+              const point = target.offset(x0 + (x1 - x0) * tx, y0 + (y1 - y0) * ty, z0 + (z1 - z0) * tz);
+              const delta = point.minus(eye());
+              if (delta.norm() <= 0.01 || delta.norm() > MAX_REACH) continue;
+              const hit = exactHit(delta.normalize());
+              if (hit) { aim = point; break; }
+            }
+            if (aim) break;
+          }
+          if (!aim) throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'No observed ray reaches the requested water-pour surface; reposition without pouring');
+          const selectedAim = aim;
+          if (!await waterBounded(async () => bot.lookAt(selectedAim, true), 500)
+            || !await waterBounded(async () => this._waitTicks(2), 600)) {
+            throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'Water bucket aim did not settle; no click sent');
+          }
+          if (this.taskRuntime && !await waterBounded(async () => this.taskRuntime?.checkpoint(), 1000)) {
+            throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'Water bucket action interrupted; no click sent');
+          }
+          const [yaw, pitch] = [entity.yaw, entity.pitch];
+          if (typeof yaw !== 'number' || typeof pitch !== 'number' || !Number.isFinite(yaw) || !Number.isFinite(pitch)) {
+            throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'Current view direction unavailable; no click sent');
+          }
+          const actualDirection = new Vec3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+          const actualHit = exactHit(actualDirection);
+          const liveTarget = bot.blockAt(target), liveAdjacent = bot.blockAt(adjacentForPillar);
+          const currentCounts = this._inventoryItemCounts(bot);
+          if (!actualHit || !waterActive() || bot.currentWindow
+            || normalizeItemName(liveTarget?.name) !== waterBefore.target.name || liveTarget?.stateId !== waterBefore.target.stateId
+            || normalizeItemName(liveAdjacent?.name) !== waterBefore.adjacent.name || liveAdjacent?.stateId !== waterBefore.adjacent.stateId
+            || normalizeItemName(bot.heldItem?.name) !== heldBefore
+            || (currentCounts.get('water_bucket') ?? 0) !== waterBefore.inventory.waterBucket
+            || (currentCounts.get('bucket') ?? 0) !== waterBefore.inventory.emptyBucket) {
+            throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'Water bucket aim, destination, or inventory changed before use; no click sent');
+          }
+          waterAimEvidence = { method: 'activateItem', hit: posObj(actualHit), face: faceNumber, distance: r3(eye().distanceTo(actualHit)) };
+          waterActionAttempted = true;
+          try {
+            bot.activateItem(false);
+            await waterBounded(async () => this._waitTicks(2), 600);
+          } catch (error) {
+            waterActionError = errorMessage(error);
+          } finally {
+            // Release the active item, not a second use. Never send release
+            // against a different life, and keep read-only evidence if it fails.
+            if (sameWaterLife()) {
+              try { bot.deactivateItem(); }
+              catch (error) { waterActionError ??= errorMessage(error); }
+            }
+          }
+        };
+
         if (isFluidContainer && !interactiveTarget && !isCollectibleFluid) {
           const waterSources = this._nearbyWaterSources(bot, 10, 5);
           const nearest = waterSources[0] ?? null;
@@ -4978,7 +5365,8 @@ export class MineflayerBackend extends EventEmitter {
             },
           );
         }
-        const shouldPillarInUseBlock = !wantSneak
+        const shouldPillarInUseBlock = !verifyWaterPour
+          && !wantSneak
           && args['allowPillar'] !== false
           && !interactiveTarget
           && !fillingContainer
@@ -5033,14 +5421,24 @@ export class MineflayerBackend extends EventEmitter {
           } else {
             if (wantSneak && !prevSneak) {
               bot.setControlState('sneak', true);
-              await this._waitTicks(1).catch((): void => undefined);
+              if (verifyWaterPour) {
+                if (!await waterBounded(async () => this._waitTicks(1), 500)) {
+                  throw waterPourFailure('WATER_POUR_AIM_UNCONFIRMED', 'Sneak state did not settle; no click sent');
+                }
+              } else await this._waitTicks(1).catch((): void => undefined);
             }
-            await bot.activateBlock(block, faceVec);
+            if (verifyWaterPour) {
+              await pourWaterOnce();
+            } else {
+              await bot.activateBlock(block, faceVec);
+            }
             if (wantSneak && !prevSneak) {
-              await this._waitTicks(1).catch((): void => undefined);
+              if (verifyWaterPour) await waterBounded(async () => this._waitTicks(1), 500);
+              else await this._waitTicks(1).catch((): void => undefined);
             }
           }
         } catch (error: unknown) {
+          if (verifyWaterPour && error instanceof AgentError) throw error;
           throw new AgentError(
             CODES.ACTION_FAILED,
             `Could not interact with ${block.name ?? 'block'}: ${errorMessage(error)}`,
@@ -5074,8 +5472,9 @@ export class MineflayerBackend extends EventEmitter {
             : heldBefore === 'powder_snow_bucket'
               ? 'powder_snow'
               : null;
-        if (!pillared) await this._waitTicks(4);
-        if (fillingContainer || isFilledBucket || verifyFluidEffect) {
+        if (verifyWaterPour) await waterBounded(async () => this._waitTicks(4), 900);
+        else if (!pillared) await this._waitTicks(4);
+        if (fillingContainer || (isFilledBucket && !verifyWaterPour) || verifyFluidEffect) {
           await this._syncUseInventory(bot);
         }
         const checkFillDelta = (): { added: { name: string; count: number }[]; removed: { name: string; count: number }[] } => invBeforeFill !== null
@@ -5098,16 +5497,49 @@ export class MineflayerBackend extends EventEmitter {
           fillDiff = checkFillDelta();
         }
         // In Minecraft 1.21.1, emptying a water/lava/powder_snow bucket uses BucketItem.use()
-        // (activateItem raycast), NOT block_place (useItemOn). Fall back to lookAt + activateItem
-        // ONLY when the player's eye is on the front side of the requested face so we never flood
-        // the wrong side or floor.
+        // (activateItem raycast), NOT block_place (useItemOn) in some modes.
+        // Legacy non-water buckets retain the alternate interaction only on
+        // the front side of the requested face; water pours never resend.
         const isBucketAtTarget = (): boolean => {
           if (!isFilledBucket || !adjacentForPillar || expectedFluid === null) return false;
           const adjNow = normalizeItemName(bot.blockAt(adjacentForPillar)?.name ?? '');
           return adjNow === expectedFluid;
         };
         const isBucketConsumed = (): boolean => isFilledBucket && normalizeItemName(bot.heldItem?.name ?? '') !== heldBefore;
-        if (isFilledBucket && !interactiveTarget && !isBucketAtTarget() && !isBucketConsumed()) {
+        let waterAfter = waterBefore !== null ? await readWaterPour() : null;
+        const firstWaterAfter = waterAfter;
+        const waterEvidence = (): UnknownRecord | null => {
+          if (waterBefore === null || waterAfter === null) return null;
+          const b = waterBefore;
+          const a = waterAfter;
+          const waterlogged = b.target.name !== null && b.target.name === a.target.name
+            && b.target.stateId !== null && a.target.stateId !== null && b.target.stateId !== a.target.stateId
+            && b.target.waterlogged === false && a.target.waterlogged === true;
+          // A bucket can replace existing flowing water with a source in
+          // the exact destination cell; existing sources or unknown levels
+          // are not evidence of a newly poured source.
+          const adjacentWater = b.adjacent.name !== null && a.adjacent.name === 'water' && a.adjacent.level === 0
+            && (b.adjacent.name !== 'water' || (b.adjacent.level !== null && b.adjacent.level > 0))
+            && b.adjacent.stateId !== null && a.adjacent.stateId !== null && b.adjacent.stateId !== a.adjacent.stateId;
+          const consumed = b.inventory.waterBucket !== null && a.inventory.waterBucket !== null ? b.inventory.waterBucket - a.inventory.waterBucket : null;
+          const emptyAdded = b.inventory.emptyBucket !== null && a.inventory.emptyBucket !== null ? a.inventory.emptyBucket - b.inventory.emptyBucket : null;
+          const verified = sameWaterLife() && b.inventory.synchronized && a.inventory.synchronized && consumed !== null && consumed > 0 && emptyAdded !== null && emptyAdded > 0
+            && (waterlogged || adjacentWater);
+          return { before: b, after: a, ...(firstWaterAfter !== a ? { firstAfter: firstWaterAfter } : {}), aim: waterAimEvidence,
+            actionMayHaveChanged: waterActionAttempted, ...(waterActionError !== null ? { actionError: waterActionError } : {}),
+            waterlogged, adjacentWater, consumed, emptyAdded, verified };
+        };
+        // A completed local read is not a server acknowledgement that the
+        // first click had no effect. Even two unchanged observations can
+        // precede a delayed mutation, so water pouring may only observe again.
+        if (waterBefore !== null && waterEvidence()?.['verified'] !== true) {
+          await waterBounded(async () => this._waitTicks(2), 300);
+          waterAfter = await readWaterPour();
+        }
+        // Retain the legacy alternate interaction only for other filled
+        // buckets. Never send a second water-pour action within this call.
+        const canRetryBucket = !verifyWaterPour && !isBucketAtTarget() && !isBucketConsumed();
+        if (isFilledBucket && !interactiveTarget && canRetryBucket) {
           const eyePos = new Vec3(entity.position.x, entity.position.y + 1.62, entity.position.z);
           if (faceVec) {
             const dot = (eyePos.x - hitPoint.x) * faceVec.x
@@ -5142,7 +5574,15 @@ export class MineflayerBackend extends EventEmitter {
             await finishWithin(bot._syncWindow(bot.inventory), 2000).catch((): void => undefined);
           }
         }
-        if (isFilledBucket && !interactiveTarget && !isBucketAtTarget()) {
+        const pouredWater = waterEvidence();
+        if (verifyWaterPour && pouredWater?.['verified'] !== true) {
+          throw new AgentError(CODES.ACTION_FAILED, 'Water pour not confirmed: inspect destination and inventory before retrying', {
+            reason: 'WATER_POUR_NOT_CONFIRMED', target: posObj(target),
+            ...(adjacentForPillar ? { adjacentTarget: posObj(adjacentForPillar) } : {}),
+            waterPlacement: pouredWater,
+          });
+        }
+        if (isFilledBucket && !verifyWaterPour && !interactiveTarget && !isBucketAtTarget()) {
           if (isBucketConsumed()) {
             throw new AgentError(
               CODES.ACTION_FAILED,
@@ -5254,6 +5694,7 @@ export class MineflayerBackend extends EventEmitter {
           action,
           ok: true,
           used: true,
+          ...(pouredWater !== null ? { fluidEffect: 'block', waterPlacement: pouredWater } : {}),
           ...(verifyFluidEffect ? {
             fluidEffect: fluidTargetChanged || fluidAdjacentChanged ? 'block' : 'inventory',
             inventoryChanges: fluidChanges,
@@ -5376,10 +5817,110 @@ export class MineflayerBackend extends EventEmitter {
           block = live;
           const t0 = Date.now();
           const requestedTimeoutMs = clampInt(args['timeoutMs'], 500, 300000, 30000);
-          if (!this._serverDigSpeedFresh(target.x, target.y, target.z, bot)) {
-            await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
+          const heldStack = bot.heldItem;
+          const required = asRecord(block)['harvestTools'];
+          const localHarvestDenied = explicitTool !== null && harvest && (
+            (isRecord(required) && (!heldStack || required[String(heldStack.type)] !== true))
+            || (typeof bot.canHarvestBlock === 'function' && !bot.canHarvestBlock(block)));
+          let serverHarvestOverride = false;
+          let srvDigInfo: UnknownRecord | null;
+          if (localHarvestDenied) {
+            // Vanilla harvestTools is an ID list from the negotiated client
+            // version, not an exhaustive list of server-side modded tools.
+            const scopedOrigin = this._bridgeHttpOrigin;
+            const connectedAt = this.connectedAt;
+            const spawnCount = this.spawnCount;
+            const dimension = bot.game?.dimension;
+            const worldId = this.worldIdentity?.id;
+            const actor = bot.username;
+            const entityId = bot.entity?.id;
+            const stateId = block.stateId;
+            const blockName = block.name;
+            const reject = (detail: string, canHarvestDrops: boolean | null = null): never => {
+              throw new AgentError(CODES.ACTION_FAILED,
+                canHarvestDrops === false ? `Held tool cannot harvest ${blockName}; confirmed by server`
+                  : 'Requested tool does not meet the local block harvest requirement; server confirmation unavailable',
+                { reason: 'MISSING_HARVEST_TOOL', validationDetail: detail, item: explicitTool, block: blockName, canHarvestDrops });
+            };
+            if (!scopedOrigin || !actor || !dimension || entityId === undefined) return reject('SESSION_UNCONFIRMED');
+            if (!blockName || !Number.isInteger(stateId)) return reject('LOCAL_STATE_UNCONFIRMED');
+            // The deployed endpoint confirms block ID and coordinates, not a
+            // server state ID. Restrict positive overrides to registry-known
+            // single-state blocks until richer state-specific proof exists.
+            const stateDef = asRecord(asRecord(asRecord(bot.registry)['blocksByStateId'])[String(stateId)]);
+            const normalizedBlock = normalizeItemName(blockName);
+            if (normalizeItemName(stateDef['name']) !== normalizedBlock
+              || stateDef['minStateId'] !== stateId || stateDef['maxStateId'] !== stateId) return reject('STATE_SPECIFIC_CONFIRMATION_REQUIRED');
+            const rawState = this.moddedRegistry?.blocks[normalizedBlock];
+            if (rawState !== undefined) {
+              // The compatibility injector can synthesize a maxStateId when
+              // it is absent. Require the raw, explicit server registry bounds.
+              if (rawState.minStateId !== stateId || rawState.maxStateId !== stateId
+                || (rawState.stateIds !== undefined && (!Array.isArray(rawState.stateIds)
+                  || rawState.stateIds.length !== 1 || rawState.stateIds[0] !== stateId))
+                || (rawState.defaultState !== undefined && rawState.defaultState !== stateId)) return reject('STATE_SPECIFIC_CONFIRMATION_REQUIRED');
+            } else {
+              // A native definition must really belong to this negotiated
+              // version. The live mapping may be realigned by the server,
+              // so compare the native state count, not its old numeric ID.
+              const version = bot.version;
+              let nativeSingleState = false;
+              if (typeof version === 'string') {
+                try {
+                  const lookup = minecraftDataImport as unknown as (version: string) => unknown;
+                  const data = asRecord(lookup(version));
+                  const info = asRecord(data['version']);
+                  const native = asRecord(asRecord(data['blocksByName'])[normalizedBlock]);
+                  nativeSingleState = info['minecraftVersion'] === version
+                    && (bot.protocolVersion === undefined || info['version'] === bot.protocolVersion)
+                    && typeof native['minStateId'] === 'number' && Number.isInteger(native['minStateId'])
+                    && native['minStateId'] === native['maxStateId']
+                    && normalizeItemName(native['name']) === normalizedBlock;
+                } catch { /* No trustworthy native version definition. */ }
+              }
+              if (!nativeSingleState) return reject('STATE_SPECIFIC_CONFIRMATION_REQUIRED');
+            }
+            const beforeStack = harvestStackSnapshot(bot);
+            if (beforeStack?.['name'] !== explicitTool) return reject('LOCAL_STACK_UNCONFIRMED');
+            const signal = args['signal'] instanceof AbortSignal ? args['signal'] : undefined;
+            const deadline = args['deadlineMs'];
+            const deadlineMs = typeof deadline === 'number' && Number.isFinite(deadline) ? deadline : Number.POSITIVE_INFINITY;
+            const assertHarvestTime = (): void => {
+              if (signal?.aborted === true) {
+                throw new AgentError(CODES.CANCELLED, 'Dig cancelled before server-confirmed harvest');
+              }
+              if (Date.now() >= deadlineMs) {
+                throw new AgentError(CODES.TIMEOUT, 'Dig deadline expired before server-confirmed harvest');
+              }
+            };
+            assertHarvestTime();
+            const fresh = await this._queryExplicitHarvest(bot, target, blockName, explicitTool, signal, deadlineMs);
+            // Cancellation/expiry wins even if the fetch fails or produces a
+            // mismatched row. This query never reads/writes the speed cache.
+            assertHarvestTime();
+            if (this.bot !== bot || !this.connected || !this.inWorld || this.connectedAt !== connectedAt
+              || this.spawnCount !== spawnCount || this._bridgeHttpOrigin !== scopedOrigin
+              || bot.game?.dimension !== dimension || this.worldIdentity?.id !== worldId
+              || bot.username !== actor || bot.entity?.id !== entityId
+              || typeof bot.health !== 'number' || bot.health <= 0) return reject('SESSION_CHANGED');
+            const current = bot.blockAt(target);
+            if (current?.name !== blockName || current.stateId !== stateId) return reject('LOCAL_STATE_CHANGED');
+            const afterStack = harvestStackSnapshot(bot);
+            if (afterStack === null || !isDeepStrictEqual(beforeStack, afterStack)) return reject('LOCAL_STACK_CHANGED');
+            const row = fresh.row;
+            if (row?.['canHarvestDrops'] !== true) return reject(fresh.detail, row?.['canHarvestDrops'] === false ? false : null);
+            // Recheck reach and visibility after the network round trip; do
+            // not clear occluders or relax the existing zone/target guards.
+            this._checkReach(bot, target.offset(0.5, 0.5, 0.5));
+            face = this._digFace(bot, target);
+            srvDigInfo = row;
+            serverHarvestOverride = true;
+          } else {
+            if (!this._serverDigSpeedFresh(target.x, target.y, target.z, bot)) {
+              await this._fetchServerDigSpeeds(bot, [{ x: target.x, y: target.y, z: target.z }], true);
+            }
+            srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
           }
-          const srvDigInfo = this._cachedServerDig(target.x, target.y, target.z, bot);
           if (explicitTool !== null && normalizeItemName(bot.heldItem?.name) !== explicitTool) {
             throw new AgentError(CODES.ACTION_FAILED, 'Requested digging tool changed before breaking target', {
               reason: 'DIG_TOOL_CHANGED', requested: explicitTool, held: normalizeItemName(bot.heldItem?.name) || null,
@@ -5422,6 +5963,25 @@ export class MineflayerBackend extends EventEmitter {
           const timeoutMs = strictTimeout
             ? requestedTimeoutMs
             : Math.min(capMs, Math.max(requestedTimeoutMs, estimatedDigMs + 5000));
+          let completionTimeoutMs = timeoutMs;
+          const overrideSignal = serverHarvestOverride && args['signal'] instanceof AbortSignal ? args['signal'] : undefined;
+          if (serverHarvestOverride) {
+            if (overrideSignal?.aborted === true) throw new AgentError(CODES.CANCELLED, 'Dig cancelled before starting');
+            const deadline = args['deadlineMs'];
+            const remaining = typeof deadline === 'number' && Number.isFinite(deadline)
+              ? Math.floor(deadline - Date.now()) : Number.POSITIVE_INFINITY;
+            // Do not start an exceptional harvest unless the current server
+            // estimate plus a short positioning/packet margin fits the
+            // caller's remaining time and the dig's existing timeout.
+            completionTimeoutMs = Math.min(timeoutMs, remaining);
+            if (serverDigMs === null || completionTimeoutMs < serverDigMs + 250) {
+              throw new AgentError(CODES.TIMEOUT, 'Insufficient time to start server-confirmed harvest', {
+                reason: 'DIG_BUDGET_INSUFFICIENT', estimatedDigMs: serverDigMs,
+                remainingBudgetMs: Number.isFinite(remaining) ? remaining : null,
+                validationDetail: serverDigMs === null ? 'SERVER_DIG_TIME_UNCONFIRMED' : 'REMAINING_DIG_BUDGET',
+              });
+            }
+          }
           const origDigTime = bot.digTime;
           if (serverDigMs !== null && typeof origDigTime === 'function') {
             bot.digTime = (b: MineflayerBlockLike): number => {
@@ -5432,18 +5992,41 @@ export class MineflayerBackend extends EventEmitter {
               return origDigTime(b);
             };
           }
+          let cancelDig: (() => void) | undefined;
           try {
-            if (!(await finishWithin(bot.dig(block, true, face), timeoutMs))) {
+            const digBlock = block;
+            const operation = overrideSignal === undefined ? bot.dig(digBlock, true, face) : new Promise<void>((resolve, reject) => {
+              let issued = false;
+              cancelDig = (): void => {
+                if (issued) {
+                  try { bot.stopDigging?.(); } catch { /* Best effort; issued packets cannot be recalled. */ }
+                }
+                reject(new AgentError(CODES.CANCELLED, issued
+                  ? 'Dig cancelled after starting; block state may have changed' : 'Dig cancelled before starting', {
+                  reason: issued ? 'DIG_CANCELLED_AFTER_START' : 'DIG_CANCELLED_BEFORE_START',
+                  actionMayHaveChanged: issued,
+                }));
+              };
+              overrideSignal.addEventListener('abort', cancelDig, { once: true });
+              if (overrideSignal.aborted) cancelDig();
+              else {
+                issued = true;
+                void bot.dig(digBlock, true, face).then(resolve, reject);
+              }
+            });
+            if (!(await finishWithin(operation, completionTimeoutMs))) {
               bot.stopDigging?.();
-              throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${timeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
+              throw new AgentError(CODES.TIMEOUT, `dig_block timed out after ${completionTimeoutMs}ms (estimated ${estimatedDigMs}ms)`, {
                 reason: 'DIG_TIMEOUT',
                 block: block.name,
                 estimatedDigMs,
                 digTimeSource,
                 tool: toolChoice?.tool ?? null,
+                ...(serverHarvestOverride ? { actionMayHaveChanged: true } : {}),
               });
             }
           } finally {
+            if (overrideSignal !== undefined && cancelDig !== undefined) overrideSignal.removeEventListener('abort', cancelDig);
             if (serverDigMs !== null && typeof origDigTime === 'function') bot.digTime = origDigTime;
           }
           await this._waitTicks(1).catch((): void => undefined);
@@ -5462,6 +6045,7 @@ export class MineflayerBackend extends EventEmitter {
             clearedOccluders: clearedOccluders.size,
             tool: toolChoice?.tool ?? null,
             ...(explicitTool !== null ? { toolSource: 'explicit' } : {}),
+            ...(serverHarvestOverride ? { harvestValidation: 'server' } : {}),
             digTimeMs: estimatedDigMs,
             digTimeSource,
             ...(srvDigInfo ? { serverDigSpeed: { preferredTool: srvDigInfo['preferredTool'] ?? null, canHarvestDrops: srvDigInfo['canHarvestDrops'] ?? null, hardness: srvDigInfo['hardness'] ?? null } } : {}),

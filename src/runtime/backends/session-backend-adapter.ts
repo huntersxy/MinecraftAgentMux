@@ -45,6 +45,7 @@ import {
   normalizeItemName,
 } from '../../modules/knowledge/index.ts';
 import { isShorePickupCell, shoreCellKey, shoreCellSamples, type ShorePickupCell } from '../../modules/navigation/shallow-water.ts';
+import { assessLanding, landingSamplePositions } from '../../modules/navigation/arrival-safety.ts';
 import {
   createNavigationService,
   normalizeBlockName,
@@ -2241,6 +2242,26 @@ export function createSessionBackendAdapter(
         // Let the actual backend perform its normal reach/LOS check once, from
         // the observed safe position. Preserve the approach evidence on error.
         let value: RawBackendResult;
+        // The raw backend identifies the actual main-hand item after travel.
+        // Do not infer its water-pour authorization from a stale inventory
+        // snapshot or from the offhand selector. Only that native branch uses
+        // these fresh placement decisions, which fail closed. The server
+        // may raycast a different outline than local collision, even against
+        // the same clicked block; authorize all six neighbouring cells.
+        const waterPourPermissions = { target: zoneGuard === null, adjacent: zoneGuard === null, allAdjacent: zoneGuard === null };
+        if (!fluidFill && zoneGuard !== null) {
+          try {
+            const permit = (pos: Vec3): boolean => zoneGuard.checkAction(pos, 'place', { itemName: 'water_bucket' }).allowed;
+            waterPourPermissions.target = permit(targetPos);
+            waterPourPermissions.adjacent = permit(adjacent);
+            waterPourPermissions.allAdjacent = (['up', 'down', 'north', 'south', 'east', 'west'] as const)
+              .every((face) => permit(offsetByBlockFace(targetPos, face)));
+          } catch {
+            waterPourPermissions.target = false;
+            waterPourPermissions.adjacent = false;
+            waterPourPermissions.allAdjacent = false;
+          }
+        }
         if (approach !== null) approach['clickAttempted'] = true;
         try {
           value = await runTracked('use', ctx, (derived) => interact.call(raw, withContext({
@@ -2250,6 +2271,7 @@ export function createSessionBackendAdapter(
           z: target.z,
           ...(target.face !== undefined ? { face: target.face } : {}),
           ...(args.sneak === true ? { sneak: true } : {}),
+          ...(!fluidFill ? { waterPourPermissions, ...(args.offhand === true ? { offhand: true } : {}) } : {}),
           ...(fluidFill ? {
             offhand: args.offhand === true,
             holdTicks: Math.min(20, Math.max(2, Math.round((args.holdMs ?? 350) / 50))),
@@ -3467,14 +3489,6 @@ export function createSessionBackendAdapter(
     const radius = Math.max(1, Math.min(48, Math.floor(request.radius ?? 16)));
     const maxDrops = Math.max(1, Math.min(32, Math.floor(request.maxDrops ?? 16)));
 
-    const beforeInv = await readInventoryCounts(ctx);
-    const initialList = await listDropsImpl({
-      ...(wanted !== null ? { item: wanted } : {}),
-      radius,
-      limit: 32,
-      ...(request.center !== undefined ? { center: request.center } : {}),
-    }, ctx);
-
     const skippedDrops: { readonly entityId: number; readonly item: string; readonly position: Vec3; readonly reason: string; readonly navError?: string | null }[] = [];
     const skippedIds = new Set<number>();
     const attemptCount = new Map<number, number>();
@@ -3519,7 +3533,23 @@ export function createSessionBackendAdapter(
     // An ordinary pickup is not an instruction to swim. Do not continue
     // movement after entering water, even when a previous approach started dry.
     const pickupSafety: { stopped: string | null } = { stopped: null };
-    const readDryState = async (): Promise<BackendStateSnapshot | null> => {
+    const stopPickup = (reason: string): void => { pickupSafety.stopped ??= reason; };
+    const lifeIdentity = (state: BackendStateSnapshot): readonly (string | number | null)[] => {
+      const world = state.raw['worldIdentity'];
+      return [
+        state.dimension,
+        readFiniteNumber(state.raw, 'spawnCount'),
+        toNonEmptyString(state.raw['connectedAt']),
+        isRecord(world) ? toNonEmptyString(world['id']) : null,
+      ];
+    };
+    let observedLife: readonly (string | number | null)[] | null = null;
+    const inventoryContinuity = { valid: true };
+    const loseInventoryContinuity = (reason: string): void => {
+      inventoryContinuity.valid = false;
+      stopPickup(reason);
+    };
+    const readPickupState = async (): Promise<BackendStateSnapshot | null> => {
       assertContext('collect_drops', ctx, clock);
       const stateFn = raw.state;
       let state: BackendStateSnapshot | null = null;
@@ -3533,17 +3563,45 @@ export function createSessionBackendAdapter(
       } catch {
         assertContext('collect_drops', ctx, clock);
       }
-      if (!state?.position || state.inWater === null || state.inWorld === false) {
-        pickupSafety.stopped = 'PICKUP_STATE_UNAVAILABLE';
-      } else if (state.inWater || state.raw['headInWater'] === true) {
-        pickupSafety.stopped = 'PICKUP_UNSAFE_WATER';
-      } else if (state.inLava || state.dead || (state.health !== null && state.health <= 0)) {
-        pickupSafety.stopped = 'PICKUP_UNSAFE_STATE';
+      // Known water must not be hidden by an unknown feet-water flag.
+      if (state?.inWater === true || state?.raw['headInWater'] === true) {
+        stopPickup('PICKUP_UNSAFE_WATER');
+      } else if (!state?.position || state.inWater === null || state.inWorld === false) {
+        stopPickup('PICKUP_STATE_UNAVAILABLE');
+      } else if (state.inLava || state.dead || state.flying || (state.health !== null && state.health <= 0)) {
+        stopPickup('PICKUP_UNSAFE_STATE');
       }
+      if (state === null || state.inWorld === false || state.dead === true
+        || (state.health !== null && state.health <= 0)) {
+        loseInventoryContinuity('PICKUP_STATE_UNAVAILABLE');
+      } else {
+        const life = lifeIdentity(state);
+        if ((state.dimension === null && life[3] === null)
+          || observedLife?.some((value, index) => value !== null && value !== life[index])) {
+          loseInventoryContinuity('PICKUP_STATE_UNAVAILABLE');
+        } else {
+          observedLife = life;
+        }
+      }
+      return state;
+    };
+    const readDryState = async (): Promise<BackendStateSnapshot | null> => {
+      const state = await readPickupState();
       return pickupSafety.stopped === null ? state : null;
     };
     const distTo = (from: Vec3, to: Vec3): number =>
       Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+
+    // Take the first lifecycle sample before counting inventory or selecting
+    // drops: a respawn/reconnect during the initial reads is not a pickup.
+    await readDryState();
+    const beforeInv = await readInventoryCounts(ctx);
+    const initialList = await listDropsImpl({
+      ...(wanted !== null ? { item: wanted } : {}),
+      radius,
+      limit: 32,
+      ...(request.center !== undefined ? { center: request.center } : {}),
+    }, ctx);
 
     filterCollectible(initialList.drops);
     await readDryState();
@@ -3618,8 +3676,11 @@ export function createSessionBackendAdapter(
           const code = goRes.error?.reason ?? goRes.error?.code;
           if (!goRes.ok) {
             lastNavErrorByDrop.set(nextDrop.entityId, goRes.reason ?? code ?? goRes.message ?? 'GOTO_FAILED');
-            const danger = [goRes.reason, code].find((reason) => reason?.startsWith('DANGER_') === true || reason === 'DEATH');
-            if (danger !== undefined) pickupSafety.stopped = danger;
+            const lifecycleStop = [goRes.reason, code].find((reason) => reason === 'DEATH'
+              || reason === 'PLAYER_DIED_OR_RESPAWNED' || reason === 'PLAYER_LIFECYCLE_CHANGED' || reason === 'WORLD_CHANGED');
+            if (lifecycleStop !== undefined) loseInventoryContinuity(lifecycleStop);
+            const danger = [goRes.reason, code].find((reason) => reason?.startsWith('DANGER_') === true);
+            if (danger !== undefined) stopPickup(danger);
           }
           if (pickupSafety.stopped !== null || await readDryState() === null || goRes.ok) break;
         } catch (e) {
@@ -3665,7 +3726,45 @@ export function createSessionBackendAdapter(
     }, ctx);
 
     const withdrawn = wanted !== null ? matchedPickedUp : totalPickedUp;
-    const ok = targetCount !== null ? matchedPickedUp >= targetCount : totalPickedUp > 0;
+    // Inventory gain is independent of safe completion. A last item can
+    // enter the inventory while momentum carries the player off a dry edge.
+    // Reuse navigation's actual dry landing gate, including when no goto
+    // was needed because the drop was already within collecting distance.
+    let finalState = await readPickupState();
+    if (pickupSafety.stopped === null && finalState?.position && (withdrawn > 0 || attemptCount.size > 0)) {
+      const sampleLife = lifeIdentity(finalState);
+      const blocksAt = raw.blocksAt;
+      const positions = landingSamplePositions(finalState.position);
+      const sampleKeys = new Set(positions.map((p) => `${p.x},${p.y},${p.z}`));
+      let rows: readonly unknown[] = [];
+      try {
+        if (blocksAt !== undefined) {
+          rows = extractBlockRows(await runWithContext('drops.landing.blocks', ctx, clock,
+            () => blocksAt.call(raw, { positions })), 'drops.landing.blocks');
+        }
+      } catch { assertContext('drops.landing.blocks', ctx, clock); }
+      const samples = rows.map(normalizeBlockRecord).filter((block) => block !== null);
+      finalState = await readPickupState();
+      const landingState = finalState === null ? null : normalizeNavigationState(finalState.raw);
+      const currentPositions = finalState?.position ? landingSamplePositions(finalState.position) : [];
+      if (finalState === null || lifeIdentity(finalState).some((value, index) => value !== sampleLife[index])) {
+        loseInventoryContinuity('PICKUP_STATE_UNAVAILABLE');
+      }
+      if (landingState === null || currentPositions.length !== sampleKeys.size
+        || currentPositions.some((pos) => !sampleKeys.has(`${pos.x},${pos.y},${pos.z}`))
+        || !assessLanding(landingState, samples, true).ok) {
+        stopPickup('PICKUP_DRY_LANDING_UNCONFIRMED');
+      }
+    }
+    if (finalState?.position && zoneGuard !== null) {
+      try {
+        const at = finalState.position;
+        const check = zoneGuard.checkAction({ x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) }, 'enter');
+        if (!check.allowed) stopPickup(check.reason ?? 'ZONE_NO_ENTRY');
+      } catch { stopPickup('PICKUP_DRY_LANDING_UNCONFIRMED'); }
+    }
+    const quantityMet = targetCount !== null ? matchedPickedUp >= targetCount : totalPickedUp > 0;
+    const ok = quantityMet && pickupSafety.stopped === null;
     return {
       ok,
       action: 'get',
@@ -3673,20 +3772,27 @@ export function createSessionBackendAdapter(
       item: wanted ?? 'all',
       requested: targetCount ?? initialList.totalCount,
       withdrawn,
-      verified: withdrawn > 0,
+      verified: withdrawn > 0 && inventoryContinuity.valid,
+      ...(!inventoryContinuity.valid ? { inventoryContinuity: false } : {}),
       pickedUp,
       totalPickedUp,
       steps: collectedSteps,
+      state: {
+        position: finalState?.position ?? null,
+        inWater: finalState?.inWater ?? null,
+        headInWater: toBoolean(finalState?.raw['headInWater']),
+        onGround: finalState?.onGround ?? null,
+      },
       ...(pickupSafety.stopped !== null ? { movementStopped: pickupSafety.stopped } : {}),
       remainingDrops: afterList.drops,
       skippedDrops,
       ...(!ok
         ? {
             reason: pickupSafety.stopped ?? (withdrawn > 0 ? 'QUANTITY_SHORTFALL' : skippedDrops[0]?.reason ?? (initialList.total === 0 ? 'NO_DROPS_FOUND' : 'NO_DROPS_COLLECTED')),
-            message: withdrawn > 0
-              ? `Picked up ${withdrawn} ${wanted ?? 'items'} from nearby drops (requested ${targetCount ?? initialList.totalCount})`
-              : pickupSafety.stopped !== null
-                ? `Pickup movement stopped: ${pickupSafety.stopped}`
+            message: pickupSafety.stopped !== null
+              ? `Pickup movement stopped: ${pickupSafety.stopped}; ${inventoryContinuity.valid ? 'picked up' : 'observed inventory increase of'} ${withdrawn} of ${targetCount ?? initialList.totalCount}. Verify safety before continuing.`
+              : withdrawn > 0
+                ? `Picked up ${withdrawn} ${wanted ?? 'items'} from nearby drops (requested ${targetCount ?? initialList.totalCount})`
                 : skippedDrops.length > 0
                   ? `Skipped nearby drops: ${skippedDrops.map((drop) => `${drop.item}:${drop.reason}`).join(', ')}`
                   : `Could not collect nearby ${wanted ?? 'drops'} (inventory full or unreachable)`,

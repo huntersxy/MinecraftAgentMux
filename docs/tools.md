@@ -53,6 +53,8 @@
 
 **显式放置核验**：普通 `mc_use` 的 `used:true` 表示已发送右键交互，不保证新方块放置成功。对于确切的单个目的格，可以用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"dirt",expectedBlock:"dirt"}})`；必须指定物品、点击面、主手（与 fluidFill 互斥）。目的格为所点支撑方块的指定面相邻格（对交互容器贴面放置需 `sneak:true`）。实际点击前后检查目的块和背包物品；只有旧块不同、新块名称与预期匹配且物品真实净减才返回 `placed:true`，并记录此确证位置。已是预期块时直接返回 `USE_PLACEMENT_ALREADY_PRESENT`；无新方块、仅消耗物品、创意模式不消耗物品或观测不充分时返回 `USE_PLACEMENT_NOT_CONFIRMED` 或状态不可用错误，携带 `placement.before/after/consumed`。块与物品计数独立并行观察，点击前最多 3 秒、点击后最多 4.8 秒且最多 7 轮，受调用总截止时间限制；同轮双方证据齐全立即返回。若一侧观测失败，不丢弃另一侧已知值；`blockMatchesExpected`、`consumptionConfirmed` 分别报告确认状态（未知为 null），`lastKnownBlock/lastKnownItemCount` 仅供诊断，不能代替同轮证据。方块名称按实际 ID 精确核验，壁面/地面等变体不相互替代。底层原有触及、视线等错误仍保留，附核验信息。不自动重发点击；先观察再决定。多方块结构仅核验指定中心格和物品消耗，其他组成方块仍需独立观察。
 
+**普通水桶倒水（Mineflayer）**：`mc_use({target:{kind:"block",x,y,z,face:"up",item:"water_bucket"}})` 倒水只支持主手、明确指定面；持水桶点击交互型方块也须指定面并获目标及六个直接相邻格的放置授权（普通非水桶交互不变），该点击仍按原交互语义而非自动倒水。成功核验 `waterPlacement`：指定目标本体的真实 `waterlogged:false→true` 且同方块 ID、stateId 改变，或者指定面的相邻格出现新静止水源（可由非水方块变成 `water`、level=0，也可由已知 level>0 的流水变成 level=0；必须有实际 stateId 变化）；同时必须观察水桶净减少和空桶净增加。根据当前协议只发送一次物品使用右键（Mineflayer `activateItem`），不先发送方块点击。在真实碰撞形状的指定面内选择瞄准点（半砖按实际表面），转向稳定后重新核验实际视线命中位置及面、可达距离、目标/相邻状态和手持库存；被点击格及六个直接相邻格均须通过当前区域的放置权限判定：服务端轮廓与本地碰撞可能不一致，水可能改变本格或其他面相邻格；这不保证自然水流不会传播到别处。未经过权限适配的原生导航等内部调用持水桶时安全拒绝，可改用明确工具或先切换持物。用有限逐格射线遍历拒绝路径中的未知或非空气/水轮廓候选；碰撞射线不是服务端轮廓的完全等价模型，未知/模组形状、无遮挡命中不确定时在发送前拒绝。初次观察未确认时仅做有界只读复核。即便两次状态均未变化、等待超时或返回未知，也不能证明服务端未执行，不自动重发。部分协议或服务端若不接受首次交互，会返回未确认而非自动改发另一种右键。返回前后状态、首次观察（如有复核）、实际瞄准证据、是否尝试发送及异常、消耗和空桶增量；未确认时返回 `WATER_POUR_NOT_CONFIRMED` 或前置状态不可用错误，请检查实际水源及背包再决定。此前已水浸、邻格既有静止水源、未知 level 或只消耗桶均不足以证明新的倒水效果。取水及其他液体容器保留原路径。
+
 **显式装液（Mineflayer / 协议适配模式）**：模组液体容器不一定走方块交互事件。使用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"容器ID",fluidFill:true,expectedItem:"预期装液后的物品ID"},holdMs:350})`。仅接受可达、无遮挡的静止水/岩浆源，不自动寻路或重复右键；支持已有 `offhand` 参数。发送一次视线物品使用，并同时核验输入物品净减少及另一物品净增加；`expectedItem` 可选，建议填写以排除无关拾取。未观察到转换则返回 `FLUID_FILL_NOT_CONFIRMED`（包含实际背包差值，先重新观察再决定下一步），同 ID 仅改变 NBT/组件等情况也不会被猜成成功。普通 `target: block` 仍使用原方块交互逻辑；协议端对液体明确指定物品却未观测到背包或方块效果时返回 `USE_FLUID_EFFECT_UNCONFIRMED`，不会自动执行额外的物品使用。HeadlessMC 暂不支持显式装液，返回能力错误。
 
 **单次钓鱼（Mineflayer）**：`mc_use({target:{kind:"item",item:"fishing_rod"},waitForBite:true,holdMs:30000})` 在当前位置瞄准水面、抛竿后仅关联服务器生成的当前玩家新浮漂。使用版本对应的协议 biting 元数据；1.14 前按 Mineflayer 的协议能力和旧版对象注册表识别真实 fishing hook/float（对象 ID 90），不误用同名实体 ID。没有 biting 字段时，仅对已确认自己的稳定水中浮漂使用该版本的严格粒子特征（旧版 particleId/particles 也支持），不把普通下沉当咬钩。检查 `ownBobberConfirmed`、`biteBy`、`biteSchema`、`reeled`（已发收线）、`reelConfirmed`（实际自有漂消失）和 `caughtItems`；`caught:true` 要求确认咬钩、自有漂实际消失和收线后背包净增加，`ok:true` 可仅表示正常完成一次未获渔获的等待。自然超时仍是 `bite:false,caught:false`，未知浮漂不重复右键；仅对仍确认存在的自有浮漂执行一次清理收线。等待时间不保证钓获，`holdMs` 为等咬预算，收线后的物品观测有独立短预算且受工具总截止时间限制。
@@ -65,6 +67,8 @@
 **多配方联合直产**：同一产物的多个确定材料配方可共用背包库存，以完整满足请求数量为目标，保持各配方 ID 独立。详见 [直接库存多配方合成](craft-combination.md)。
 
 **明确采收工具（Mineflayer / 协议适配）**：默认 `mc_dig` 自动选工具。为采完整叶片或其它特殊掉落，通过 `mc_dig({target:{kind:"block",x,y,z},tool:"minecraft:shears",allowDrop:false})` 明确指定背包中的主手物品 ID；不会因速度改用其它工具，也不会自动挖遮挡物或采用破坏式靠近。已知强制采收等级、区域保护及服务端实时采收判定继续生效；未找到物品或未装备确认即失败。返回实际工具及 `toolSource:"explicit"`，具体掉落以独立库存/收集结果为准。HeadlessMC 当前不支持该参数。
+
+对于本地版本工具表不认识的明确指定工具，只有现有兼容服务的一次新请求对当前手持物品 ID 和指定坐标的方块 ID 返回 `canHarvestDrops:true`，且客户端连接、生命、维度、实际方块状态、装备语义快照一致并重新通过距离/视线检查时，才允许本次采收（`harvestValidation:"server"`）。现有服务不返回服务端状态 ID 或完整物品组件，仅允许实际注册表及原始模组范围或协商版本原版定义均确认的单状态方块；未知、多状态或不可比较装备继续拒绝。只有服务端挖掘时间估算加短余量能容纳在剩余调用预算内才开始，发出挖掘后若取消/超时仅能尽力停止、不能撤销已经发生的变化。该查验不读写共享挖掘速度缓存；未配置服务、请求失败、结果缺失或不匹配、明确 false 均拒绝，错误详情 `validationDetail` 标明失败环节。不会按工具名称猜测等级，也不会修改本地工具表、扩大区域权限或跳过实际掉落核验。自动选工具保持原路径。
 
 
 当 `mc_craft` 的 `allowSubCraft=true` 时，规划器可为中间材料递归分解配方（如原木→木板→木棍）。同一规划共享背包/容器余量，执行按依赖顺序合成；`allowSubCraft=false` 不展开中间配方。中间配方搜索每个候选配方、每次库存来源分配（仅背包或背包加箱子）最多 6 层、512 次试配，避免循环配方与模组替代项组合无限扩张。未找到可执行计划且触及预算时返回 `subCraftSearchLimited: true`，表示未完成搜索，不证明材料不存在；可先显式合成中间材料再规划。现有内置/动态中间配方仍由真实后端核验，本规划不是对全部游戏配方的完备求解器。
@@ -113,8 +117,16 @@ type FollowTarget =
 | `hotspots` | `hotspotTypes?`、`includeStale?`、`limit?` 等 | 实时 `MapService` 热点与 Atlas 持久热点合并（live 优先），带来源/新鲜度元数据；持久记录不会因时间被隐藏 |
 | `inspect` | `placeId`（必填） | 热点/地点详情（含持久 atlas 记录、证据、时间线等可用字段） |
 | `legend` | 查询范围/图层 | 图层/符号图例 |
+| `rts_image` | `terrainMode?`, `sourceMode?`, `preset?`, `panels?`, 相机、剖切、材质和图层参数 | 统一 PNG，默认 volume/atlas；surface 为稀疏北向地图；live 为实时近身捕获 |
 | `map_image` | 范围/图层 | PNG 图片块（`image/png`）+ 元数据文本块：legend、热点编号索引、坐标变换/中心/缩放/像素尺寸、截断与范围信息；无 `MapService` 时返回 `CAPABILITY_UNAVAILABLE` |
 | `drone_image` | `radius?` | 读取当前后端已加载体素，返回四视图 PNG（两个斜视、俯视、切面）与玩家坐标/状态；地形不清楚或导航受阻时可直接调用。无活动会话或后端体素读取不可用时返回明确错误 |
+
+**统一 RTS 渲染**：
+- `mc_observe({action:"rts_image",terrainMode:"surface",radius:64,showGrid:true})` 与 `map_image` 相同使用稀疏地表、高度/浮雕/贴图、图层和精确的世界到像素变换，保留原 legend、markerIndex 与 Web overlay 对齐。此模式固定北向正俯视；使用 `center/radius/bounds/zoom/width/height/layers/showRelief/showTextures/showGrid/gridStep/showCoords/showCompass/showScaleBar/showHud`。体素切面、旋转透视、体素过滤等不支持的组合明确报错，避免把未观测体素假造为地表。
+- `mc_observe({action:"rts_image",sourceMode:"live",preset:"diagnostic_quad",radius:10,useTextures:false})` 对应旧 `drone_image` 四格诊断；最后一格默认切到自身脚下 Y+1。原 HTTP drone/replay 也使用同一 volume 渲染核心。Live 只捕获已加载近身体素，远处用 atlas；默认诊断仍为轻量暴露体素，默认切面与旧录像可能缺内部方块。显式剖切/剔除才请求完整有界体素，后端半径、高度限制与实际 bounds/radius/yMin/yMax/captureClamped 随结果返回。live palette 仅方块名称，即便启用贴图也不宣称精确状态属性。中心十字为相机焦点。
+- `mc_observe({action:"rts_image",center:{x:0,y:64,z:0},radius:22,panels:[{yaw:0,pitch:90},{yaw:45,pitch:35,cutawayY:65}]})`：1–4 格同来源独立相机，可设 yaw、pitch、zoom、projection、fov、cutawayY、label；未填继承全局参数，显式 null 为不剖切。不同切面重新计算遮挡，其他全局过滤共享；返回实际生效的 panelViews，单图 camera 与其一致，多图顶层 camera 代表第一格；绝对比例覆盖正交 zoom，透视面板不使用绝对比例；`pixelsPerBlock` 可锁定正交比例（旧 HTTP drone zoom 为绝对像素/格，极值只设数值安全上限 100 万）。
+- 旧 `map_image` 和 `drone_image` 仍有原数据表示及默认尺寸，兼容结果契约，继续忽略旧入口不适用的参数；新参数组合请使用 rts_image。不再维护独立无人机像素渲染算法。文字 `slices`、原始 `drone` 与 Web 地图坐标 API 不变。
+
 
 Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实时扫描半径默认 8 格，限制在 1–16 格。扫描中心取 `center` 所在方块，省略时取 `bounds` 中点或玩家所在方块。指定 `bounds` 后只统计球形范围与边界框的交集。先按 `blockTypes` 过滤，再按数量降序取最多 `limit` 种方块（默认 40）。`counts`、`nearest` 和可用的 `labels` 使用同一组类型，`scanned` 与 `nonAir` 表示过滤前的扫描量。`unloaded` 是未加载而无法读取的方块位置数，`complete` 仅在扫描范围内的位置全部已加载时为 `true`；空的 `counts` 且 `complete: false` 表示结果不完整。
 
@@ -193,3 +205,9 @@ Mineflayer 的显式小范围方块详情（`action:"blocks"`，指定 `bounds`�
 3. `mc_craft`/`mc_smelt`：有 raw backend 时由 `acquisition-runtime-adapter` 接入，部分可选端口（如工作站放置、`collectDrops`）未接通时返回 `CAPABILITY_UNAVAILABLE`。
 4. `mc_goto`/`mc_follow` 依赖会话 `NavigationService`（由 `SessionBackendAdapter` 创建）；具体能力以 `mc_status.capabilities` 为准。
 5. 被动感知与地图：协议轮询桥（`runtime/backends/protocol-perception-bridge.ts`）把自身状态、局部方块样本与邻近敌对实体喂入 `WorldModel`（`reflex` 默认挂载并订阅协议威胁），`atlas_cells` terrain 投影已接入 `MapService`；无真实会话或适配器 mod 时地图与热点可能为空。
+
+### 本地记忆检索与路线摘要
+
+未配置或无法使用 embedding 时，`mc_memory({action:"search"})` 的本地 BM25 排序结合独立文字覆盖度：中文按实际词语分段、多字词/短语匹配，单字仅作为较弱辅助线索；英文及标识符按词边界匹配。弱匹配不因排名第一就获得高分。`lexicalCoverage` / `matchedTerms` 表示实际匹配的查询词语加权比例（多字词为主，单字为弱证据）与词语，`score` 是排序分而非语义置信概率；跨语种无实际匹配时可能没有结果。
+
+世界记录的 `key`、`category`、`updatedAt` 独立返回。`summaryTruncated:true` 表示预览省略了内容，应用原 `key` 执行 `mc_memory({action:"recall",key:"..."})` 获取完整记录，不能把截断后的坐标当完整路线。可将可信的中英文关键词、规范游戏实体 ID、地名或实际同义名称写入记录的 note 或 value.name/value.aliases；不会自动翻译旧记忆或修改原文。

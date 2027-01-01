@@ -84,7 +84,7 @@ npm run start:watch     # 开发热更新监督器（进程内重载，不断开
 | 进阶语义捷径（6） | `mc_search`, `mc_get`, `mc_craft`, `mc_smelt`, `mc_goto`, `mc_follow` |
 | 动态领域入口 | `mc_<category>`，内置 `mc_fishing`（随仓库预设 `mc_fishing_default`、`mc_fishing_patience`）；自定义预设如 `mc_fishing_1` 保存在 SQLite |
 
-- `mc_observe` 的 `views` 动作列出可用视图。用 `map_image` 取 2D 地图 PNG，用 `drone` 取实时 3D 体素，导航受阻时用 `drone_image` 直接取带切面的四视图 PNG。
+- `mc_observe` 的 `views` 动作列出可用视图。用 `rts_image` 统一取图：`terrainMode:"surface"` 取稀疏北向地图，`sourceMode:"live",preset:"diagnostic_quad"` 取近身双斜视/俯视/剖面，`panels` 自定义 1–4 个独立相机及切面；`map_image`、`drone_image` 保留为兼容预设，`drone` 仍返回原始体素。
 - 领域入口调用：`mc_fishing({})` 或 `action:"skill"` 读取 skill 手册；`{ preset, args?, config? }` 执行预设；`list/get/validate/save/delete/enable/disable/export/import` 管理自定义预设。Chat/plugin 调用为只读，写动作返回 `PRESET_READ_ONLY`。
 - 工具按 audience 生成 profile（chat / worker / plugin / admin），由 `src/tools/definitions/profiles.ts` 的声明式元数据导出，不手写白名单；Worker 硬性禁止 `mc_chat`、`mc_connect`、`mc_disconnect`。
 - 工具可用性取决于会话是否接入了对应服务：见“已知限制”。

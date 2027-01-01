@@ -3779,7 +3779,7 @@ export class NavigationService {
       return { ok: false, reason: NAV_REASONS.DISCONNECTED, message: 'World state unavailable after move' };
     }
     if (next.y < from.y) {
-      state = await this.settleDescent(task, next, state);
+      state = await this.settleDescent(task, next, state, options.dryOnly === true);
       if (state === null) return null;
     } else {
       state = await this.groundedState(task, state);
@@ -3856,13 +3856,16 @@ export class NavigationService {
     return { ok: true, state };
   }
 
-  private async settleDescent(task: TaskRecord, next: PathPosition, initial: NavigationWorldState): Promise<NavigationWorldState | null> {
+  private async settleDescent(task: TaskRecord, next: PathPosition, initial: NavigationWorldState, dryOnly: boolean): Promise<NavigationWorldState | null> {
     let state = initial;
     if (state.onGround === undefined) return state;
     for (let pulse = 0; pulse <= 1; pulse += 1) {
       const grounded = await this.groundedState(task, state);
       if (grounded === null) return null;
       state = grounded;
+      // Dry-only movement must not add an unchecked follow-through pulse.
+      // The caller rechecks water contact and replans from the observed landing.
+      if (dryOnly) return state;
       const position = state.position;
       if (!position) return state;
       const feet = floorPosition(position);
