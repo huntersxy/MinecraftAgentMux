@@ -18,6 +18,7 @@ export interface DroneCaptureOptions {
   readonly yBelow?: number;
   readonly yAbove?: number;
   readonly label?: string;
+  readonly includeInterior?: boolean;
 }
 
 export interface DroneApiServices {
@@ -93,11 +94,15 @@ export function createDroneApiHandler(
     const method = request.method.toUpperCase();
 
     if (path === '/api/drone/image' && (method === 'GET' || method === 'HEAD')) {
-      const snap = services.captureLive(parseCaptureOptions(url));
+      const renderOptions = parseRenderOptions(url);
+      const snap = services.captureLive({
+        ...parseCaptureOptions(url),
+        ...(renderOptions.cutawayY !== undefined && renderOptions.cutawayY !== null ? { includeInterior: true } : {}),
+      });
       if (!snap) {
         return jsonResponse(503, { ok: false, error: { code: 'NO_ACTIVE_SESSION', message: 'No active in-world session for drone camera' } });
       }
-      const rendered = renderDronePng(snap, parseRenderOptions(url));
+      const rendered = renderDronePng(snap, renderOptions);
       return new Response(method === 'HEAD' ? null : new Uint8Array(rendered.png), {
         status: 200,
         headers: {
