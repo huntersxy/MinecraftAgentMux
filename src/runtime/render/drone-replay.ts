@@ -138,6 +138,7 @@ export class DroneReplayRecorder {
     if (!frame) return null;
     return renderDronePng(frame, {
       ...options,
+      sourceMode: 'cached',
       label: options.label ?? `REPLAY #${String(index + 1)}/${String(this.frames.length)}`,
     }).png;
   }
@@ -197,6 +198,7 @@ export class DroneReplayRecorder {
         for (let i = 0; i < singleOrbitCount; i += 1) {
           const yaw = (baseYaw + (orbitDegrees * i) / singleOrbitCount) % 360;
           const rendered = renderDronePng(snap, {
+            sourceMode: 'cached',
             mode,
             width,
             height,
@@ -217,6 +219,7 @@ export class DroneReplayRecorder {
             : { x: snap.self.x, y: snap.self.y, z: snap.self.z };
           const camTag = cameraMode === 'world' ? 'CCTV' : 'FOLLOW';
           const rendered = renderDronePng(snap, {
+            sourceMode: 'cached',
             mode,
             width,
             height,

@@ -1,7 +1,7 @@
 /**
  * Textured 3D RTS-style world renderer (zero third-party dependencies).
  *
- * Unlike the 4-panel live drone view, this renderer:
+ * Unified volume renderer for live, recorded and persisted voxel scenes:
  *  - Operates on ANY previously visited region (via `VoxelChunkStore`, merged
  *    with live chunks when loaded) with no server view-distance limitation;
  *  - Supports isometric & perspective cameras, arbitrary yaw/pitch/zoom/fov,
@@ -44,8 +44,18 @@ export type RtsPreset =
   | 'cinematic'
   | 'factory_inspect'
   | 'underground'
-  | 'orbit_quad';
+  | 'orbit_quad'
+  | 'diagnostic_quad';
 
+export interface RtsPanelOptions {
+  readonly yaw?: number;
+  readonly pitch?: number;
+  readonly zoom?: number;
+  readonly projection?: RtsProjection;
+  readonly fov?: number;
+  readonly cutawayY?: number | null;
+  readonly label?: string;
+}
 export type RtsProjection = 'isometric' | 'perspective';
 export type RtsLighting = 'day' | 'noon' | 'golden_hour' | 'night' | 'flat' | 'studio';
 export type RtsBackground = 'sky' | 'dark' | 'blueprint' | 'studio';
@@ -83,6 +93,11 @@ export interface RtsSceneData {
 
 export interface RenderRtsOptions {
   readonly preset?: RtsPreset;
+  /** One to four independent views of the same scene. */
+  readonly panels?: readonly RtsPanelOptions[];
+  /** Exact orthographic pixel scale (legacy drone camera and custom views). */
+  readonly pixelsPerBlock?: number;
+  readonly hudDetail?: string;
   readonly yaw?: number;
   readonly pitch?: number;
   readonly zoom?: number;
@@ -128,6 +143,18 @@ export interface RenderRtsOptions {
   readonly title?: string;
 }
 
+export interface EffectiveRtsPanelView {
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly zoom: number;
+  readonly projection: RtsProjection;
+  readonly fov: number;
+  readonly cutawayY: number | null;
+  readonly pixelsPerBlock?: number;
+  readonly label: string;
+  readonly region: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+}
+
 export interface RenderRtsResult {
   readonly png: Buffer;
   readonly width: number;
@@ -137,6 +164,8 @@ export interface RenderRtsResult {
   readonly yaw: number;
   readonly pitch: number;
   readonly zoom: number;
+  /** Actual effective values for each panel, in row-major order. */
+  readonly panelViews: readonly EffectiveRtsPanelView[];
   readonly renderedVoxels: number;
   readonly culledVoxels: number;
   readonly renderedEntities: number;
@@ -1814,7 +1843,7 @@ function drawRtsCompass(fb: FrameBuffer, yawDeg: number, topOffset: number): voi
 }
 
 function drawRtsScaleBar(fb: FrameBuffer, pxPerBlock: number): void {
-  if (!Number.isFinite(pxPerBlock) || pxPerBlock <= 0.1) return;
+  if (!Number.isFinite(pxPerBlock) || pxPerBlock <= 0.1 || pxPerBlock > 160) return;
   const choices = [1, 2, 4, 8, 16, 32, 64];
   let blocks = 8;
   for (const c of choices) {
@@ -1862,6 +1891,7 @@ const PRESET_DEFAULTS: Readonly<Record<RtsPreset, PresetDefaults>> = {
   factory_inspect: { yaw: 45, pitch: 34, projection: 'isometric', zoomMul: 1.35, lighting: 'studio' },
   underground: { yaw: 40, pitch: 44, projection: 'isometric', zoomMul: 1.1, lighting: 'studio' },
   orbit_quad: { yaw: 45, pitch: 38, projection: 'isometric', zoomMul: 1.0 },
+  diagnostic_quad: { yaw: 45, pitch: 32, projection: 'isometric', zoomMul: 1.0 },
 };
 
 interface PreparedVoxel {
@@ -1918,7 +1948,7 @@ function prepareVoxels(scene: RtsSceneData, options: RenderRtsOptions): Prepared
   const columnRoofY = new Map<string, number>();
   for (const [vx, vy, vz, pi] of scene.voxels) {
     const pe = scene.palette[pi];
-    if (!pe) continue;
+    if (!pe || (cutawayY !== null && vy > cutawayY)) continue;
     const ck = colKey(vx, vz);
     const prev = columnMaxY.get(ck);
     if (prev === undefined || vy > prev) columnMaxY.set(ck, vy);
@@ -2085,7 +2115,7 @@ function renderRtsPanel(
     readonly cutawayOverride?: number | null;
   },
   options: RenderRtsOptions,
-): { readonly renderedVoxels: number; readonly renderedEntities: number; readonly pxPerBlock: number } {
+): { readonly renderedVoxels: number; readonly renderedEntities: number; readonly pxPerBlock: number; readonly actualZoom: number } {
   const lightingMode: RtsLighting = options.lighting ?? 'day';
   const bgMode: RtsBackground = options.background ?? 'sky';
   const light = resolveLighting(lightingMode);
@@ -2097,7 +2127,11 @@ function renderRtsPanel(
   const spanY = Math.max(4, scene.bounds.max.y - scene.bounds.min.y + 1);
   const span = Math.max(spanX, spanZ, spanY * 0.9);
   const basePpb = Math.min(region.w, region.h) / (span * 1.18);
-  const pxPerBlock = basePpb * panelView.zoomMul;
+  // Legacy HTTP drone zoom is absolute and historically unbounded; accept
+  // positive finite scales to a numerical safety ceiling, not the MCP schema cap.
+  const absolute = options.pixelsPerBlock;
+  const pxPerBlock = absolute !== undefined && Number.isFinite(absolute) && absolute > 0
+    ? Math.min(1_000_000, absolute) : basePpb * panelView.zoomMul;
   const cam = buildCamera(
     center,
     panelView.yaw,
@@ -2265,7 +2299,16 @@ function renderRtsPanel(
     fb.rgba.set(sub.rgba.subarray(srcRow, srcRow + sub.width * 4), dstRow);
   }
 
-  return { renderedVoxels, renderedEntities, pxPerBlock };
+  return { renderedVoxels, renderedEntities, pxPerBlock, actualZoom: panelView.projection === 'isometric' ? pxPerBlock / basePpb : panelView.zoomMul };
+}
+
+export function diagnosticPanels(cutawayY: number | null): readonly RtsPanelOptions[] {
+  return [
+    { label: 'SE 3/4', yaw: 45, pitch: 32, cutawayY: null },
+    { label: 'NW 3/4', yaw: 225, pitch: 32, cutawayY: null },
+    { label: 'TOP DOWN', yaw: 0, pitch: 90, cutawayY: null },
+    { label: 'CUTAWAY', yaw: 35, pitch: 38, cutawayY },
+  ];
 }
 
 export function renderRtsPng(
@@ -2287,53 +2330,67 @@ export function renderRtsPng(
     lighting: options.lighting ?? def.lighting ?? 'day',
   };
 
-  const prepared = prepareVoxels(scene, effectiveOptions);
   const hudH = options.showHud !== false ? 26 : 0;
   const fb = createFrame(width, height, 'dark', effectiveOptions.lighting ?? 'day');
-
   let renderedVoxels = 0;
   let renderedEntities = 0;
-
-  if (preset === 'orbit_quad') {
-    const pw = Math.floor(width / 2);
-    const ph = Math.floor((height - hudH) / 2);
-    const quadViews = [
-      { label: 'RTS SE 45', yaw: 45, pitch: 36, x: 0, y: hudH },
-      { label: 'RTS SW 315', yaw: 315, pitch: 36, x: pw, y: hudH },
-      { label: 'RTS NW 225', yaw: 225, pitch: 36, x: 0, y: hudH + ph },
-      { label: 'RTS NE 135', yaw: 135, pitch: 36, x: pw, y: hudH + ph },
-    ];
-    for (const qv of quadViews) {
-      const r = renderRtsPanel(
-        fb,
-        { x: qv.x, y: qv.y, w: pw, h: ph },
-        scene,
-        prepared,
-        { yaw: qv.yaw, pitch: qv.pitch, zoomMul, projection, fov, label: qv.label },
-        effectiveOptions,
-      );
-      renderedVoxels += r.renderedVoxels;
-      renderedEntities = Math.max(renderedEntities, r.renderedEntities);
+  let culledVoxels = 0;
+  let texturedBlocks = 0;
+  const panelViews: EffectiveRtsPanelView[] = [];
+  const defaultPanels: readonly RtsPanelOptions[] = preset === 'orbit_quad' ? [
+    { label: 'RTS SE 45', yaw: 45, pitch: 36 },
+    { label: 'RTS SW 315', yaw: 315, pitch: 36 },
+    { label: 'RTS NW 225', yaw: 225, pitch: 36 },
+    { label: 'RTS NE 135', yaw: 135, pitch: 36 },
+  ] : preset === 'diagnostic_quad'
+    ? diagnosticPanels(options.cutawayY !== undefined ? options.cutawayY : Math.floor(scene.self?.y ?? scene.center.y) + 1)
+    : [{}];
+  const views = options.panels?.length ? options.panels.slice(0, 4) : defaultPanels;
+  const across = views.length > 1 ? 2 : 1;
+  const down = Math.ceil(views.length / across);
+  // Only reuse immediately adjacent equal preparations; keep at most one
+  // prepared volume alive (independent cutaways must recompute occlusion).
+  let prepared: PreparedScene | null = null;
+  let preparedCut: number | null | undefined;
+  for (let i = 0; i < views.length; i += 1) {
+    const view = views[i] ?? {};
+    const cut = view.cutawayY === undefined ? options.cutawayY ?? null : view.cutawayY;
+    if (prepared === null || preparedCut !== cut) {
+      prepared = null;
+      prepared = prepareVoxels(scene, { ...effectiveOptions, cutawayY: cut });
+      preparedCut = cut;
     }
-  } else {
-    const cutTag = options.cutawayY !== undefined && options.cutawayY !== null ? ` CUT Y=${String(options.cutawayY)}` : '';
-    const r = renderRtsPanel(
-      fb,
-      { x: 0, y: hudH, w: width, h: height - hudH },
-      scene,
-      prepared,
-      {
-        yaw,
-        pitch,
-        zoomMul,
-        projection,
-        fov,
-        label: `${preset.toUpperCase()} YAW=${String(Math.round(yaw))} PITCH=${String(Math.round(pitch))} X${zoomMul.toFixed(1)}${cutTag}`,
-      },
-      effectiveOptions,
-    );
-    renderedVoxels = r.renderedVoxels;
-    renderedEntities = r.renderedEntities;
+    const col = i % across;
+    const row = Math.floor(i / across);
+    const x = Math.floor(width * col / across);
+    const y = hudH + Math.floor((height - hudH) * row / down);
+    const w = Math.floor(width * (col + 1) / across) - x;
+    const h = hudH + Math.floor((height - hudH) * (row + 1) / down) - y;
+    const viewYaw = view.yaw !== undefined && Number.isFinite(view.yaw) ? ((view.yaw % 360) + 360) % 360 : yaw;
+    const viewPitch = clampNum(view.pitch, -60, 90, pitch);
+    const viewZoom = clampNum(view.zoom, 0.25, 8, zoomMul);
+    const viewProjection = view.projection ?? projection;
+    const viewFov = clampNum(view.fov, 20, 85, fov);
+    const cutTag = cut !== null ? ` CUT Y=${String(cut)}` : '';
+    const scaleTag = viewProjection === 'isometric' && effectiveOptions.pixelsPerBlock !== undefined
+      && Number.isFinite(effectiveOptions.pixelsPerBlock) && effectiveOptions.pixelsPerBlock > 0
+      ? `PPB=${String(Math.min(1_000_000, effectiveOptions.pixelsPerBlock))}` : `X${viewZoom.toFixed(1)}`;
+    const label = (view.label ?? `${preset.toUpperCase()} YAW=${String(Math.round(viewYaw))} PITCH=${String(Math.round(viewPitch))} ${scaleTag}`).slice(0, 72) + cutTag;
+    const region = { x, y, w, h };
+    const r = renderRtsPanel(fb, region, scene, prepared, {
+      yaw: viewYaw, pitch: viewPitch, zoomMul: viewZoom,
+      projection: viewProjection, fov: viewFov, cutawayOverride: cut, label,
+    }, effectiveOptions);
+    panelViews.push({
+      yaw: viewYaw, pitch: viewPitch, zoom: r.actualZoom, projection: viewProjection,
+      fov: viewFov, cutawayY: cut,
+      ...(viewProjection === 'isometric' ? { pixelsPerBlock: r.pxPerBlock } : {}),
+      label, region,
+    });
+    renderedVoxels += r.renderedVoxels;
+    renderedEntities = Math.max(renderedEntities, r.renderedEntities);
+    culledVoxels = Math.max(culledVoxels, prepared.culledCount);
+    texturedBlocks = Math.max(texturedBlocks, prepared.texturedBlocks);
   }
 
   if (hudH > 0) {
@@ -2346,12 +2403,18 @@ export function renderRtsPng(
     if (options.hideRoof) filters.push('NOROOF');
     if (options.structuresOnly) filters.push('STRUCT');
     if (options.onlyBlocks?.length) filters.push('ONLY');
-    if (options.cutawayY !== undefined && options.cutawayY !== null) filters.push(`Y<=${String(options.cutawayY)}`);
+    const distinctCuts = new Set(panelViews.map((view) => view.cutawayY));
+    if (distinctCuts.size === 1) {
+      const cut = panelViews[0]?.cutawayY;
+      if (cut !== undefined && cut !== null) filters.push(`Y<=${String(cut)}`);
+    } else {
+      filters.push('PANEL CUTS');
+    }
     const filterStr = filters.length > 0 ? ` | ${filters.join(',')}` : '';
     const srcTag = scene.dataSource.toUpperCase();
-    const texTag = prepared.texturedBlocks > 0 ? 'TEX' : 'FLAT';
+    const texTag = texturedBlocks > 0 ? 'TEX' : 'FLAT';
     const title = options.title ?? 'RTS VIEW';
-    const hud = `${title} | CTR ${String(Math.round(c.x))},${String(Math.round(c.y))},${String(Math.round(c.z))} | ${srcTag}(L${String(scene.liveChunks)}/C${String(scene.cachedChunks)}) | ${texTag} | VOX ${String(renderedVoxels)}${filterStr}`;
+    const hud = `${title}${options.hudDetail ? ` | ${options.hudDetail}` : ''} | CTR ${String(Math.round(c.x))},${String(Math.round(c.y))},${String(Math.round(c.z))} | ${srcTag}(L${String(scene.liveChunks)}/C${String(scene.cachedChunks)}) | ${texTag} | VOX ${String(renderedVoxels)}${filterStr}`;
     draw2DText(fb, 10, 9, hud, { r: 226, g: 232, b: 240 }, 1);
   }
 
@@ -2360,14 +2423,15 @@ export function renderRtsPng(
     width,
     height,
     preset,
-    projection,
-    yaw,
-    pitch,
-    zoom: zoomMul,
+    projection: panelViews[0]?.projection ?? projection,
+    yaw: panelViews[0]?.yaw ?? yaw,
+    pitch: panelViews[0]?.pitch ?? pitch,
+    zoom: panelViews[0]?.zoom ?? zoomMul,
+    panelViews,
     renderedVoxels,
-    culledVoxels: prepared.culledCount,
+    culledVoxels,
     renderedEntities,
-    texturedBlocks: prepared.texturedBlocks,
+    texturedBlocks,
     durationMs: Date.now() - t0,
   };
 }

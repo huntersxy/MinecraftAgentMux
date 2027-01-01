@@ -115,8 +115,16 @@ type FollowTarget =
 | `hotspots` | `hotspotTypes?`、`includeStale?`、`limit?` 等 | 实时 `MapService` 热点与 Atlas 持久热点合并（live 优先），带来源/新鲜度元数据；持久记录不会因时间被隐藏 |
 | `inspect` | `placeId`（必填） | 热点/地点详情（含持久 atlas 记录、证据、时间线等可用字段） |
 | `legend` | 查询范围/图层 | 图层/符号图例 |
+| `rts_image` | `terrainMode?`, `sourceMode?`, `preset?`, `panels?`, 相机、剖切、材质和图层参数 | 统一 PNG，默认 volume/atlas；surface 为稀疏北向地图；live 为实时近身捕获 |
 | `map_image` | 范围/图层 | PNG 图片块（`image/png`）+ 元数据文本块：legend、热点编号索引、坐标变换/中心/缩放/像素尺寸、截断与范围信息；无 `MapService` 时返回 `CAPABILITY_UNAVAILABLE` |
 | `drone_image` | `radius?` | 读取当前后端已加载体素，返回四视图 PNG（两个斜视、俯视、切面）与玩家坐标/状态；地形不清楚或导航受阻时可直接调用。无活动会话或后端体素读取不可用时返回明确错误 |
+
+**统一 RTS 渲染**：
+- `mc_observe({action:"rts_image",terrainMode:"surface",radius:64,showGrid:true})` 与 `map_image` 相同使用稀疏地表、高度/浮雕/贴图、图层和精确的世界到像素变换，保留原 legend、markerIndex 与 Web overlay 对齐。此模式固定北向正俯视；使用 `center/radius/bounds/zoom/width/height/layers/showRelief/showTextures/showGrid/gridStep/showCoords/showCompass/showScaleBar/showHud`。体素切面、旋转透视、体素过滤等不支持的组合明确报错，避免把未观测体素假造为地表。
+- `mc_observe({action:"rts_image",sourceMode:"live",preset:"diagnostic_quad",radius:10,useTextures:false})` 对应旧 `drone_image` 四格诊断；最后一格默认切到自身脚下 Y+1。原 HTTP drone/replay 也使用同一 volume 渲染核心。Live 只捕获已加载近身体素，远处用 atlas；默认诊断仍为轻量暴露体素，默认切面与旧录像可能缺内部方块。显式剖切/剔除才请求完整有界体素，后端半径、高度限制与实际 bounds/radius/yMin/yMax/captureClamped 随结果返回。live palette 仅方块名称，即便启用贴图也不宣称精确状态属性。中心十字为相机焦点。
+- `mc_observe({action:"rts_image",center:{x:0,y:64,z:0},radius:22,panels:[{yaw:0,pitch:90},{yaw:45,pitch:35,cutawayY:65}]})`：1–4 格同来源独立相机，可设 yaw、pitch、zoom、projection、fov、cutawayY、label；未填继承全局参数，显式 null 为不剖切。不同切面重新计算遮挡，其他全局过滤共享；返回实际生效的 panelViews，单图 camera 与其一致，多图顶层 camera 代表第一格；绝对比例覆盖正交 zoom，透视面板不使用绝对比例；`pixelsPerBlock` 可锁定正交比例（旧 HTTP drone zoom 为绝对像素/格，极值只设数值安全上限 100 万）。
+- 旧 `map_image` 和 `drone_image` 仍有原数据表示及默认尺寸，兼容结果契约，继续忽略旧入口不适用的参数；新参数组合请使用 rts_image。不再维护独立无人机像素渲染算法。文字 `slices`、原始 `drone` 与 Web 地图坐标 API 不变。
+
 
 Mineflayer（含 `adapted:*`）的 `blocks` 返回 `nearbyBlocks` 摘要。实时扫描半径默认 8 格，限制在 1–16 格。扫描中心取 `center` 所在方块，省略时取 `bounds` 中点或玩家所在方块。指定 `bounds` 后只统计球形范围与边界框的交集。先按 `blockTypes` 过滤，再按数量降序取最多 `limit` 种方块（默认 40）。`counts`、`nearest` 和可用的 `labels` 使用同一组类型，`scanned` 与 `nonAir` 表示过滤前的扫描量。`unloaded` 是未加载而无法读取的方块位置数，`complete` 仅在扫描范围内的位置全部已加载时为 `true`；空的 `counts` 且 `complete: false` 表示结果不完整。
 

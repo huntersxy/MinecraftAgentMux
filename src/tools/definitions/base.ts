@@ -406,11 +406,11 @@ export const observeTool = defineTool({
   description:
     '只读环境感知、RTS 3D 全域视图、精细 2D 地图与三视图工具。\n'
     + '★【RTS 视角渲染 rts_image（强烈推荐，建造/规划/勘察/机械动力流水线检查首选！）】：\n'
-    + '  - 与四视图 drone_image 不同，rts_image 可以渲染**已走过的任意区域**（不受当前视距限制，传 center 或 bounds 或 placeId/zone 即可回看远处基地/矿区/农田！），并直接加载适配器 mod 传输的真实方块贴图，精准渲染**机械动力（水车/齿轮/大齿轮/传动轴/传送带/石磨/压片机/搅拌器/工作盆/置物台/齿轮箱/漏斗/流体管道）等不规则结构与 3D 实体**！\n'
+    + '  - rts_image 默认 atlas 数据源可以渲染**已走过的任意区域**（不受当前视距限制，传 center 或 bounds 或 placeId/zone 即可回看远处基地/矿区/农田！），并直接加载适配器 mod 传输的真实方块贴图，精准渲染**机械动力（水车/齿轮/大齿轮/传动轴/传送带/石磨/压片机/搅拌器/工作盆/置物台/齿轮箱/漏斗/流体管道）等不规则结构与 3D 实体**！\n'
     + '  - 极其灵活的视角与剔除参数：preset(rts_se/rts_sw/rts_ne/rts_nw/top_down/front_n/s/e/w/low_hero/cinematic/factory_inspect/underground/orbit_quad)、yaw(0..360 旋转)、pitch(-60..90 俯仰)、zoom(0.25..8 放大/缩小特写)、projection(isometric|perspective)、cutawayY(水平剖切)、sliceAxis+sliceMin+sliceMax(任意轴切片)、hideLeaves/hideTrees/hideWater/waterOpacity/hideFoliage/hideRoof/structuresOnly(仅显示人工建筑与机械动力)/hideBlocks/onlyBlocks/highlightBlocks/xrayBlocks/showGrid/showZones/showEntities/lighting。\n'
     + '  - 建造房屋、农田、工作区或 Create 流水线时，**务必在开工前看全景、施工中多角度旋转/剖切核对、完工后用 orbit_quad 或对角 RTS 视角自检美观度与对齐度**！\n'
-    + '★【2D 精细地图 map_image】：带真实贴图采样、西北-东南地形浮雕阴影、水岸线、世界坐标刻度、指南针与比例尺的高清 2D 区域地图（支持 center/radius/bounds/zoom/layers/showRelief/showTextures/grid）。\n'
-    + '★【实时近身三视图】：卡住/找不到路/看不清矿道时调 {"action":"drone_image","radius":10}（四格 PNG）；纯文字模型用 {"action":"slices","radius":10}。\n'
+    + '★【RTS 稀疏2D地图 terrainMode:"surface"（map_image 兼容别名）】：带真实贴图采样、西北-东南地形浮雕阴影、水岸线、世界坐标刻度、指南针与比例尺的高清 2D 区域地图（支持 center/radius/bounds/zoom/layers/showRelief/showTextures/grid）。\n'
+    + '★【RTS 实时近身视图 sourceMode:"live"（drone_image兼容四格）】：卡住/找不到路/看不清矿道时调 {"action":"drone_image","radius":10}（四格 PNG）；纯文字模型用 {"action":"slices","radius":10}。\n'
     + '★ 其他 action：scene（默认概览+状态）、explored_areas（查已探索可 RTS 渲染的持久化区块范围）、entities（附近生物/敌对怪）、blocks（按 blockTypes 找方块坐标，radius≤32）、drops（地上掉落物）、state（详细状态）、views（列出所有视图）。装兼容服时 modVitals 带服务端真实口渴 thirst(满分20)/quenched 和动态营养 nutrition。',
   inputSchema: z.object({
     action: z.enum([
@@ -429,12 +429,27 @@ export const observeTool = defineTool({
     yMax: z.number().int().min(-64).max(319).optional().describe('rts_image 垂直渲染上界 Y'),
     yBelow: z.number().int().min(1).max(128).optional().describe('rts_image 相对 center.y 向下包含的格数（默认 10）'),
     yAbove: z.number().int().min(1).max(128).optional().describe('rts_image 相对 center.y 向上包含的格数（默认 22）'),
+    terrainMode: z.enum(['surface', 'volume']).optional().describe('RTS 数据表示：surface=稀疏北向正俯视地图（大范围/坐标/热点），volume=真实3D体素（旋转/剖切/机械）'),
+    sourceMode: z.enum(['atlas', 'live']).optional().describe('volume 数据源：atlas 合并已探索和实时区块（默认）；live 直接采集近身体素'),
+    panels: z.array(z.object({
+      yaw: z.number().min(-360).max(360).optional(),
+      pitch: z.number().min(-60).max(90).optional(),
+      zoom: z.number().min(0.25).max(8).optional(),
+      projection: z.enum(['isometric', 'perspective']).optional(),
+      fov: z.number().min(20).max(85).optional(),
+      cutawayY: z.number().int().min(-64).max(319).nullable().optional(),
+      label: z.string().max(96).optional(),
+    })).min(1).max(4).optional().describe('volume 自定义1~4格视图，每格独立相机和水平剖切；未填继承全局设置，cutawayY:null明确不剖切'),
+    pixelsPerBlock: z.number().min(0.1).max(128).optional().describe('volume 正交精确像素/格比例，覆盖自适应zoom'),
+    showCompass: z.boolean().optional(),
+    showScaleBar: z.boolean().optional(),
+    showHud: z.boolean().optional(),
     // RTS camera controls
     preset: z.enum([
       'rts_se', 'rts_sw', 'rts_ne', 'rts_nw', 'top_down',
       'front_n', 'front_s', 'front_e', 'front_w',
-      'low_hero', 'cinematic', 'factory_inspect', 'underground', 'orbit_quad',
-    ]).optional().describe('rts_image 视角预设：rts_se/sw/ne/nw(经典RTS四向等轴) | orbit_quad(四向RTS拼接审图) | low_hero/cinematic(低角度透视建筑立面审美) | factory_inspect(机械动力产线检查) | top_down | front_n/s/e/w(正立面) | underground'),
+      'low_hero', 'cinematic', 'factory_inspect', 'underground', 'orbit_quad', 'diagnostic_quad',
+    ]).optional().describe('rts_image 视角预设：rts_se/sw/ne/nw(经典RTS四向等轴) | orbit_quad(四向RTS拼接审图) | diagnostic_quad(双斜视/俯视/脚下切面) | low_hero/cinematic(低角度透视建筑立面审美) | factory_inspect(机械动力产线检查) | top_down | front_n/s/e/w(正立面) | underground'),
     yaw: z.number().min(-360).max(360).optional().describe('rts_image 水平旋转角（度）：0=南看北, 45=东南RTS, 90=东看西, 135=东北, 180=北看南, 225=西北, 270=西看东, 315=西南'),
     pitch: z.number().min(-60).max(90).optional().describe('rts_image 俯仰角（度）：90=正俯视, 35~45=经典RTS斜俯视, 12~25=低角度建筑立面, 0=平视, 负值=仰视'),
     zoom: z.number().min(0.1).max(16).optional().describe('缩放倍率（rts_image 支持 0.25~8：>1 放大局部特写看机械动力细节，<1 拉远看全域；map_image 支持缩放）'),
