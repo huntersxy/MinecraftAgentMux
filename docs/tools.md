@@ -57,6 +57,8 @@
 
 **显式装液（Mineflayer / 协议适配模式）**：模组液体容器不一定走方块交互事件。使用 `mc_use({target:{kind:"block",x,y,z,face:"up",item:"容器ID",fluidFill:true,expectedItem:"预期装液后的物品ID"},holdMs:350})`。仅接受可达、无遮挡的静止水/岩浆源，不自动寻路或重复右键；支持已有 `offhand` 参数。发送一次视线物品使用，并同时核验输入物品净减少及另一物品净增加；`expectedItem` 可选，建议填写以排除无关拾取。未观察到转换则返回 `FLUID_FILL_NOT_CONFIRMED`（包含实际背包差值，先重新观察再决定下一步），同 ID 仅改变 NBT/组件等情况也不会被猜成成功。普通 `target: block` 仍使用原方块交互逻辑；协议端对液体明确指定物品却未观测到背包或方块效果时返回 `USE_FLUID_EFFECT_UNCONFIRMED`，不会自动执行额外的物品使用。HeadlessMC 暂不支持显式装液，返回能力错误。
 
+**单次钓鱼（Mineflayer）**：`mc_use({target:{kind:"item",item:"fishing_rod"},waitForBite:true,holdMs:30000})` 在当前位置瞄准水面、抛竿后仅关联服务器生成的当前玩家新浮漂。使用版本对应的协议 biting 元数据；1.14 前按 Mineflayer 的协议能力和旧版对象注册表识别真实 fishing hook/float（对象 ID 90），不误用同名实体 ID。没有 biting 字段时，仅对已确认自己的稳定水中浮漂使用该版本的严格粒子特征（旧版 particleId/particles 也支持），不把普通下沉当咬钩。检查 `ownBobberConfirmed`、`biteBy`、`biteSchema`、`reeled`（已发收线）、`reelConfirmed`（实际自有漂消失）和 `caughtItems`；`caught:true` 要求确认咬钩、自有漂实际消失和收线后背包净增加，`ok:true` 可仅表示正常完成一次未获渔获的等待。自然超时仍是 `bite:false,caught:false`，未知浮漂不重复右键；仅对仍确认存在的自有浮漂执行一次清理收线。等待时间不保证钓获，`holdMs` 为等咬预算，收线后的物品观测有独立短预算且受工具总截止时间限制。
+
 
 **模组熔炼配方**：Mineflayer 使用当前会话的服务端配方目录补充原版配方。`mc_smelt` 的 plan 会返回可见的配方、`automaticRecipeCount` 以及无法自动执行时的 `recipeHint`。兼容桥配方可包含 ID、烧制时间（游戏 tick）、来源和 `stationVerified`；旧版兼容桥未精确区分全部烹饪站类型，因此不应将 `stationVerified:false` 视为已确认炉型。同一物品 ID 的输入与产出可能仅由 NBT 或组件状态区分，此类配方标记 `stackStateDependent:true`，自动合成/获取规划不选用；`start` 无法可靠选择状态时返回 `RECIPE_REQUIRES_MANUAL_SELECTION`，请在实际可用的工作站菜单中明确选择输入槽中的物品。普通不同 ID 的配方仍可规划，实际装料不代表已烧成。
 
