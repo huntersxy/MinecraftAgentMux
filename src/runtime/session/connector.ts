@@ -473,6 +473,12 @@ export function createDefaultConnectBackend(
               : null,
         };
         probe = await probeServerFn(probeOptions);
+        const loginResult = asRecord(readProp(probe, 'loginProbe'));
+        if (loginResult['transportClosed'] === false) {
+          throw new AgentError(CODES.CONNECT_FAILED, 'Protocol probe transport did not close before the cleanup deadline', {
+            probe,
+          });
+        }
         decision = decide(probe);
         const probeRecord = asRecord(probe);
         const classification = asRecord(probeRecord['classification']);
