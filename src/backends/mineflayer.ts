@@ -135,6 +135,8 @@ interface MineflayerBlockLike {
   getProperties?: () => UnknownRecord;
 }
 
+type TerrainBlockReader = (point: Vec3Like) => MineflayerBlockLike | null;
+
 interface MineflayerItemLike {
   slot?: number;
   type: number;
@@ -197,6 +199,7 @@ interface MineflayerRegistryLike {
   items?: Record<number, { id?: number; name?: string; displayName?: string } | undefined>;
   itemsByName?: Record<string, { id: number; name?: string; displayName?: string } | undefined>;
   blocksByName?: Record<string, { id: number; name?: string } | undefined>;
+  blocksByStateId?: Record<number, { name?: string } | undefined>;
   recipes?: Record<number, MineflayerRecipeLike[] | undefined>;
 }
 
@@ -2398,6 +2401,43 @@ export class MineflayerBackend extends EventEmitter {
     };
   }
 
+  /**
+   * Full Block creation also decodes biome, lighting and block entities. Terrain
+   * projections discard air, so skip only the canonical wire air state in a
+   * loaded native column. Nonzero (including unknown/modded) states retain the
+   * exact original blockAt path, including compatibility wrappers/properties.
+   * Adapted/modded, legacy, and unsupported column implementations fall back.
+   */
+  private _terrainBlockReader(
+    bot: MineflayerBotLike,
+    column: unknown,
+  ): TerrainBlockReader {
+    const readBlock: TerrainBlockReader = (point) => bot.blockAt(point, false);
+    if (this.mode !== 'mineflayer' || this.adapter !== null || this.moddedRegistry !== null
+      || bot._moddedRegistry !== undefined || bot.supportFeature?.('blockStateId') !== true
+      || bot.registry?.blocksByStateId?.[0]?.name !== 'air'
+      || !isRecord(column) || typeof column['getBlockStateId'] !== 'function') {
+      return readBlock;
+    }
+    const getStateId = column['getBlockStateId'] as (point: Vec3Like) => unknown;
+    const local = new Vec3(0, 0, 0);
+    let fastPath = true;
+    return (point: Vec3Like): MineflayerBlockLike | null => {
+      if (fastPath) {
+        local.x = Math.floor(point.x) & 15;
+        local.y = Math.floor(point.y);
+        local.z = Math.floor(point.z) & 15;
+        try {
+          if (getStateId.call(column, local) === 0) return null;
+        } catch {
+          // Optional fast path must not make an otherwise readable column fail.
+          fastPath = false;
+        }
+      }
+      return readBlock(point);
+    };
+  }
+
   surfaceMap(args: UnknownRecord = {}): UnknownRecord {
     const { bot, entity } = this._requireInWorld();
     const serverVdRaw = this.serverViewDistance ?? bot.game?.serverViewDistance ?? null;
@@ -2424,27 +2464,30 @@ export class MineflayerBackend extends EventEmitter {
     const getColumn = bot.world?.getColumn;
     const cells: { x: number; z: number; kind: string; blockName: string; height: number; observedAt: number }[] = [];
     const observedAt = Date.now();
-    const columnLoaded = new Map<string, boolean>();
+    const columnReaders = new Map<string, TerrainBlockReader | null>();
+    const fallbackReader: TerrainBlockReader = (point) => bot.blockAt(point, false);
     const probe = new Vec3(0, 0, 0);
     for (let x = minX; x <= maxX; x += step) {
       const cx = Math.floor(x / 16);
       probe.x = x;
       for (let z = minZ; z <= maxZ; z += step) {
         const cz = Math.floor(z / 16);
+        let readBlock = fallbackReader;
         if (typeof getColumn === 'function') {
           const cKey = `${String(cx)},${String(cz)}`;
-          let loaded = columnLoaded.get(cKey);
-          if (loaded === undefined) {
+          let reader = columnReaders.get(cKey);
+          if (reader === undefined) {
             const col = getColumn.call(bot.world, cx, cz);
-            loaded = col !== null && col !== undefined;
-            columnLoaded.set(cKey, loaded);
+            reader = col === null || col === undefined ? null : this._terrainBlockReader(bot, col);
+            columnReaders.set(cKey, reader);
           }
-          if (!loaded) continue;
+          if (reader === null) continue;
+          readBlock = reader;
         }
         probe.z = z;
         for (let y = yTop; y >= yBottom; y -= 1) {
           probe.y = y;
-          const block = bot.blockAt(probe, false);
+          const block = readBlock(probe);
           if (!block) continue;
           const name = block.name;
           if (!name || name === 'air' || name === 'cave_air' || name === 'void_air' || isAirBlockName(name)) continue;
@@ -2499,26 +2542,27 @@ export class MineflayerBackend extends EventEmitter {
       || /leaves|glass|fence|pane|door|trapdoor|torch|lantern|wheat|sapling|grass|fern|flower|sprout|mushroom|sugar_cane|crop|carpet|slab|stairs|bed|chest|table|furnace|sign|banner|vine|lily|seagrass|ladder|rail|button|plate|lever|water/i.test(name);
 
     const getColumn = bot.world?.getColumn;
-    const colLoaded = new Map<string, boolean>();
-    const isLoaded = (x: number, z: number): boolean => {
-      if (typeof getColumn !== 'function') return true;
+    const columnReaders = new Map<string, TerrainBlockReader | null>();
+    const fallbackReader: TerrainBlockReader = (point) => bot.blockAt(point, false);
+    const readerAt = (x: number, z: number): TerrainBlockReader | null => {
+      if (typeof getColumn !== 'function') return fallbackReader;
       const cx = Math.floor(x / 16);
       const cz = Math.floor(z / 16);
       const key = `${String(cx)},${String(cz)}`;
-      let v = colLoaded.get(key);
-      if (v === undefined) {
+      let reader = columnReaders.get(key);
+      if (reader === undefined) {
         const col = getColumn.call(bot.world, cx, cz);
-        v = col !== null && col !== undefined;
-        colLoaded.set(key, v);
+        reader = col === null || col === undefined ? null : this._terrainBlockReader(bot, col);
+        columnReaders.set(key, reader);
       }
-      return v;
+      return reader;
     };
-
     for (let x = minX; x <= maxX; x += 1) {
       for (let z = minZ; z <= maxZ; z += 1) {
-        if (!isLoaded(x, z)) continue;
+        const readBlock = readerAt(x, z);
+        if (readBlock === null) continue;
         for (let y = yMin; y <= yMax; y += 1) {
-          const b = bot.blockAt(new Vec3(x, y, z), false);
+          const b = readBlock(new Vec3(x, y, z));
           if (!b?.name || isAirBlockName(b.name)) continue;
           const idx = idxOf(x, y, z);
           const clean = normalizeItemName(b.name);
@@ -2641,10 +2685,9 @@ export class MineflayerBackend extends EventEmitter {
     const cz = Math.floor(Number(args['chunkZ']));
     if (!Number.isFinite(cx) || !Number.isFinite(cz)) return null;
     const getColumn = bot.world?.getColumn;
-    if (typeof getColumn === 'function') {
-      const col = getColumn.call(bot.world, cx, cz);
-      if (col === null || col === undefined) return null;
-    }
+    const column = typeof getColumn === 'function' ? getColumn.call(bot.world, cx, cz) : undefined;
+    if (typeof getColumn === 'function' && (column === null || column === undefined)) return null;
+    const readBlock = this._terrainBlockReader(bot, column);
     const oy = Math.floor(entity.position.y);
     const yMin = Math.max(-64, Math.floor(typeof args['minY'] === 'number' && Number.isFinite(args['minY']) ? args['minY'] : oy - 24));
     const yMax = Math.min(319, Math.floor(typeof args['maxY'] === 'number' && Number.isFinite(args['maxY']) ? args['maxY'] : oy + 40));
@@ -2666,7 +2709,7 @@ export class MineflayerBackend extends EventEmitter {
         probe.z = baseZ + lz;
         for (let y = yMin; y <= yMax; y += 1) {
           probe.y = y;
-          const b = bot.blockAt(probe, false);
+          const b = readBlock(probe);
           if (!b?.name || isAirBlockName(b.name)) continue;
           const bRec = b as unknown as Record<string, unknown>;
           const clean = normalizeItemName(b.name);
