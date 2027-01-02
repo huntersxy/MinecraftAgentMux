@@ -13,7 +13,6 @@ import {
   asRecord,
   errorCode,
   firstTruthy,
-  invokeMethod,
   isRecord,
   pickString,
   readProp,
@@ -682,6 +681,8 @@ export interface ProtocolProbeResult {
   readonly protocol: number | null;
   readonly durationMs: number;
   readonly events: string[];
+  /** Positive transport teardown evidence; false must not permit a real login. */
+  readonly transportClosed?: boolean;
 }
 
 export interface ProtocolProbeOptions {
@@ -705,6 +706,7 @@ interface ProbeBot {
   on(event: 'kicked', listener: (reason: unknown, loggedIn?: unknown) => void): unknown;
   on(event: 'error', listener: (error: unknown) => void): unknown;
   on(event: 'end', listener: (reason: unknown) => void): unknown;
+  removeListener(event: 'end', listener: (reason: unknown) => void): unknown;
   once(event: 'login', listener: () => void): unknown;
   quit(reason?: string): unknown;
 }
@@ -721,6 +723,58 @@ function probeUsernameFor(username: string | undefined): string | undefined {
   if (prefix === undefined || prefix === '') return undefined;
   const candidate = `${prefix}_p`;
   return candidate.toLowerCase() === username?.toLowerCase() ? `${prefix}_q` : candidate;
+}
+
+/**
+ * quit() only initiates the serializer/socket shutdown. The client may still
+ * consume a player slot until the server sees that connection end.
+ */
+function closeProbeTransport(bot: ProbeBot, deadline: number, endSeen: boolean): Promise<boolean> {
+  const client = readProp(bot, '_client');
+  const rawSocket = readProp(client, 'socket');
+  const socket = rawSocket instanceof net.Socket ? rawSocket : null;
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (closed: boolean): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      bot.removeListener('end', onEnd);
+      socket?.removeListener('close', onClose);
+      resolve(closed);
+    };
+    const onClose = (): void => { finish(true); };
+    const onEnd = (): void => {
+      // minecraft-protocol can emit end on socket timeout/error as well.
+      // A concrete TCP socket must actually close; end alone is not enough.
+      if (socket?.closed === true || (socket === null && readProp(client, 'ended') === true)) finish(true);
+    };
+    const remaining = Math.max(0, Math.min(2000, deadline - Date.now()));
+    const timer = setTimeout(() => {
+      // Best-effort release, but do not claim confirmation from destroy().
+      socket?.destroy();
+      finish(false);
+    }, remaining);
+    // Subscribe before quit, including the synchronous end/close case.
+    bot.on('end', onEnd);
+    socket?.once('close', onClose);
+    if (socket?.closed === true || (socket === null && endSeen && readProp(client, 'ended') === true)) {
+      finish(true);
+      return;
+    }
+    try {
+      if (readProp(client, 'ended') !== true) {
+        bot.quit('probe complete');
+      } else {
+        // endSocket has already removed its listeners and cleared its timer.
+        // A second quit would create a new close timer that it cannot clear.
+        // Finish only on concrete closure, even for a half-open socket.
+        socket?.destroy();
+      }
+    } catch {
+      socket?.destroy();
+    }
+  });
 }
 
 /**
@@ -748,6 +802,7 @@ export async function protocolProbe(options: ProtocolProbeOptions = {}): Promise
     let stage = 'creating';
     let bot: ProbeBot | null = null;
     let loginSeen = false;
+    let endSeen = false;
     let identity: { version: unknown; protocol: unknown } | null = null;
     let spawnTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -775,15 +830,15 @@ export async function protocolProbe(options: ProtocolProbeOptions = {}): Promise
         durationMs: Date.now() - startedAt,
         events: events.slice(-40),
       };
-      // Mineflayer plugins need their 'end' listeners to release timers.
-      try {
-        if (bot !== null && !readProp(readProp(bot, '_client'), 'ended')) {
-          invokeMethod(bot, 'quit', ['probe complete']);
-        }
-      } catch {
-        // Ignore quit failures after the probe result is known.
+      // Do not hand off a live probe to the real backend, even on one-slot servers.
+      if (bot === null) {
+        resolve({ ...out, transportClosed: true });
+      } else {
+        void closeProbeTransport(bot, startedAt + timeoutMs, endSeen).then(
+          (transportClosed) => { resolve({ ...out, transportClosed }); },
+          () => { resolve({ ...out, transportClosed: false }); },
+        );
       }
-      resolve(out);
     }
 
     const timer = setTimeout(() => {
@@ -821,6 +876,12 @@ export async function protocolProbe(options: ProtocolProbeOptions = {}): Promise
       }
       if (!readProp(bot, '_mcAgentRecipeBypass')) installRecipeDecoder(readProp(bot, '_client'));
       bot.on('connect', () => {
+        if (settled) {
+          // A pending DNS/SRV lookup can complete after a probe timed out.
+          const socket = readProp(readProp(bot, '_client'), 'socket');
+          if (socket instanceof net.Socket) socket.destroy();
+          return;
+        }
         stage = 'connected';
         events.push('connect');
       });
@@ -852,6 +913,7 @@ export async function protocolProbe(options: ProtocolProbeOptions = {}): Promise
         finish({ outcome: 'error', stage, reason: errorText(error), errorCode: errorCode(error) });
       });
       bot.on('end', (reason: unknown) => {
+        endSeen = true;
         events.push(`end: ${truncate(toTextOr(reason, ''), 200)}`);
         if (loginSeen) {
           if (stage !== 'spawn') {
