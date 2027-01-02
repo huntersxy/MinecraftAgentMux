@@ -2673,6 +2673,39 @@ export function createSessionBackendAdapter(
       }
       const timeoutMs = args.holdMs !== undefined && args.holdMs > 0 ? args.holdMs : undefined;
       const digAt = async (tx: number, ty: number, tz: number, blockName: string): Promise<unknown> => {
+        // A cobblestone generator's empty production voxel is only temporary.
+        // Recognize the narrow, observed vanilla-fluid layout before breaking it.
+        let stationaryDig: StationaryDigPickup | undefined;
+        if (args.allowDrop !== true && blockName === 'cobblestone') {
+          const adjacent = [
+            { x: tx - 1, y: ty, z: tz }, { x: tx + 1, y: ty, z: tz },
+            { x: tx, y: ty, z: tz - 1 }, { x: tx, y: ty, z: tz + 1 },
+          ];
+          try {
+            const rows = extractBlockRows(await runWithContext('dig.generator.blocksAt', ctx, clock,
+              () => navigation.world.blocksAt({ positions: adjacent })), 'dig.generator.blocksAt');
+            const samples = rows.map(normalizeBlockRecord);
+            const names = adjacent.map((pos) => {
+              const block = samples.find((entry) =>
+                entry?.known === true && entry.x === pos.x && entry.y === pos.y && entry.z === pos.z);
+              return block?.name;
+            });
+            if (names.some((name) => name === 'water' || name === 'flowing_water')
+              && names.some((name) => name === 'lava' || name === 'flowing_lava')) {
+              // Record the inventory before digging; an item may already reach
+              // the stationary player before the ordinary post-dig settle.
+              let state: BackendStateSnapshot | null = null;
+              let inventory: Awaited<ReturnType<typeof readInventoryCounts>> | null = null;
+              try {
+                const stateFn = raw.state;
+                if (stateFn !== undefined) state = normalizeBackendState(
+                  await runWithContext('dig.generator.state', ctx, clock, () => stateFn.call(raw)), 'state');
+                inventory = await readInventoryCounts(ctx);
+              } catch { assertContext('dig.generator.baseline', ctx, clock); }
+              stationaryDig = { target: { x: tx, y: ty, z: tz }, state, inventory };
+            }
+          } catch { assertContext('dig.generator.blocksAt', ctx, clock); }
+        }
         const rawValue = await runTracked('dig', ctx, (derived) => interact.call(raw, withContext({
           action: 'dig_block',
           harvest: true,
@@ -2685,9 +2718,13 @@ export function createSessionBackendAdapter(
         }, derived)));
         const result = ensureHostResult('dig', rawValue);
         if (args.allowDrop !== true && isRecord(result) && result['ok'] !== false) {
-          await pause(450, ctx, 'dig.collectDrops.settle');
+          if (stationaryDig === undefined) await pause(450, ctx, 'dig.collectDrops.settle');
           try {
-            const collected = await collectDropsImpl({ center: { x: tx, y: ty, z: tz }, radius: 8, maxDrops: 8 }, ctx);
+            if (stationaryDig !== undefined) await pause(450, ctx, 'dig.collectDrops.settle');
+            const collected = await collectDropsImpl({
+              center: { x: tx, y: ty, z: tz }, radius: 8, maxDrops: 8,
+              ...(stationaryDig !== undefined ? { item: 'cobblestone', count: 1 } : {}),
+            }, ctx, stationaryDig);
             return { ...result, collectedDrops: collected };
           } catch (error) {
             return {
@@ -2695,6 +2732,14 @@ export function createSessionBackendAdapter(
               collectedDrops: {
                 ok: false,
                 reason: 'COLLECT_FAILED',
+                ...(stationaryDig !== undefined
+                  ? {
+                      verified: false,
+                      inventoryContinuity: false,
+                      approachSkipped: REGENERATING_DIG_PICKUP,
+                      movementStopped: 'COLLECT_FAILED',
+                    }
+                  : {}),
                 message: errorMessageOf(error),
               },
             };
@@ -3097,6 +3142,18 @@ export function createSessionBackendAdapter(
     return { counts, emptySlots, snapshot: snap };
   };
 
+  const REGENERATING_DIG_PICKUP = 'PICKUP_REGENERATING_DIG_TARGET';
+  interface StationaryDigPickup {
+    readonly target: Vec3;
+    readonly state: BackendStateSnapshot | null;
+    readonly inventory: Awaited<ReturnType<typeof readInventoryCounts>> | null;
+  }
+  const hasReadableInventoryCounts = (snapshot: unknown): boolean => {
+    if (!isRecord(snapshot) || snapshot['ok'] === false || !isRecord(snapshot['counts'])) return false;
+    return Object.values(snapshot['counts']).every((count) =>
+      typeof count === 'number' && Number.isInteger(count) && count >= 0);
+  };
+
   interface NormalizedDrop {
     readonly [key: string]: unknown;
     readonly entityId: number;
@@ -3113,6 +3170,7 @@ export function createSessionBackendAdapter(
   const listDropsImpl = async (
     request: { readonly item?: string; readonly radius?: number; readonly limit?: number; readonly center?: Vec3 },
     ctx: ActionContext,
+    exactWanted = false,
   ): Promise<{
     readonly ok: true;
     readonly total: number;
@@ -3146,6 +3204,7 @@ export function createSessionBackendAdapter(
           const entityId = typeof entry['entityId'] === 'number' ? entry['entityId'] : Number(entry['id']);
           if (pos === null || !Number.isFinite(entityId)) continue;
           const item = normalizeItemName(typeof entry['item'] === 'string' ? entry['item'] : 'item');
+          if (exactWanted && wanted !== null && item !== wanted) continue;
           const count = typeof entry['count'] === 'number' && Number.isFinite(entry['count']) ? Math.max(1, Math.floor(entry['count'])) : 1;
           const distance = typeof entry['distance'] === 'number' && Number.isFinite(entry['distance']) ? entry['distance'] : 0;
           const displayName = typeof entry['displayName'] === 'string' ? entry['displayName'] : item;
@@ -3176,7 +3235,7 @@ export function createSessionBackendAdapter(
         if (rawName !== 'item' && rawName !== 'item_stack' && itemNameRaw === undefined) continue;
         const item = normalizeItemName(itemNameRaw ?? rawName);
         const itemShort = item.includes(':') ? item.slice(item.indexOf(':') + 1) : item;
-        if (wanted !== null && item !== wanted && itemShort !== wantedShort) continue;
+        if (wanted !== null && item !== wanted && (exactWanted || itemShort !== wantedShort)) continue;
         const pos = normalizeVec3(entry['position']);
         const entityId = typeof entry['id'] === 'number' ? entry['id'] : Number.NaN;
         if (pos === null || !Number.isFinite(entityId)) continue;
@@ -3477,6 +3536,7 @@ export function createSessionBackendAdapter(
   const collectDropsImpl = async (
     request: { readonly item?: string; readonly count?: number; readonly radius?: number; readonly center?: Vec3; readonly maxDrops?: number; readonly allowWaterPickup?: boolean },
     ctx: ActionContext,
+    stationaryDig?: StationaryDigPickup,
   ): Promise<Record<string, unknown>> => {
     assertContext('collect_drops', ctx, clock);
     if (request.allowWaterPickup === true) return await collectShallowWaterDrops(request, ctx);
@@ -3486,6 +3546,11 @@ export function createSessionBackendAdapter(
     const targetCount = wanted !== null && request.count !== undefined && Number.isFinite(request.count)
       ? Math.max(1, Math.floor(request.count))
       : null;
+    // The generator proof is for vanilla cobblestone, not any mod item with
+    // the same short name. Ordinary explicit pickup retains its fuzzy selector.
+    const matchesPickupItem = (name: string): boolean => stationaryDig !== undefined
+      ? name === 'cobblestone'
+      : dropMatchesWanted(name, wanted);
     const radius = Math.max(1, Math.min(48, Math.floor(request.radius ?? 16)));
     const maxDrops = Math.max(1, Math.min(32, Math.floor(request.maxDrops ?? 16)));
 
@@ -3543,25 +3608,30 @@ export function createSessionBackendAdapter(
         isRecord(world) ? toNonEmptyString(world['id']) : null,
       ];
     };
+    const hasStationaryLifeIdentity = (state: BackendStateSnapshot): boolean => {
+      const spawnCount = state.raw['spawnCount'];
+      return typeof spawnCount === 'number' && Number.isSafeInteger(spawnCount) && spawnCount >= 0
+        && toNonEmptyString(state.raw['connectedAt']) !== null;
+    };
     let observedLife: readonly (string | number | null)[] | null = null;
     const inventoryContinuity = { valid: true };
     const loseInventoryContinuity = (reason: string): void => {
       inventoryContinuity.valid = false;
       stopPickup(reason);
     };
-    const readPickupState = async (): Promise<BackendStateSnapshot | null> => {
-      assertContext('collect_drops', ctx, clock);
+    const readPickupState = async (readCtx: ActionContext = ctx): Promise<BackendStateSnapshot | null> => {
+      assertContext('collect_drops', readCtx, clock);
       const stateFn = raw.state;
       let state: BackendStateSnapshot | null = null;
       try {
         if (stateFn !== undefined) {
           state = normalizeBackendState(
-            await runWithContext('drops.state', ctx, clock, () => stateFn.call(raw)),
+            await runWithContext('drops.state', readCtx, clock, () => stateFn.call(raw)),
             'state',
           );
         }
       } catch {
-        assertContext('collect_drops', ctx, clock);
+        assertContext('collect_drops', readCtx, clock);
       }
       // Known water must not be hidden by an unknown feet-water flag.
       if (state?.inWater === true || state?.raw['headInWater'] === true) {
@@ -3577,6 +3647,7 @@ export function createSessionBackendAdapter(
       } else {
         const life = lifeIdentity(state);
         if ((state.dimension === null && life[3] === null)
+          || (stationaryDig !== undefined && !hasStationaryLifeIdentity(state))
           || observedLife?.some((value, index) => value !== null && value !== life[index])) {
           loseInventoryContinuity('PICKUP_STATE_UNAVAILABLE');
         } else {
@@ -3585,23 +3656,38 @@ export function createSessionBackendAdapter(
       }
       return state;
     };
-    const readDryState = async (): Promise<BackendStateSnapshot | null> => {
-      const state = await readPickupState();
+    const readDryState = async (readCtx: ActionContext = ctx): Promise<BackendStateSnapshot | null> => {
+      const state = await readPickupState(readCtx);
       return pickupSafety.stopped === null ? state : null;
     };
+    const touchesStationaryTarget = (position: Vec3): boolean =>
+      stationaryDig !== undefined && landingSamplePositions(position).some((p) =>
+        p.x === stationaryDig.target.x && p.y === stationaryDig.target.y && p.z === stationaryDig.target.z);
     const distTo = (from: Vec3, to: Vec3): number =>
       Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
 
     // Take the first lifecycle sample before counting inventory or selecting
     // drops: a respawn/reconnect during the initial reads is not a pickup.
+    if (stationaryDig !== undefined) {
+      const preDig = stationaryDig.state;
+      if (!preDig?.position || preDig.inWorld !== true || preDig.dead === true
+        || (preDig.health !== null && preDig.health <= 0)
+        || !hasStationaryLifeIdentity(preDig)
+        || (preDig.dimension === null && lifeIdentity(preDig)[3] === null)) {
+        loseInventoryContinuity('PICKUP_STATE_UNAVAILABLE');
+      } else observedLife = lifeIdentity(preDig);
+      if (!hasReadableInventoryCounts(stationaryDig.inventory?.snapshot)) {
+        loseInventoryContinuity('PICKUP_INVENTORY_UNAVAILABLE');
+      }
+    }
     await readDryState();
-    const beforeInv = await readInventoryCounts(ctx);
+    const beforeInv = stationaryDig?.inventory ?? await readInventoryCounts(ctx);
     const initialList = await listDropsImpl({
       ...(wanted !== null ? { item: wanted } : {}),
       radius,
       limit: 32,
       ...(request.center !== undefined ? { center: request.center } : {}),
-    }, ctx);
+    }, ctx, stationaryDig !== undefined);
 
     filterCollectible(initialList.drops);
     await readDryState();
@@ -3610,14 +3696,19 @@ export function createSessionBackendAdapter(
     const countMatchedDelta = (afterCounts: Record<string, number>): number => {
       let gained = 0;
       for (const [k, afterVal] of Object.entries(afterCounts)) {
-        if (!dropMatchesWanted(k, wanted)) continue;
+        if (!matchesPickupItem(k)) continue;
         const delta = afterVal - (beforeInv.counts[k] ?? 0);
         if (delta > 0) gained += delta;
       }
       return gained;
     };
 
-    for (let step = 0; step < maxDrops; step += 1) {
+    // Never navigate into the freshly broken generator slot. Natural pickup
+    // can still occur within the ordinary post-dig settling interval.
+    if (stationaryDig !== undefined && pickupSafety.stopped === null) {
+      await pause(300, ctx, 'collect_drops.stationary.settle');
+    }
+    for (let step = 0; stationaryDig === undefined && step < maxDrops; step += 1) {
       const self = await readDryState();
       if (!self?.position) break;
       const currentList = step === 0
@@ -3705,16 +3796,85 @@ export function createSessionBackendAdapter(
       if (midInv.emptySlots !== null && midInv.emptySlots <= 0 && wanted === null) break;
     }
 
-    const afterInv = await readInventoryCounts(ctx);
+    let afterInv = await readInventoryCounts(ctx);
+    let additionalInventoryObservation: 'observed' | 'unavailable' | undefined;
+    // A nearby item may enter the stationary player's inventory a little
+    // later, e.g. when the production block regenerates. One optional,
+    // read-only observation is bounded independently of the main deadline.
+    if (stationaryDig !== undefined && pickupSafety.stopped === null && inventoryContinuity.valid
+      && hasReadableInventoryCounts(stationaryDig.inventory?.snapshot)
+      && hasReadableInventoryCounts(afterInv.snapshot) && countMatchedDelta(afterInv.counts) === 0
+      && initialList.drops.some((drop) => matchesPickupItem(drop.item))) {
+      const until = Math.min(clock.nowMs() + 2000,
+        (ctx.deadlineMs ?? Number.POSITIVE_INFINITY) - 500);
+      const readCtx: ActionContext = { ...ctx, deadlineMs: until };
+      const safeStation = (state: BackendStateSnapshot | null): state is BackendStateSnapshot & { position: Vec3 } =>
+        state?.position !== null && state?.position !== undefined && state.onGround === true
+        && state.inWater === false && state.raw['headInWater'] === false
+        && !touchesStationaryTarget(state.position)
+        && (zoneGuard === null || zoneGuard.checkAction({
+          x: Math.floor(state.position.x), y: Math.floor(state.position.y), z: Math.floor(state.position.z),
+        }, 'enter').allowed);
+      try {
+        if (until - clock.nowMs() >= 1300) {
+          const station = await readDryState(readCtx);
+          const blocksAt = raw.blocksAt;
+          if (safeStation(station) && blocksAt !== undefined) {
+            const currentDrops = await listDropsImpl({
+              item: 'cobblestone', radius, limit: 16,
+              ...(request.center !== undefined ? { center: request.center } : {}),
+            }, readCtx, true);
+            const positions = landingSamplePositions(station.position);
+            const keys = new Set(positions.map((p) => `${p.x},${p.y},${p.z}`));
+            const rows = extractBlockRows(await runWithContext('drops.stationary.landing', readCtx, clock,
+              () => blocksAt.call(raw, { positions })), 'drops.stationary.landing');
+            const current = await readDryState(readCtx);
+            const landingState = current === null ? null : normalizeNavigationState(current.raw);
+            if (safeStation(current)
+              && landingSamplePositions(current.position).length === keys.size
+              && landingSamplePositions(current.position).every((p) => keys.has(`${p.x},${p.y},${p.z}`))
+              && landingState !== null
+              && assessLanding(landingState, rows.map(normalizeBlockRecord).filter((row) => row !== null), true).ok
+              && currentDrops.drops.some((drop) => matchesPickupItem(drop.item)
+                && !drop.inWater && !drop.inLava && distTo(current.position, drop.position) <= 2)) {
+              const waitMs = Math.min(1250, until - clock.nowMs() - 300);
+              if (waitMs >= 1000) {
+                additionalInventoryObservation = 'unavailable';
+                await pause(waitMs, readCtx, 'collect_drops.stationary.extraSettle');
+                const still = await readDryState(readCtx);
+                if (safeStation(still) && distTo(current.position, still.position) <= 0.05) {
+                  const refreshed = await readInventoryCounts(readCtx);
+                  if (hasReadableInventoryCounts(refreshed.snapshot)) {
+                    afterInv = refreshed;
+                    additionalInventoryObservation = 'observed';
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (error) {
+        // A local observation timeout must not invalidate the first known
+        // zero quantity. Explicit mc_stop can cancel a tracked child without
+        // aborting the parent signal; do not treat that as an optional timeout.
+        if (error instanceof AgentError && error.code === CODES.CANCELLED) throw error;
+        assertContext('collect_drops.stationary.extraObservation', ctx, clock);
+        additionalInventoryObservation = 'unavailable';
+      }
+    }
+    const stationaryCountsKnown = stationaryDig === undefined
+      || (hasReadableInventoryCounts(stationaryDig.inventory?.snapshot)
+        && hasReadableInventoryCounts(afterInv.snapshot));
+    if (!stationaryCountsKnown) loseInventoryContinuity('PICKUP_INVENTORY_UNAVAILABLE');
     const pickedUp: Record<string, number> = {};
     let totalPickedUp = 0;
     let matchedPickedUp = 0;
-    for (const [k, afterVal] of Object.entries(afterInv.counts)) {
+    for (const [k, afterVal] of Object.entries(stationaryCountsKnown ? afterInv.counts : {})) {
       const delta = afterVal - (beforeInv.counts[k] ?? 0);
       if (delta > 0) {
         pickedUp[k] = delta;
         totalPickedUp += delta;
-        if (dropMatchesWanted(k, wanted)) matchedPickedUp += delta;
+        if (matchesPickupItem(k)) matchedPickedUp += delta;
       }
     }
 
@@ -3723,7 +3883,7 @@ export function createSessionBackendAdapter(
       radius,
       limit: 16,
       ...(request.center !== undefined ? { center: request.center } : {}),
-    }, ctx);
+    }, ctx, stationaryDig !== undefined);
 
     const withdrawn = wanted !== null ? matchedPickedUp : totalPickedUp;
     // Inventory gain is independent of safe completion. A last item can
@@ -3731,7 +3891,8 @@ export function createSessionBackendAdapter(
     // Reuse navigation's actual dry landing gate, including when no goto
     // was needed because the drop was already within collecting distance.
     let finalState = await readPickupState();
-    if (pickupSafety.stopped === null && finalState?.position && (withdrawn > 0 || attemptCount.size > 0)) {
+    if (pickupSafety.stopped === null && finalState?.position
+      && (withdrawn > 0 || attemptCount.size > 0 || stationaryDig !== undefined)) {
       const sampleLife = lifeIdentity(finalState);
       const blocksAt = raw.blocksAt;
       const positions = landingSamplePositions(finalState.position);
@@ -3764,6 +3925,12 @@ export function createSessionBackendAdapter(
       } catch { stopPickup('PICKUP_DRY_LANDING_UNCONFIRMED'); }
     }
     const quantityMet = targetCount !== null ? matchedPickedUp >= targetCount : totalPickedUp > 0;
+    if (stationaryDig !== undefined) {
+      // Also reject an endpoint whose body/support samples overlap the known
+      // unstable voxel: current dryness need not imply clear or stable space.
+      const touchesTarget = finalState?.position && touchesStationaryTarget(finalState.position);
+      if (!quantityMet || touchesTarget) stopPickup(REGENERATING_DIG_PICKUP);
+    }
     const ok = quantityMet && pickupSafety.stopped === null;
     return {
       ok,
@@ -3784,12 +3951,16 @@ export function createSessionBackendAdapter(
         onGround: finalState?.onGround ?? null,
       },
       ...(pickupSafety.stopped !== null ? { movementStopped: pickupSafety.stopped } : {}),
+      ...(stationaryDig !== undefined ? { approachSkipped: REGENERATING_DIG_PICKUP } : {}),
+      ...(additionalInventoryObservation !== undefined ? { additionalInventoryObservation } : {}),
       remainingDrops: afterList.drops,
       skippedDrops,
       ...(!ok
         ? {
             reason: pickupSafety.stopped ?? (withdrawn > 0 ? 'QUANTITY_SHORTFALL' : skippedDrops[0]?.reason ?? (initialList.total === 0 ? 'NO_DROPS_FOUND' : 'NO_DROPS_COLLECTED')),
-            message: pickupSafety.stopped !== null
+            message: stationaryDig !== undefined && pickupSafety.stopped === REGENERATING_DIG_PICKUP
+              ? `Automatic approach skipped at a regenerating dig target; picked up ${withdrawn} of ${targetCount ?? initialList.totalCount} without an automatic pickup approach. Verify a stable standing position before continuing.`
+              : pickupSafety.stopped !== null
               ? `Pickup movement stopped: ${pickupSafety.stopped}; ${inventoryContinuity.valid ? 'picked up' : 'observed inventory increase of'} ${withdrawn} of ${targetCount ?? initialList.totalCount}. Verify safety before continuing.`
               : withdrawn > 0
                 ? `Picked up ${withdrawn} ${wanted ?? 'items'} from nearby drops (requested ${targetCount ?? initialList.totalCount})`
